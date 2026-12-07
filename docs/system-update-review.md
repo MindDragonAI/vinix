@@ -272,6 +272,31 @@ exits nonzero with empty stdout. Older releases remain available to the
 normal review and staging commands and to `compare-images`.
 [Native desktop provenance](reproducible-native-desktop.md#bind-a-qualification-to-a-release-image)
 
+### Signed native desktop comparison qualification
+
+Revision `71bb58398` passed nine native test files. Two also passed with
+AddressSanitizer and UndefinedBehaviorSanitizer. Signed AArch64 and x86-64
+fixtures distinguished changes to a shipped executable, receipt inputs,
+and archive ownership. The fixtures rejected a wrong approval and signed
+inventories with inconsistent receipt hashes, executable hashes, or
+diagnostics boot links.
+
+The retained signed x86-64 previews `iso-preview-2026-12-01` and
+`iso-preview-2026-12-02` lack the optional receipt. The comparison refused
+both directions with empty stdout. `compare-images` reproduced its earlier
+report byte for byte, and all eleven retained inputs still matched their
+original pins. Positive comparisons used the signed native fixtures.
+
+```sh
+v -cc clang -path '@vlib|@vmodules|.|tools/accounts|build-support' run \
+    tests/system-update-review compare-native-desktop "$vinix_system_update" \
+    "$retained_comparison" "$new_state"
+```
+
+The restored evidence archive matched all 26 typed entries. It is stored at
+`~/.local/state/vinix/section18-native-desktop-comparison.bnYDGf/native-desktop-comparison.tar.gz`
+with SHA-256 `ee4fa41c9050149a5076e3238b8002f4b78b32533281ce91d0169a16388fd7db`.
+
 ## Compare two approved package selections
 
 Use the saved reviews, separately approved fingerprints, and private staged
