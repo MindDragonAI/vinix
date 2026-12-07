@@ -66,6 +66,19 @@ The JSON commands use the same checks and caller permissions as the text
 commands. Pass the JSON fingerprint to the existing administrator apply
 command with the reviewed hostname and, for a set operation, the address.
 
+### Export managed mapping counts
+
+```sh
+vinix-admin network export-hosts-summary
+```
+
+The version 1 export reports `managed_entries`, `ipv4_entries`, and
+`ipv6_entries` for the verified managed section. An absent or empty managed
+section reports zeroes. IPv4-mapped IPv6 addresses count as IPv6 entries.
+The export omits hostnames, addresses, and the rest of the hosts file. It
+uses the same file and managed-section checks as the inventory and returns
+empty standard output if a check fails.
+
 ## Qualification
 
 The host profile tests and static builds passed on 2026-12-01. The

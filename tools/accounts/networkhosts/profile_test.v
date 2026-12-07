@@ -38,6 +38,18 @@ fn test_json_lists_only_managed_entries_and_reviews_keep_the_existing_fingerprin
 	assert removed.text().ends_with('fingerprint\t${removed.fingerprint}\n')
 }
 
+fn test_summary_counts_only_verified_entries_by_family() ! {
+	empty := '{"version":1,"managed_entries":0,"ipv4_entries":0,"ipv6_entries":0}'
+	assert parse(sample_hosts)!.summary_json() == empty
+	assert parse('${sample_hosts}${begin_marker}\n${end_marker}\n::1 tail.example\n')!.summary_json() == empty
+	first := plan(sample_hosts, 'z.business.example', '2001:db8::1')!
+	second := plan(first.content, 'a.business.example', '192.0.2.123')!
+	mapped := plan(second.content, 'mapped.example', '::ffff:192.0.2.123')!
+	profile := parse(mapped.content + '2001:db8::2 external.example\n')!
+	assert profile.summary_json() == '{"version":1,"managed_entries":3,"ipv4_entries":1,"ipv6_entries":2}'
+	assert profile.json().contains('"host":"mapped.example"')
+}
+
 fn test_profile_refuses_reserved_aliases_bad_addresses_and_corrupt_blocks() ! {
 	for host in ['unknown\nservice', '..example', 'alias.EXAMPLE', 'remote.localhost', '127.0.0.8',
 		'-bad'] {

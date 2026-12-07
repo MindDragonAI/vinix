@@ -93,6 +93,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['network', 'dns-review-dhcp-json', '127.0.0.1'],
 		['network', 'export-dns-status', '/etc/resolv.conf'],
 		['network', 'hosts-json', '/etc/hosts'], ['network', 'hosts-review-set-json', 'example.test'],
+		['network', 'export-hosts-summary', '/etc/hosts'],
 		['network', 'hosts-review-remove-json', 'example.test', '192.0.2.1'],
 		['updates', 'status-json', '--system'],
 		['network', 'ipv4-profile-json', 'eth1'], ['network', 'ipv4-profile-review-json'],
@@ -478,6 +479,7 @@ fn test_managed_dns_json_reports_run_with_the_callers_credentials() ! {
 fn test_managed_hosts_json_reports_run_with_the_callers_credentials() ! {
 	for verb, spec in {
 		'hosts-json': ['list-json']
+		'export-hosts-summary': ['export-summary']
 		'hosts-review-set-json': ['review-set-json', 'example.test', '192.0.2.1']
 		'hosts-review-remove-json': ['review-remove-json', 'example.test']
 	} {

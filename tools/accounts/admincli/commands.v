@@ -121,6 +121,7 @@ pub const commands = [
 	Command{'network', 'dns-apply-dhcp', ['FINGERPRINT'], auth, ['run', 'network-dns-dhcp'], false},
 	Command{'network', 'hosts', [], '/usr/sbin/vinix-system', ['hosts', 'list'], false},
 	Command{'network', 'hosts-json', [], '/usr/sbin/vinix-system', ['hosts', 'list-json'], false},
+	Command{'network', 'export-hosts-summary', [], '/usr/sbin/vinix-system', ['hosts', 'export-summary'], false},
 	Command{'network', 'hosts-review-set', ['HOST', 'ADDRESS'], '/usr/sbin/vinix-system', ['hosts',
 		'review-set'], false},
 	Command{'network', 'hosts-review-set-json', ['HOST', 'ADDRESS'], '/usr/sbin/vinix-system', ['hosts',

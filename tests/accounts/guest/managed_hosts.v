@@ -70,6 +70,10 @@ fn scenario_managed_hosts(mut t Test) {
 	verify_managed_hosts(mut t) or { t.check(false, err.msg()) }
 }
 
+fn managed_hosts_summary(ipv4 int, ipv6 int) string {
+	return '{"version":1,"managed_entries":${ipv4 + ipv6},"ipv4_entries":${ipv4},"ipv6_entries":${ipv6}}\n'
+}
+
 fn verify_managed_hosts(mut t Test) ! {
 	db := t.make_accounts()
 	alex := must_user(db, 'alex')
@@ -95,9 +99,29 @@ fn verify_managed_hosts(mut t Test) ! {
 		&& root_before.output == empty, 'JSON inventory omits local aliases and unmanaged lines') {
 		return
 	}
+	summary_args := [...admin, 'export-hosts-summary']
+	tool_summary_args := [...tool, 'export-summary']
+	summary_before := run(summary_args, '', db, sam)
+	root_summary_before := run(tool_summary_args, '', none, none)
+	t.check(summary_before.status == 0 && summary_before.output == managed_hosts_summary(0, 0)
+		&& root_summary_before.status == 0 && root_summary_before.output == summary_before.output,
+		'hosts summary starts with zero managed mappings for ordinary and root callers')
 	os.chmod('/etc/hosts', 0o600)!
 	private := run([...admin, 'hosts-json'], '', db, sam)
+	private_summary := run(summary_args, '', db, sam)
+	root_private_summary := run(tool_summary_args, '', none, none)
 	os.chmod('/etc/hosts', 0o644)!
+	wrong_admin_summary := run([...summary_args, '/etc/passwd'], '', db, sam)
+	wrong_tool_summary := run([...tool_summary_args, '/etc/passwd'], '', none, none)
+	malformed := baseline + '# BEGIN VINIX MANAGED HOSTS v1\n2001:DB8::4\tprivate.invalid\n# END VINIX MANAGED HOSTS v1\n'
+	os.write_file('/etc/hosts', malformed)!
+	invalid_summary := run(summary_args, '', db, sam)
+	t.check(private_summary.status == 1 && root_private_summary.status == 1
+		&& wrong_admin_summary.status == 2 && wrong_tool_summary.status == 1 && invalid_summary.status == 1
+		&& [private_summary, root_private_summary, wrong_admin_summary, wrong_tool_summary, invalid_summary].all(!it.output.contains('"managed_entries"'))
+		&& !invalid_summary.output.contains('private.invalid') && !invalid_summary.output.contains('2001:DB8::4')
+		&& read_text('/etc/hosts') == malformed, 'summary refuses private files, path overrides and invalid managed entries')
+	os.write_file('/etc/hosts', baseline)!
 	wrong_path := run([...admin, 'hosts-json', '/etc/passwd'], '', db, sam)
 	bad_host := run([...admin, 'hosts-review-set-json', 'localhost', address], '', db, sam)
 	t.check(private.status == 1 && !private.output.contains('local.example') && !private.output.contains('"entries":')
@@ -122,10 +146,23 @@ fn verify_managed_hosts(mut t Test) ! {
 	direct := run([...tool, 'apply-set', fingerprint, host, address], '', db, alex)
 	t.check(direct.status != 0 && read_text('/etc/hosts') == baseline, 'administrator must use authorization service')
 	root_set := run([...tool, 'apply-set', fingerprint, host, address], '', none, none)
+	dual_review := run([...admin, 'hosts-review-set-json', 'ipv6.test', '2001:db8::4'], '', db, sam)
+	dual_pin := hosts_json_review(dual_review, 'ipv6.test', none, '2001:db8::4')!
+	dual_set := run([...tool, 'apply-set', dual_pin, 'ipv6.test', '2001:db8::4'], '', none, none)
+	before_summary := read_text('/etc/hosts')
+	mixed_summary := run(summary_args, '', db, sam)
+	root_mixed_summary := run(tool_summary_args, '', none, none)
+	t.check(root_set.status == 0 && dual_set.status == 0 && mixed_summary.status == 0
+		&& mixed_summary.output == managed_hosts_summary(1, 1) && root_mixed_summary.status == 0
+		&& root_mixed_summary.output == mixed_summary.output && read_text('/etc/hosts') == before_summary,
+		'hosts summary counts mixed managed families and leaves the hosts file unchanged')
+	dual_remove := run([...tool, 'review-remove-json', 'ipv6.test'], '', none, none)
+	dual_remove_pin := hosts_json_review(dual_remove, 'ipv6.test', '2001:db8::4', none)!
+	dual_removed := run([...tool, 'apply-remove', dual_remove_pin, 'ipv6.test'], '', none, none)
 	root_preview := run([...tool, 'review-remove-json', host], '', none, none)
 	root_fingerprint := hosts_json_review(root_preview, host, address, none)!
 	root_remove := run([...tool, 'apply-remove', root_fingerprint, host], '', none, none)
-	t.check(root_set.status == 0 && root_remove.status == 0 && read_text('/etc/hosts') == baseline,
+	t.check(root_set.status == 0 && dual_removed.status == 0 && root_remove.status == 0 && read_text('/etc/hosts') == baseline,
 		'direct root set and remove preserve the local lines')
 	require_managed_hosts_outcomes([])!
 	changed_baseline := baseline + '# changed since the review\n'
@@ -167,8 +204,12 @@ fn verify_managed_hosts(mut t Test) ! {
 	t.check(removed.status == 0 && read_text('/etc/hosts') == changed_baseline, 'removing managed mapping preserves rest of hosts file')
 	final := run([...admin, 'hosts-json'], '', db, sam)
 	t.check(final.status == 0 && final.output == empty, 'JSON inventory is empty after managed removal')
+	final_summary := run(summary_args, '', db, sam)
+	t.check(final_summary.status == 0 && final_summary.output == managed_hosts_summary(0, 0),
+		'hosts summary returns to zero after managed removal')
 	help := run(['/usr/bin/vinix-admin', 'help', 'network'], '', db, sam)
 	t.check(help.status == 0 && help.output.contains('  network hosts-json\n')
+		&& help.output.contains('  network export-hosts-summary\n')
 		&& help.output.contains('  network hosts-review-set-json HOST ADDRESS\n')
 		&& help.output.contains('  network hosts-review-remove-json HOST\n'), 'administrator help lists the managed hosts JSON commands')
 	log := read_text('/var/log/vinix/auth.log')

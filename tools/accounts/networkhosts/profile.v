@@ -146,6 +146,13 @@ struct HostsReport {
 	entries []Entry
 }
 
+struct HostsSummary {
+	version         int = 1
+	managed_entries int
+	ipv4_entries    int
+	ipv6_entries    int
+}
+
 struct ReviewReport {
 	version     int = 1
 	host        string
@@ -156,6 +163,19 @@ struct ReviewReport {
 
 fn (profile Profile) json() string {
 	return json2.encode(HostsReport{entries: profile.entries})
+}
+
+fn (profile Profile) summary_json() string {
+	mut ipv6 := 0
+	for entry in profile.entries {
+		// Every address in the profile has already passed numeric canonicalization.
+		if entry.address.contains(':') { ipv6++ }
+	}
+	return json2.encode(HostsSummary{
+		managed_entries: profile.entries.len
+		ipv4_entries:    profile.entries.len - ipv6
+		ipv6_entries:    ipv6
+	})
 }
 
 pub fn (review Review) json() string {
