@@ -3024,6 +3024,10 @@ records the native workflows and the remaining acceptance gates.
   built a dynamically linked zlib project from signed inputs. Both
   architectures reproduced the objects, executable and runtime result
   in two offline UID/GID 1000 workspaces.
+  [Native Lua and luac](tests/development/lua.md#8-december-2026-qualification)
+  ran a project with a local module from source and bytecode. Four offline
+  UID/GID 1000 workspaces across both architectures produced identical
+  bytecode and exact runtime output.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
@@ -3043,6 +3047,9 @@ records the native workflows and the remaining acceptance gates.
   child's general-purpose registers, continue it or detach. Both architectures
   verified the ELF entry address, refused access after dumpability was revoked
   and released the child when its tracer exited.
+  [Trace stop signal information](tests/ptrace/README.md#8-december-2026-signal-info-qualification)
+  verified the legacy exec trap, sender information and queued `SIGSTOP`
+  values on both Vinix architectures and Linux.
   Both native architectures passed authorized
   [blocked-syscall snapshots](tests/process-inspection/README.md#blocked-syscall-snapshots)
   and [blocked user-stack samples](tests/process-inspection/README.md#blocked-user-stack-samples)
@@ -3089,6 +3096,10 @@ records the native workflows and the remaining acceptance gates.
   on both Vinix architectures and on Linux. The [aggregate counter](tests/perf-task-clock/README.md#aggregate-page-fault-qualification)
   also counted an unresolvable user fault while both classified counts stayed
   at zero.
+  [Per-thread software perf groups](tests/perf-task-clock/README.md#8-december-2026-software-group-qualification)
+  report the grouped counts from one accounting sample and support group-wide
+  enable, disable and reset. Both native architectures and Linux passed the
+  concurrent read during leader close. Native churn showed zero slab growth.
 - [ ] Finish namespaces, resource groups, overlay storage and security semantics
   needed by OCI containers; qualify a mainstream runtime and rootless workflows.
   Both native architectures passed
@@ -3176,6 +3187,11 @@ records the native workflows and the remaining acceptance gates.
   signed QEMU saved and restored the snapshot as UID/GID 1000. Independent
   readback matched the saved disk sector. The guest reached the post-restore
   resume deadline before it could verify the restored memory.
+  A [128 MiB timing probe](tests/development/vm-live-snapshot/README.md#installed-arm64-timing-probes-on-8-december-2026)
+  used extended fixture deadlines. It verified restored RAM and disk in
+  the original and a fresh QEMU process and matched the saved firmware bytes.
+  Snapshot creation took 199 seconds. The interrupted-save check reached its
+  QMP deadline before invoking recovery.
   The [VM manager's installer workflow](tools/development/virtual-machines.md#install-from-an-iso)
   booted Alpine installers on both architectures in host QEMU and installed
   and rebooted the AArch64 guest from its provisioned disk. An ordinary account
