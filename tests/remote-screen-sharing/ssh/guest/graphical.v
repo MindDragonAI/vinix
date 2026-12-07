@@ -380,7 +380,7 @@ fn outgoing_socket_creations(watch int, name string) !int {
 	return creations
 }
 
-fn graphical_file_send(path string, active string, uid u32) ! {
+fn graphical_file_send(path string, active string, uid u32, paused bool) ! {
 	file_socket := path + '-file'
 	home := '/home/${owner}'
 	selected := home + '/' + outgoing_name
@@ -401,7 +401,12 @@ fn graphical_file_send(path string, active string, uid u32) ! {
 		return error('cannot watch outgoing socket creation')
 	}
 	report('GRAPHICAL SSH outgoing picker ready at row ${row}')
-	for count in 1 .. 3 {
+	if paused {
+		wait_sharing_record(journal, 'screen_share_video_paused', 1)!
+		report('GRAPHICAL SSH local video pause recorded')
+	}
+	offers := if paused { 1 } else { 2 }
+	for count in 1 .. offers + 1 {
 		wait_sharing_record(journal, 'screen_share_file_send_approved', count)!
 		if !os.exists(file_socket) { return error('local approval did not open the file socket') }
 		if count == 1 {
@@ -420,6 +425,19 @@ fn graphical_file_send(path string, active string, uid u32) ! {
 		report(if count == 1 { 'GRAPHICAL SSH outgoing file downloaded once' } else {
 			'GRAPHICAL SSH second outgoing file locally cancelled'
 		})
+	}
+	if paused {
+		wait_sharing_record(journal, 'screen_share_video_resumed', 1)!
+		report('GRAPHICAL SSH local video resume recorded')
+		check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
+			'screen_share_video_paused', 'screen_share_file_send_approved', 'screen_share_file_send_completed',
+			'screen_share_video_resumed', 'screen_share_stopped', 'screen_share_stopped_session_switch'])!
+		if outgoing_socket_creations(watch, os.base(file_socket))! != 0 || os.exists(file_socket)
+			|| os.read_file(selected)! != outgoing_payload {
+			return error('resume or lock reopened the file socket or changed the selected source file')
+		}
+		report('GRAPHICAL SSH owner-only journal records one file approval and completion between pause and resume')
+		return
 	}
 	report('GRAPHICAL SSH outgoing picker lock watch armed')
 	check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
@@ -689,7 +707,7 @@ fn graphical_local_stop(path string, active string, manager int, uid u32) ! {
 
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? || graphical_ssh_reload ? || graphical_ssh_stop_paused ? {
+	$if graphical_ssh_file_send ? || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? || graphical_ssh_reload ? || graphical_ssh_stop_paused ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -738,7 +756,8 @@ fn graphical_share(uid u32) ! {
 		} $else $if graphical_ssh_file ? {
 			graphical_file(path, active, uid, false)!
 		} $else $if graphical_ssh_file_send ? {
-			graphical_file_send(path, active, uid)!
+			paused := $if graphical_ssh_pause_file_send ? { true } $else { false }
+			graphical_file_send(path, active, uid, paused)!
 		} $else $if graphical_ssh_reinvite ? {
 			graphical_reinvite(path, active, uid, .approved)!
 		} $else $if graphical_ssh_reinvite_pending ? {

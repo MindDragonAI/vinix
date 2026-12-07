@@ -387,7 +387,7 @@ files. The same outside RFB client stays connected through the local
 framebuffer request stays pending while the picker is visible and its local
 selection changes. Confirmation satisfies that request with the first
 picker-free frame, which matches every pixel of the local desktop at the
-viewer's resolution. The x86-64 fixture account hides clock seconds so the
+viewer's resolution. The fixture account hides clock seconds so the
 RFB frame and subsequent QMP capture can be compared across a second boundary.
 The owner's SSH forward refuses a download before opening the picker and
 again after selection, before confirmation. An
@@ -408,6 +408,22 @@ for the unconfirmed selection. The greeter returns, and the private session
 journal contains two approvals, one download completion, one cancellation
 and one stop attributed to local lock. Its transfer records contain no
 filenames or payload fields.
+
+### Outgoing file during video pause
+
+Use `--pause-file-send` with the same packaged OpenSSH inputs and a
+desktop that supports pausing video. The viewer keeps one full framebuffer
+request pending before the local user opens the picker. The request stays
+silent through selection, confirmation, one exact HTTP 200 download and
+its refused replay. The download forward also refuses the owner before
+confirmation and a different authenticated UID while the offer is active.
+
+Local **Resume video** answers the original request. The next frame after
+the panel closes matches the local desktop pixel for pixel. At local lock
+the viewer receives EOF and all three SSH forwards stay connected. The
+guest verifies one file socket creation and one approval and completion in
+the owner-only journal between pause and resume. Resume and lock leave the
+source file intact and the one-shot download socket closed.
 
 ### View-only video pause
 
