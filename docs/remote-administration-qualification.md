@@ -91,6 +91,13 @@ replacement receive a pixel-matched frame. The journal recorded only the
 approved replacement session.
 [Graphical OpenSSH pending consent qualification](remote-screen-sharing.md#graphical-openssh-pending-consent-qualification)
 
+Both graphical OpenSSH guests exercised the local Deny button. The waiting
+viewer received EOF without RFB bytes, and both pinned forwards refused the
+retired endpoint. A replacement needed a new invitation and local approval
+before receiving a pixel-matched frame. The private journal recorded only
+the approved replacement session.
+[Graphical OpenSSH local denial qualification](remote-screen-sharing.md#graphical-openssh-local-denial-qualification)
+
 An approved share stops when the valid framebuffer size changes. Its private
 journal records the cause without recording the dimensions or viewer data.
 Both guest architectures verified that a new share at the new size requires
@@ -545,6 +552,11 @@ locked-memory and address-space limits of an inspectable process. It
 distinguishes a finite zero from an unlimited value and uses the caller's
 existing inspection permissions.
 [Process resource limits qualification](system-diagnostics.md#process-resource-limits-qualification)
+
+`vinix-admin diagnostics process-credentials-json` reports an inspectable
+process's filesystem UID and GID, umask, and capability masks. The direct
+command and administrative alias both use the caller's inspection permissions.
+[Process credentials qualification](system-diagnostics.md#process-credentials-qualification)
 
 `vinix-diagnostics process-cpu-json` reports user and system CPU time for an
 authorized live process. `process-cpu-delta-json` reports increases during an
@@ -1712,6 +1724,12 @@ and x86-64 QEMU guests checked an ordinary user's copied namespace, escaped
 paths and a read-only bind. On the physical M1 the direct command matched all
 eight kernel mount records as UID 1000 over pinned SSH.
 [Mount inventory qualification](administration.md#mount-inventory-qualification)
+
+`vinix-admin storage export-mounts-summary` reports total, read-only, and
+writable mount counts in the caller's namespace. Both packaged guests
+verified that mounts created in an ordinary user's copied namespace changed
+only that namespace's totals. The export omits mount paths and device identities.
+[Mount inventory count export qualification](administration.md#mount-inventory-count-export-qualification)
 
 `vinix-admin storage capacity-json PATH` reports filesystem capacity and
 the read-only flag for a path under the caller's credentials. Both QEMU

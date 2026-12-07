@@ -829,6 +829,27 @@ process identity around a single status read. Denied access, a substituted
 procfs entry, process exit, or a snapshot without verified credentials
 returns an error with empty standard output.
 
+#### Process credentials qualification
+
+Revision `55f17373b` passed 29 native diagnostics and administrative CLI
+test files. Three focused files also passed AddressSanitizer and
+UndefinedBehaviorSanitizer. The native tests checked exact 64-bit mask
+formatting, measured zero values, omitted fields and process identity.
+
+The packaged `process-credentials` and `process-limits` scenarios passed
+on AArch64 QEMU HVF and x86-64 QEMU TCG. Both guests matched the direct and
+administrative reports to kernel syscalls for root and UID 1000. The root
+fixture used filesystem IDs 2402 and 2403 and an umask of `0027`. The
+ordinary account reported its own IDs and umask `0077`. Both guests checked
+all five capability masks and withheld reports for a foreign UID, revoked
+access, an exited process and a bind-mounted status file. All four
+scenarios ended with QMP guest shutdown.
+
+The evidence archive restored all 92 entries, including six executable
+checksums. It is at
+`~/.local/state/vinix/section18-process-credentials.AGIlKW/process-credentials.tar.gz`
+with SHA-256 `6036ae3b0c3fb5d3b2e4fbc7f2bf5ad09b9ff12a4f60cd1e75268782e8aa02ba`.
+
 ### Read per-process page faults
 
 ```sh
