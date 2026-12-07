@@ -123,6 +123,17 @@ pub fn may_inspect_realcreds_locked(target &Process) bool {
 	return inspection_allowed(current, target, .real)
 }
 
+// The debugger has to retain access through every observed stop and read.
+// Even CAP_SYS_PTRACE does not bypass these checks in the opt-in child ABI.
+pub fn may_trace_child_locked(tracer &Process, child &Process) bool {
+	return tracer != unsafe { nil } && !tracer.exiting && !tracer.constructing
+		&& tracer.accounting_id != 0 && tracer.pid == child.ppid && !child.exiting
+		&& voidptr(tracer.numbered_in) == voidptr(child.numbered_in)
+		&& voidptr(tracer.ns.user) == voidptr(child.ns.user)
+		&& mac_peer_allowed(tracer, child) && dumpability(child) == 1
+		&& inspection_credentials_match(tracer, inspection_identity(child), .real)
+}
+
 pub struct ProcessInspection {
 pub:
 	pagemap &memory.Pagemap

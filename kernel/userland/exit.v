@@ -165,6 +165,9 @@ fn claim_teardown(mut process proc.Process, mut orphan_change proc.OrphanChange)
 	}
 	proc.prepare_job_orphan_change_locked(mut orphan_change, process, 0)
 	process.exiting = true
+	process.job_lock.acquire()
+	reset_trace_stop_locked(mut process, true)
+	process.job_lock.release()
 	process.exec_transition = false
 	process.exec_pending_signals = 0
 	process.exec_signal_thread = unsafe { nil }
@@ -337,6 +340,7 @@ fn exit_process(mut current_process proc.Process, mut current_thread proc.Thread
 	if adopter != unsafe { nil } { proc.unpin_process(adopter) }
 	proc.dispatch_job_orphan_change(mut orphan_change)
 	for mut child_proc in orphans {
+		release_traced_child(mut child_proc, current_process.accounting_id)
 		if child_proc.pdeathsig > 0 && !child_proc.exiting {
 			signal_process(mut child_proc, child_proc.pdeathsig)
 		}

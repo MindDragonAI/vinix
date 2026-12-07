@@ -104,7 +104,7 @@ pub fn prepare_syscall_restart(context &cpulocal.GPRState) {
 // An interrupt returning to userspace sends `t` into the kernel for an
 // unblocked signal, a pending exit, or a process stop that must park it.
 fn owes_async_work(t &proc.Thread) bool {
-	if katomic.load(&t.must_exit) || owes_job_stop(t) {
+	if katomic.load(&t.must_exit) || owes_job_stop(t) || owes_exec_trace_stop(t) {
 		return true
 	}
 	pending := proc.pending_signals(t)
@@ -187,6 +187,7 @@ fn async_signal_entry() {
 fn dispatch_signal(context &cpulocal.GPRState, info_signum int, info_code int, info_addr u64,
 	hardware_fault bool) {
 	job_boundary()
+	trace_exec_at(voidptr(context))
 	mut t := unsafe { proc.current_thread() }
 	restarting := t.restarting_syscall
 	t.restarting_syscall = false

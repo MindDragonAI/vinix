@@ -558,6 +558,7 @@ pub fn init_syscall_table() {
 	syscall_table[97] = voidptr(syscall_linux_getrlimit) // getrlimit
 	syscall_table[98] = voidptr(sys.syscall_getrusage) // getrusage
 	syscall_table[99] = voidptr(sys.syscall_sysinfo) // sysinfo
+	syscall_table[101] = voidptr(userland.syscall_ptrace) // ptrace
 	syscall_table[102] = voidptr(userland.syscall_getuid) // getuid
 	syscall_table[104] = voidptr(userland.syscall_getgid) // getgid
 	syscall_table[105] = voidptr(userland.syscall_setuid) // setuid

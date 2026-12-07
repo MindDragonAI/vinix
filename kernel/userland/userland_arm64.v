@@ -328,7 +328,8 @@ pub fn interrupt_return(context &cpulocal.GPRState) {
 	if t == unsafe { nil } || context.pstate & 0xf != 0 { return }
 	pending := proc.pending_signals(t)
 	deliverable := ~t.masked_signals | unblockable_mask()
-	if !katomic.load(&t.must_exit) && !owes_job_stop(t) && pending & deliverable == 0 { return }
+	if !katomic.load(&t.must_exit) && !owes_job_stop(t) && !owes_exec_trace_stop(t)
+		&& pending & deliverable == 0 { return }
 	t.async_context = *context
 	mut frame := unsafe { context }
 	frame.pc = u64(voidptr(async_signal_entry))
@@ -434,6 +435,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 	fault_address u64, esr u64, fault_code i32) {
 	synchronous := fault_signal != 0
 	job_boundary()
+	trace_exec_at(voidptr(context))
 	mut t := unsafe { proc.current_thread() }
 	restarting := t.restarting_syscall
 	t.restarting_syscall = false
@@ -450,6 +452,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 	handler := sigaction.sa_sigaction
 
 	if which == sigstop || (handler == sig_dfl && stop_signal(which)) {
+		if which == sigstop && trace_stop_at(voidptr(context), which) { return }
 		request_group_stop(mut t, which)
 		return
 	}

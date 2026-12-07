@@ -102,6 +102,7 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 	// Default stop dispositions park the whole process. SIGSTOP always stops.
 	if which == sigstop || (handler == linux_sig_dfl && stop_signal(which)) {
 		t.masked_signals = previous_mask
+		if which == sigstop && trace_stop_at(voidptr(context), which) { return }
 		request_group_stop(mut t, which)
 		return
 	}

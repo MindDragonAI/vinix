@@ -198,6 +198,7 @@ fn finish_exec_signals(mut target proc.Process, mut replacement proc.Thread,
 	target.exec_pending_signals = 0
 	target.exec_transition = false
 	target.exec_signal_thread = unsafe { nil }
+	queue_exec_trace_stop(mut target)
 	for signal := 1; signal <= 64; signal++ {
 		bit := u64(1) << (signal - 1)
 		if (replacement.pending_signals | katomic.load(&target.shared_pending_signals)) & bit == 0 { continue }

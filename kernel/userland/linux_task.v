@@ -53,6 +53,10 @@ const wcontinued = 8
 
 const wnowait = 0x01000000
 
+// wait4 observes ptrace stops with or without WUNTRACED. waitid requires
+// WSTOPPED even for a traced child. This flag stays inside the waiter.
+const wait_trace_stops = 0x10000000
+
 // waitid(2) id types.
 const p_all = 0
 
@@ -494,6 +498,7 @@ struct ChildChange {
 	status int
 	epoch  u64
 	err    u64
+	traced bool
 }
 
 fn C.__builtin_alloca(uint) voidptr
@@ -530,9 +535,16 @@ fn scan_child_change(mut parent proc.Process, pid int, target &proc.Process, opt
 		mut kind := 0
 		mut status := 0
 		mut epoch := u64(0)
+		mut traced := false
 		if options & wexited != 0 && child.wait_exit_ready {
 			kind = wexited
 			status = child.status
+		} else if options & (wstopped | wait_trace_stops) != 0
+			&& child.trace_wait_epoch != 0 && child.tracer_id == parent.accounting_id {
+			kind = wstopped
+			status = (child.trace_signal << 8) | 0x7f
+			epoch = child.trace_wait_epoch
+			traced = true
 		} else if options & wstopped != 0 && child.wait_stop_epoch != 0 {
 			kind = wstopped
 			status = (child.wait_stop_signal << 8) | 0x7f
@@ -546,7 +558,7 @@ fn scan_child_change(mut parent proc.Process, pid int, target &proc.Process, opt
 			child.wait_busy = true
 			proc.pin_process(child)
 			child.job_lock.release()
-			return ChildChange{ child: child, kind: kind, status: status, epoch: epoch }
+			return ChildChange{ child: child, kind: kind, status: status, epoch: epoch, traced: traced }
 		}
 		child.job_lock.release()
 	}
@@ -609,8 +621,12 @@ fn finish_child_change(mut parent proc.Process, change ChildChange, consume bool
 		if change.kind == wexited {
 			child.wait_reaped = true
 			reap = true
-		} else if change.kind == wstopped && child.wait_stop_epoch == change.epoch {
-			child.wait_stop_epoch = 0
+		} else if change.kind == wstopped {
+			if change.traced {
+				if child.trace_wait_epoch == change.epoch { child.trace_wait_epoch = 0 }
+			} else if child.wait_stop_epoch == change.epoch {
+				child.wait_stop_epoch = 0
+			}
 		} else if change.kind == wcontinued && child.wait_continue_epoch == change.epoch {
 			child.wait_continue_epoch = 0
 		}
@@ -657,7 +673,7 @@ pub fn syscall_wait4(_ voidptr, pid_word u64, status_ptr u64, options_word u64, 
 	// Its negation is undefined in Linux's signed pid_t. Invalid options take
 	// precedence, then this selector returns ESRCH instead of scanning children.
 	if pid == -2147483648 { return errno.err, errno.esrch }
-	change := take_child_change(mut current_process, pid, unsafe { nil }, options | wexited)
+	change := take_child_change(mut current_process, pid, unsafe { nil }, options | wexited | wait_trace_stops)
 	if change.child == unsafe { nil } {
 		if change.err != 0 { return errno.err, change.err }
 		return 0, 0
@@ -820,7 +836,7 @@ pub fn syscall_waitid(_ voidptr, idtype_word u64, id_word u64, infop u64, option
 		si_status: i32((status >> 8) & 0xff)
 	}
 	if change.kind == wstopped {
-		info.si_code = 5 // CLD_STOPPED
+		info.si_code = if change.traced { i32(4) } else { i32(5) } // CLD_TRAPPED or CLD_STOPPED
 		info.si_status = i32((status >> 8) & 0xff)
 	} else if change.kind == wcontinued {
 		info.si_code = 6 // CLD_CONTINUED
