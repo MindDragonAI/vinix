@@ -891,6 +891,24 @@ The archive restored all 188 typed entries. It is stored at
 `~/.local/state/vinix/section18-group-device-io.rueXNe/process-group-device-io.tar.gz`
 with SHA-256 `24e98807c54c23e9f5ee7a68434b8ace381a9e5833c165ff9e46e7e8f89d55c1`.
 
+### Measure a process group's disk I/O by device
+
+```sh
+vinix-admin diagnostics process-group-io-delta-json PID SECONDS
+vinix-diagnostics process-group-io-delta-json PID SECONDS
+```
+
+Take two verified samples 1 to 10 seconds apart. The version 1 report
+includes `pid`, `cgroup`, the measured `elapsed_ms`, and numeric device IDs
+in `devices`. The four device counters report the change over that interval.
+A newly recorded device uses a zero baseline. A device that is present at
+both endpoints with unchanged counters reports measured zeroes.
+
+An empty array means both verified samples contained no devices. The field
+is omitted if either `io.stat` sample is unavailable or unverified. A
+disappeared device, a counter rollback, or a detected change in the target's
+identity, group or inspection access exits with empty standard output.
+
 ### Read a process group's per-device I/O limits
 
 ```sh

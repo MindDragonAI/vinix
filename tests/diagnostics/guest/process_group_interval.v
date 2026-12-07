@@ -90,6 +90,7 @@ fn require_group_interval(result os.Result, pid int, minimum_ms u64) !ObservedPr
 fn group_interval_ordinary(target int) ! {
 	if !ordinary_group_credentials() { return error('cannot switch to ordinary group interval observer') }
 	check_completed_group_io(admin_program, ['diagnostics', 'process-group-io-json', target.str()], target)!
+	check_ordinary_group_io_interval(target)!
 	check_denied(program, ['process-group-io-json', '1'])!
 	check_denied(admin_program, ['diagnostics', 'process-group-io-json', '1'])!
 	view := require_group_interval(run('/usr/bin/vinix-admin', ['diagnostics', 'process-group-delta-json',
@@ -108,14 +109,14 @@ fn group_interval_ordinary(target int) ! {
 	}
 }
 
-fn check_group_interval_move(target int) ! {
-	mut sampler := start_observer(['process-group-delta-json', target.str(), '2'])
+fn check_group_interval_move(target int, verb string, reason string) ! {
+	mut sampler := start_observer([verb, target.str(), '2'])
 	defer { close_observer(mut sampler) }
 	wait_for_diagnostics_sleep(mut sampler)!
 	group_control(report_batch + '/nested/cgroup.procs', target.str())!
 	sampler.wait()
-	if sampler.code == 0 || sampler.stdout_slurp() != '' || !sampler.stderr_slurp().contains('group changed') {
-		return error('group interval accepted a process that moved during the sample')
+	if sampler.code == 0 || sampler.stdout_slurp() != '' || !sampler.stderr_slurp().contains(reason) {
+		return error('${verb} accepted a process that moved during the sample')
 	}
 	group_control(report_batch + '/cgroup.procs', target.str())!
 }
@@ -138,6 +139,9 @@ fn test_process_group_interval_guest() ! {
 	before := read_group_pressure_totals(target)!
 	disk := system_io_fixture_disk()!
 	defer { C.close(disk) }
+	mut io_sampler := start_observer(['process-group-io-delta-json', target.str(), '5'])
+	defer { close_observer(mut io_sampler) }
+	wait_for_diagnostics_sleep(mut io_sampler)!
 	mut sampler := start_observer(['process-group-delta-json', target.str(), '3'])
 	defer { close_observer(mut sampler) }
 	wait_for_diagnostics_sleep(mut sampler)!
@@ -151,13 +155,21 @@ fn test_process_group_interval_guest() ! {
 		return error('group interval missed the nested CPU or disk workload: ${view}')
 	}
 	check_completed_group_io(program, ['process-group-io-json', target.str()], target)!
+	io_sampler.wait()
+	check_group_io_interval_result(os.Result{exit_code: io_sampler.code,
+		output: io_sampler.stdout_slurp() + io_sampler.stderr_slurp()}, target)!
 	check_group_io_substitution(target)!
-	if !run(program, ['help']).output.contains('vinix-diagnostics process-group-io-json PID')
-		|| !run(admin_program, ['help', 'diagnostics']).output.contains('diagnostics process-group-io-json PID') {
+	direct_help := run(program, ['help']).output
+	admin_help := run(admin_program, ['help', 'diagnostics']).output
+	if !direct_help.contains('vinix-diagnostics process-group-io-json PID')
+		|| !direct_help.contains('vinix-diagnostics process-group-io-delta-json PID SECONDS')
+		|| !admin_help.contains('diagnostics process-group-io-json PID')
+		|| !admin_help.contains('diagnostics process-group-io-delta-json PID SECONDS') {
 		return error('per-device I/O report missing from help')
 	}
 	check_no_process_counter_report(['process-group-io-json', '0'])!
 	check_no_process_counter_report(['process-group-io-json', target.str(), '/tmp'])!
+	check_no_process_counter_report(['process-group-io-delta-json', target.str(), '0'])!
 	pressure := view.pressure_events or { return error('group interval has no pressure event counts') }
 	initial_high := before.memory_high or { return error('initial group report has no memory.high count') }
 	after := read_group_pressure_totals(target)!
@@ -167,7 +179,8 @@ fn test_process_group_interval_guest() ! {
 		return error('group interval did not match the memory.high pressure totals: ${view}')
 	}
 	group_control(report_batch + '/memory.high', 'max')!
-	check_group_interval_move(target)!
+	check_group_interval_move(target, 'process-group-delta-json', 'group changed')!
+	check_group_interval_move(target, 'process-group-io-delta-json', 'changed cgroup')!
 	observer := C.fork()
 	if observer == 0 {
 		group_interval_ordinary(target) or {
@@ -189,5 +202,6 @@ fn test_process_group_interval_guest() ! {
 		}
 	}
 	report('HWTEST PROCESS GROUP IO PASS verified device counters, exited descendant I/O, control substitution, and caller scope')
+	report('HWTEST PROCESS GROUP IO DELTA PASS new device, measured idle zeroes, unverified endpoint, and moved target refusal')
 	report('HWTEST PROCESS GROUP INTERVAL PASS nested CPU, block I/O, and memory pressure, move refusal, and caller scope')
 }

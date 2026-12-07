@@ -40,6 +40,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['diagnostics', 'process-group-memory-json'], ['diagnostics', 'process-group-memory-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-topology-json'], ['diagnostics', 'process-group-topology-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-io-json'], ['diagnostics', 'process-group-io-json', '1', '/tmp/cgroup'],
+		['diagnostics', 'process-group-io-delta-json', '1'], ['diagnostics', 'process-group-io-delta-json', '1', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-io-limits-json'], ['diagnostics', 'process-group-io-limits-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-delta-json', '1'], ['diagnostics', 'process-group-delta-json', '1', '1', '/tmp'],
 		['diagnostics', 'wait-process-group-pressure', '1'],
@@ -307,7 +308,7 @@ fn test_process_inspection_runs_with_the_callers_credentials() ! {
 		assert command.argv(['42'], true) == [verb, '42']
 	}
 	for verb in ['observe', 'observe-summary', 'process-io-delta-json', 'process-page-faults-delta-json',
-		'process-cpu-delta-json', 'process-resident-delta-json'] {
+		'process-cpu-delta-json', 'process-resident-delta-json', 'process-group-io-delta-json'] {
 		observation := find(['diagnostics', verb, '42', '3'])!
 		assert observation.program == '/usr/bin/vinix-diagnostics'
 		assert observation.argv(['42', '3'], false) == [verb, '42', '3']

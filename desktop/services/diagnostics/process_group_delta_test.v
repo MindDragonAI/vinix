@@ -80,12 +80,12 @@ fn test_group_pressure_counters_use_verified_fields_at_both_endpoints() ! {
 }
 
 fn test_group_interval_limits_operands() ! {
-	first_pid, first_seconds := parse_process_group_interval(['3', '1'])!
-	last_pid, last_seconds := parse_process_group_interval(['3', '10'])!
+	first_pid, first_seconds := parse_process_group_interval(['3', '1'], process_group_delta_syntax)!
+	last_pid, last_seconds := parse_process_group_interval(['3', '10'], process_group_delta_syntax)!
 	assert first_pid == 3 && first_seconds == 1
 	assert last_pid == 3 && last_seconds == 10
 	for args in [['3'], ['0', '1'], ['3', '0'], ['3', '11'], ['3', '1.5'], ['3', '1', '/tmp']] {
-		if _, _ := parse_process_group_interval(args) {
+		if _, _ := parse_process_group_interval(args, process_group_delta_syntax) {
 			assert false, 'accepted ${args}'
 		}
 	}

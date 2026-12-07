@@ -90,8 +90,8 @@ fn process_group_delta(before ProcessGroupSample, after ProcessGroupSample) !Pro
 	}
 }
 
-fn parse_process_group_interval(args []string) !(int, int) {
-	if args.len != 2 { return error('usage: vinix-diagnostics ${process_group_delta_syntax}') }
+fn parse_process_group_interval(args []string, syntax string) !(int, int) {
+	if args.len != 2 { return error('usage: vinix-diagnostics ${syntax}') }
 	pid := positive_id(args[0])!
 	seconds := decimal(args[1]) or { return error('process group sampling duration must be 1 to 10 seconds') }
 	if seconds < 1 || seconds > 10 {
@@ -101,7 +101,7 @@ fn parse_process_group_interval(args []string) !(int, int) {
 }
 
 fn sample_process_group_interval(args []string) !ProcessGroupDelta {
-	pid, seconds := parse_process_group_interval(args)!
+	pid, seconds := parse_process_group_interval(args, process_group_delta_syntax)!
 	before := capture_process_group(pid)!
 	defer { release_task_bytes(before.report.cgroup.str, u32(before.report.cgroup.len)) }
 	time.sleep(seconds * time.second)

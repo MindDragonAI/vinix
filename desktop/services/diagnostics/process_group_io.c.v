@@ -3,6 +3,7 @@
 module main
 
 import desktop.activitygroupio
+import time
 
 const process_group_io_syntax = 'process-group-io-json PID'
 
@@ -20,6 +21,18 @@ struct GroupIoDeviceCounters {
 	write_bytes u64
 	read_ops    u64
 	write_ops   u64
+}
+
+struct GroupIoTarget {
+	pid       int
+	identity  u64
+	binding   ProcessGroupBinding
+	directory int
+}
+
+struct GroupIoSnapshot {
+	at_ns   u64
+	devices ?[]GroupIoDeviceCounters
 }
 
 fn group_io_counter_device_compare(a &GroupIoDeviceCounters, b &GroupIoDeviceCounters) int {
@@ -46,27 +59,48 @@ fn read_group_io_counters(directory int, device u64, root_path bool) ?[]GroupIoD
 	return devices
 }
 
+fn free_group_io_devices(devices ?[]GroupIoDeviceCounters) {
+	if rows := devices { unsafe { rows.free() } }
+}
+
 fn (report &ProcessGroupIo) release() {
-	if devices := report.devices { unsafe { devices.free() } }
+	free_group_io_devices(report.devices)
 	release_task_bytes(report.cgroup.str, u32(report.cgroup.len))
+}
+
+fn open_group_io_target(pid int) !GroupIoTarget {
+	process := capture_process_io(pid)!
+	binding := read_group_binding(pid, process.identity)!
+	bound := find_bound_group_directory(binding) or {
+		release_task_bytes(binding.path.str, u32(binding.path.len))
+		return err
+	}
+	return GroupIoTarget{pid, process.identity, binding, bound.fd}
+}
+
+fn (target &GroupIoTarget) close() {
+	C.close(target.directory)
+	release_task_bytes(target.binding.path.str, u32(target.binding.path.len))
+}
+
+fn (target &GroupIoTarget) capture() !GroupIoSnapshot {
+	devices := read_group_io_counters(target.directory, target.binding.device, target.binding.path == '/')
+	at_ns := time.sys_mono_now()
+	verify_group_target(target.pid, target.identity, target.binding, 'during group I/O inspection') or {
+		free_group_io_devices(devices)
+		return err
+	}
+	return GroupIoSnapshot{at_ns, devices}
 }
 
 fn read_process_group_io(args []string) !ProcessGroupIo {
 	if args.len != 1 { return error('usage: vinix-diagnostics ${process_group_io_syntax}') }
-	pid := positive_id(args[0])!
-	process := capture_process_io(pid)!
-	binding := read_group_binding(pid, process.identity)!
-	defer { release_task_bytes(binding.path.str, u32(binding.path.len)) }
-	bound := find_bound_group_directory(binding)!
-	defer { C.close(bound.fd) }
-	report := ProcessGroupIo{
-		pid:     pid
-		cgroup:  binding.path.clone()
-		devices: read_group_io_counters(bound.fd, binding.device, binding.path == '/')
+	target := open_group_io_target(positive_id(args[0])!)!
+	defer { target.close() }
+	snapshot := target.capture()!
+	return ProcessGroupIo{
+		pid:     target.pid
+		cgroup:  target.binding.path.clone()
+		devices: snapshot.devices
 	}
-	verify_group_target(pid, process.identity, binding, 'during group I/O inspection') or {
-		report.release()
-		return err
-	}
-	return report
 }

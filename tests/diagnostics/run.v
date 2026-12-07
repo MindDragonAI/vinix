@@ -33,7 +33,7 @@ fn disk_fixture_scenario(arch string, scenario string, about string, success []s
 fn process_group_interval_scenario(arch string) hwhost.Scenario {
 	return disk_fixture_scenario(arch, 'process-group-interval',
 		'attributed CPU, per-device block I/O, and pressure events in a verified process group',
-		['HWTEST PROCESS GROUP INTERVAL PASS', 'HWTEST PROCESS GROUP IO PASS'])
+		['HWTEST PROCESS GROUP INTERVAL PASS', 'HWTEST PROCESS GROUP IO PASS', 'HWTEST PROCESS GROUP IO DELTA PASS'])
 }
 
 fn main() {
