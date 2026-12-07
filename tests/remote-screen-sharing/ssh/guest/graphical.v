@@ -148,7 +148,13 @@ fn graphical_audio_failure(path string, active string, uid u32) ! {
 	report('GRAPHICAL SSH owner-only journal contains one audio failure and no completion')
 }
 
-fn graphical_file(path string, active string, uid u32) ! {
+fn visible_file_entries(path string) ![]string {
+	mut entries := os.ls(path)!.filter(!it.starts_with('.'))
+	entries.sort()
+	return entries
+}
+
+fn graphical_file(path string, active string, uid u32, paused bool) ! {
 	upload := path + '-upload'
 	home := '/home/${owner}'
 	occupied := home + '/old'
@@ -156,11 +162,19 @@ fn graphical_file(path string, active string, uid u32) ! {
 	os.write_file(occupied, file_fixture)!
 	os.chown(occupied, int(uid), int(uid))!
 	os.chmod(occupied, 0o600)!
+	journal := home + '/.vinix-diagnostics/events.jsonl'
+	if paused {
+		wait_sharing_record(journal, 'screen_share_video_paused', 1)!
+		report('GRAPHICAL SSH local video pause recorded')
+	}
+	before_upload := if paused { visible_file_entries(home)! } else { []string{} }
 	if os.exists(upload) { return error('upload socket existed before local file consent') }
 	wait_path(upload, true, sessionipc.monotonic_millis() + 20000)!
 	report('GRAPHICAL SSH local file consent opened')
 	wait_path(upload, false, sessionipc.monotonic_millis() + 15000)!
-	if os.exists(saved) { return error('remote file was saved before local picker approval') }
+	if os.exists(saved) || (paused && visible_file_entries(home)! != before_upload) {
+		return error('remote file was saved before local picker approval')
+	}
 	report('GRAPHICAL SSH file socket consumed with no local save')
 	wait_path(saved, true, sessionipc.monotonic_millis() + 20000)!
 	stat := os.stat(saved)!
@@ -170,13 +184,31 @@ fn graphical_file(path string, active string, uid u32) ! {
 		return error('local picker changed the upload bytes, ownership, mode or existing file')
 	}
 	report('GRAPHICAL SSH local picker preserved the existing file and saved exact owner-only bytes')
+	entries := if paused { visible_file_entries(home)! } else { []string{} }
 	wait_path(upload, true, sessionipc.monotonic_millis() + 10000)!
 	report('GRAPHICAL SSH local file consent opened again')
 	wait_path(upload, false, sessionipc.monotonic_millis() + 10000)!
 	report('GRAPHICAL SSH second upload awaiting a local save')
+	if paused {
+		wait_sharing_record(journal, 'screen_share_video_resumed', 1)!
+		if visible_file_entries(home)! != entries {
+			return error('the second upload changed the owner’s visible entries without local save')
+		}
+		report('GRAPHICAL SSH local video resume recorded')
+	}
 	wait_path(active, false, sessionipc.monotonic_millis() + 10000)!
 	if os.exists(upload) || os.read_file(saved)! != payload || os.read_file(occupied)! != file_fixture {
 		return error('lock left the upload available or changed the owner’s files')
+	}
+	if paused {
+		if visible_file_entries(home)! != entries {
+			return error('lock saved the unconfirmed second upload')
+		}
+		check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
+			'screen_share_video_paused', 'screen_share_file_receive_approved', 'screen_share_file_receive_saved',
+			'screen_share_file_receive_approved', 'screen_share_video_resumed', 'screen_share_stopped',
+			'screen_share_stopped_session_switch'])!
+		report('GRAPHICAL SSH owner-only journal contains two approvals and one file save between pause and resume')
 	}
 	report('GRAPHICAL SSH lock retired the share with the second upload unsaved')
 }
@@ -486,7 +518,7 @@ fn graphical_reinvite(path string, active string, uid u32) ! {
 
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_expire_view ? {
+	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -523,7 +555,7 @@ fn graphical_share(uid u32) ! {
 		} $else $if graphical_ssh_control_takeback ? {
 			graphical_control_takeback(active, uid)!
 		} $else $if graphical_ssh_file ? {
-			graphical_file(path, active, uid)!
+			graphical_file(path, active, uid, false)!
 		} $else $if graphical_ssh_file_send ? {
 			graphical_file_send(path, active, uid)!
 		} $else $if graphical_ssh_reinvite ? {
@@ -534,6 +566,8 @@ fn graphical_share(uid u32) ! {
 			graphical_pause_audio(path, active, uid)!
 		} $else $if graphical_ssh_pause_clipboard ? {
 			graphical_pause_clipboard(active, uid)!
+		} $else $if graphical_ssh_pause_file ? {
+			graphical_file(path, active, uid, true)!
 		} $else $if graphical_ssh_limit_view ? {
 			graphical_limit_view(active, uid)!
 		} $else $if graphical_ssh_expire_view ? {

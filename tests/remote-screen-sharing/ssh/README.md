@@ -244,6 +244,23 @@ that file awaiting a save. The receiver socket stays closed, the local files
 retain their contents, and the viewer sees EOF while the SSH transports
 remain connected. The greeter paints again.
 
+### Incoming file during video pause
+
+Use `--pause-file` with a desktop that supports pausing video and separately
+allowing a file upload. The viewer keeps one full framebuffer request
+pending through a local pause and two individually approved file uploads.
+The SSH upload forward refuses requests before consent, from a different
+UID, and on replay. Each approved upload returns HTTP 204.
+
+The pending viewer request receives zero bytes through the upload, local
+Save picker, and occupied-name refusal. The guest checks that the local
+save preserves the preexisting file and creates one owner-only file with
+the exact uploaded bytes. Local **Resume video** answers the original
+framebuffer request and the next frame after the panel closes is pixel
+exact. Local lock closes the viewer while OpenSSH stays connected and
+discards the second upload without saving it. The owner-only journal records
+two approvals and one save between pause and resume, followed by the stop.
+
 ### One-shot outgoing file
 
 Use `--file-send` with host curl and a desktop build that supports outgoing
