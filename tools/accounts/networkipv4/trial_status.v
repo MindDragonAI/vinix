@@ -19,6 +19,18 @@ struct TrialStatus {
 	fingerprint       string @[omitempty]
 }
 
+enum TrialStatusFormat {
+	text
+	private_json
+	export_json
+}
+
+struct TrialStatusExport {
+	version           int = 1
+	state             string
+	remaining_seconds int @[omitempty]
+}
+
 fn valid_trial_fingerprint(fingerprint string) bool {
 	if fingerprint.len != trial_fingerprint_len { return false }
 	for byte in fingerprint {
@@ -39,11 +51,11 @@ fn trial_seconds_from_record(text string) !int {
 }
 
 // The watchdog can outlive the invoking executable. Keep its status packet
-// unchanged and verify it before converting it for the JSON caller.
-fn trial_status_json(record string) !string {
+// unchanged and verify it before producing either JSON report.
+fn parse_trial_status(record string) !TrialStatus {
 	match record {
-		inactive_trial_record { return json2.encode(TrialStatus{state: 'inactive'}) }
-		superseded_trial_record { return json2.encode(TrialStatus{state: 'superseded'}) }
+		inactive_trial_record { return TrialStatus{state: 'inactive'} }
+		superseded_trial_record { return TrialStatus{state: 'superseded'} }
 		else {}
 	}
 	if !record.starts_with(active_trial_prefix) { return error(invalid_trial_status) }
@@ -58,5 +70,17 @@ fn trial_status_json(record string) !string {
 	if !valid_trial_fingerprint(digest) { return error(invalid_trial_status) }
 	seconds := trial_seconds_from_record(unsafe { tos(record.str + active_trial_prefix.len,
 		separator - active_trial_prefix.len) })!
-	return json2.encode(TrialStatus{state: 'active', remaining_seconds: seconds, fingerprint: digest})
+	return TrialStatus{state: 'active', remaining_seconds: seconds, fingerprint: digest}
+}
+
+fn trial_status_json(record string) !string {
+	return json2.encode(parse_trial_status(record)!)
+}
+
+fn export_trial_status_json(record string) !string {
+	status := parse_trial_status(record)!
+	return json2.encode(TrialStatusExport{
+		state:             status.state
+		remaining_seconds: status.remaining_seconds
+	})
 }

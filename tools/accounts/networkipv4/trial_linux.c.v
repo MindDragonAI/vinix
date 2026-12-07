@@ -291,20 +291,20 @@ fn connect_trial() !int {
 	return fd
 }
 
-fn print_trial_status(record string, json_output bool) ! {
-	if json_output {
-		line := trial_status_json(record)!
-		defer { unsafe { line.free() } }
-		println(line)
+fn print_trial_status(record string, format TrialStatusFormat) ! {
+	if format == .text {
+		print(record)
 		return
 	}
-	print(record)
+	line := if format == .export_json { export_trial_status_json(record)! } else { trial_status_json(record)! }
+	defer { unsafe { line.free() } }
+	println(line)
 }
 
-fn profile_trial_status(json_output bool) ! {
+fn profile_trial_status(format TrialStatusFormat) ! {
 	fd := connect_trial() or {
 		if err.code() in [C.ENOENT, C.ECONNREFUSED] {
-			print_trial_status(inactive_trial_record, json_output)!
+			print_trial_status(inactive_trial_record, format)!
 			return
 		}
 		return err
@@ -319,7 +319,7 @@ fn profile_trial_status(json_output bool) ! {
 	if count <= 0 || count == response.len {
 		return error('the IPv4 trial supervisor returned no complete status')
 	}
-	print_trial_status(unsafe { tos(&response[0], count) }, json_output)!
+	print_trial_status(unsafe { tos(&response[0], count) }, format)!
 }
 
 fn finish_profile_trial(fingerprint string, cancel bool) ! {

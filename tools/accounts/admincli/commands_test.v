@@ -96,6 +96,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['network', 'ipv4-profile-review-json', 'one', 'two'],
 		['network', 'ipv4-profile-cancel'], ['network', 'ipv4-profile-cancel', 'one', 'two'],
 		['network', 'ipv4-profile-trial-status', 'one'], ['network', 'ipv4-profile-trial-status-json', 'one'],
+		['network', 'export-ipv4-trial-status', 'one'],
 		['diagnostics', 'desktop-health-receipt'], ['diagnostics', 'desktop-health-receipt', 'challenge', '1000'],
 		['diagnostics', 'observe', '1'], ['diagnostics', 'observe', '1', '2', '3'],
 		['diagnostics', 'observe-summary', '1'], ['diagnostics', 'observe-summary', '1', '2', '--stack'],
@@ -510,6 +511,10 @@ fn test_network_trial_finish_uses_named_administrator_actions() ! {
 		assert status.argv([], false) == ['run', 'network-' + verb]
 		assert status.argv([], true) == ['run', 'network-' + verb]
 	}
+	export := find(['network', 'export-ipv4-trial-status'])!
+	assert export.program == auth
+	assert export.argv([], true) == ['run', 'network-ipv4-profile-trial-status-export']
+	assert export.argv([], false) == ['run', 'network-ipv4-profile-trial-status-export']
 }
 
 fn test_service_lifecycle_uses_named_own_account_authentication_actions() ! {

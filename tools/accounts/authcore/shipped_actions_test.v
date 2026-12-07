@@ -89,7 +89,8 @@ fn test_shipped_actions_parse() ! {
 				[ParamKind.text]
 			}
 		}
-		if name in ['network-ipv4-profile-trial-status', 'network-ipv4-profile-trial-status-json'] {
+		if name in ['network-ipv4-profile-trial-status', 'network-ipv4-profile-trial-status-json',
+			'network-ipv4-profile-trial-status-export'] {
 			assert action.exec == '/usr/sbin/vinix-system' && action.auth == .admin && !action.input
 			assert action.args == ['ipv4', name.all_after('network-ipv4-')] && action.params.len == 0
 		}

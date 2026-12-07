@@ -33,7 +33,7 @@ fn test_apply_journal_distinguishes_the_shipped_actions_and_outcomes() ! {
 	}
 	for name in ['network-ipv4-profile-trial', 'network-ipv4-profile-confirm',
 		'network-ipv4-profile-cancel', 'network-ipv4-profile-trial-status',
-		'network-ipv4-profile-trial-status-json'] {
+		'network-ipv4-profile-trial-status-json', 'network-ipv4-profile-trial-status-export'] {
 		action := parse_action(name, os.read_file(os.join_path(directory, name))!)!
 		assert action_outcome(action) == none
 	}

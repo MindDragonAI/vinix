@@ -81,11 +81,16 @@ fn control_profile(fd int, state GatewayState, args []string) ! {
 }
 
 pub fn run(args []string) ! {
-	if args.len == 1 && args[0] in ['profile-trial-status', 'profile-trial-status-json'] {
+	if args.len == 1 && args[0] in ['profile-trial-status', 'profile-trial-status-json', 'profile-trial-status-export'] {
 		if C.geteuid() != 0 {
 			return error('only root may inspect the IPv4 profile trial. Use vinix-auth.')
 		}
-		profile_trial_status(args[0] == 'profile-trial-status-json')!
+		format := match args[0] {
+			'profile-trial-status-json' { TrialStatusFormat.private_json }
+			'profile-trial-status-export' { .export_json }
+			else { .text }
+		}
+		profile_trial_status(format)!
 		return
 	}
 	status := args.len == 1 && args[0] in ['gateway', 'profile', 'profile-json']
@@ -94,7 +99,7 @@ pub fn run(args []string) ! {
 	trial := args.len == 4 && args[0] == 'profile-trial'
 	finish := args.len == 2 && args[0] in ['profile-confirm', 'profile-cancel']
 	if !status && !review && !apply && !trial && !finish {
-		return error('usage: vinix-system ipv4 ACTION\n  gateway | gateway-review ADDRESS | gateway-apply FINGERPRINT ADDRESS\n  profile | profile-json | profile-review ADDRESS/PREFIX,GATEWAY | profile-review-json ADDRESS/PREFIX,GATEWAY | profile-apply FINGERPRINT ADDRESS/PREFIX,GATEWAY\n  profile-trial FINGERPRINT ADDRESS/PREFIX,GATEWAY SECONDS | profile-trial-status | profile-trial-status-json | profile-confirm FINGERPRINT | profile-cancel FINGERPRINT')
+		return error('usage: vinix-system ipv4 ACTION\n  gateway | gateway-review ADDRESS | gateway-apply FINGERPRINT ADDRESS\n  profile | profile-json | profile-review ADDRESS/PREFIX,GATEWAY | profile-review-json ADDRESS/PREFIX,GATEWAY | profile-apply FINGERPRINT ADDRESS/PREFIX,GATEWAY\n  profile-trial FINGERPRINT ADDRESS/PREFIX,GATEWAY SECONDS | profile-trial-status | profile-trial-status-json | profile-trial-status-export | profile-confirm FINGERPRINT | profile-cancel FINGERPRINT')
 	}
 	if (apply || trial || finish) && C.geteuid() != 0 {
 		return error('only root may apply, confirm or cancel a live IPv4 change. Use vinix-auth.')
