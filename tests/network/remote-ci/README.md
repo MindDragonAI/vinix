@@ -71,6 +71,13 @@ The complete workspaces and verified inventories are retained under
 controller and guest source at revision `39e8537f6`. The earlier x86-64
 command-deadline receipt is `amd64-final/failed-1-receipt.json`.
 
+The ARM64 workspace stores `boot.img`, `initramfs.tar` and `vars.fd` as
+Zstandard archives in `arm64-tcg-budget-compressed`. The x86-64 workspace
+stores `initramfs.tar` in `amd64-tcg-budget-compressed`. Verify each set with
+its `SHA256SUMS.compressed-images`, then decompress the files into their
+original paths in a scratch copy of the workspace. Check the restored files
+against `SHA256SUMS.raw-images` before validating the complete inventories.
+
 | Workspace | Inventory SHA-256 |
 | --- | --- |
 | `arm64-tcg-budget` | `3950b7920e2f8898856b7797e5b641fa89de157dac35388743b519b2550b2593` |
