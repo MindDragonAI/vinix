@@ -704,3 +704,26 @@ logs, the passing serial and QMP logs, input pins, staged executables, and the
 production build receipts. The archive is
 `~/.local/state/vinix/section18-ssh-status-export.u2PGVm/ssh-status-export.tar.gz`.
 Its SHA-256 is `ebc5df75bbfb1c48d9c7e1b99fe4b0dd1d69c5825fbebc7b9ac7e3535a675b78`.
+
+### Shareable audit status qualification
+
+Revision `db2193f4a` passed the account `audit` scenario on AArch64 QEMU HVF
+and x86-64 QEMU TCG with kernels from `14021c7db`. Both guests overflowed
+the event ring, matched the export to independent kernel and saved-log
+readings, and verified that collection status left all log bytes intact.
+Both checked root and authenticated administrator access, denial for an
+ordinary account, a fixed error for an unsafe log, and attribution in the
+authorization log. The export also reported the running collector.
+
+Ten native test files and three focused sanitizer files passed. The standard
+account stager installed the exact action and static `vinix-admin` and
+`vinix-security-events` binaries for both architectures. The first AArch64
+harness build stopped on generated C pointer conversions. The replay used
+the account build's existing compiler compatibility flag.
+
+The existing `admin` scenario also passed on both architectures. All four
+guest runs recorded QMP guest shutdown. The archive restored all 537 typed
+entries and matched 16 checksums for the guest and production executables
+and the installed action files. It is at
+`~/.local/state/vinix/section18-audit-status-export.esUznL/audit-status-export.tar.gz`
+with SHA-256 `abd171d44c892009f015dcc630435bbb46833ff1580c63a0f957aa995af13b00`.
