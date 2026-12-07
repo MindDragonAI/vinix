@@ -180,6 +180,13 @@ message disconnects the viewer. The headless compositor verified one private
 journal record for the bulk action.
 [Bulk transfer cancellation qualification](remote-screen-sharing.md#bulk-transfer-cancellation-qualification)
 
+Both graphical packaged OpenSSH guests held pending clipboard, file and
+audio grants at the same time. One local cancellation retired all three.
+The old upload endpoints refused late requests, late clipboard text left
+the panel unchanged, and the same viewer received a pixel-matched frame.
+The owner-only journal recorded one bulk cancellation.
+[Graphical bulk transfer cancellation qualification](remote-screen-sharing.md#graphical-openssh-bulk-transfer-cancellation-qualification)
+
 The stock LibVNCClient `ppmtest` client on the macOS QEMU host connected to
 the AArch64 guest through packaged OpenSSH, waited for local consent,
 matched the captured frame against the compositor, and saw EOF at Super+L
@@ -511,6 +518,13 @@ authorized live process. `process-cpu-delta-json` reports increases during an
 interval. The direct commands and `vinix-admin diagnostics` use the same
 protected process snapshot and withhold output after exit or revoked access.
 [Process CPU diagnostics qualification](system-diagnostics.md#process-cpu-diagnostics-qualification)
+
+`vinix-admin diagnostics thread-cpu-json` reports user and system CPU time
+for one verified thread. `thread-cpu-delta-json` measures the changes over
+an interval. Both guests matched a worker's counters to procfs and observed
+zeroes while its sibling ran. Inspection revocation and thread exit
+withheld the report.
+[Thread CPU diagnostics qualification](system-diagnostics.md#thread-cpu-diagnostics-qualification)
 
 `vinix-diagnostics process-resident-json` reports resident bytes for an
 authorized live process. `process-resident-delta-json` reports both samples,
@@ -2075,6 +2089,13 @@ between two approved signed release caches. Native signed fixtures covered
 both architectures. The retained x86-64 signed previews matched all six
 independently extracted Limine files and rejected altered inputs or approvals.
 [Signed bootloader comparison qualification](system-update-review.md#signed-bootloader-comparison-qualification)
+
+`vinix-system-update compare-native-desktop` compares the signed build
+receipt and shipped compositor, native services, and diagnostics boot link
+between two approved ISOs. Signed test images covered both architectures.
+Retained x86-64 previews without the optional receipt confirmed that archive
+comparison still worked and that provenance comparison refused the input.
+[Signed native desktop comparison qualification](system-update-review.md#signed-native-desktop-comparison-qualification)
 
 `vinix-system-update compare-images` authenticates two approved cached releases
 and reports changes to their signed boot archive inventories. The retained

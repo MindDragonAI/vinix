@@ -574,6 +574,24 @@ while a sibling is busy. An invalid PID and TID pair, an exited thread, a
 counter rollback, or loss of inspection access produces an error with empty
 standard output.
 
+#### Thread CPU diagnostics qualification
+
+Revision `ee971700f` passed 26 native diagnostic and administration test
+files. Three focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+AArch64 HVF and x86-64 TCG matched the cumulative user and system times and
+their interval changes to `/proc/PID/task/TID/stat` for a non-leader UID 1000
+worker. The idle worker reported zeroes while its leader ran a CPU workload.
+Both guests withheld results for a foreign process, a mismatched TID, a
+thread that exited during the interval, and an in-flight inspection whose
+permissions were revoked. The existing process diagnostics suite also passed
+on both architectures.
+
+The archive restored all 92 typed entries. It is stored at
+`~/.local/state/vinix/section18-thread-cpu.tL1zRe/thread-cpu.tar.gz`
+with SHA-256 `ca1412625277d2b473adba12e0cce0dc7a731ef856580dd5d2bd6e3c9cd87f0b`.
+
 ### Read per-process resident memory
 
 ```sh
