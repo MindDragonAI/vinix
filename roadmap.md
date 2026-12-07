@@ -3090,9 +3090,11 @@ records the native workflows and the remaining acceptance gates.
   The [rootless seccomp profile](tests/development/oci.md#rootless-seccomp-and-capability-policy)
   verified `no_new_privs`, empty capability sets and a syscall denial
   after fork and exec on both architectures and on Linux.
-  The [stock runc baseline](tests/development/oci.md#stock-runc-baseline)
-  passed on Linux. On ARM64 Vinix it reached procfs setup and hit an
-  unsupported confined directory lookup.
+  [Confined procfs aliases](docs/linux-posix-qualification.md#confined-procfs-aliases)
+  passed on both architectures and on Linux. The
+  [stock runc replay](tests/development/oci.md#confined-procfs-lookup-replay)
+  passed its previous procfs setup blocker on ARM64 Vinix. Its cgroup device
+  policy query still returned `ENOSYS`.
 - [ ] Expand VM hosting beyond the small VT-x interface: practical memory sizes,
   multiple vCPUs, interrupts/devices, Intel/AMD and ARM virtualization backends.
   Native Intel now supports [queued maskable interrupts](docs/hypervisor.md#external-interrupts).

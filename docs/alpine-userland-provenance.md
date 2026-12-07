@@ -1465,6 +1465,11 @@ crossings. The existing container, TTY, PID namespace and cgroup smoke
 assertions remain unqualified for this signed stage.
 [runc procfs lookup](https://github.com/opencontainers/runc/blob/v1.2.2/vendor/github.com/cyphar/filepath-securejoin/procfs_linux.go#L213-L253)
 
+The later [confined procfs alias qualification](linux-posix-qualification.md#confined-procfs-aliases)
+passed the same lookup on both architectures. A stock runc replay on ARM64
+Vinix advanced to cgroup device policy setup, where its BPF query returned
+`ENOSYS`. [Standalone runc replay](../tests/development/oci.md#confined-procfs-lookup-replay)
+
 Both boot ISOs, the focused probes, checksums, serial logs and source pins
 are retained at
 `~/.local/state/vinix/section18-docker-runtime.V4A6pV/docker-runtime-qualification.tar.gz`.
