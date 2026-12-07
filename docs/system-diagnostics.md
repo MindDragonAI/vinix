@@ -929,6 +929,25 @@ hashes. It is at
 `~/.local/state/vinix/section18-thread-faults.Oct6z5/thread-page-faults.tar.gz`
 with SHA-256 `389b3298ec3a9b0491d48973c69c5fab7811d05b7f5c632a61833f1504e74fc6`.
 
+### Measure page faults across a process's threads
+
+```sh
+vinix-admin diagnostics process-threads-page-faults-delta-json PID SECONDS
+vinix-diagnostics process-threads-page-faults-delta-json PID SECONDS
+```
+
+The version 1 report contains `pid` and a `threads` array sorted by numeric
+thread ID. Each row contains `tid`, the increases in `minor_faults` and
+`major_faults`, and the actual `elapsed_ms` between that thread's samples.
+The command accepts intervals from 1 to 10 seconds and reports measured
+zeroes as `0`.
+
+The command verifies the complete group of up to 128 threads under the
+caller's inspection permissions. It retains each thread's protected
+descriptor across the interval and rechecks the group around sampling.
+A detected membership change, lost access, an invalid read, or a counter
+rollback causes an error with empty standard output.
+
 ### Read per-process I/O counters
 
 `vinix-diagnostics process-io-json PID` and `vinix-admin diagnostics

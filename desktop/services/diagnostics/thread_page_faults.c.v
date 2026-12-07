@@ -9,7 +9,11 @@ const thread_page_faults_delta_syntax = 'thread-page-faults-delta-json PID TID S
 
 fn (reader ThreadStatReader) sample_page_faults() !ProcessPageFaultSample {
 	snapshot := capture_thread_stat(reader.target, reader.syscall_fd, reader.status_fd, reader.stat_fd, 'page-fault')!
-	return page_fault_sample(snapshot, reader.target.pid, reader.target.tid)
+	return thread_page_fault_sample(snapshot, reader.target.pid, reader.target.tid)
+}
+
+fn thread_page_fault_sample(snapshot CapturedTaskStat, pid int, tid int) !ProcessPageFaultSample {
+	return page_fault_sample(snapshot, pid, tid)
 }
 
 fn read_thread_page_faults(args []string) !ProcessPageFaultReport {

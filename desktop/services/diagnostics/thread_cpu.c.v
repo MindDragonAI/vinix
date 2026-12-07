@@ -9,13 +9,17 @@ const thread_cpu_delta_syntax = 'thread-cpu-delta-json PID TID SECONDS'
 
 fn read_thread_cpu_sample(target TaskTarget, syscall_fd int, status_fd int, stat_fd int) !ProcessCpuSample {
 	snapshot := capture_thread_stat(target, syscall_fd, status_fd, stat_fd, 'CPU')!
+	return thread_cpu_sample(snapshot, target.pid, target.tid)
+}
+
+fn thread_cpu_sample(snapshot CapturedTaskStat, pid int, tid int) !ProcessCpuSample {
 	times := snapshot.accounting.cpu_times or { return error('thread CPU time counters are unavailable') }
 	return ProcessCpuSample{
 		identity: snapshot.identity
 		at_ns:    snapshot.at_ns
 		report:   ProcessCpuReport{
-			pid:       target.pid
-			tid:       target.tid
+			pid:       pid
+			tid:       tid
 			user_ns:   times.user_ns
 			system_ns: times.system_ns
 		}
