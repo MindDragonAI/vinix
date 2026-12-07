@@ -1788,3 +1788,34 @@ The archive at
 `~/.local/state/vinix/section18-graphical-pause-file.e5wgs7/pause-file.tar.gz`
 has SHA-256 `2eab748418844918d2a75877bc9d4e4e1524d3d6c377fcc225b22cda8de552b6`.
 A fresh restoration verified all 168 entries and four fixture executables.
+
+### Graphical OpenSSH outgoing file during video pause qualification
+
+Fixture revision `0657159ef` passed on AArch64 QEMU HVF and x86-64 QEMU TCG
+with packaged OpenSSH and the pinned `2618a06c5` compositor. The owner's
+SSH download forward refused access before local confirmation, and a
+different authenticated UID was denied while the confirmed offer was open.
+Each owner received HTTP 200 with exactly the 27 selected bytes once. The
+same forward refused the replay and another request after lock.
+
+The pending RFB request received zero bytes through confirmation, the
+download and its replay. The picker changed 122,145 local pixels as the
+owner selected the file. Local **Resume video** answered the same request.
+After closing the panel, the next frame matched all 307,200 local pixels.
+Local lock closed the viewer while all three SSH forwards stayed connected.
+The guest recorded one file socket creation, with one approval and one
+completion between pause and resume in the owner-only journal. Lock and
+resume left the source intact and the one-shot download socket closed.
+[Graphical outgoing file pause fixture](../tests/remote-screen-sharing/ssh/README.md#outgoing-file-during-video-pause)
+
+All 38 native RFB cases passed in standard and combined AddressSanitizer
+and UndefinedBehaviorSanitizer builds. The AArch64 active-video regression
+passed after its fixture hid clock seconds. The first capture differed by
+45 pixels confined to the taskbar clock. The first x86-64 attempt ran out
+of space assembling the 4 GiB boot template on a 3 GiB RAM volume. Both
+replays on an 8 GiB RAM volume passed with byte-identical guest executables.
+
+The archived proof restored all 270 entries and verified seven fixture
+executables and the three approved downloads. It is at
+`~/.local/state/vinix/section18-graphical-pause-file-send.r8OaOh/pause-file-send.tar.gz`
+with SHA-256 `110892996f7b38cb9c9b0953cbd5be73884f1ba07ab93acd746c7db937b13019`.
