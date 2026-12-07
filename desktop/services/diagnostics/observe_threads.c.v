@@ -2,9 +2,12 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import desktop.diagnosticlog
+import json2
 import time
 
 const observe_threads_syntax = 'observe-threads-summary PID SECONDS'
+const hang_report_syntax = 'hang-report PID SECONDS'
 const max_thread_observation_seconds = 10
 
 struct ObservedThreadScope {
@@ -25,8 +28,27 @@ mut:
 	longest_sleeping_syscall_run           int
 }
 
+struct StableThreadWait {
+	tid            int
+	syscall_number int
+}
+
+struct ProcessHangReport {
+	version       int = 1
+	boot_id       string
+	pid           int
+	accounting_id string
+	samples       int
+	thread_count  int
+	stable_waits  []StableThreadWait
+}
+
 fn parse_thread_observation(args []string) !(int, int) {
-	if args.len != 2 { return error('usage: vinix-diagnostics ${observe_threads_syntax}') }
+	return parse_thread_observation_args(args, observe_threads_syntax)
+}
+
+fn parse_thread_observation_args(args []string, syntax string) !(int, int) {
+	if args.len != 2 { return error('usage: vinix-diagnostics ${syntax}') }
 	pid := positive_id(args[0])!
 	duration_error := 'thread observation duration must be 1 to ${max_thread_observation_seconds} seconds'
 	seconds := decimal(args[1]) or { return error(duration_error) }
@@ -38,6 +60,34 @@ fn observe_threads_summary(args []string) !ThreadObservationSummary {
 	pid, seconds := parse_thread_observation(args)!
 	scope := open_thread_scope(pid)!
 	defer { scope.close() }
+	summary, waits := observe_thread_scope(scope, seconds, false)!
+	unsafe { waits.free() }
+	return summary
+}
+
+fn hang_report(args []string) !string {
+	pid, seconds := parse_thread_observation_args(args, hang_report_syntax)!
+	scope := open_thread_scope(pid)!
+	defer { scope.close() }
+	boot_fd := open_inspection_entry(scope.proc_fd, 'sys/kernel/random', 'boot_id')!
+	defer { C.close(boot_fd) }
+	boot_id := diagnosticlog.read_boot_id(boot_fd)!
+	defer { unsafe { boot_id.free() } }
+	summary, waits := observe_thread_scope(scope, seconds, true)!
+	defer { unsafe { waits.free() } }
+	identity := scope.identity.str()
+	defer { unsafe { identity.free() } }
+	return json2.encode(ProcessHangReport{
+		boot_id: boot_id
+		pid: pid
+		accounting_id: identity
+		samples: summary.samples
+		thread_count: summary.thread_count
+		stable_waits: waits
+	})
+}
+
+fn observe_thread_scope(scope ProcessThreadScope, seconds int, include_waits bool) !(ThreadObservationSummary, []StableThreadWait) {
 	tids := scope.thread_ids()!
 	defer { unsafe { tids.free() } }
 	mut threads := []ObservedThreadScope{cap: tids.len}
@@ -68,10 +118,14 @@ fn observe_threads_summary(args []string) !ThreadObservationSummary {
 		}
 		scope.verify_threads(tids)!
 	}
+	mut waits := []StableThreadWait{}
 	for member in threads {
 		longest := member.wait_run.longest
 		if longest >= 2 { summary.threads_with_repeated_sleeping_syscall++ }
 		if longest > summary.longest_sleeping_syscall_run { summary.longest_sleeping_syscall_run = longest }
+		if include_waits && longest == summary.samples {
+			waits << StableThreadWait{tid: member.tid, syscall_number: member.wait_run.previous}
+		}
 	}
-	return summary
+	return summary, waits
 }

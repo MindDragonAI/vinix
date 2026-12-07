@@ -168,12 +168,14 @@ fn run() ! {
 		arches:    [arch]
 		required:  ['HWTEST START user-stack-symbolize', 'HWTEST UID/GID 1000',
 			'HWTEST WORKER REFUSALS wrong process, revoked access, exited thread',
+			'HWTEST HANG REPORT REFUSALS revoked access, exited thread',
 			'HWTEST PASS user-stack-symbolize']
 		forbidden: ['HWTEST FAIL user-stack-symbolize']
 		ending:    .running
 	}, hwhost.Run{ kernel: kernel, guest: actor, extras: stage, state: state + '/boot', timeout: 60 })
 	if !outcome.passed { return error('${outcome.reason}\n${outcome.tail.join('\n')}') }
 	serial := os.read_file(outcome.state + '/serial.log')!
+	os.write_file_array(state + '/hang-report.json', payload(serial, 'HANG_REPORT')!)!
 	stack := payload(serial, 'STACK')!
 	maps := payload(serial, 'MAPS')!
 	observation := payload(serial, 'OBSERVATION')!

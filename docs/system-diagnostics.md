@@ -1509,6 +1509,10 @@ throughout the interval. A failed check, including a thread exit, returns an
 error with empty standard output. The report contains only counts and
 omits process and thread IDs, syscall numbers, addresses and raw samples.
 
+For a private report naming the threads in a persistent wait, use
+`vinix-admin diagnostics hang-report PID SECONDS`.
+[Per-thread hang report](user-stack-symbolization.md#identify-threads-in-a-persistent-wait)
+
 ### Sample a user stack
 
 Use `stack` when investigating a blocked process or thread. It needs a kernel

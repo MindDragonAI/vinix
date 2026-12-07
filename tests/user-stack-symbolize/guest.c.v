@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import json2
 import os
 import time
 
@@ -180,14 +181,15 @@ fn stack_fixture_worker(context voidptr) voidptr {
 	channels := unsafe { *(&WorkerChannels(context)) }
 	tid := i32(C.syscall(C.SYS_gettid))
 	if C.write(channels.reply, &tid, sizeof(tid)) != sizeof(tid) { C._exit(2) }
-	for action in [`d`, `r`]! {
-		if stack_fixture_block(channels.gate) != action
+	for {
+		action := stack_fixture_block(channels.gate)
+		if action == `e` { break }
+		if action !in [`d`, `r`]!
 			|| C.prctl(C.PR_SET_DUMPABLE, if action == `d` { 0 } else { 1 }, 0, 0, 0) != 0
 			|| C.write(channels.reply, &action, 1) != 1 {
 			C._exit(3)
 		}
 	}
-	if stack_fixture_block(channels.gate) != `e` { C._exit(4) }
 	return unsafe { nil }
 }
 
@@ -234,13 +236,50 @@ fn sample_worker(pid int, tid int) ! {
 	emit('WORKER_CAPTURE', worker_capture)
 }
 
-fn refuse_worker_capture(pid int, tid int, channels WorkerChannels, action u8, reason string) ! {
+struct FixtureStableWait {
+	tid            int
+	syscall_number int
+}
+
+struct FixtureHangReport {
+	version       int
+	boot_id       string
+	pid           int
+	accounting_id string
+	samples       int
+	thread_count  int
+	stable_waits  []FixtureStableWait
+}
+
+fn sample_hang(pid int, tid int) ! {
+	data := capture(diagnostics_program, ['hang-report', pid.str(), '1'])!
+	emit('HANG_REPORT', data)
+	if capture(admin_program, ['diagnostics', 'hang-report', pid.str(), '1'])! != data {
+		return error('administrative hang report differs from the direct report')
+	}
+	report := json2.decode[FixtureHangReport](data)!
+	// TIDs are assigned independently of creation order.
+	leader_index := if pid < tid { 0 } else { 1 }
+	worker_index := 1 - leader_index
+	accounting_id := fixture_accounting_id(os.read_file('/proc/${pid}/status')!)!
+	if report.version != 1 || report.pid != pid || report.accounting_id != accounting_id
+		|| report.boot_id != os.read_file('/proc/sys/kernel/random/boot_id')!.trim_space()
+		|| report.samples != 2 || report.thread_count != 2 || report.stable_waits.len != 2
+		|| report.stable_waits[leader_index].tid != pid
+		|| report.stable_waits[leader_index].syscall_number != int(C.SYS_futex)
+		|| report.stable_waits[worker_index].tid != tid
+		|| report.stable_waits[worker_index].syscall_number != int(C.SYS_read) {
+		return error('hang report did not identify the two independently blocked threads')
+	}
+}
+
+fn refuse_worker_inspection(args []string, channels WorkerChannels, action u8, reason string) ! {
 	mut collector := os.new_process(admin_program)
 	defer { collector.close() }
-	collector.set_args(['diagnostics', 'capture-stack', pid.str(), '--thread', tid.str(), '3'])
+	collector.set_args(['diagnostics', ...args])
 	collector.set_redirect_stdio()
 	collector.run()
-	if collector.pid <= 0 { return error('could not launch worker stack capture') }
+	if collector.pid <= 0 { return error('could not launch worker inspection') }
 	if action != 0 {
 		wait_for_capture_interval(collector.pid)!
 		worker_command(channels, action)!
@@ -282,15 +321,31 @@ fn exercise_worker() ! {
 		return error('worker did not report a distinct TID')
 	}
 	sample_worker(pid, tid)!
-	refuse_worker_capture(os.getpid(), tid, channels, 0, 'task unavailable')!
-	refuse_worker_capture(pid, tid, channels, `d`, 'permission denied for task inspection')!
+	sample_hang(pid, tid)!
+	stack_args := ['capture-stack', pid.str(), '--thread', tid.str(), '5']
+	hang_args := ['hang-report', pid.str(), '3']
+	refuse_worker_inspection(['capture-stack', os.getpid().str(), '--thread', tid.str(), '3'], channels,
+		0, 'task unavailable')!
+	refuse_worker_inspection(stack_args, channels, `d`, 'permission denied for task inspection')!
 	worker_command(channels, `r`)!
-	refuse_worker_capture(pid, tid, channels, `e`, 'task status is unavailable')!
+	refuse_worker_inspection(hang_args, channels, `d`, 'permission denied for task inspection')!
+	worker_command(channels, `r`)!
+	// Use both collectors on the same thread-exit transition.
+	mut stack_collector := os.new_process(admin_program)
+	defer { stack_collector.close() }
+	stack_collector.set_args(['diagnostics', ...stack_args])
+	stack_collector.set_redirect_stdio()
+	stack_collector.run()
+	if stack_collector.pid <= 0 { return error('could not launch worker stack capture') }
+	wait_for_capture_interval(stack_collector.pid)!
+	refuse_worker_inspection(hang_args, channels, `e`, 'task unavailable')!
+	require_capture_refusal(mut stack_collector, 'task status is unavailable')!
 	// The leader acknowledges joining the worker and remains independently inspectable.
 	if !os.read_file('/proc/${pid}/status')!.contains('State:\tS (sleeping)') {
 		return error('worker leader did not stay alive after the join')
 	}
 	println('HWTEST WORKER REFUSALS wrong process, revoked access, exited thread')
+	println('HWTEST HANG REPORT REFUSALS revoked access, exited thread')
 }
 
 @[noinline]
@@ -327,8 +382,9 @@ fn capture_crash(pid int, gate int, maps string) ! {
 
 fn exercise() ! {
 	help := capture(admin_program, ['help', 'diagnostics'])!
-	if !help.contains('diagnostics capture-stack PID [--thread TID] SECONDS') {
-		return error('stack capture is missing from administrative help')
+	if !help.contains('diagnostics capture-stack PID [--thread TID] SECONDS')
+		|| !help.contains('diagnostics hang-report PID SECONDS') {
+		return error('stack capture or hang report is missing from administrative help')
 	}
 	mut pipe := [2]i32{}
 	if C.pipe(&pipe[0]) != 0 { return error('could not make a fixture pipe') }

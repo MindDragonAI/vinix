@@ -6,6 +6,42 @@ exact ELF objects. Run it on a trusted macOS or Linux workstation with the V
 compiler. It reads evidence files and writes a private JSON report to standard
 output. [Collect a stack sample](system-diagnostics.md#sample-a-user-stack)
 
+## Identify threads in a persistent wait
+
+Run `vinix-admin diagnostics hang-report PID SECONDS` or
+`vinix-diagnostics hang-report PID SECONDS` under an account that can inspect
+the process. The collector takes an initial sample and one more per second
+for 1 to 10 seconds. It checks a fixed inventory of up to 128 threads and
+refuses to print a report if it observes changed membership, task replacement
+or revoked inspection permission.
+
+```sh
+umask 077
+vinix-admin diagnostics hang-report "$pid" 5 > hang-report.json
+```
+
+The private JSON report records the boot ID, process accounting ID, PID,
+sample count, thread count and a list of stable waits ordered by TID. Each
+entry identifies a thread that was sleeping with the same known syscall
+number at every sample. A listed thread can wake or enter the same syscall
+again between samples. Use its TID with `capture-stack` to examine the waiting
+code.
+
+### 8 December 2026 hang report qualification
+
+The direct and administrative commands returned identical reports from
+UID/GID 1000 on AArch64 HVF and x86-64 TCG in QEMU 11.1.3. The report matched
+the process and boot identities and identified both the worker blocked in
+`read` and the leader waiting in `futex`. Revoking dumpability or exiting the
+worker during collection produced an error with empty standard output.
+
+The replays used the combined kernels at
+`300680cd6a526c128f39afe1dedbc82c1ba2d5b5`. The tested userland is that base
+plus `tested-source.patch`. Reports, binaries, serial logs and kernel
+checksums are in `~/.local/state/vinix/section17-hang.g0IEh0`. All 30 entries
+in `SHA256SUMS` verified. The manifest SHA-256 is
+`cb2c6a7aa7728efe71341edd2b0136cbc321968c635ff23d0b232ceee6da30a9`.
+
 ## Capture a task and its mappings together
 
 Run `capture-stack` in Vinix with credentials that can inspect the task. It

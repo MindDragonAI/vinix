@@ -239,6 +239,7 @@ pub const commands = [
 		'observe-summary'], false},
 	Command{'diagnostics', 'observe-threads-summary', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics', [
 		'observe-threads-summary'], false},
+	Command{'diagnostics', 'hang-report', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics', ['hang-report'], false},
 	Command{'diagnostics', 'stack', ['PID'], '/usr/bin/vinix-diagnostics', ['stack'], false},
 	Command{'diagnostics', 'capture-stack', ['PID', 'SECONDS'],
 		'/usr/bin/vinix-diagnostics', ['capture-stack'], false},
