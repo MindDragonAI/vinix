@@ -410,3 +410,27 @@ The source patch, guest workspaces, commands and logs are in
 `~/.local/state/vinix/section18-release-cache.eXzqu8`. The verified sibling
 `.inventory.json` has SHA-256
 `4eec7b488fee18fd68fcc7bdef188a57239fbdb4200ad04588eecaf81a0c9425`.
+
+### Shareable release status qualification
+
+Revision `4e3cb6b18` passed eight native release, administrative CLI, runtime
+and account staging test files. The release projection and notice marker
+tests also passed AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The `update-status` guest passed with freshly linked account tools and the
+exact production-staged executables on AArch64 QEMU HVF and x86-64 QEMU TCG.
+All four guests reached QMP guest shutdown. The fixture checked exact JSON
+for development boots, unavailable or malformed caches, and cross-channel
+releases. It also checked current, stale, missing and unsafe markers. Two
+ordinary accounts and root saw only their own notice state, and reading it
+never created a runtime, claimed a notice or renewed a marker. The existing
+text and JSON status output still passed. Both production stage receipts
+record the marker and session-runtime source digests.
+
+Initial x86-64 attempts stopped before boot because the HFS+ scratch volume
+could not hold the ISO builder's sparse disk template. Both replays passed
+with boot media on an APFS RAM volume. The archive keeps those first
+attempts, final guest logs, source patch and bundle, input pins, staged
+executables and receipts. It restored all 740 entries. The durable archive is
+`~/.local/state/vinix/section18-release-status-export.ZPUtmg/release-status-export.tar.gz`
+with SHA-256 `a779824eec2b8fecc7d5ce672c08ffb7bde803a539d30c452f54316a0eaa162b`.
