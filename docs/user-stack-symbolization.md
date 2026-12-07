@@ -65,8 +65,8 @@ argument validation. Five focused test files also passed with
 AddressSanitizer and UndefinedBehaviorSanitizer.
 
 AArch64 HVF and x86-64 TCG guests used UID and GID 1000. The administrative
-command accepted a process ID alone and the explicit `--thread` form with
-the fixture's leader thread. Both matched the direct capture's identities,
+command captured the process with the default target and with an explicit
+`--thread` selection of its leader. Both matched the direct capture's identities,
 independently read maps, symbolized frames, and profile. When the target
 changed its mappings or cleared dumpability, the administrative command
 returned an error with empty standard output.

@@ -324,6 +324,14 @@ of the approved stereo clip. The pending framebuffer request stayed silent
 until local resume, and local lock closed the viewer while SSH stayed connected.
 [Graphical paused video and audio qualification](remote-screen-sharing.md#graphical-openssh-audio-during-video-pause-qualification)
 
+Both graphical guests approved incoming files through packaged OpenSSH
+while video was paused. The pending framebuffer request stayed silent
+through a local save and an occupied-name refusal. It returned after local
+resume, and the next stable frame matched the display pixel for pixel.
+Local lock discarded the unsaved second upload, closed the viewer, and
+left SSH connected.
+[Graphical paused video and incoming file qualification](remote-screen-sharing.md#graphical-openssh-incoming-file-during-video-pause-qualification)
+
 One-shot audio playback reached the emulated active-seat output on both
 architectures, using VirtIO sound on AArch64 and Intel HDA on x86-64. The
 guest checks rejected another UID and captured both a completed tone and
@@ -650,6 +658,12 @@ and permission revocation after the first sample suppressed the entire
 report. The ordinary observation still omits frames.
 [Stack observation qualification](system-diagnostics.md#stack-observation-qualification)
 
+`vinix-admin diagnostics capture-stack` gathers a process or thread's stack
+and its process memory mappings in one private receipt. Both guest
+architectures matched the direct capture and offline profile and withheld
+output when mappings changed or access was revoked.
+[Administrative stack capture qualification](user-stack-symbolization.md#administrative-stack-capture-qualification)
+
 Production session brokers on both guest architectures reported two
 scheduled backoffs and an exhausted restart budget after three actual
 spawn failures. Native tests also verified budget exhaustion after long
@@ -677,6 +691,12 @@ byte for byte. Root and a second ordinary UID received no status from the
 service owner's broker. Over pinned SSH, the direct command on the physical
 M1 returned an empty services array that matched its text status.
 [Service status JSON qualification](../tests/accounts/README.md#service-status-json-qualification)
+
+`vinix-admin services export-status` reports configured, enabled, requested,
+and per-state counts from the caller's desktop session. Both guest
+architectures verified the counts and absence of service names and PIDs.
+Root and a second ordinary account received no report from the owner's broker.
+[Aggregate service status qualification](../tests/accounts/README.md#aggregate-service-status-qualification)
 
 `vinix-admin services logs-json` reads a private service tail through the
 same-account broker. The byte-limit flag stays separate from the service's
