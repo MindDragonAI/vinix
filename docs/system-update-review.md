@@ -263,6 +263,43 @@ measurement changed. A receipt-only provenance change can produce a count
 of zero, and an ISO layout change can increase the count while the receipt
 stays the same. Invalid inputs exit nonzero with empty standard output.
 
+#### Signed bootloader count export qualification
+
+Revision `2261ae55b` passed five native update test files and the Limine
+provenance tests. Two focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. Signed fixtures checked a receipt-only change
+and an x86-64 BIOS CD change confined to the final ISO measurement.
+
+The retained signed x86-64 previews returned zero changes in both orders
+and in a self-comparison. A wrong approval and same-length changes to the
+ISO and signed inventory each failed with empty standard output. All eleven
+retained inputs matched their original pins before and after the replay.
+
+Signed AArch64 fixture ISOs carried the original Limine files and receipts
+from two hash-pinned qualification ISOs. The receipt changed from external
+loader to Vinix source build, and all four bootloader members stayed byte
+identical. Both comparison orders reported a changed receipt and zero changed
+members. The self-comparison and wrong-approval refusal also passed. The
+private report matched the prior executable or its retained output on both
+architectures. The existing signed native desktop fixture passed on both
+architectures with the shared signing helper.
+
+```sh
+v -cc clang -path '@vlib|@vmodules|.|tools/accounts|build-support' run \
+    tests/system-update-review export-bootloader-changes "$vinix_system_update" \
+    "$retained_comparison" "$new_x86_state"
+v -cc clang -path '@vlib|@vmodules|.|tools/accounts|build-support' run \
+    tests/system-update-review export-arm64-bootloader-fixtures "$image_manifest" \
+    "$vinix_system_update" "$(command -v v)" "$retained_limine" "$new_arm_state"
+```
+
+Use the retained `section18-compare-images.WmgJrY` and
+`section18-limine-provenance.uhpl9R` directories under external Vinix state.
+The restored archive matched all 127 entries and all four executable pins.
+It is at
+`~/.local/state/vinix/section18-bootloader-export.UtEh75/bootloader-change-export.tar.gz`
+with SHA-256 `419eeec14f3b9cb7098832076efe7c7f7e4ab2b59508526d35e72584c26f0c78`.
+
 ## Compare native desktop provenance on two approved ISOs
 
 Use two local staged caches with their saved reviews and separately approved
