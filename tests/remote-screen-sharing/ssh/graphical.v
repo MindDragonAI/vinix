@@ -28,6 +28,7 @@ const outgoing_picker_marker = 'GRAPHICAL SSH outgoing picker ready at row '
 const five_minute_limit = 5 * time.minute
 const reload_request_path = '/home/share-owner/.vinix-fixture-reload'
 const reload_ready_marker = 'GRAPHICAL SSH compositor replaced with the ordinary seat active'
+const local_stop_marker = 'GRAPHICAL SSH local stop retired the invitation with the ordinary seat active'
 
 enum ViewerCheck {
 	none_
@@ -43,6 +44,7 @@ enum ViewerCheck {
 	reinvite
 	reinvite_pending
 	reload
+	stop_paused
 	pause
 	pause_audio
 	pause_clipboard
@@ -176,7 +178,7 @@ fn drive(mut monitor qmpclient.Monitor, mut child os.Process, state string, view
 	invite_graphical_viewer(mut monitor, state, '02-invitation')!
 	if viewer != '' || check != .none_ {
 		external_viewer(mut monitor, mut child, state, viewer, ssh_port, check)!
-		if check != .reload { greeter(mut monitor, state, '05-locked')! }
+		if check !in [.reload, .stop_paused]! { greeter(mut monitor, state, '05-locked')! }
 		return
 	}
 	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
@@ -1635,6 +1637,33 @@ fn drive_desktop_reload(mut monitor qmpclient.Monitor, mut child os.Process, sta
 	os.write_file(state + '/host-viewer-check.log', 'Approved viewer matched ${matches} local pixels before reload\nPending framebuffer request received no data during pause and genuine EOF at reload\nThe replacement compositor presented a new frame for the same ordinary seat\nThe original pinned SSH forward refused the retired invitation\n')!
 }
 
+fn drive_local_stop(mut monitor qmpclient.Monitor, mut child os.Process, state string, rfb_port u16,
+	remote_socket string) ! {
+	mut viewer := net.dial_tcp('127.0.0.1:${rfb_port}')!
+	defer { viewer.close() or {} }
+	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
+	approve_graphical_viewer(mut monitor, mut viewer, state, '03-local-consent', 594)!
+	matches := capture_matching_desktop(mut monitor, mut viewer, state, 'stop-live')!
+	if matches != 640 * 480 { return error('pre-stop frame matched only ${matches} pixels') }
+	// Pause and Stop are the left and right buttons on the sharing panel's bottom row.
+	click(mut monitor, 792, 752)!
+	click(mut monitor, 730, 702)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH local video pause recorded')!
+	shot(mut monitor, state, 'stop-paused-panel')!
+	request_desktop_picture(mut viewer)!
+	expect_quiet(mut viewer, 800 * time.millisecond, 'pending framebuffer request was answered before local stop')!
+	click(mut monitor, 868, 702)!
+	require_graphical_viewer_eof(mut viewer, 'local Stop sharing')!
+	wait_marker(mut child, state, local_stop_marker)!
+	refused_graphical_viewer(state, rfb_port, remote_socket, '${state}/host-ssh.log', 'after local stop')!
+	key(mut monitor, ['esc'])!
+	desktop := shot(mut monitor, state, 'stop-local-desktop')!
+	zero := open_graphical_calculator(mut monitor, state, 'stop-local', desktop)!
+	key(mut monitor, ['7'])!
+	wait_calculator_display(mut monitor, state, 'stop-local-seven', zero, true)!
+	os.write_file(state + '/host-viewer-check.log', 'Approved viewer matched ${matches} local pixels before Stop sharing\nPending framebuffer request received no data during pause and genuine EOF at local Stop sharing\nThe original pinned SSH forward refused the retired invitation\nLocal Calculator accepted a key on the still-active desktop\n')!
+}
+
 // Keep one real RFB session throughout consent, the local action and revocation.
 // The upstream ppmtest example exits after about five seconds on its own.
 fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state string, ssh_port u16, rfb_port u16, remote_socket string, check ViewerCheck) ! {
@@ -1726,6 +1755,14 @@ fn external_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state st
 		if tunnel.poll() { return error('the SSH tunnel ended during compositor reload') }
 		return
 	}
+	if check == .stop_paused {
+		drive_local_stop(mut monitor, mut child, state, port, remote_socket)!
+		wait_marker(mut child, state, 'HWTEST PASS screen-sharing-ssh')!
+		if tunnel.poll() { return error('the original SSH tunnel ended during local Stop sharing') }
+		path := state + '/host-viewer-check.log'
+		os.write_file(path, os.read_file(path)! + 'The original SSH tunnel stayed connected through the local Calculator check\n')!
+		return
+	}
 	if check != .none_ {
 		drive_rfb_viewer(mut monitor, mut child, state, ssh_port, port, remote_socket, check)!
 		wait_marker(mut child, state, 'GRAPHICAL SSH lock retired the active seat and invitation')!
@@ -1768,7 +1805,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reload | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reload | --stop-paused | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1786,6 +1823,7 @@ fn run() ! {
 		'--reinvite' { ViewerCheck.reinvite }
 		'--reinvite-pending' { ViewerCheck.reinvite_pending }
 		'--reload' { ViewerCheck.reload }
+		'--stop-paused' { ViewerCheck.stop_paused }
 		'--pause' { ViewerCheck.pause }
 		'--pause-audio' { ViewerCheck.pause_audio }
 		'--pause-clipboard' { ViewerCheck.pause_clipboard }
@@ -1826,7 +1864,7 @@ fn run() ! {
 	}
 	os.cp(desktop, stage + '/usr/bin/vinix-desktop')!
 	os.chmod(stage + '/usr/bin/vinix-desktop', 0o755)!
-	if check in [.clipboard_send, .control_takeback, .expire_control, .pause_clipboard]! {
+	if check in [.clipboard_send, .control_takeback, .expire_control, .pause_clipboard, .stop_paused]! {
 		calculator := stage + '/usr/bin/vinix-calculator'
 		if os.is_link(calculator) || os.exists(calculator) { os.rm(calculator)! }
 		os.symlink('vinix-desktop', calculator)!
@@ -1854,6 +1892,7 @@ fn run() ! {
 	if check == .reinvite { guest_flags << ['-d', 'graphical_ssh_reinvite'] }
 	if check == .reinvite_pending { guest_flags << ['-d', 'graphical_ssh_reinvite_pending'] }
 	if check == .reload { guest_flags << ['-d', 'graphical_ssh_reload'] }
+	if check == .stop_paused { guest_flags << ['-d', 'graphical_ssh_stop_paused'] }
 	if check == .pause { guest_flags << ['-d', 'graphical_ssh_pause'] }
 	if check == .pause_audio { guest_flags << ['-d', 'graphical_ssh_pause_audio'] }
 	if check == .pause_clipboard { guest_flags << ['-d', 'graphical_ssh_pause_clipboard'] }

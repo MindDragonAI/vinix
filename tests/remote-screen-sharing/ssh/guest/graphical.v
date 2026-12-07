@@ -635,9 +635,25 @@ fn graphical_reload(path string, active string, ready string, manager int, uid u
 	report('GRAPHICAL SSH compositor replaced with the ordinary seat active')
 }
 
+fn graphical_local_stop(path string, active string, manager int, uid u32) ! {
+	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
+	pid := managed_graphical_desktop_pid(manager, uid)!
+	active_inode := os.lstat(active)!.inode
+	wait_sharing_record(journal, 'screen_share_video_paused', 1)!
+	report('GRAPHICAL SSH local video pause recorded')
+	wait_sharing_record(journal, 'screen_share_stopped_locally', 1)!
+	if os.exists(path) || os.lstat(active)!.inode != active_inode
+		|| os.read_file(active)!.trim_space() != uid.str() || managed_graphical_desktop_pid(manager, uid)! != pid {
+		return error('local stop did not retire the invitation and preserve the compositor and active seat')
+	}
+	check_sharing_records(journal, uid, ['screen_share_started', 'screen_share_handshake_completed',
+		'screen_share_video_paused', 'screen_share_stopped', 'screen_share_stopped_locally'])!
+	report('GRAPHICAL SSH local stop retired the invitation with the ordinary seat active')
+}
+
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? || graphical_ssh_reload ? {
+	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? || graphical_ssh_reload ? || graphical_ssh_stop_paused ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -689,6 +705,10 @@ fn graphical_share(uid u32) ! {
 		} $else $if graphical_ssh_reload ? {
 			graphical_reload(path, active, ready, manager.pid, uid)!
 			if !manager.is_alive() { return error('session manager exited during compositor reload') }
+			return
+		} $else $if graphical_ssh_stop_paused ? {
+			graphical_local_stop(path, active, manager.pid, uid)!
+			if !manager.is_alive() { return error('session manager exited during local screen sharing stop') }
 			return
 		} $else $if graphical_ssh_pause ? {
 			graphical_pause(active, uid)!

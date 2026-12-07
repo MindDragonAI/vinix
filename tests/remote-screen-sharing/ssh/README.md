@@ -131,6 +131,21 @@ the retired invitation. The guest verifies that the replacement paints
 its first frame under the same process ID and ordinary seat. The private
 journal must record one session-end stop after the local pause.
 
+### Local stop with a pending framebuffer request
+
+Use `--stop-paused` with the same packaged OpenSSH inputs. The viewer
+waits silently for local approval, then receives a frame that matches the
+local display. The local user pauses video, and the test submits another
+framebuffer request. The request stays silent until the local user clicks
+**Stop sharing** in the screen sharing panel.
+
+The original viewer must receive EOF with zero response bytes. Its
+pinned SSH forward must stay connected and refuse the retired endpoint.
+The guest checks that the compositor and ordinary seat stay active and
+that the owner-only journal records exactly one stop attributed to the
+local click. The host opens Calculator after the stop and checks that
+local keyboard input changes its display.
+
 ### Local keyboard takeback
 
 Append `--control-takeback` to the graphical runner command to use its
