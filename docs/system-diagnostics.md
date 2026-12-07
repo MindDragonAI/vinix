@@ -655,6 +655,31 @@ thread around one status read. An invalid process and thread pair, revoked
 access, a substituted procfs entry, thread exit, or a snapshot without any
 verified security fields returns an error with empty standard output.
 
+#### Thread security qualification
+
+Revision `7e4c3a9f4` passed 28 native diagnostics and administrative CLI
+test files. Four focused files also passed AddressSanitizer and
+UndefinedBehaviorSanitizer. The native tests matched the exact false and
+zero JSON values and checked incomplete fields and thread identity.
+
+The packaged `thread-security` and `thread-cpu` scenarios passed on AArch64
+QEMU HVF and x86-64 QEMU TCG. Both security fixtures checked an unfiltered
+leader against its ordinary worker with no-new-privileges and two installed
+filters. They verified refusal for a foreign UID, the wrong process and
+thread pair, revoked access, a substituted status file, and thread exit.
+The existing per-thread CPU, group CPU and scheduling checks also passed.
+The guests ended each scenario with QMP guest shutdown.
+
+The first x86-64 run could not stage the installer template in its 2 GiB
+RAM volume. The replay used the same staged guest binaries on a 6 GiB RAM
+volume. The combined administrative routing tests passed after both feature
+commits landed.
+
+The archive restored all 99 entries, including the first x86-64 logs and
+the staged executables. It is at
+`~/.local/state/vinix/section18-thread-security.oTacQl/thread-security.tar.gz`
+with SHA-256 `f22089133a433128410107f319c9d3b2e64ca85c9b85bd8abead7385154e237d`.
+
 ### Measure CPU time across a process's threads
 
 ```sh

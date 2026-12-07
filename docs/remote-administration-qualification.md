@@ -160,6 +160,13 @@ keeps its original deadline. Separate transfer approvals remain active.
 Pausing during a partial frame closes the viewer connection.
 [Video pause qualification](remote-screen-sharing.md#video-pause-qualification)
 
+Both graphical OpenSSH guests used local Stop sharing with a framebuffer
+request pending during pause. The viewer received EOF without response bytes.
+The original SSH forward stayed connected and refused the retired endpoint.
+Calculator responded to local input, and the private journal recorded one
+local stop.
+[Graphical OpenSSH local stop qualification](remote-screen-sharing.md#graphical-openssh-local-stop-qualification)
+
 The private screen-sharing journal records successful local video pauses and
 resumes. The count-only export includes both outcomes. Pausing during a
 partial frame records the existing local stop outcome.
@@ -556,6 +563,11 @@ withheld the report.
 policy, nice value, real-time priority and available CPU affinity. The direct
 command and administrative alias both use the caller's inspection permissions.
 [Thread scheduling qualification](system-diagnostics.md#thread-scheduling-qualification)
+
+`vinix-admin diagnostics thread-security-json` reports no-new-privileges,
+seccomp mode, and filter count for the selected thread. The direct command
+and administrative alias both use the caller's inspection permissions.
+[Thread security qualification](system-diagnostics.md#thread-security-qualification)
 
 `vinix-admin diagnostics process-threads-cpu-delta-json` reports user and
 system CPU time for every verified thread in a single bounded sample. It
@@ -1464,6 +1476,12 @@ fingerprint used by the existing authorized apply actions. Both guest
 architectures verified permissions and applied set and removal reviews
 with JSON fingerprints.
 [Managed hosts JSON qualification](managed-hosts.md#json-inventory-and-review-qualification)
+
+`vinix-admin network export-hosts-summary` reports the number of managed
+entries by address family without publishing hostnames or addresses. Both
+packaged guests verified ordinary and root reads of a mixed profile and
+confirmed that the export left the hosts file unchanged and added no apply events.
+[Managed hosts count export qualification](managed-hosts.md#managed-hosts-count-export-qualification)
 
 Authorized managed hostname changes record success or failure in the private
 system journal. Both guest architectures checked the four set and removal
