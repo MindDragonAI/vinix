@@ -2963,7 +2963,7 @@ startup screenshots. Coverage must meet the agreed matrix before claiming parity
 The [development qualification matrix](docs/development-containers-virtualization.md#qualification-matrix)
 records the native workflows and the remaining acceptance gates.
 
-- [ ] Make Vinix self-hosting: build the kernel, desktop, userland and packages
+- [x] Make Vinix self-hosting: build the kernel, desktop, userland and packages
   inside an installed Vinix system with documented, reproducible tooling.
   The [native build tools](tools/development/README.md) stage pinned inputs,
   and the [desktop guest test](tests/vlang/guest-init.sh) rebuilt and reloaded
@@ -3001,6 +3001,10 @@ records the native workflows and the remaining acceptance gates.
   Cold readback verified the saved outputs, and the exact rebuilt kernel
   booted from the EFI partition and ran the rebuilt compositor to its first
   frame.
+  The [combined x86-64 build](tests/development/installed-system.md#x86-64-combined-qualification-on-7-december-2026)
+  rebuilt the same deliverables as UID/GID 1000 with an `-O1` kernel plan and
+  the corrected TinyCC helper. Both cold verification boots painted with the
+  rebuilt desktop, including the boot from the exact rebuilt kernel.
 - [ ] Qualify C/C++/V, Python, JavaScript/TypeScript, Rust, Go, Java and other
   reference toolchains, package managers, debuggers, IDEs and build systems.
   [Native x86-64 C and C++](tests/development/c-cpp.md#2-december-2026-qualification)

@@ -219,10 +219,15 @@ v -cc cc -path '@vlib|@vmodules|.|tools' run tools/development/stage-installed-s
 Use `NEW_STAGE/installed-sdk.tar.gz` and the SHA-256 printed by the stager.
 The input and output pins are recorded in `NEW_STAGE/inputs.json`. The guest
 verifies the compiler and tool pins when it runs each plan.
+For an older desktop SDK, pass `--desktop-builder HELPER HELPER_SHA256`
+after `NEW_STAGE` to stage a checked replacement for `vinix-desktop-build`.
+This allows the x86-64 desktop compiler wrapper fix to be applied while
+retaining the archived desktop sources and native compilers.
 
 Supply full Git revisions for the kernel and desktop in the `--combined`
 option and for userland after the SDK hash. The recorded revisions identify
 each source tree and can differ when replaying separately pinned projects.
+For the x86-64 fixture, pass `--arch amd64` before `--combined`.
 
 ```sh
 v -cc cc -path '@vlib|@vmodules|.|tools' run \
@@ -278,6 +283,53 @@ commands and both final frames are retained under
 `/Users/alex/.local/state/vinix/sec17-suite.xQG98Y`. All 124 entries in
 `SHA256SUMS` verified. The manifest SHA-256 is
 `7c7f400c5b1af2ccb31384314a89133ab1eb02f69cad54b3ed25aa687a0c5703`.
+The raw disks are retained as a compressed base and verified deltas in
+`compressed-disks`. Its `RESTORE.txt` gives the reconstruction steps for the
+four disks and the two byte-identical ESP readbacks before checking the
+original manifest.
+
+### x86-64 combined qualification on 7 December 2026
+
+QEMU 11.1.3 with TCG and networking disabled refused an occupied target and
+installed a fresh VJFS root. On the first disk-only boot with 12 GiB of RAM,
+UID/GID 1000 built the kernel and all three sampler steps, rebuilt six
+userland programs and packaged the rebuilt `lscpu` with the rebuilt package
+CLI. The installed development kernel plan used `-O1` for the monolithic C
+build. The [separate native kernel reproduction](native-kernel.md#reproducible-x86-64-builds)
+used `-O2`.
+
+The initial desktop link reported a duplicate `__atomic_thread_fence`.
+The TinyCC wrapper now removes the legacy x86-64 assembly argument when V
+provides its private fence. On a stopped disk clone, a replay init verified
+the existing kernel, userland probes and package as UID/GID 1000 before
+rebuilding the desktop with the corrected helper and its updated plan pin.
+The GPT copies, unrelated partition and original EFI boot file contents
+matched the stopped original. The ordinary verifier was restored for both
+cold boots.
+
+| Build source | Git revision | Artifact | SHA-256 |
+| --- | --- | --- | --- |
+| Kernel | `4f1ebb0ac0eb29594258c68b3fcdfd0bebc1bd87` | `vinix` | `9589f7d0bccc1353e62ec68503723c738ecb7d1a82bf374f6c848fb5d6e35e7a` |
+| Desktop | `1b3143227cc5f161e1e2bb286bb3aa1e1b7157c2` | `vinix-desktop` | `2fc1cf347a44d8bcf7970b058a56d999fed506a9abea4b0acde84c19df23d564` |
+| Userland | `fd618d0c21d2e03e63525b4808e5cb5f9ae28a52` | `lscpu` package archive | `56c08b5a26e6207188319ca3e1d0fbe411b6c84ee98b88a7e925c0455319edb7` |
+
+The standard cold verifier ran the persisted programs and acquired the
+display seat as UID/GID 1000. Independent VJFS readback checked all three
+receipts, each persisted SHA-256 and the package payload. A clone booted the
+exact new kernel from its EFI partition, verified the same builds and again
+painted with the exact rebuilt desktop. Both boots reported two online CPUs
+and supplied a 1024 × 768 framebuffer capture. The fixture omits the separate
+Files launcher. A second EFI readback after shutdown matched the rebuilt
+ELF byte for byte, including its debug sections.
+
+The exact fixture ISO, original and corrected SDKs, input plans, initial
+link failure, three stopped disks, receipts, independent readbacks and both
+frames are retained in `/Users/alex/.local/state/vinix/sec17-x86-suite.W4D9KJ`.
+All 211 entries in `SHA256SUMS` verified. The manifest SHA-256 is
+`1c4fb7fa59b1928be889feb958b2c7b8ff065fbc9255e4c9d602e4b4de7278cf`.
+Follow `disks/RESTORE.txt` to reconstruct the original, replayed and
+candidate disks and verify their raw hashes. All three restored disks
+matched their recorded hashes.
 
 ## AArch64 run on 2 December 2026
 
@@ -414,19 +466,24 @@ original raw disk checksums. The host devcore suite passed all four tests.
 The controller refused a wrong plan digest before creating test state.
 The updated guest fixture also cross-linked for x86-64.
 
-The x86-64 installed kernel build and the combined kernel, desktop, userland
-and package rebuild remain open. The disk-only candidate verification now
-uses the serial verdict directly. The old runner failed to boot the retained
-AArch64 candidate under a state path longer than macOS's socket limit.
+The [x86-64 combined profile](#x86-64-combined-qualification-on-7-december-2026)
+subsequently completed with an `-O1` installed kernel plan. The disk-only
+candidate verification uses the serial verdict directly. The old runner
+failed to boot the retained AArch64 candidate under a state path longer
+than macOS's socket limit.
 The updated runner booted the same candidate from the disk and verified the
 same ELF as UID/GID 1000 under an equally long path. The control logs are in
 `~/.local/state/vinix/section17-installed-kernel-x86-20261202/long-state-control`.
+That directory stores the exact disk as `arm64-candidate.img.zst`. Verify
+`SHA256SUMS.compressed-disk` before decoding it, then check the decoded
+image against `SHA256SUMS.raw-disk`.
 
 The earlier x86-64 `r3` trial in that state completed the native sampler
 steps and reached GCC's `-O2` kernel compilation before the host deadline.
-Its stopped disk is stored as `r3/vm/target.img.zst`. Verify
-`SHA256SUMS.compressed-disk` there before decoding it and checking the result
-against `SHA256SUMS.raw-disk`. The `r3`, `r2` and `run` installer ISOs contain
+Its stopped disk and the interrupted `run` disk are stored as `target.img.zst`
+in the respective `vm` directories. Verify `SHA256SUMS.compressed-disk`
+before decoding each image and checking it against `SHA256SUMS.raw-disk`.
+The `r3`, `r2` and `run` installer ISOs contain
 the exact `boot/initramfs.tar.gz` from their original staging directories.
 Each directory's `restore-fixture-archive.txt` records how to recover the
 archive and reconstruct the expanded root.
