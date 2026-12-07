@@ -865,6 +865,30 @@ hashes. The archive preserves the initial runs and final replays at
 `~/.local/state/vinix/section18-graphical-denied.jEKyrR/local-denial.tar.gz`
 with SHA-256 `45c04dace80b63bda2904fc464540c9cf5e855a4ad1d722407f73b9a880a48ce`.
 
+### Graphical OpenSSH consent expiry qualification
+
+Fixture revision `0357dc0e1` passed with packaged OpenSSH 9.9p2 on AArch64
+QEMU HVF and x86-64 QEMU TCG using the pinned `2618a06c5` desktop. The
+first viewer remained silent until the production 30-second local consent
+deadline. It received EOF with zero RFB bytes at 30.012 seconds on AArch64
+and 30.127 seconds on x86-64 after the host opened the connection.
+
+The consent panel dismissed, and a click at the old approval position
+left it closed. Both live pinned SSH forwards refused the retired
+endpoint. The guest found no share journal entry before the replacement
+connected. The replacement needed a fresh local invitation and approval,
+and its frame matched all 307,200 local pixels. Local lock sent EOF to
+the replacement while both SSH forwards stayed connected. The owner-only
+journal recorded only the replacement's start, handshake, and stop at lock.
+[Pending consent expiry fixture](../tests/remote-screen-sharing/ssh/README.md#let-pending-local-consent-expire)
+
+The AArch64 explicit Deny regression and all 38 native RFB cases passed.
+The native cases also passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+The archive restored all 117 typed entries and four fixture executable
+checksums. It is at
+`~/.local/state/vinix/section18-graphical-consent-expiry.xTjFo6/consent-expiry.tar.gz`
+with SHA-256 `92a7c344858ea2900ee29f6139e855edaae3aaf209e68aabfe20f2ae46fc3e09`.
+
 ### Framebuffer resize stop qualification
 
 Revision `0d2c7906d` passed all 24 native transport cases in standard and
