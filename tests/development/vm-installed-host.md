@@ -745,3 +745,21 @@ The host and extractor evidence is in
 `~/.local/state/vinix/section17-ssh-traces.rdMoII`. The verified
 `HOST-SHA256SUMS` has SHA-256
 `8de80d2ea9b9b6ddeabcb2bb6424f66b59c90b7b375927b1f66bcfd18bd9bd3a`.
+
+#### Installed x86-64 SSH qualification on 8 December 2026
+
+The fixture from `375d7e555` passed both cold boots on installed x86-64
+Vinix. Signed QEMU 9.1.2 ran as UID/GID 1000. Both Alpine guests answered
+the agent queries and returned the exact SSH proof as UID 1000 through
+the loopback-only listener. Both refused the missing client key and the
+mismatched host key. The OpenSSH client recorded exit status 0 and the guest
+serial console recorded the accepted key and command session on each boot.
+
+The stopped VJFS disk preserved both sets of evidence. The nested image
+passed `qemu-img check`, and its saved 512-byte sector matched the earlier
+replay. The replay used the original handshake and watchdog deadlines.
+The strict gate and trace exporter also passed on a byte-identical disk
+decoded from the archive. The boot media, stopped disk and readbacks are in
+`~/.local/state/vinix/section17-ssh-traces.rdMoII`. Its 118-entry
+`NATIVE-SHA256SUMS` digest is
+`112898c809216551eb38997a9bb700c353ebaed9961825e165097c9821531122`.

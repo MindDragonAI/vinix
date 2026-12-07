@@ -3172,6 +3172,10 @@ records the native workflows and the remaining acceptance gates.
   restored memory and disk in the original and a fresh paused QEMU process,
   matched the saved firmware bytes, and recovered after a QMP client
   disconnect on both guest architectures under macOS TCG.
+  On [installed ARM64 Vinix](tests/development/vm-live-snapshot/README.md#installed-arm64-results-on-8-december-2026),
+  signed QEMU saved and restored the snapshot as UID/GID 1000. Independent
+  readback matched the saved disk sector. The guest reached the post-restore
+  resume deadline before it could verify the restored memory.
   The [VM manager's installer workflow](tools/development/virtual-machines.md#install-from-an-iso)
   booted Alpine installers on both architectures in host QEMU and installed
   and rebooted the AArch64 guest from its provisioned disk. An ordinary account
@@ -3209,7 +3213,10 @@ records the native workflows and the remaining acceptance gates.
   on installed x86-64 Vinix passed guest-agent queries, pinned-key SSH as UID
   1000 and both key refusal checks on the first cold boot. The second boot
   passed agent queries and no-key refusal before the signed SSH command
-  reached its 150-second watchdog without a reply. The
+  reached its 150-second watchdog without a reply. The later
+  [instrumented installed replay](tests/development/vm-installed-host.md#installed-x86-64-ssh-qualification-on-8-december-2026)
+  passed agent queries, pinned-key SSH, both key refusals and exact disk
+  readback on both cold boots. The
   [ARM64 guest integration check](tests/development/vm-installed-host.md#guest-integration-on-2-december-2026)
   verified the Alpine guest agent, a loopback-only forward and SSH that
   refused connections without a key and accepted the pinned key. The
