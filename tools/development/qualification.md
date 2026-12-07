@@ -32,6 +32,7 @@ uploads are disabled in project command environments.
 | --- | --- |
 | C / C++ | Compile with symbols, create/join a thread, use collections (C++), write and read back a file, execute the resulting binary. |
 | V | Compile the project with the installed native C compiler, use an array, write/read a file and execute the exact binary. |
+| V modules | Discover and run tests in an application and its local library with `v test`, then build and execute that application. |
 | Rust / Cargo | Compile or build offline, run a thread, use a vector, write/read a file and execute the exact binary. |
 | Go | Build, communicate with a goroutine through a channel, write/read a file and execute the exact binary. |
 | Go modules | Resolve a versioned requirement using a local replacement, run vet and uncached tests for both modules, and build and execute the application with unchanged module manifests. |
@@ -59,6 +60,9 @@ directly to the compiler rather than its shell wrapper. The profile still
 invokes the selected native C compiler and executes the resulting binary;
 compiler startup alone cannot pass it. Host V invocations retain their host
 target settings.
+
+The [V module gate](../../tests/development/v-module.md) runs both test files
+through the public test runner before compiling and executing the application.
 
 The [V guest controller](../../tests/development/README.md) can stage a prepared
 native musl GCC SDK and run the C/C++ projects as UID/GID 1000. Supplying a

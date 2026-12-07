@@ -127,18 +127,10 @@ fn (mut runner Runner) profile(name string) ! {
 		}
 		'v' {
 			runner.write('main.v', v_source)!
-			mut v_args := ['-gc', 'none', '-cc', tool('cc')!, '-o', 'project', 'main.v']
-			kernel := os.uname()
-			if kernel.sysname.to_lower() == 'vinix' {
-				// Match the installed native compiler's defaults without requiring
-				// a shell wrapper. Keep V3 workers serial and make failures final.
-				v_args.prepend(['-no-retry-compilation', '-no-parallel',
-					'-no-memory-limit', '-os', 'vinix', '-arch',
-					if kernel.machine == 'aarch64' { 'arm64' } else { 'amd64' }, '-musl'])
-			}
-			runner.command('v', v_args)!
+			runner.command('v', [...v_compiler_options()!, '-o', 'project', 'main.v'])!
 			runner.verify_binary('project')!
 		}
+		'v-module' { runner.v_module_project()! }
 		'rust' {
 			runner.write('main.rs', rust_source)!
 			runner.command('rustc', ['--edition=2021', '-g', ...runner.native_rust_flags()!, '-o',
@@ -192,6 +184,18 @@ fn (mut runner Runner) profile(name string) ! {
 		'http' { runner.http_project()! }
 		else { return error('unknown profile') }
 	}
+}
+
+fn v_compiler_options() ![]string {
+	mut options := ['-gc', 'none', '-cc', tool('cc')!]
+	kernel := os.uname()
+	if kernel.sysname.to_lower() == 'vinix' {
+		// Match the installed compiler defaults and keep V3 workers serial.
+		options.prepend(['-no-retry-compilation', '-no-parallel', '-no-memory-limit',
+			'-os', 'vinix', '-arch', if kernel.machine == 'aarch64' { 'arm64' } else { 'amd64' },
+			'-musl'])
+	}
+	return options
 }
 
 fn (runner Runner) native_rust_flags() ![]string {

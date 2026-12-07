@@ -27,10 +27,10 @@ fn test_qualification_command_budget_is_bounded_and_records_timeout() {
 fn test_qualification_compiles_executes_and_reopens_database_with_receipts() {
 	root := sourcecommand.temporary('vinix-qualification')!
 	defer { os.rmdir_all(root) or {} }
-	report := qualify(['c', 'cpp', 'v', 'make', 'sqlite'], root + '/results', false)!
+	report := qualify(['c', 'cpp', 'v', 'v-module', 'make', 'sqlite'], root + '/results', false)!
 	assert report.all_selected_passed, json2.encode(report)
 	assert report.complete
-	assert report.results.len == 5
+	assert report.results.len == 6
 	assert report.uid == os.getuid()
 	assert report.context == if os.uname().sysname.to_lower() == 'vinix' {
 		'vinix-native'
