@@ -67,7 +67,7 @@ fn verify_development_disk(arch string, disk string, qmp string, state string, b
 		return error('expected the disposable 6 GiB development disk')
 	}
 	os.mkdir(state)!
-	boot(arch, '', qmp, state, disk, boot_name, dev_marker + ' PASS', false)!
+	boot(arch, '', qmp, state, disk, boot_name, dev_marker + ' PASS', false, .none)!
 	require_development_mount(state, boot_name)!
 }
 
@@ -123,14 +123,14 @@ fn check(arch string, iso string, qmp string, state string, volumes []string, mo
 		occupied := system_start * sector + (128 << 20)
 		occupied_data := 'unrelated data in the proposed system partition'
 		write_at(disk, occupied, occupied_data)!
-		boot(arch, iso, qmp, state, disk, 'refused', refused_marker, false)!
+		boot(arch, iso, qmp, state, disk, 'refused', refused_marker, false, mode)!
 		if read_at(disk, boot_start * sector, 64 << 20)!.any(it != 0)
 			|| read_at(disk, system_start * sector, 1024)!.any(it != 0)
 			|| read_at(disk, occupied, occupied_data.len)!.bytestr() != occupied_data {
 			return error('the installer wrote to an occupied target')
 		}
 		write_at(disk, occupied, '\x00'.repeat(occupied_data.len))!
-		boot(arch, iso, qmp, state, disk, 'installed', installed_marker, false)!
+		boot(arch, iso, qmp, state, disk, 'installed', installed_marker, false, mode)!
 		if development {
 			build := match mode {
 				.desktop, .desktop_seat { 'disk-desktop-build' }
@@ -138,12 +138,12 @@ fn check(arch string, iso string, qmp string, state string, volumes []string, mo
 				else { 'disk-build' }
 			}
 			verify := if mode in [.desktop_seat, .combined] { 'disk-desktop-seat' } else { 'disk-verify' }
-			boot(arch, '', qmp, state, disk, build, dev_marker + ' BUILT', false)!
-			boot(arch, '', qmp, state, disk, verify, dev_marker + ' PASS', false)!
+			boot(arch, '', qmp, state, disk, build, dev_marker + ' BUILT', false, mode)!
+			boot(arch, '', qmp, state, disk, verify, dev_marker + ' PASS', false, mode)!
 			for name in [build, verify] { require_development_mount(state, name)! }
 		} else {
 			boot(arch, '', qmp, state, disk, 'disk-only',
-				if history { history_marker + ' PASS' } else { passed }, false)!
+				if history { history_marker + ' PASS' } else { passed }, false, mode)!
 		}
 	}
 	if primary != read_at(disk, 0, primary.len)!
@@ -174,16 +174,16 @@ fn copy_volume(volume string, disk string) ! {
 
 fn check_btrfs_install(arch string, iso string, qmp string, state string, disk string, volumes []string) ! {
 	copy_volume(volumes[1], disk)!
-	boot(arch, iso, qmp, state, disk, 'refused', wrote, true)!
+	boot(arch, iso, qmp, state, disk, 'refused', wrote, true, .none)!
 	refused := os.read_file(os.join_path(state, 'refused.log'))!
 	if !refused.contains('VINIX BTRFS: LIVE ROOT') || !refused.contains('VINIX BTRFS: PASS')
 		|| read_at(disk, boot_start * sector, 64 << 20)!.any(it != 0) {
 		return error('installer failed to refuse the shared Btrfs image')
 	}
 	copy_volume(volumes[0], disk)!
-	boot(arch, iso, qmp, state, disk, 'installed', wrote, true)!
+	boot(arch, iso, qmp, state, disk, 'installed', wrote, true, .none)!
 	require_installed_btrfs(state, 'installed')!
-	boot(arch, '', qmp, state, disk, 'disk-only', passed, true)!
+	boot(arch, '', qmp, state, disk, 'disk-only', passed, true, .none)!
 	require_installed_btrfs(state, 'disk-only')!
 }
 
@@ -194,8 +194,10 @@ fn require_installed_btrfs(state string, name string) ! {
 	}
 }
 
-fn development_boot_timeout() !time.Duration {
-	raw := os.getenv_opt('VINIX_PARTITION_DEVELOPMENT_TIMEOUT') or { return 900 * time.second }
+fn development_boot_timeout(default_seconds int) !time.Duration {
+	raw := os.getenv_opt('VINIX_PARTITION_DEVELOPMENT_TIMEOUT') or {
+		return time.Duration(default_seconds) * time.second
+	}
 	seconds := strconv.parse_uint(raw, 10, 64)!
 	if seconds == 0 || seconds > u64(max_i64) / u64(time.second) {
 		return error('VINIX_PARTITION_DEVELOPMENT_TIMEOUT must be a positive duration in seconds')
@@ -217,7 +219,7 @@ fn capture_desktop(qmp string, socket string, image string) ! {
 	return error('installed desktop framebuffer contains one color')
 }
 
-fn boot(arch string, iso string, qmp string, state string, disk string, name string, expected string, use_btrfs bool) ! {
+fn boot(arch string, iso string, qmp string, state string, disk string, name string, expected string, use_btrfs bool, mode FixtureMode) ! {
 	arm := arch == 'arm64'
 	qemu := os.find_abs_path_of_executable(if arm {
 		'qemu-system-aarch64'
@@ -229,7 +231,9 @@ fn boot(arch string, iso string, qmp string, state string, disk string, name str
 	log := os.join_path(state, '${name}.log')
 	socket := os.join_path(state, 'qmp.sock')
 	development := name in ['disk-build', 'disk-kernel-build', 'disk-verify', 'disk-desktop-build', 'disk-desktop-seat']
-	memory := if name in ['disk-kernel-build', 'disk-desktop-build'] { '8192' } else if development { '4096' } else { '2048' }
+	memory := if name == 'disk-kernel-build' && !arm { '12288' }
+		else if name in ['disk-kernel-build', 'disk-desktop-build'] { '8192' }
+		else if development { '4096' } else { '2048' }
 	mut argv := ['-m', memory, '-smp', '2', '-display', 'none', '-serial', 'file:${log}',
 		'-no-reboot', '-nic', 'none']
 	if iso != '' || name == 'disk-desktop-seat' {
@@ -279,11 +283,15 @@ fn boot(arch string, iso string, qmp string, state string, disk string, name str
 		wait_for(mut vm, log, desktop_painted, false, 240 * time.second)!
 		capture_desktop(qmp, socket, os.join_path(state, 'desktop.ppm'))!
 	}
-	// The x86 kernel plan allows two hours for make under TCG. Also allow
-	// time for the sampler, filesystem checks and boot outside that step.
-	timeout := if name == 'disk-kernel-build' && !arm { 8100 * time.second
+	// The combined SDK includes two compiler trees, and the build boot runs
+	// the userland and desktop plans after the native kernel plan.
+	timeout := if mode == .combined && name == 'installed' {
+		if arm { 1800 * time.second } else { 2700 * time.second }
+	} else if mode == .combined && name == 'disk-kernel-build' {
+		development_boot_timeout(if arm { 3900 } else { 10800 })!
+	} else if name == 'disk-kernel-build' && !arm { 8100 * time.second
 	} else if name in ['disk-kernel-build', 'disk-desktop-build'] { 3900 * time.second
-	} else if name in ['disk-build', 'disk-verify'] { development_boot_timeout()!
+	} else if name in ['disk-build', 'disk-verify'] { development_boot_timeout(900)!
 	} else if development || development_installer { 900 * time.second
 	} else { 240 * time.second }
 	wait_for(mut vm, log, expected, false, timeout)!

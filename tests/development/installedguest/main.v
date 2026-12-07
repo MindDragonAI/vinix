@@ -208,6 +208,7 @@ fn developer_workload(kind installedproof.WorkloadKind, device u64, verify bool,
 	output := workload.output
 	receipt := output + '/persisted.sha256'
 	if !verify {
+		println('${prefix} BUILD ${kind}')
 		status := os.system_args(['/usr/bin/vinix-build', 'build', workload.plan, output])
 		if status != 0 {
 			mut names := ['kernel', 'test', 'compile', 'run', 'prepare-payload', 'copy-payload', 'pack-package',

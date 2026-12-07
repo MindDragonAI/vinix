@@ -103,11 +103,11 @@ before `--kernel`, and use the plan and `initramfs.tar` from the qualified
 `run11` replay. The x86-64 plan allows two hours for each build step under
 QEMU TCG.
 
-The first disk-only boot uses 8 GiB of RAM and builds the kernel as UID/GID
-1000 on the installed VJFS volume. A second disk-only boot verifies the
-installed build receipt, kernel and log. On x86-64 it also verifies the
-native sampler ELF, generated C and sampler logs. The host extracts the
-evidence from the installed partition, verifies the receipt and checks
+The first disk-only boot uses 8 GiB of RAM on ARM64 and 12 GiB on x86-64.
+It builds the kernel as UID/GID 1000 on the installed VJFS volume. A second
+disk-only boot verifies the installed build receipt, kernel and log. On
+x86-64 it also verifies the native sampler ELF, generated C and sampler logs.
+The host extracts the evidence from the installed partition, verifies the receipt and checks
 that the kernel ELF contains symbols and DWARF sections.
 
 The controller copies the complete disk image into `candidate.img`, places
@@ -204,17 +204,21 @@ the rebuilt `lscpu`. The rebuilt `init` runs its `--version` entry point.
 ## Combined installed build
 
 Use `--combined` to build the kernel, desktop, userland tools and package on
-one installed system. Start with the native kernel plan's SDK root and
-preserve its pinned files and directories. From the desktop SDK, stage its
-runtime assets, `/usr/share/vinix/desktop-dev`, `/usr/bin/vinix-desktop-build`,
-`/usr/bin/tcc`, `/usr/lib/tcc`,
-`/usr/lib/libtcc.so` and `/usr/sbin/vinix-session`. Stage the matching desktop
-V installation in `/opt/vlang-desktop` with its `VERSION` and `vlib`. The
-kernel and userland use `/usr/lib/vlang`. Provide the core commands required by
-the desktop helper on `/usr/bin:/bin`, including `awk`, `cat`, `chmod`, `cmp`
-and `mktemp`, and the account files described in the desktop-seat workflow.
-Seal the merged root archive. The guest verifies the compiler and tool pins
-when it runs each plan.
+one installed system. Merge the native kernel plan's SDK archive and a
+same-architecture desktop-seat SDK archive. The stager preserves the kernel
+SDK's compiler and toolchain. It adds the desktop source, builder, TinyCC,
+session launcher and missing account and applet files. The desktop's V
+installation goes in `/opt/vlang-desktop`. The kernel and userland use
+`/usr/lib/vlang`.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|tools' run tools/development/stage-installed-sdk.v \
+  KERNEL_SDK_ARCHIVE KERNEL_SDK_SHA256 DESKTOP_SDK_ARCHIVE DESKTOP_SDK_SHA256 NEW_STAGE
+```
+
+Use `NEW_STAGE/installed-sdk.tar.gz` and the SHA-256 printed by the stager.
+The input and output pins are recorded in `NEW_STAGE/inputs.json`. The guest
+verifies the compiler and tool pins when it runs each plan.
 
 Supply full Git revisions for the kernel and desktop in the `--combined`
 option and for userland after the SDK hash. The recorded revisions identify
@@ -229,6 +233,10 @@ v -cc cc -path '@vlib|@vmodules|.|tools' run \
 
 The first disk-only boot runs three plans as UID/GID 1000. The userland
 plan builds the package CLI and uses it to package the rebuilt `lscpu`.
+The combined build boot allows 3,900 seconds on ARM64 and 10,800 seconds on
+x86-64 TCG. Override that outer deadline with
+`VINIX_PARTITION_DEVELOPMENT_TIMEOUT` in seconds. The individual build plans
+retain their own step deadlines.
 The next cold boot verifies the receipts and artifacts together and gives
 the rebuilt compositor the display seat. The controller reads the evidence
 from VJFS, then places the exact kernel ELF in the EFI partition on a copy
