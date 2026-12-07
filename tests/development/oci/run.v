@@ -119,21 +119,19 @@ fn run() ! {
 	os.cp(source + '/' + config, bundle + '/config.json')!
 	os.cp(init, bundle + '/rootfs/probe')!
 	os.chmod(bundle + '/rootfs/probe', 0o755)!
-	probe_marker := if devices && runtime_name == 'runc' { 'OCI RUNC DEVICE POLICY VERIFIED' } else { 'OCI PROBE PASS' }
+	probe_marker := if devices && runtime_name == 'runc' { 'OCI RUNC DEVICE POLICY VERIFIED' }
+		else { 'OCI CONTAINER PROBE VERIFIED' }
 	mut required := ['HWTEST START oci-${runtime_name}', probe_marker, 'OCI LIFECYCLE PASS',
 		'HWTEST END oci-${runtime_name}']
-	if pids { required << ['OCI PIDS CREATED PASS', 'OCI PIDS PASS', 'OCI PIDS CLEANUP PASS'] }
-	if memory { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY PASS', 'OCI MEMORY CLEANUP PASS'] }
-	if cpu { required << ['OCI CPU CREATED PASS', 'OCI CPU PASS', 'OCI CPU CLEANUP PASS'] }
-	if namespaces { required << ['OCI NETWORK NAMESPACE PASS', 'OCI IPC NAMESPACE PASS', 'OCI NAMESPACES OUTER PASS'] }
-	if storage { required << ['OCI STORAGE PROBE PASS', 'OCI STORAGE READBACK PASS'] }
-	if rootless && storage {
-		required << ['OCI ROOTLESS STORAGE OUTER PASS', 'OCI ROOTLESS STORAGE BIND PASS']
+	if pids { required << ['OCI PIDS CREATED PASS', 'OCI PIDS CLEANUP PASS'] }
+	if memory { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY CLEANUP PASS'] }
+	if cpu { required << ['OCI CPU CREATED PASS', 'OCI CPU CLEANUP PASS'] }
+	if namespaces { required << 'OCI NAMESPACES OUTER PASS' }
+	if storage {
+		required << 'OCI STORAGE READBACK PASS'
+		if rootless { required << 'OCI ROOTLESS STORAGE OUTER PASS' }
 	}
-	if seccomp {
-		required << ['OCI ROOTLESS SECCOMP PROBE PASS', 'OCI ROOTLESS SECCOMP EXEC PASS',
-			'OCI ROOTLESS SECCOMP OUTER PASS']
-	}
+	if seccomp { required << 'OCI ROOTLESS SECCOMP OUTER PASS' }
 	if devices {
 		required << ['OCI DEVICES ACCESS PASS', 'OCI DEVICES AUTHORITY PASS',
 			'OCI DEVICES INHERITANCE PASS', 'OCI DEVICES LIFETIME PASS', 'OCI DEVICES VERIFIER PASS']
@@ -147,7 +145,7 @@ fn run() ! {
 		os.write_file(etc + '/passwd', 'root:x:0:0:root:/root:/bin/false\ndeveloper:x:1000:1000:Developer:/oci:/bin/false\n')!
 		os.write_file(etc + '/group', 'root:x:0:\ndeveloper:x:1000:\n')!
 		required << ['OCI MEMORY DEVICES PASS', 'OCI ROOTLESS HOST uid=1000 euid=1000 gid=1000 egid=1000',
-			'OCI ROOTLESS VERSION PASS', 'OCI ROOTLESS MAPS PASS']
+			'OCI ROOTLESS VERSION PASS']
 	}
 	outcome := hwhost.run_scenario(host, hwhost.Scenario{
 		name: 'oci-${runtime_name}'

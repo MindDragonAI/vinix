@@ -545,6 +545,22 @@ fn runtime_command(root string, arguments []string) !os.Result {
 	return os.Result{output: output, exit_code: process.code}
 }
 
+fn verify_container_output(output string) ! {
+	mut markers := ['OCI PROBE PASS']
+	$if oci_rootless ? { markers << 'OCI ROOTLESS MAPS PASS' }
+	$if oci_pids ? { markers << 'OCI PIDS PASS' }
+	$if oci_memory ? { markers << 'OCI MEMORY PASS' }
+	$if oci_cpu ? { markers << 'OCI CPU PASS' }
+	$if oci_namespaces ? { markers << ['OCI NETWORK NAMESPACE PASS', 'OCI IPC NAMESPACE PASS'] }
+	$if oci_storage ? { markers << 'OCI STORAGE PROBE PASS' }
+	$if oci_rootless ? && oci_storage ? { markers << 'OCI ROOTLESS STORAGE BIND PASS' }
+	$if oci_seccomp ? { markers << ['OCI ROOTLESS SECCOMP PROBE PASS', 'OCI ROOTLESS SECCOMP EXEC PASS'] }
+	$if oci_runc ? && oci_devices ? { markers << ocidevice.runtime_marker }
+	for marker in markers {
+		if !output.contains(marker) { return error('${runtime_name} run did not report ${marker}') }
+	}
+}
+
 fn become_developer() ! {
 	for path in ['/oci', '/oci/state', '/oci/bundle', '/oci/bundle/config.json',
 		'/oci/bundle/rootfs', '/oci/bundle/rootfs/proc', '/oci/bundle/rootfs/dev', '/oci/bundle/rootfs/probe'] {
@@ -668,17 +684,10 @@ fn container_lifecycle() ! {
 		}
 	}
 	result := runtime_command(root, ['run', '--bundle', '/oci/bundle', 'vinix-run'])!
-	if result.exit_code != 0 || !result.output.contains('OCI PROBE PASS') {
+	if result.exit_code != 0 {
 		return error('${runtime_name} run did not pass the isolation probe')
 	}
-	$if oci_runc ? && oci_devices ? {
-		if !result.output.contains(ocidevice.runtime_marker) {
-			return error('runc run did not report the device policy verdict')
-		}
-		// Report the captured verdict after the CLI exits so kernel tracing and
-		// forwarded payload output do not share this serial marker.
-		println('OCI RUNC DEVICE POLICY VERIFIED')
-	}
+	verify_container_output(result.output)!
 	if runtime_command(root, ['state', 'vinix-run'])!.exit_code == 0 || os.exists(root + '/vinix-run') {
 		return error('${runtime_name} run left container state')
 	}
@@ -698,6 +707,12 @@ fn container_lifecycle() ! {
 	$if oci_seccomp ? {
 		verify_seccomp_policy(false)!
 		println('OCI ROOTLESS SECCOMP OUTER PASS no_new_privs=0 mode=disabled getppid=allowed before_and_after=checked')
+	}
+	// Kernel tracing can split the raw verdicts while their output is forwarded.
+	$if oci_runc ? && oci_devices ? {
+		println('OCI RUNC DEVICE POLICY VERIFIED')
+	} $else {
+		println('OCI CONTAINER PROBE VERIFIED')
 	}
 	println('OCI LIFECYCLE PASS create state delete run')
 }

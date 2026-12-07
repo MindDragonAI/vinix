@@ -334,6 +334,27 @@ retained under `/Users/alex/.local/state/vinix/section17-oci-seccomp.DITRwO`.
 `99e31d4ba94685bd32ce88a77b28ebfc06e95ea49d5e49e3a36b7ca45f94caba`.
 Decoding the compressed images matched `media-uncompressed.sha256`.
 
+### Captured OCI probe verdicts
+
+The guest harness checks the runtime's captured standard output for the isolation
+verdict and every selected profile verdict. It emits a single serial verdict
+after the runtime exits and its state is retired. This avoids losing guest
+verdicts when kernel tracing interleaves with forwarded output. An earlier
+ARM64 seccomp run timed out waiting for a split probe marker, and an overlay
+run lost its forwarded isolation, storage and UID-map markers in the same way.
+
+Ten native replays passed with the exact kernels from the cgroup device
+qualification. Both architectures passed rootless seccomp, rootless managed
+overlay, and stock `runc` device policy. ARM64 passed CPU quota and PID limits.
+x86-64 passed memory limits and network and IPC namespace isolation.
+Independent boot readback matched the kernel, signed runtime, configuration
+and probe in every replay. The four rootless boot images also decoded from
+their archives to the original SHA-256 hashes.
+
+The 97-entry `SHA256SUMS` verified under
+`/Users/alex/.local/state/vinix/section17-device-rootless.4kj2M2`. Its SHA-256 is
+`c69085c57f6645954a721cc315863a83a948721d59eacaf9254b32c7d70b2bf4`.
+
 ## Cgroup v2 PID limit qualification
 
 Set `VINIX_OCI_PIDS=1` on the command above to select the rootful

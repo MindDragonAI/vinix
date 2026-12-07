@@ -11728,8 +11728,11 @@ checks on AArch64 Ubuntu Linux `6.8.0-147-generic` and x86-64 Alpine Linux
 both native boot images.
 
 The AArch64 candidate also advanced stock signed runc 1.2.2 past its prior
-confined procfs lookup. Its standard lifecycle now stops at
-`bpf_prog_query(BPF_CGROUP_DEVICE)`, which returns `ENOSYS`.
+confined procfs lookup. This candidate returned `ENOSYS` at
+`bpf_prog_query(BPF_CGROUP_DEVICE)`. The later
+[cgroup device qualification](../tests/development/oci.md#cgroup-device-policy-qualification)
+completed the signed runtime lifecycle on AArch64 and x86-64 with an
+enforced device policy.
 
 The qualification bundle is retained at
 `/Users/alex/.local/state/vinix/section17-proc-resolve.oEV1wK`. All 33 entries
