@@ -11,11 +11,12 @@ continues booting normally. On supported systems an EPT-backed real-mode guest
 is run as a boot-time self-test before `/dev/hypervisor` is registered.
 
 The initial interface intentionally targets small firmware, boot-loader, and
-device-model experiments. Each VM has one vCPU and up to 4 GiB of guest RAM,
-backed by separate 4 KiB physical pages and a four-level EPT. Sizes are rounded
-up to a page. Creation returns `ENOMEM` if the allocation would run into the
-kernel's critical page reserve or VM setup cannot finish. An allocation failure
-releases partial RAM and allows another create request on the same descriptor.
+device-model experiments. Each VM can have up to eight vCPUs and 4 GiB of
+shared guest RAM, backed by separate 4 KiB physical pages and a four-level EPT.
+Sizes are rounded up to a page. Creation returns `ENOMEM` if the allocation
+would run into the kernel's critical page reserve or VM setup cannot finish.
+An allocation failure releases partial RAM and vCPU state and allows another
+create request on the same descriptor.
 Guest execution stops for `HLT`, I/O,
 CPUID, external interrupts, EPT faults, and the other architectural VM exits;
 userspace decides how to emulate each exit.
@@ -46,6 +47,26 @@ cleared after every exit, so a vCPU may resume on a different scheduler CPU.
 The backend requires INVEPT support and flushes EPT translations before each
 entry, including migration and reuse of an old EPT root's physical page.
 
+### Multiple vCPUs
+
+Check for `VINIX_HV_CAP_MULTI_VCPU` in `VINIX_HV_GET_CAPABILITIES`. Pass
+`struct vinix_hv_create_vcpus` to `VINIX_HV_CREATE_VM_VCPUS` with the RAM
+size, a vCPU count from 1 through `VINIX_HV_MAX_VCPUS`, and a zero reserved
+field. All vCPUs are created before the VM is published. Each vCPU owns
+its VMCS, general registers, FPU state and pending interrupt slot. File I/O
+and mappings still refer to the same guest RAM for the whole VM.
+
+For an indexed operation, pass `struct vinix_hv_vcpu` to `VINIX_HV_VCPU`.
+Set `vcpu` to a zero-based index, `reserved` to zero, `request` to an existing
+register, entry, run, advance or interrupt command, and `argument` to the
+address of that command's normal payload. Invalid indices or reserved fields
+return `EINVAL`. Other nested commands return `ENOTTY`. The direct API v1
+commands address vCPU 0 and `VINIX_HV_CREATE_VM` creates one vCPU.
+
+Userspace sets each vCPU's entry and schedules it. Operation serialization is
+per vCPU. An in-kernel interrupt controller and AP startup by SIPI remain
+open.
+
 ### External interrupts
 
 `VINIX_HV_GET_CAPABILITIES` returns a bitmask directly, even before VM creation.
@@ -53,7 +74,7 @@ When `VINIX_HV_CAP_EXTERNAL_INTERRUPT` is set, pass a pointer to a `uint32_t`
 vector in the range 0–255 to `VINIX_HV_QUEUE_INTERRUPT` on a created VM.
 Earlier API v1 kernels may return `ENOTTY` for the capability query. A kernel
 without usable interrupt-window controls returns `EOPNOTSUPP` for queue requests.
-Each VM has one pending slot. Queueing another vector returns `EBUSY` and
+Each vCPU has one pending slot. Queueing another vector returns `EBUSY` and
 preserves the original vector. Queue requests serialize with `RUN` and take
 effect on a subsequent entry.
 
@@ -121,5 +142,4 @@ int main(void) {
 }
 ```
 
-AMD SVM, ARM virtualization, multi-vCPU guests and a complete device model
-remain open.
+AMD SVM, ARM virtualization and a complete device model remain open.

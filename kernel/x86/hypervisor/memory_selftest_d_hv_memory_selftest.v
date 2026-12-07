@@ -104,14 +104,13 @@ pub fn memory_selftest() {
 		memory_number(size)
 		memory_report('\n')
 	}
-	// Both sides of PT allocation boundaries, the last RAM page and both FPU
-	// allocations. All use the production VM allocation/rollback path.
+	// Both sides of PT allocation boundaries, the last RAM page and the
+	// first vCPU's VMCS and FPU pages use the production rollback path.
 	memory.heap_trim()
 	before := memory.free_bytes()
-	for failure in [0, 1, 2, 3, 4, 5, 6, 515, 516, 517, 518, 1028, 1029, 1030, 4107, 4108, 4109,
-		4110]! {
+	for failure in [0, 1, 2, 3, 4, 5, 6, 7, 517, 518, 519, 520, 1030, 1031, 1032, 1033, 4109, 4110]! {
 		memory_test_fail_after = failure
-		mut vm := allocate_vm(16 * 1024 * 1024) or {
+		mut vm := allocate_vm(16 * 1024 * 1024, 1) or {
 			memory_check(failure < 4110, 80)
 			memory_test_fail_after = -1
 			memory.heap_trim()
@@ -125,11 +124,12 @@ pub fn memory_selftest() {
 		memory.heap_trim()
 		memory_check(memory.free_bytes() == before, 88)
 	}
-	// VMCS, PML4, PDPT, first PD, its leaf tables and every mapped frame precede
-	// the second directory. Fail its allocation, its first leaf and first frame.
+	// The vCPU pages, PML4, PDPT, first PD, its leaf tables and every mapped
+	// frame precede the second directory. Fail its allocation, its first leaf
+	// and first frame.
 	for offset in 0 .. 3 {
-		memory_test_fail_after = int(ept_directory_pages + ept_entries) + 4 + offset
-		_ = allocate_vm(ept_directory_span + page_size) or {
+		memory_test_fail_after = int(ept_directory_pages + ept_entries) + 6 + offset
+		_ = allocate_vm(ept_directory_span + page_size, 1) or {
 			memory_test_fail_after = -1
 			memory.heap_trim()
 			memory_check(memory.free_bytes() == before, 99)
@@ -137,8 +137,20 @@ pub fn memory_selftest() {
 		}
 		memory_check(false, 100)
 	}
+	// Fail each VMCS and FPU allocation and then each EPT table and frame
+	// allocation of an eight-vCPU, one-page guest.
+	for failure in 0 .. 3 * max_vcpus + 5 {
+		memory_test_fail_after = failure
+		_ = allocate_vm(page_size, max_vcpus) or {
+			memory_test_fail_after = -1
+			memory.heap_trim()
+			memory_check(memory.free_bytes() == before, 111)
+			continue
+		}
+		memory_check(false, 114)
+	}
 	for _ in 0 .. 100 {
-		mut vm := allocate_vm(8 * 1024 * 1024) or {
+		mut vm := allocate_vm(8 * 1024 * 1024, max_vcpus) or {
 			memory_check(false, 91)
 			return
 		}
@@ -148,5 +160,6 @@ pub fn memory_selftest() {
 		memory.heap_trim()
 		memory_check(memory.free_bytes() == before, 96)
 	}
+	memory_report('HYPERVISOR MULTI-VCPU ALLOCATOR PASS: all VMCS and FPU failure points, 100 eight-vCPU lifetimes\n')
 	memory_report('HYPERVISOR MEMORY SELFTEST PASS: 4 GiB, directory boundaries, rollback, 100 VM lifetimes\n')
 }

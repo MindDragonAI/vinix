@@ -210,18 +210,25 @@ pub:
 	interruption_info  u32
 }
 
-pub struct Vm {
+const max_vcpus = 8
+
+struct Vm {
+mut:
+	ram       GuestMemory
+	vcpus     [max_vcpus]&Vcpu
+	cpu_count u32
+	destroyed bool
+}
+
+struct Vcpu {
 mut:
 	l                klock.Lock
 	vmcs             u64
-	ram              GuestMemory
 	guest_fpu        u64
 	host_fpu         u64
-	destroyed        bool
 	primary_controls u32
 	interrupt        vmxinterrupt.Pending
-pub mut:
-	registers Registers
+	registers        Registers
 }
 
 fn vmwrite(field u64, value u64) bool {
@@ -364,20 +371,16 @@ fn ept_invalidation_kind(cap u64) ?u64 {
 	return none
 }
 
-fn (mut vm Vm) free_pages() {
-	vm.ram.release()
-	if vm.host_fpu != 0 {
-		memory.pmm_free(voidptr(vm.host_fpu), 1)
+fn (mut vcpu Vcpu) free_pages() {
+	if vcpu.host_fpu != 0 {
+		memory.pmm_free(voidptr(vcpu.host_fpu), 1)
 	}
-	if vm.guest_fpu != 0 {
-		memory.pmm_free(voidptr(vm.guest_fpu), 1)
+	if vcpu.guest_fpu != 0 {
+		memory.pmm_free(voidptr(vcpu.guest_fpu), 1)
 	}
-	if vm.vmcs != 0 {
-		memory.pmm_free(voidptr(vm.vmcs), 1)
+	if vcpu.vmcs != 0 {
+		memory.pmm_free(voidptr(vcpu.vmcs), 1)
 	}
-	vm.host_fpu = 0
-	vm.guest_fpu = 0
-	vm.vmcs = 0
 }
 
 fn control_msrs() (u32, u32, u32, u32) {
@@ -387,12 +390,12 @@ fn control_msrs() (u32, u32, u32, u32) {
 	return ia32_vmx_pinbased_ctls, ia32_vmx_procbased_ctls, ia32_vmx_exit_ctls, ia32_vmx_entry_ctls
 }
 
-fn (mut vm Vm) configure_vmcs() bool {
-	if C.vinix_vmx_clear(vm.vmcs) != 0 || C.vinix_vmx_load(vm.vmcs) != 0 {
+fn (mut vcpu Vcpu) configure_vmcs(eptp u64) bool {
+	if C.vinix_vmx_clear(vcpu.vmcs) != 0 || C.vinix_vmx_load(vcpu.vmcs) != 0 {
 		return false
 	}
 	defer {
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 	}
 	pin_msr, primary_msr, exit_msr, entry_msr := control_msrs()
 	pin := adjusted_control(pin_msr, 1, 1) or { return false }
@@ -400,7 +403,7 @@ fn (mut vm Vm) configure_vmcs() bool {
 	primary := adjusted_control(primary_msr, primary_required, primary_required) or {
 		return false
 	}
-	vm.primary_controls = primary
+	vcpu.primary_controls = primary
 	secondary_required := secondary_enable_ept | secondary_unrestricted_guest
 	secondary := adjusted_control(ia32_vmx_procbased_ctls2, secondary_required, secondary_required) or { return false }
 	exit_required := exit_host_address_space_size
@@ -423,7 +426,7 @@ fn (mut vm Vm) configure_vmcs() bool {
 	ok = ok && vmwrite(vmcs_pagefault_error_match, 0)
 	ok = ok && vmwrite(vmcs_cr3_target_count, 0)
 	ok = ok && vmwrite(vmcs_entry_interruption_info, 0)
-	ok = ok && vmwrite(vmcs_ept_pointer, vm.ram.pml4 | 0x1e)
+	ok = ok && vmwrite(vmcs_ept_pointer, eptp)
 	ok = ok && vmwrite(vmcs_guest_vmcs_link_pointer, ~u64(0))
 
 	// A flat real-mode guest is the smallest useful VMX execution environment.
@@ -478,97 +481,112 @@ fn (mut vm Vm) configure_vmcs() bool {
 
 // Allocate a complete ownership tree before publishing the VM. The opt-in
 // memory fixture uses this same allocator without entering VMX operation.
-fn allocate_vm(memory_size u64) ?&Vm {
-	if !guest_memory_size_valid(memory_size) {
-		return none
-	}
-	mut vm := &Vm{} @[freed]
-	vm.vmcs = alloc_page() or {
-		unsafe { free(vm) }
-		return none
-	}
-	if !vm.ram.initialise(memory_size) {
-		vm.free_pages()
-		unsafe { free(vm) }
+fn allocate_vcpu() ?&Vcpu {
+	mut vcpu := &Vcpu{} @[freed]
+	vcpu.vmcs = alloc_page() or {
+		unsafe { free(vcpu) }
 		return none
 	}
 	// FXSAVE/FXRSTOR take mapped virtual addresses, not VMX physical
 	// operands. VMX_BASIC's low-4-GiB restriction applies only to the VMCS.
-	vm.guest_fpu = guest_memory_alloc_page() or {
-		vm.free_pages()
-		unsafe { free(vm) }
+	vcpu.guest_fpu = guest_memory_alloc_page() or {
+		vcpu.free_pages()
+		unsafe { free(vcpu) }
 		return none
 	}
-	vm.host_fpu = guest_memory_alloc_page() or {
-		vm.free_pages()
-		unsafe { free(vm) }
+	vcpu.host_fpu = guest_memory_alloc_page() or {
+		vcpu.free_pages()
+		unsafe { free(vcpu) }
 		return none
 	}
 	unsafe {
 		// Initial x87 control word and MXCSR reset values in an FXSAVE image.
-		*(&u16(vm.guest_fpu + memory.get_hhdm_offset())) = 0x037f
-		*(&u32(vm.guest_fpu + memory.get_hhdm_offset() + 24)) = 0x1f80
-		*(&u32(vm.vmcs + memory.get_hhdm_offset())) = vmx_revision
+		*(&u16(vcpu.guest_fpu + memory.get_hhdm_offset())) = 0x037f
+		*(&u32(vcpu.guest_fpu + memory.get_hhdm_offset() + 24)) = 0x1f80
+		*(&u32(vcpu.vmcs + memory.get_hhdm_offset())) = vmx_revision
 	}
-	return vm
+	return vcpu
 }
 
-pub fn create(memory_size u64) ?&Vm {
-	$if hv_memory_fixture ? {
-		return allocate_vm(memory_size)
+fn allocate_vm(memory_size u64, cpu_count u32) ?&Vm {
+	if !guest_memory_size_valid(memory_size) || cpu_count == 0 || cpu_count > max_vcpus {
+		return none
 	}
-	if !available() { return none }
-	mut vm := allocate_vm(memory_size) or { return none }
-	vm.l.acquire()
-	current := cpulocal.current()
-	can_configure := current.cpu_number < u64(vmx_regions.len)
-		&& vmx_regions[current.cpu_number] != 0
-	configured := can_configure && vm.configure_vmcs()
-	vm.l.release()
-	if !configured {
-		vm.free_pages()
+	mut vm := &Vm{} @[freed]
+	// Reserve the VMCS pages before allocating RAM. Some CPUs require VMX
+	// physical operands below 4 GiB, which large RAM allocations can exhaust.
+	for i in 0 .. cpu_count {
+		vm.vcpus[i] = allocate_vcpu() or {
+			vm.destroy()
+			unsafe { free(vm) }
+			return none
+		}
+		vm.cpu_count++
+	}
+	if !vm.ram.initialise(memory_size) {
+		vm.destroy()
 		unsafe { free(vm) }
 		return none
 	}
 	return vm
 }
 
-pub fn (vm &Vm) memory_size() u64 {
+fn create(memory_size u64, cpu_count u32) ?&Vm {
+	$if hv_memory_fixture ? {
+		return allocate_vm(memory_size, cpu_count)
+	}
+	if !available() { return none }
+	mut vm := allocate_vm(memory_size, cpu_count) or { return none }
+	for i in 0 .. cpu_count {
+		mut vcpu := vm.vcpus[i]
+		vcpu.l.acquire()
+		current := cpulocal.current()
+		can_configure := current.cpu_number < u64(vmx_regions.len)
+			&& vmx_regions[current.cpu_number] != 0
+		configured := can_configure && vcpu.configure_vmcs(vm.eptp())
+		vcpu.l.release()
+		if !configured {
+			vm.destroy()
+			unsafe { free(vm) }
+			return none
+		}
+	}
+	return vm
+}
+
+fn (vm &Vm) eptp() u64 {
+	return vm.ram.pml4 | 0x1e
+}
+
+fn (vm &Vm) memory_size() u64 {
 	return vm.ram.size()
 }
 
-pub fn (vm &Vm) guest_page(page u64) voidptr {
+fn (vm &Vm) guest_page(page u64) voidptr {
 	if vm.destroyed {
 		return unsafe { nil }
 	}
 	return vm.ram.page(page)
 }
 
-pub fn (vm &Vm) copy_to_guest(guest_address u64, source voidptr, length u64) bool {
+fn (vm &Vm) copy_to_guest(guest_address u64, source voidptr, length u64) bool {
 	return !vm.destroyed && vm.ram.copy(guest_address, source, length, true)
 }
 
-pub fn (vm &Vm) copy_from_guest(destination voidptr, guest_address u64, length u64) bool {
+fn (vm &Vm) copy_from_guest(destination voidptr, guest_address u64, length u64) bool {
 	return !vm.destroyed && vm.ram.copy(guest_address, destination, length, false)
 }
 
-pub fn (mut vm Vm) set_registers(registers Registers) bool {
-	vm.l.acquire()
-	defer { vm.l.release() }
-	if vm.destroyed {
-		return false
-	}
-	vm.registers = registers
-	return true
+fn (mut vcpu Vcpu) set_registers(registers Registers) {
+	vcpu.l.acquire()
+	vcpu.registers = registers
+	vcpu.l.release()
 }
 
-pub fn (mut vm Vm) get_registers() ?Registers {
-	vm.l.acquire()
-	defer { vm.l.release() }
-	if vm.destroyed {
-		return none
-	}
-	return vm.registers
+fn (mut vcpu Vcpu) get_registers() Registers {
+	vcpu.l.acquire()
+	defer { vcpu.l.release() }
+	return vcpu.registers
 }
 
 fn segment_base(gdt C.vinix_vmx_descriptor, selector u16) u64 {
@@ -614,91 +632,91 @@ fn write_host_state() bool {
 	return ok
 }
 
-fn (mut vm Vm) write_guest_entry(rip u64, rsp u64, rflags u64) bool {
+fn write_guest_entry(rip u64, rsp u64, rflags u64) bool {
 	return vmwrite(vmcs_guest_rip, rip) && vmwrite(vmcs_guest_rsp, rsp)
 		&& vmwrite(vmcs_guest_rflags, rflags | 2)
 }
 
-pub fn (mut vm Vm) set_entry(rip u64, rsp u64, rflags u64) bool {
-	vm.l.acquire()
-	defer { vm.l.release() }
+fn (mut vcpu Vcpu) set_entry(rip u64, rsp u64, rflags u64, memory_size u64) bool {
+	vcpu.l.acquire()
+	defer { vcpu.l.release() }
 	current := cpulocal.current()
-	if vm.destroyed || rip >= vm.memory_size() || rsp > vm.memory_size()
+	if rip >= memory_size || rsp > memory_size
 		|| current.cpu_number >= u64(vmx_regions.len) || vmx_regions[current.cpu_number] == 0
-		|| C.vinix_vmx_load(vm.vmcs) != 0 {
+		|| C.vinix_vmx_load(vcpu.vmcs) != 0 {
 		return false
 	}
-	ok := vm.write_guest_entry(rip, rsp, rflags)
-	if C.vinix_vmx_clear(vm.vmcs) != 0 {
+	ok := write_guest_entry(rip, rsp, rflags)
+	if C.vinix_vmx_clear(vcpu.vmcs) != 0 {
 		return false
 	}
 	return ok
 }
 
-pub fn (mut vm Vm) advance_rip(length u32) bool {
-	vm.l.acquire()
-	defer { vm.l.release() }
+fn (mut vcpu Vcpu) advance_rip(length u32) bool {
+	vcpu.l.acquire()
+	defer { vcpu.l.release() }
 	current := cpulocal.current()
-	if vm.destroyed || current.cpu_number >= u64(vmx_regions.len)
-		|| vmx_regions[current.cpu_number] == 0 || C.vinix_vmx_load(vm.vmcs) != 0 {
+	if current.cpu_number >= u64(vmx_regions.len)
+		|| vmx_regions[current.cpu_number] == 0 || C.vinix_vmx_load(vcpu.vmcs) != 0 {
 		return false
 	}
 	rip := vmread(vmcs_guest_rip) or {
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return false
 	}
 	ok := vmwrite(vmcs_guest_rip, rip + length)
-	if C.vinix_vmx_clear(vm.vmcs) != 0 {
+	if C.vinix_vmx_clear(vcpu.vmcs) != 0 {
 		return false
 	}
 	return ok
 }
 
-pub fn (mut vm Vm) get_entry() ?(u64, u64, u64) {
-	vm.l.acquire()
-	defer { vm.l.release() }
+fn (mut vcpu Vcpu) get_entry() ?(u64, u64, u64) {
+	vcpu.l.acquire()
+	defer { vcpu.l.release() }
 	current := cpulocal.current()
-	if vm.destroyed || current.cpu_number >= u64(vmx_regions.len)
-		|| vmx_regions[current.cpu_number] == 0 || C.vinix_vmx_load(vm.vmcs) != 0 {
+	if current.cpu_number >= u64(vmx_regions.len)
+		|| vmx_regions[current.cpu_number] == 0 || C.vinix_vmx_load(vcpu.vmcs) != 0 {
 		return none
 	}
 	rip := vmread(vmcs_guest_rip) or {
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
 	rsp := vmread(vmcs_guest_rsp) or {
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
 	rflags := vmread(vmcs_guest_rflags) or {
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
-	if C.vinix_vmx_clear(vm.vmcs) != 0 {
+	if C.vinix_vmx_clear(vcpu.vmcs) != 0 {
 		return none
 	}
 	return rip, rsp, rflags
 }
 
-fn (mut vm Vm) queue_interrupt(vector u8) bool {
-	vm.l.acquire()
-	defer { vm.l.release() }
-	return !vm.destroyed && vm.interrupt.queue(vector)
+fn (mut vcpu Vcpu) queue_interrupt(vector u8) bool {
+	vcpu.l.acquire()
+	defer { vcpu.l.release() }
+	return vcpu.interrupt.queue(vector)
 }
 
 // Rewrite both fields for every capable entry, including after migration,
 // delivery and errors. VMCLEAR does not erase them from the VMCS.
-fn (vm &Vm) prepare_interrupt() ?vmxinterrupt.Entry {
+fn (vcpu &Vcpu) prepare_interrupt() ?vmxinterrupt.Entry {
 	mut entry := vmxinterrupt.Entry{}
 	if !boot_irq_window {
 		return entry
 	}
-	mut primary := vm.primary_controls
-	if vm.interrupt.waiting() {
+	mut primary := vcpu.primary_controls
+	if vcpu.interrupt.waiting() {
 		rflags := vmread(vmcs_guest_rflags) or { return none }
 		blocking := vmread(vmcs_guest_interruptibility) or { return none }
 		activity := vmread(vmcs_guest_activity) or { return none }
-		entry = vm.interrupt.prepare(rflags, blocking, activity)
+		entry = vcpu.interrupt.prepare(rflags, blocking, activity)
 		if entry.window {
 			primary |= primary_interrupt_window
 		}
@@ -712,15 +730,12 @@ fn (vm &Vm) prepare_interrupt() ?vmxinterrupt.Entry {
 
 // run enters the guest until the next VM exit. The VMCS is cleared after each
 // run so a later call may safely execute on another scheduler CPU.
-pub fn (mut vm Vm) run() ?VmExit {
+fn (mut vcpu Vcpu) run(eptp u64) ?VmExit {
 	$if hv_memory_fixture ? {
 		return none
 	}
-	vm.l.acquire()
-	defer { vm.l.release() }
-	if vm.destroyed {
-		return none
-	}
+	vcpu.l.acquire()
+	defer { vcpu.l.release() }
 	current := cpulocal.current()
 	if current.cpu_number >= u64(vmx_regions.len) || vmx_regions[current.cpu_number] == 0 {
 		return none
@@ -728,25 +743,25 @@ pub fn (mut vm Vm) run() ?VmExit {
 	// An EPT root's physical page can be recycled after destruction. Flush
 	// before every entry on this CPU, including migration to another CPU.
 	kind := ept_invalidation_kind(msr.rdmsr(ia32_vmx_ept_vpid_cap)) or { return none }
-	if C.vinix_vmx_invept(kind, vm.ram.pml4 | 0x1e) != 0 { return none }
-	if C.vinix_vmx_load(vm.vmcs) != 0 {
+	if C.vinix_vmx_invept(kind, eptp) != 0 { return none }
+	if C.vinix_vmx_load(vcpu.vmcs) != 0 {
 		return none
 	}
 	if !write_host_state() {
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
-	injection := vm.prepare_interrupt() or {
-		C.vinix_vmx_clear(vm.vmcs)
+	injection := vcpu.prepare_interrupt() or {
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
-	host_fpu := voidptr(vm.host_fpu + memory.get_hhdm_offset())
-	guest_fpu := voidptr(vm.guest_fpu + memory.get_hhdm_offset())
+	host_fpu := voidptr(vcpu.host_fpu + memory.get_hhdm_offset())
+	guest_fpu := voidptr(vcpu.guest_fpu + memory.get_hhdm_offset())
 	C.vinix_vmx_fxsave(host_fpu)
 	C.vinix_vmx_fxrstor(guest_fpu)
 	fs_selector := cpu.fs_selector()
 	gs_selector := cpu.gs_selector()
-	entry_result := C.vinix_vmx_enter(unsafe { &C.vinix_vmx_registers(&vm.registers) })
+	entry_result := C.vinix_vmx_enter(unsafe { &C.vinix_vmx_registers(&vcpu.registers) })
 	// A VM exit sets the GDT limit to 0xffff and leaves no LDT: this CPU's
 	// own go back, the LDT's descriptor still in the GDT. Then the FS and GS
 	// selectors the thread had, which loaded a moment ago from the same
@@ -767,24 +782,24 @@ pub fn (mut vm Vm) run() ?VmExit {
 	if entry_result != 0 {
 		error_code := vmread(vmcs_vm_instruction_error) or { u64(-1) }
 		C.printf(c'hypervisor: VMLAUNCH failed (%llu)\n', error_code)
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
 	reason := vmread(vmcs_exit_reason) or {
-		C.vinix_vmx_clear(vm.vmcs)
+		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
 	if injection.information != 0 && reason & (u64(1) << 31) == 0 {
 		vectoring := vmread(vmcs_idt_vectoring_info) or {
-			C.vinix_vmx_clear(vm.vmcs)
+			C.vinix_vmx_clear(vcpu.vmcs)
 			return none
 		}
-		vm.interrupt.complete(injection, reason, u32(vectoring))
+		vcpu.interrupt.complete(injection, reason, u32(vectoring))
 	}
 	qualification := vmread(vmcs_exit_qualification) or { u64(0) }
 	instruction_length := vmread(vmcs_exit_instruction_length) or { u64(0) }
 	interruption_info := vmread(vmcs_exit_interruption_info) or { u64(0) }
-	if C.vinix_vmx_clear(vm.vmcs) != 0 {
+	if C.vinix_vmx_clear(vcpu.vmcs) != 0 {
 		return none
 	}
 	return VmExit{
@@ -795,16 +810,19 @@ pub fn (mut vm Vm) run() ?VmExit {
 	}
 }
 
-pub fn (mut vm Vm) destroy() {
-	vm.l.acquire()
+fn (mut vm Vm) destroy() {
 	if vm.destroyed {
-		vm.l.release()
 		return
 	}
 	vm.destroyed = true
-	vm.l.release()
-	// Only the final session reference calls destroy. Session unref defers
-	// cleanup when an outer spinlock has interrupts disabled; do not add a VM
-	// spinlock around releasing hundreds of thousands of pages here.
-	vm.free_pages()
+	// Only rollback and the final session reference can call destroy. Session
+	// unref defers cleanup if another spinlock has disabled interrupts.
+	for i in 0 .. vm.cpu_count {
+		mut vcpu := vm.vcpus[i]
+		vcpu.free_pages()
+		unsafe { free(vcpu) }
+		vm.vcpus[i] = unsafe { nil }
+	}
+	vm.cpu_count = 0
+	vm.ram.release()
 }

@@ -21,6 +21,24 @@ struct C.vinix_hv_create {
 	memory_size u64
 }
 
+struct C.vinix_hv_create_vcpus {
+	memory_size u64
+	vcpu_count  u32
+	reserved    u32
+}
+
+struct C.vinix_hv_vcpu {
+	vcpu     u32
+	reserved u32
+	request  u64
+	argument u64
+}
+
+struct C.vinix_hv_registers {
+	rax u64
+	r15 u64
+}
+
 struct C.vinix_hv_exit {
 	reason u32
 }
@@ -108,7 +126,8 @@ fn exercise_interrupt_queue() {
 	unsafe {
 		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
 		check(fd >= 0, 215)
-		check(C.ioctl(fd, usize(C.VINIX_HV_GET_CAPABILITIES), nil) == C.VINIX_HV_CAP_EXTERNAL_INTERRUPT, 216)
+		caps := C.ioctl(fd, usize(C.VINIX_HV_GET_CAPABILITIES), nil)
+		check(caps >= 0 && caps & C.VINIX_HV_CAP_EXTERNAL_INTERRUPT != 0, 216)
 		mut vector := u32(0xff)
 		check(C.ioctl(fd, usize(C.VINIX_HV_QUEUE_INTERRUPT), &vector) == -1 && *C.__errno_location() == C.ENODEV, 218)
 		mut request := C.vinix_hv_create{memory_size: 4096}
@@ -128,6 +147,55 @@ fn exercise_interrupt_queue() {
 	}
 }
 
+fn indexed(fd i32, vcpu u32, request u64, arg voidptr) i32 {
+	mut call := C.vinix_hv_vcpu{vcpu: vcpu, request: request, argument: u64(arg)}
+	return C.ioctl(fd, usize(C.VINIX_HV_VCPU), &call)
+}
+
+fn exercise_vcpu_isolation() {
+	unsafe {
+		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
+		check(fd >= 0, 240)
+		caps := C.ioctl(fd, usize(C.VINIX_HV_GET_CAPABILITIES), nil)
+		check(caps >= 0 && caps & C.VINIX_HV_CAP_MULTI_VCPU != 0, 242)
+		mut registers := C.vinix_hv_registers{}
+		check(indexed(fd, 0, C.VINIX_HV_GET_REGISTERS, &registers) == -1 && *C.__errno_location() == C.ENODEV, 244)
+		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), nil) == -1 && *C.__errno_location() == C.EFAULT, 245)
+		mut create := C.vinix_hv_create_vcpus{memory_size: 8192}
+		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == -1 && *C.__errno_location() == C.EINVAL, 248)
+		create.vcpu_count = C.VINIX_HV_MAX_VCPUS + 1
+		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == -1 && *C.__errno_location() == C.EINVAL, 250)
+		create.vcpu_count = C.VINIX_HV_MAX_VCPUS
+		create.reserved = 1
+		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == -1 && *C.__errno_location() == C.EINVAL, 253)
+		create.reserved = 0
+		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == 0, 255)
+		check(C.ioctl(fd, usize(C.VINIX_HV_VCPU), nil) == -1 && *C.__errno_location() == C.EFAULT, 256)
+		check(indexed(fd, C.VINIX_HV_MAX_VCPUS, C.VINIX_HV_GET_REGISTERS, &registers) == -1 && *C.__errno_location() == C.EINVAL, 257)
+		mut invalid := C.vinix_hv_vcpu{reserved: 1, request: C.VINIX_HV_GET_REGISTERS, argument: u64(&registers)}
+		check(C.ioctl(fd, usize(C.VINIX_HV_VCPU), &invalid) == -1 && *C.__errno_location() == C.EINVAL, 259)
+		check(indexed(fd, 0, C.VINIX_HV_GET_REGISTERS, nil) == -1 && *C.__errno_location() == C.EFAULT, 260)
+		check(indexed(fd, 0, C.VINIX_HV_CREATE_VM_VCPUS, &create) == -1 && *C.__errno_location() == C.ENOTTY, 261)
+		mut vector := u32(16)
+		for vcpu in u32(0) .. create.vcpu_count {
+			registers = C.vinix_hv_registers{rax: 0x100 + u64(vcpu), r15: 0x800 + u64(vcpu)}
+			check(indexed(fd, vcpu, C.VINIX_HV_SET_REGISTERS, &registers) == 0, 265)
+			check(indexed(fd, vcpu, C.VINIX_HV_QUEUE_INTERRUPT, &vector) == 0, 266)
+		}
+		for vcpu in u32(0) .. create.vcpu_count {
+			check(indexed(fd, vcpu, C.VINIX_HV_GET_REGISTERS, &registers) == 0, 269)
+			check(registers.rax == 0x100 + vcpu && registers.r15 == 0x800 + vcpu, 270)
+			mut exit := C.vinix_hv_exit{}
+			check(indexed(fd, vcpu, C.VINIX_HV_RUN, &exit) == -1 && *C.__errno_location() == C.EIO, 272)
+			check(indexed(fd, vcpu, C.VINIX_HV_QUEUE_INTERRUPT, &vector) == -1 && *C.__errno_location() == C.EBUSY, 273)
+		}
+		check(C.ioctl(fd, usize(C.VINIX_HV_GET_REGISTERS), &registers) == 0 && registers.rax == 0x100, 276)
+		check(C.ioctl(fd, usize(C.VINIX_HV_QUEUE_INTERRUPT), &vector) == -1 && *C.__errno_location() == C.EBUSY, 277)
+		check(C.close(fd) == 0, 278)
+		C.puts(c'HYPERVISOR MULTI-VCPU API PASS: eight isolated register banks and interrupt slots, vCPU 0 legacy ABI')
+	}
+}
+
 fn exercise(iteration int) {
 	unsafe {
 		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
@@ -137,7 +205,8 @@ fn exercise(iteration int) {
 		request.memory_size = u64(C.VINIX_HV_MAX_GUEST_MEMORY) + 1
 		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM), &request) == -1 && *C.__errno_location() == C.EINVAL, 76)
 		request.memory_size = 8 * 1024 * 1024 + 1
-		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM), &request) == 0, 78)
+		mut create := C.vinix_hv_create_vcpus{memory_size: request.memory_size, vcpu_count: C.VINIX_HV_MAX_VCPUS}
+		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == 0, 78)
 		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM), &request) == -1 && *C.__errno_location() == C.EBUSY, 79)
 		mut input := [8192]u8{}
 		mut output := [8192]u8{}
@@ -222,6 +291,7 @@ pub fn run() i32 {
 	unsafe {
 		C.setvbuf(C.stdout, nil, C._IONBF, 0)
 		exercise_interrupt_queue()
+		exercise_vcpu_isolation()
 		exercise_large_memory()
 		// Warm nodes, mappings and deferred queues, then wait beyond the five
 		// second resource retirement grace before each live-allocation sample.

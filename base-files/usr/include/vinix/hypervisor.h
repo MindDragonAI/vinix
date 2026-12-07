@@ -16,9 +16,12 @@
 #define VINIX_HV_GET_CAPABILITIES 0x48560008UL
 /* Queue one maskable external interrupt. Argument is a pointer to uint32_t. */
 #define VINIX_HV_QUEUE_INTERRUPT  0x48560009UL
+#define VINIX_HV_CREATE_VM_VCPUS  0x4856000aUL
+#define VINIX_HV_VCPU             0x4856000bUL
 
 /* Bits returned directly by VINIX_HV_GET_CAPABILITIES. */
 #define VINIX_HV_CAP_EXTERNAL_INTERRUPT (1U << 0)
+#define VINIX_HV_CAP_MULTI_VCPU          (1U << 1)
 
 #define VINIX_HV_EXIT_EXTERNAL_INTERRUPT 1
 #define VINIX_HV_EXIT_INTERRUPT_WINDOW    7
@@ -26,9 +29,24 @@
 #define VINIX_HV_EXIT_CPUID             10
 #define VINIX_HV_EXIT_IO                30
 #define VINIX_HV_MAX_GUEST_MEMORY (4ULL * 1024 * 1024 * 1024)
+#define VINIX_HV_MAX_VCPUS          8U
 
 struct vinix_hv_create {
     uint64_t memory_size;
+};
+
+struct vinix_hv_create_vcpus {
+    uint64_t memory_size;
+    uint32_t vcpu_count;
+    uint32_t reserved; /* must be zero */
+};
+
+/* Indexed form of the register, entry, run, advance and interrupt ioctls. */
+struct vinix_hv_vcpu {
+    uint32_t vcpu;
+    uint32_t reserved; /* must be zero */
+    uint64_t request;
+    uint64_t argument; /* userspace pointer to the existing request payload */
 };
 
 struct vinix_hv_registers {

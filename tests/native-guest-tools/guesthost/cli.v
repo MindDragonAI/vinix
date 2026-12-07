@@ -99,7 +99,8 @@ fn command_checked(arguments []string, family string) !int {
 		options << hosttest.Option{ name: '--arch', value: true, choices: ['aarch64', 'x86_64'] }
 	}
 	if family == 'hypervisor' {
-		options << [hosttest.Option{ name: '--require-vmx' }, hosttest.Option{ name: '--require-irq' }]
+		options << [hosttest.Option{ name: '--require-vmx' }, hosttest.Option{ name: '--require-irq' },
+			hosttest.Option{ name: '--require-vcpus' }]
 	}
 	if family == 'generic' {
 		for name in ['--source', '--prebuilt-init', '--expect', '--fail'] {
@@ -137,12 +138,13 @@ fn command_checked(arguments []string, family string) !int {
 		}
 		'hypervisor' {
 			mut expected := ['HYPERVISOR GUEST PASS']
-			nested_vmx := parsed.has('--require-vmx') || parsed.has('--require-irq')
+			nested_vmx := parsed.has('--require-vmx') || parsed.has('--require-irq') || parsed.has('--require-vcpus')
 			if nested_vmx && arch != 'x86_64' {
 				return error_with_code('hardware VMX qualification requires --arch x86_64', 2)
 			}
 			if parsed.has('--require-vmx') { expected << 'HYPERVISOR EXECUTION PASS' }
 			if parsed.has('--require-irq') { expected << 'HYPERVISOR INTERRUPT EXECUTION PASS' }
+			if parsed.has('--require-vcpus') { expected << 'HYPERVISOR MULTI-VCPU EXECUTION PASS' }
 			return guest(root() + '/tests/hypervisor/guestfixture/core.v', '', state, kernel_dir, arch,
 				expected, ['HYPERVISOR FAIL:'], false, false, timeout, nested_vmx: nested_vmx)!
 		}

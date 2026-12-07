@@ -32,6 +32,12 @@ policy checks run with `v -cc cc test kernel/x86/vmxinterrupt` and cover all
 256 vector encodings, masking and activity states, failed entries and
 interrupted vectoring.
 
+Use `--require-vcpus` on an x86 KVM host with nested VT-x to require the
+two-vCPU execution marker. The hardware fixture runs both vCPUs on one
+shared EPT. The first writes a byte into guest RAM and halts. The second
+reads that byte, emits it on port `0xe9`, and halts. It checks the separate
+entry and register state and the legacy commands for vCPU 0.
+
 The maintained guest fixture is `guestfixture/core.v`. Its 15 assertions and
 failure line numbers remain those of the original independent C fixture.
 `tests/hypervisor/host-test --state-dir /new/isolated/directory`
@@ -43,10 +49,11 @@ claim physical VMX execution.
 
 ## Guest memory and session lifetime
 
-Build an isolated x86 kernel with `VFLAGS='-d hv_memory_selftest -d hv_memory_fixture'`
-and run the V controller:
+Build an isolated x86 kernel and run the V controller:
 
 ```
+make -C /path/to/isolated/kernel ARCH=x86_64 \
+  VFLAGS='-d hv_memory_selftest -d hv_memory_fixture'
 tests/hypervisor/run-memory /path/to/isolated/kernel /path/to/new/state
 ```
 
@@ -55,13 +62,16 @@ scheduler start. It checks sizes from one byte through 4 GiB, page rounding,
 zeroed frames, EPT flags, unaligned copies across 4 KiB, 2 MiB and 1 GiB
 boundaries, overflow refusal and idempotent teardown. It injects allocation
 failures at root, directory, leaf-table, RAM and FPU allocation boundaries and
-measures exact physical free bytes after rollback and 100 VM lifetimes.
+measures exact physical free bytes after rollback and 100 eight-vCPU lifetimes.
+Every VMCS, FPU, EPT table and frame allocation of a one-page eight-vCPU guest
+is individually failed to verify partial ownership cleanup.
 
 The test-only device uses the same allocation path and keeps VM entry disabled.
 The V guest creates a 4 GiB VM and checks high-offset I/O and shared mappings
 across directory boundaries through the public API. It forces a second VM's
 allocation to return `ENOMEM`, retries on the same descriptor and verifies
-that the first VM's memory survived. It also checks 100 sessions, size limits,
+that the first VM's memory survived. It also checks 100 eight-vCPU sessions,
+size limits, independent register banks and pending interrupt slots,
 shared mappings after final close and fork, concurrent CREATE_VM, ordinary-user
 denial and rejection of private and out-of-bounds mappings. Its test-only
 interrupt capability qualifies discovery, invalid requests, pending-slot
@@ -113,3 +123,26 @@ cache build failure. All three ISO kernels matched their pinned ELFs. The
 receipt, transcripts, ISOs and checksums are retained in
 `~/.local/state/vinix/section17-vm-memory.Vmqm1W/`. Hardware entry with the
 larger memory layout needs a host with nested VT-x or physical Intel hardware.
+
+## Indexed vCPU qualification, 2026-12-07
+
+The x86-64 kernel used `6c4df27d0` plus the indexed vCPU patch, V `8f00b73`
+and QEMU 11.1.3. The 5 GiB TCG fixture restored exact physical free bytes
+after every injected rollback and 100 eight-vCPU kernel lifetimes. After
+100 public sessions and the retirement grace period, the largest growth in
+a live slab class was three objects. The eight register banks and interrupt
+slots stayed independent, and direct ioctls accessed vCPU 0. The 4 GiB memory
+and `ENOMEM` retry checks also passed.
+
+The production x86-64 TCG and AArch64 HVF boots passed the absent-device
+check. Host checks passed the public ABI, interrupt policy, the 19-case
+sanitizer comparison and 7,680 VMX control cases. The `--require-vcpus`
+runner selected KVM, which the local x86 QEMU build lacks. Two-vCPU guest
+execution remains to be qualified on a host exposing VT-x.
+
+All three boot ISOs contained the expected kernel and fixture init bytes.
+Decoding their compressed copies reproduced the tested ISO hashes. The
+46-entry manifest, exact ISOs, build logs, serial transcripts and receipt
+are in `~/.local/state/vinix/section17-vcpus.TpP9lZ`. `SHA256SUMS` verified
+with SHA-256
+`1e580f462792196c00dd325f4783405860cdc1e8651fd462860af4cd0bc20fce`.

@@ -10,12 +10,15 @@ struct C.FILE {}
 @[c_extern]
 __global C.stdout &C.FILE
 struct C.vinix_hv_create { memory_size u64 }
+struct C.vinix_hv_create_vcpus { memory_size u64 vcpu_count u32 }
+struct C.vinix_hv_vcpu { vcpu u32 request u64 argument u64 }
 struct C.vinix_hv_registers { rax u64 rdx u64 }
 struct C.vinix_hv_entry { rip u64 rsp u64 rflags u64 }
 struct C.vinix_hv_exit { reason u32 instruction_length u32 qualification u64 }
 fn C.open(&char, i32, ...) i32
 fn C.ioctl(i32, usize, ...) i32
 fn C.pwrite(i32, voidptr, usize, isize) isize
+fn C.pread(i32, voidptr, usize, isize) isize
 fn C.read(i32, voidptr, usize) isize
 fn C.close(i32) i32
 fn C.memcpy(voidptr, voidptr, usize) voidptr
@@ -108,6 +111,58 @@ fn exercise_interrupt() {
 	}
 }
 
+fn indexed(fd i32, vcpu u32, request u64, arg voidptr) i32 {
+	mut call := C.vinix_hv_vcpu{vcpu: vcpu, request: request, argument: u64(arg)}
+	return C.ioctl(fd, usize(C.VINIX_HV_VCPU), &call)
+}
+
+fn check_vcpus(condition bool, line i32) {
+	check(condition, line)
+}
+
+fn run_indexed_to_guest_exit(fd i32, vcpu u32, mut exit C.vinix_hv_exit, line i32) {
+	for _ in 0 .. 100 {
+		check_vcpus(indexed(fd, vcpu, C.VINIX_HV_RUN, exit) == 0, line)
+		if exit.reason != C.VINIX_HV_EXIT_EXTERNAL_INTERRUPT { return }
+	}
+	check_vcpus(false, line)
+}
+
+fn exercise_two_vcpus() {
+	unsafe {
+		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
+		mut create := C.vinix_hv_create_vcpus{memory_size: 0x10000, vcpu_count: 2}
+		check_vcpus(fd >= 0 && C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == 0, 145)
+		// vCPU 0: mov [0x3000], al; hlt. vCPU 1: mov al, [0x3000]; out 0xe9, al; hlt.
+		writer := [u8(0xa2), 0, 0x30, 0xf4]!
+		reader := [u8(0xa0), 0, 0x30, 0xe6, 0xe9, 0xf4]!
+		check_vcpus(C.pwrite(fd, &writer[0], writer.len, 0x1000) == writer.len, 149)
+		check_vcpus(C.pwrite(fd, &reader[0], reader.len, 0x1100) == reader.len, 150)
+		mut first := C.vinix_hv_entry{rip: 0x1000, rsp: 0x7000, rflags: 2}
+		mut second := C.vinix_hv_entry{rip: 0x1100, rsp: 0x8000, rflags: 2}
+		mut registers := C.vinix_hv_registers{rax: 0x43}
+		check_vcpus(C.ioctl(fd, usize(C.VINIX_HV_SET_REGISTERS), &registers) == 0, 154)
+		registers.rax = 0x2200
+		check_vcpus(indexed(fd, 1, C.VINIX_HV_SET_REGISTERS, &registers) == 0, 156)
+		check_vcpus(indexed(fd, 0, C.VINIX_HV_SET_ENTRY, &first) == 0, 157)
+		check_vcpus(indexed(fd, 1, C.VINIX_HV_SET_ENTRY, &second) == 0, 158)
+		mut exit := C.vinix_hv_exit{}
+		run_indexed_to_guest_exit(fd, 0, mut exit, 160)
+		check_vcpus(exit.reason == C.VINIX_HV_EXIT_HLT, 161)
+		mut marker := u8(0)
+		check_vcpus(C.pread(fd, &marker, 1, 0x3000) == 1 && marker == 0x43, 163)
+		check_vcpus(indexed(fd, 1, C.VINIX_HV_GET_ENTRY, &second) == 0 && second.rip == 0x1100 && second.rsp == 0x8000, 164)
+		run_indexed_to_guest_exit(fd, 1, mut exit, 165)
+		check_vcpus(exit.reason == C.VINIX_HV_EXIT_IO && u16(exit.qualification >> 16) == 0xe9, 166)
+		check_vcpus(indexed(fd, 1, C.VINIX_HV_GET_REGISTERS, &registers) == 0 && registers.rax == 0x2243, 167)
+		check_vcpus(C.ioctl(fd, usize(C.VINIX_HV_GET_REGISTERS), &registers) == 0 && registers.rax == 0x43, 168)
+		check_vcpus(indexed(fd, 1, C.VINIX_HV_ADVANCE_RIP, &exit.instruction_length) == 0, 169)
+		run_indexed_to_guest_exit(fd, 1, mut exit, 170)
+		check_vcpus(exit.reason == C.VINIX_HV_EXIT_HLT && C.close(fd) == 0, 171)
+		C.puts(c'HYPERVISOR MULTI-VCPU EXECUTION PASS: two VMCS exit streams and shared guest write')
+	}
+}
+
 @[export: 'main']
 pub fn run() i32 {
 	unsafe {
@@ -118,6 +173,7 @@ pub fn run() i32 {
 			C.puts(c'HYPERVISOR UNAVAILABLE: device absent; VM entry was not exercised')
 		} else {
 			mut interrupt_capable := false
+			mut multi_vcpu_capable := false
 			for iteration := u32(0); iteration < 5; iteration++ {
 				if iteration != 0 { fd = C.open(c'/dev/hypervisor', C.O_RDWR) }
 				check(fd >= 0 && C.ioctl(fd, usize(C.VINIX_HV_GET_API_VERSION), nil) == C.VINIX_HV_API_VERSION, 29)
@@ -146,12 +202,16 @@ pub fn run() i32 {
 				if iteration == 0 {
 					capabilities := C.ioctl(fd, usize(C.VINIX_HV_GET_CAPABILITIES), nil)
 					interrupt_capable = capabilities >= 0 && capabilities & C.VINIX_HV_CAP_EXTERNAL_INTERRUPT != 0
+					multi_vcpu_capable = capabilities >= 0 && capabilities & C.VINIX_HV_CAP_MULTI_VCPU != 0
 				}
 				check(C.close(fd) == 0, 52)
 			}
 			C.puts(c'HYPERVISOR EXECUTION PASS: five guests, IO/HLT exits and all GPRs')
 			if interrupt_capable {
 				exercise_interrupt()
+			}
+			if multi_vcpu_capable {
+				exercise_two_vcpus()
 			}
 		}
 		fd = C.open(c'/proc/meminfo', C.O_RDONLY)
