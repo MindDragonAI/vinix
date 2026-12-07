@@ -409,6 +409,21 @@ journal contains two approvals, one download completion, one cancellation
 and one stop attributed to local lock. Its transfer records contain no
 filenames or payload fields.
 
+### Let an unused outgoing file offer expire
+
+Use `--expire-file-send` with the same packaged OpenSSH inputs. After local
+confirmation the host leaves the first offer unused through its production
+60-second deadline. The guest verifies that the owner's file socket closes
+and records one expiry. Both pinned download forwards refuse the retired
+endpoint with zero bytes. The original RFB connection still returns a frame
+that matches the local display.
+
+Choose the outgoing file again. The owner's forward refuses access until a
+new local confirmation, then delivers the exact selected bytes once. The
+guest checks the owner-only journal's exact event order and elapsed time,
+the original file bytes, and one socket creation for each approved offer.
+Lock closes the viewer while all three SSH forwards stay connected.
+
 ### Outgoing file during video pause
 
 Use `--pause-file-send` with the same packaged OpenSSH inputs and a

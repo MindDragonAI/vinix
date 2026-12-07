@@ -25,6 +25,8 @@ const lock_tail_level = 16_000
 const login_marker = 'GRAPHICAL SSH wait for login'
 const outgoing_payload = '\x00graphical outgoing file\xff\r\n'
 const outgoing_picker_marker = 'GRAPHICAL SSH outgoing picker ready at row '
+const outgoing_expiry_marker = 'GRAPHICAL SSH approved outgoing file expired with the desktop seat active'
+const outgoing_offer_limit = time.minute
 const five_minute_limit = 5 * time.minute
 const unused_invitation_limit = 2 * time.minute
 const reload_request_path = '/home/share-owner/.vinix-fixture-reload'
@@ -40,6 +42,7 @@ enum ViewerCheck {
 	clipboard_send
 	control_takeback
 	expire_control
+	expire_file_send
 	file
 	file_send
 	reinvite
@@ -611,7 +614,9 @@ fn select_outgoing_picker_file(mut monitor qmpclient.Monitor, row int) ! {
 	click(mut monitor, 500, 184 + row % 9 * 30)!
 }
 
-fn drive_file_send(mut monitor qmpclient.Monitor, mut child os.Process, mut viewer net.TcpConn, state string, port u16, remote_socket string, paused bool) !string {
+fn drive_file_send(mut monitor qmpclient.Monitor, mut child os.Process, mut viewer net.TcpConn, state string, port u16, remote_socket string, check ViewerCheck) !string {
+	paused := check == .pause_file_send
+	expiring := check == .expire_file_send
 	wait_marker(mut child, state, outgoing_picker_marker)!
 	serial := os.read_file(state + '/boot/serial.log')!
 	row_text := serial.all_after_last(outgoing_picker_marker).all_before('\n').trim_space()
@@ -681,6 +686,28 @@ fn drive_file_send(mut monitor qmpclient.Monitor, mut child os.Process, mut view
 			return error('first frame after picker confirmation did not match the complete picker-free desktop')
 		}
 	}
+	mut expiry_evidence := ''
+	if expiring {
+		// Do not open a download channel until the guest observes socket removal
+		// and the production expiry record. An accepted request consumes the offer.
+		wait_marker_for(mut child, state, outgoing_expiry_marker, outgoing_offer_limit + 10 * time.second)!
+		if owner.poll() || other.poll() { return error('pinned file forwards did not survive offer expiry') }
+		expect_transfer_refusal(state, 'send-after-expiry', owner_probe, remote, owner_log, missing, '000 0')!
+		// The other account cannot traverse the owner's runtime directory.
+		expect_transfer_refusal(state, 'send-other-after-expiry', download_file_command(other_socket, '/dev/null'),
+			remote, other_log, 'Permission denied', '000 0')!
+		pixels := capture_matching_desktop(mut monitor, mut viewer, state, 'send-expiry')!
+		if pixels != before.width * before.height {
+			return error('the same viewer received only ${pixels} matching pixels after file expiry')
+		}
+		click(mut monitor, 792, 528)!
+		select_outgoing_picker_file(mut monitor, row)!
+		expect_transfer_refusal(state, 'send-before-replacement-confirmation', owner_probe, remote, owner_log,
+			missing, '000 0')!
+		key(mut monitor, ['ret'])!
+		wait_marker(mut child, state, 'GRAPHICAL SSH second local outgoing file offer available')!
+		expiry_evidence = 'After the first unused offer expired, both pinned download forwards refused the retired endpoint with zero bytes\nThe original RFB viewer received all ${pixels} matching pixels without new viewing consent\nA new picker selection opened no endpoint before separate local confirmation\n'
+	}
 	expect_transfer_refusal(state, 'send-wrong-uid', download_file_command(other_socket, '/dev/null'),
 		remote, other_log, 'Permission denied', '000 0')!
 	output := state + '/send-received.bin'
@@ -692,6 +719,15 @@ fn drive_file_send(mut monitor qmpclient.Monitor, mut child os.Process, mut view
 	}
 	wait_marker(mut child, state, 'GRAPHICAL SSH outgoing file downloaded once')!
 	expect_transfer_refusal(state, 'send-replayed', owner_probe, remote, owner_log, missing, '000 0')!
+	if expiring {
+		key(mut monitor, ['meta_l', 'l'])!
+		require_graphical_viewer_eof(mut viewer, 'local lock after outgoing file expiry and replacement')!
+		wait_marker(mut child, state, 'GRAPHICAL SSH lock retired the active seat and invitation')!
+		expect_transfer_refusal(state, 'send-after-lock', owner_probe, remote, owner_log, missing, '000 0')!
+		if owner.poll() || other.poll() { return error('file SSH forwards disconnected during the lock check') }
+		os.write_file(state + '/host-file-send-check.log', expiry_evidence + 'The second offer returned HTTP 200 with exactly ${outgoing_payload.len} selected bytes once\nReplay and downloads after lock returned zero bytes\nBoth file forwards stayed connected after viewer EOF\n')!
+		return expiry_evidence
+	}
 	if paused {
 		move_pointer(mut monitor, 730, 702)!
 		expect_quiet(mut viewer, 800 * time.millisecond,
@@ -1760,7 +1796,7 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
 	approve_y := match check {
 		.control_takeback, .expire_control { 666 }
-		.limit_view, .expire_view, .audio_failure, .cancel_transfers, .clipboard, .clipboard_send, .file_send, .pause_audio, .pause_clipboard, .pause_file, .pause_file_send { 594 }
+		.limit_view, .expire_view, .audio_failure, .cancel_transfers, .clipboard, .clipboard_send, .file_send, .expire_file_send, .pause_audio, .pause_clipboard, .pause_file, .pause_file_send { 594 }
 		else { 630 }
 	}
 	approved := approve_graphical_viewer(mut monitor, mut viewer, state, '03-local-consent', approve_y)!
@@ -1792,9 +1828,8 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 		evidence = drive_control_takeback(mut monitor, mut child, mut viewer, state)!
 	} else if check == .expire_control {
 		evidence = drive_expiring_control(mut monitor, mut child, mut viewer, state, approved)!
-	} else if check in [.file_send, .pause_file_send]! {
-		evidence = drive_file_send(mut monitor, mut child, mut viewer, state, ssh_port, remote_socket,
-			check == .pause_file_send)!
+	} else if check in [.file_send, .pause_file_send, .expire_file_send]! {
+		evidence = drive_file_send(mut monitor, mut child, mut viewer, state, ssh_port, remote_socket, check)!
 	} else {
 		viewer.write([u8(3), 0, 0, 0, 0, 0, 0, 16, 0, 16])!
 		expect_rfb(mut viewer, [u8(0), 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 16, 0, 0, 0, 0])!
@@ -1808,7 +1843,7 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 			else { return error('missing graphical transfer mode') }
 		}
 	}
-	if check != .pause_file_send {
+	if check !in [.pause_file_send, .expire_file_send]! {
 		mut byte := []u8{len: 1}
 		// Give the stream-local SSH channel time to propagate EOF on both guests.
 		eof_timeout := if check in [.cancel_transfers, .expire_control, .file_send, .pause_audio, .pause_clipboard, .pause_file]! { 10 * time.second } else { 3 * time.second }
@@ -1902,7 +1937,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reinvite-denied | --reinvite-expired | --reinvite-unused-expiry | --reload | --stop-paused | --pause | --pause-audio | --pause-clipboard | --pause-file | --pause-file-send | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --expire-file-send | --file | --file-send | --reinvite | --reinvite-pending | --reinvite-denied | --reinvite-expired | --reinvite-unused-expiry | --reload | --stop-paused | --pause | --pause-audio | --pause-clipboard | --pause-file | --pause-file-send | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1915,6 +1950,7 @@ fn run() ! {
 		'--clipboard-send' { ViewerCheck.clipboard_send }
 		'--control-takeback' { ViewerCheck.control_takeback }
 		'--expire-control' { ViewerCheck.expire_control }
+		'--expire-file-send' { ViewerCheck.expire_file_send }
 		'--file' { ViewerCheck.file }
 		'--file-send' { ViewerCheck.file_send }
 		'--reinvite' { ViewerCheck.reinvite }
@@ -1935,7 +1971,7 @@ fn run() ! {
 	}
 	viewer := if args.len == 6 && check == .none_ { os.abs_path(args[5]) } else { '' }
 	external := viewer != '' || check != .none_
-	transfer := check in [.audio, .file, .file_send, .pause_file, .pause_file_send]!
+	transfer := check in [.audio, .file, .file_send, .pause_file, .pause_file_send, .expire_file_send]!
 	if viewer != '' && !os.is_executable(viewer) {
 		return error('supply an executable LibVNCClient ppmtest')
 	}
@@ -1989,7 +2025,8 @@ fn run() ! {
 	}
 	if transfer { guest_flags << ['-d', 'graphical_ssh_transfer'] }
 	if check == .file { guest_flags << ['-d', 'graphical_ssh_file'] }
-	if check in [.file_send, .pause_file_send]! { guest_flags << ['-d', 'graphical_ssh_file_send'] }
+	if check in [.file_send, .pause_file_send, .expire_file_send]! { guest_flags << ['-d', 'graphical_ssh_file_send'] }
+	if check == .expire_file_send { guest_flags << ['-d', 'graphical_ssh_expire_file_send'] }
 	if check == .pause_file_send { guest_flags << ['-d', 'graphical_ssh_pause_file_send'] }
 	if check == .reinvite { guest_flags << ['-d', 'graphical_ssh_reinvite'] }
 	if check in [.reinvite_pending, .reinvite_denied, .reinvite_expired, .reinvite_unused]! {
@@ -2062,6 +2099,7 @@ fn run() ! {
 	}
 	monitor_timeout := 420 * time.second + match check {
 		.expire_control, .expire_view { five_minute_limit }
+		.expire_file_send { outgoing_offer_limit }
 		.reinvite_unused { unused_invitation_limit }
 		else { time.Duration(0) }
 	}

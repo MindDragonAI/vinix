@@ -380,7 +380,13 @@ fn outgoing_socket_creations(watch int, name string) !int {
 	return creations
 }
 
-fn graphical_file_send(path string, active string, uid u32, paused bool) ! {
+enum GraphicalOutgoingFileMode {
+	active
+	paused
+	expiring
+}
+
+fn graphical_file_send(path string, active string, uid u32, mode GraphicalOutgoingFileMode) ! {
 	file_socket := path + '-file'
 	home := '/home/${owner}'
 	selected := home + '/' + outgoing_name
@@ -401,19 +407,29 @@ fn graphical_file_send(path string, active string, uid u32, paused bool) ! {
 		return error('cannot watch outgoing socket creation')
 	}
 	report('GRAPHICAL SSH outgoing picker ready at row ${row}')
-	if paused {
+	if mode == .paused {
 		wait_sharing_record(journal, 'screen_share_video_paused', 1)!
 		report('GRAPHICAL SSH local video pause recorded')
 	}
-	offers := if paused { 1 } else { 2 }
+	offers := if mode == .paused { 1 } else { 2 }
 	for count in 1 .. offers + 1 {
 		wait_sharing_record(journal, 'screen_share_file_send_approved', count)!
 		if !os.exists(file_socket) { return error('local approval did not open the file socket') }
-		if count == 1 {
-			report('GRAPHICAL SSH local outgoing file offer available')
+		report(if count == 1 { 'GRAPHICAL SSH local outgoing file offer available' } else {
+			'GRAPHICAL SSH second local outgoing file offer available'
+		})
+		expiring := mode == .expiring && count == 1
+		completed := if mode == .expiring { count == 2 } else { count == 1 }
+		if expiring {
+			listener := os.lstat(file_socket)!
+			if listener.uid != uid || listener.mode & 0o170000 != 0o140000 {
+				return error('the approved file offer did not open an owner socket')
+			}
+			wait_path(file_socket, false, sessionipc.monotonic_millis() + 65_000)!
+			wait_sharing_record_for(journal, 'screen_share_file_send_expired', 1, 5_000)!
+		} else if completed {
 			wait_sharing_record(journal, 'screen_share_file_send_completed', 1)!
 		} else {
-			report('GRAPHICAL SSH second local outgoing file offer available')
 			wait_sharing_record(journal, 'screen_share_file_send_cancelled', 1)!
 		}
 		if os.exists(file_socket) || os.read_file(active)!.trim_space() != uid.str() {
@@ -422,11 +438,28 @@ fn graphical_file_send(path string, active string, uid u32, paused bool) ! {
 		if outgoing_socket_creations(watch, os.base(file_socket))! != 1 {
 			return error('the outgoing socket watch did not record exactly one approved offer')
 		}
-		report(if count == 1 { 'GRAPHICAL SSH outgoing file downloaded once' } else {
-			'GRAPHICAL SSH second outgoing file locally cancelled'
-		})
+		report(if expiring { 'GRAPHICAL SSH approved outgoing file expired with the desktop seat active' }
+			else if completed { 'GRAPHICAL SSH outgoing file downloaded once' }
+			else { 'GRAPHICAL SSH second outgoing file locally cancelled' })
 	}
-	if paused {
+	if mode == .expiring {
+		wait_path(active, false, sessionipc.monotonic_millis() + 15_000)!
+		wait_sharing_record(journal, 'screen_share_stopped_session_switch', 1)!
+		uptimes := check_sharing_records(journal, uid, ['screen_share_started', 'screen_share_handshake_completed',
+			'screen_share_file_send_approved', 'screen_share_file_send_expired', 'screen_share_file_send_approved',
+			'screen_share_file_send_completed', 'screen_share_stopped', 'screen_share_stopped_session_switch'])!
+		elapsed_ms := uptimes[3] - uptimes[2]
+		if uptimes[2] <= 0 || elapsed_ms < 59_750 || elapsed_ms > 65_000 {
+			return error('guest journal recorded outgoing file expiry ${elapsed_ms} ms after approval')
+		}
+		if outgoing_socket_creations(watch, os.base(file_socket))! != 0 || os.exists(file_socket)
+			|| os.read_file(selected)! != outgoing_payload {
+			return error('lock reopened the file socket or changed the selected source file')
+		}
+		report('GRAPHICAL SSH owner-only journal recorded outgoing file expiry at ${elapsed_ms} ms and one replacement completion')
+		return
+	}
+	if mode == .paused {
 		wait_sharing_record(journal, 'screen_share_video_resumed', 1)!
 		report('GRAPHICAL SSH local video resume recorded')
 		check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
@@ -756,8 +789,10 @@ fn graphical_share(uid u32) ! {
 		} $else $if graphical_ssh_file ? {
 			graphical_file(path, active, uid, false)!
 		} $else $if graphical_ssh_file_send ? {
-			paused := $if graphical_ssh_pause_file_send ? { true } $else { false }
-			graphical_file_send(path, active, uid, paused)!
+			mode := $if graphical_ssh_pause_file_send ? { GraphicalOutgoingFileMode.paused }
+				$else $if graphical_ssh_expire_file_send ? { GraphicalOutgoingFileMode.expiring }
+				$else { GraphicalOutgoingFileMode.active }
+			graphical_file_send(path, active, uid, mode)!
 		} $else $if graphical_ssh_reinvite ? {
 			graphical_reinvite(path, active, uid, .approved)!
 		} $else $if graphical_ssh_reinvite_pending ? {
