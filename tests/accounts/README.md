@@ -188,6 +188,30 @@ The complete workspaces, native logs and input pins are in
 The durable archive matched every entry in the retained workspace. Its SHA-256
 is `490a22b7ba6dad6ebd0895f682fd84af1e3b32634577a62b9ed301d16e1c1d9c`.
 
+### Aggregate service status qualification
+
+Revision `fe8a55dfd` passed five native service and admin CLI test files.
+Two focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. The parser checks covered all six states,
+an empty registry, unchanged totals after reordering, and malformed,
+duplicate and incomplete replies. The native broker passed 22 authorization,
+lifecycle, allocation and service-log tests.
+
+The installed `service-admin` scenario passed on AArch64 HVF in 8.8 seconds
+and x86-64 TCG in 72.6 seconds. In both guests, the ordinary account's
+`vinix-admin services export-status` and the direct session command produced
+the same count-only JSON for a stopped service, a temporary start, saved
+enablement with a temporary stop, backoff, and a running three-service
+dependency chain. Both commands refused an extra operand. Root and a second
+ordinary account received no aggregate report from the owner's broker.
+[Command and fields](../../docs/administration.md#administer-vinix-from-a-terminal)
+
+The complete guest workspaces, native logs and input pins are in
+`~/.local/state/vinix/section18-service-status-export.6yTZPm/service-status-export.tar.gz`.
+The archive and a fresh restoration matched all 252 inventory entries.
+Archive SHA-256 is
+`10a396dfd5aa33cd78d09958d3b34f99de7eee250ee9769ea94ed5a135f018ff`.
+
 ### Service dependency qualification
 
 Revision `65266229d` passed six focused native test files and three native
