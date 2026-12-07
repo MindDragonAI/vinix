@@ -105,6 +105,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['services', 'audit-status-json', '--directory'], ['services', 'audit-retention-json', '--directory'],
 		['services', 'audit-flush-json', '--source'], ['services', 'audit-flush-json', '--directory'],
 		['services', 'status-json', 'clock-sync'],
+		['services', 'export-status', 'clock-sync'], ['services', 'export-status', '--system'],
 		['services', 'status-detail-json', 'clock-sync'], ['services', 'dependencies-json'],
 		['services', 'wait-json', 'clock-sync', 'running'],
 		['services', 'wait-json', 'clock-sync', 'running', '1', '--system'],
@@ -170,6 +171,13 @@ fn test_service_detailed_status_uses_the_callers_session() ! {
 	assert command.program == '/usr/bin/vinix-session'
 	assert command.argv([], false) == ['--service-status-detail-json']
 	assert command.argv([], true) == ['--service-status-detail-json']
+}
+
+fn test_service_status_export_uses_the_callers_session() ! {
+	command := find(['services', 'export-status'])!
+	assert command.program == '/usr/bin/vinix-session' && !command.approves
+	assert command.argv([], false) == ['--service-export-status']
+	assert command.argv([], true) == ['--service-export-status']
 }
 
 fn test_service_wait_uses_the_callers_session() ! {

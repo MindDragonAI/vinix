@@ -7,7 +7,7 @@ session, use `ssh -t` when a command needs an interactive password prompt.
 
 | Group | Commands | Access |
 | --- | --- | --- |
-| `services` | `list`, `status`, `status-json`, `status-detail-json`, `wait-json NAME STATE SECONDS`, `dependencies-json NAME`, `logs NAME LINES`, `logs-json NAME LINES`, `export-log-counts NAME LINES`, `start NAME`, `stop NAME`, `restart NAME`, `enable NAME`, `disable NAME` | Running desktop session for the calling UID. Changes require the ordinary account's own password |
+| `services` | `list`, `status`, `status-json`, `status-detail-json`, `export-status`, `wait-json NAME STATE SECONDS`, `dependencies-json NAME`, `logs NAME LINES`, `logs-json NAME LINES`, `export-log-counts NAME LINES`, `start NAME`, `stop NAME`, `restart NAME`, `enable NAME`, `disable NAME` | Running desktop session for the calling UID. Changes require the ordinary account's own password |
 | `services` | `ssh-status`, `ssh-status-json`, `ssh-start`, `ssh-stop`, `ssh-reload`, `ssh-enable`, `ssh-disable` manage the packaged OpenSSH listener and boot startup | Administrator password or root through `vinix-authd` |
 | `services` | `ssh-check` validates the packaged OpenSSH configuration and host keys | Administrator password or root through `vinix-authd` |
 | `services` | `audit-status`, `audit-status-json` show the background collector's state and progress. `audit-retention-json` reports retention settings and verified log sizes. `audit-flush`, `audit-flush-json` save the current kernel security snapshot | Administrator password or root through `vinix-authd` |
@@ -43,6 +43,16 @@ enablement stays intact. The command acknowledges the request, and
 flag, current `requested` flag, and numeric `pid` (zero when no process is
 running). The command reads the desktop broker for the calling UID. From SSH,
 run it under the account that owns the desktop session.
+
+Use `vinix-admin services export-status` to share counts from one snapshot
+of the calling account's desktop broker. The version 1 JSON reports
+`configured` for all registered services, `enabled` for those saved to run,
+and `requested` for those the broker currently intends to run, including
+dependencies. `states` gives the actual counts for `stopped`, `starting`,
+`running`, `stopping`, `backoff`, and `failed`. Every count is present
+even when zero. The report omits service names, process IDs, commands,
+and dependency relationships. An unavailable or invalid broker reply
+returns an error with empty standard output.
 
 `vinix-admin services status-detail-json` adds restart and exit fields to the
 version 1 JSON report for the same account. `last_outcome` is `none` before a

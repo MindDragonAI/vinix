@@ -19,6 +19,34 @@ fn test_service_status_json_accepts_each_supervisor_state() ! {
 	}
 }
 
+fn test_service_status_export_counts_booleans_and_each_state_without_identity() ! {
+	header := sessioncore.service_status_header
+	rows := [
+		'worker-a\tstopped\t1\t0\t0\n',
+		'worker-b\tstarting\t0\t1\t223\n',
+		'worker-c\trunning\t0\t1\t224\n',
+		'worker-d\tstopping\t0\t0\t225\n',
+		'worker-e\tbackoff\t1\t1\t0\n',
+		'worker-f\tfailed\t0\t1\t0\n',
+		'worker-g\tstopped\t0\t0\t0\n',
+	]
+	expected := '{"version":1,"configured":7,"enabled":2,"requested":4,"states":{"stopped":2,"starting":1,"running":1,"stopping":1,"backoff":1,"failed":1}}'
+	assert service_status_json(header + rows.join(''), counts_only: true)! == expected
+	assert service_status_json(header + rows.reverse().join(''), counts_only: true)! == expected
+	assert service_status_json(header, counts_only: true)! == '{"version":1,"configured":0,"enabled":0,"requested":0,"states":{"stopped":0,"starting":0,"running":0,"stopping":0,"backoff":0,"failed":0}}'
+}
+
+fn test_service_status_export_refuses_incomplete_or_ambiguous_data() {
+	header := sessioncore.service_status_header
+	row := 'worker\trunning\t1\t1\t335\n'
+	for invalid in [header + row + row, header + row + 'broken\n', header + row.trim_right('\n'),
+		header + 'worker\tunknown\t1\t1\t335\n'] {
+		if _ := service_status_json(invalid, counts_only: true) {
+			assert false, 'exported an invalid service status reply'
+		}
+	}
+}
+
 fn test_service_wait_uses_the_exact_row_from_a_complete_verified_reply() ! {
 	header := sessioncore.service_status_header
 	neighbor := 'worker-extra\trunning\t1\t1\t335\n'

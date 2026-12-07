@@ -38,6 +38,12 @@ fn scenario_service_admin(mut t Test) {
 		t.check(root_detail.status == 1 && other_detail.status == 1
 			&& !root_detail.output.contains('"services"') && !other_detail.output.contains('"services"'),
 			'root and another UID receive no detailed status from the ordinary broker')
+		export_command := [admin_program, 'services', 'export-status']
+		root_export := run(export_command, '', none, none)
+		other_export := run(export_command, '', db, other)
+		t.check(root_export.status == 1 && other_export.status == 1
+			&& !root_export.output.contains('"states"') && !other_export.output.contains('"states"'),
+			'root and another UID receive no aggregate status from the ordinary broker')
 		dependency_command := [admin_program, 'services', 'dependencies-json', 'fixture.service']
 		root_dependencies := run(dependency_command, '', none, none)
 		other_dependencies := run(dependency_command, '', db, other)
@@ -67,6 +73,9 @@ fn scenario_service_admin(mut t Test) {
 	t.info('Service status JSON checked live state, configured and requested flags, and caller isolation')
 	if result.output.contains('administrative service status JSON matches the direct command') {
 		t.info('Administrative service status JSON matched the direct command')
+	}
+	if result.output.contains('administrative service status export matched anonymous lifecycle and graph counts') {
+		t.info('Service status export checked anonymous lifecycle and graph counts and caller isolation')
 	}
 	if result.output.contains('administrative service log JSON matched the direct command') {
 		t.info('Service log JSON checked the private tail, byte limit and caller isolation')

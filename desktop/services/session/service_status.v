@@ -24,6 +24,25 @@ struct ServiceStatusReport {
 	services []ServiceStatusRow
 }
 
+struct ServiceStateCounts {
+mut:
+	stopped  int
+	starting int
+	running  int
+	stopping int
+	backoff  int
+	failed   int
+}
+
+struct ServiceStatusCounts {
+	version    int = 1
+	configured int
+mut:
+	enabled    int
+	requested  int
+	states     ServiceStateCounts
+}
+
 fn valid_service_state(value string) bool {
 	$for state in sessioncore.ServiceState.values {
 		if value == state.name { return true }
@@ -71,7 +90,8 @@ fn parse_service_status_row(line string, detailed bool) !ServiceStatusRow {
 
 @[params]
 struct ServiceStatusFormat {
-	detailed bool
+	detailed    bool
+	counts_only bool
 }
 
 fn parse_service_status(reply string, detailed bool, mut rows []ServiceStatusRow) ! {
@@ -94,13 +114,30 @@ fn service_status_json(reply string, format ServiceStatusFormat) !string {
 	mut rows := []ServiceStatusRow{cap: sessioncore.max_services}
 	defer { unsafe { rows.free() } }
 	parse_service_status(reply, format.detailed, mut rows)!
+	if format.counts_only {
+		mut report := ServiceStatusCounts{configured: rows.len}
+		for row in rows {
+			report.enabled += int(row.enabled)
+			report.requested += int(row.requested)
+			match row.state {
+				'stopped' { report.states.stopped++ }
+				'starting' { report.states.starting++ }
+				'running' { report.states.running++ }
+				'stopping' { report.states.stopping++ }
+				'backoff' { report.states.backoff++ }
+				'failed' { report.states.failed++ }
+				else { return error('unrecognized service state for export') }
+			}
+		}
+		return json2.encode(report)
+	}
 	return json2.encode(ServiceStatusReport{ services: rows })
 }
 
-fn print_service_status(detailed bool) ! {
-	reply := if detailed { sessionipc.service_status_detail()! } else { sessionipc.service_status()! }
+fn print_service_status(format ServiceStatusFormat) ! {
+	reply := if format.detailed { sessionipc.service_status_detail()! } else { sessionipc.service_status()! }
 	defer { unsafe { reply.free() } }
-	snapshot := service_status_json(reply, detailed: detailed)!
+	snapshot := service_status_json(reply, format)!
 	defer { unsafe { snapshot.free() } }
 	println(snapshot)
 }

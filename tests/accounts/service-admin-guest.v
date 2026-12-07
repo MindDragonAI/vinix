@@ -134,6 +134,26 @@ fn service_admin_status_json(state string, configured bool, requested bool) ! {
 	}
 }
 
+@[params]
+struct ExpectedServiceStatusExport {
+	configured int
+	enabled    int
+	requested  int
+	stopped    int
+	running    int
+	backoff    int
+}
+
+fn service_admin_status_export(counts ExpectedServiceStatusExport) ! {
+	admin := run([admin_program, 'services', 'export-status'], '')
+	direct := run([service_cli_broker, '--service-export-status'], '')
+	expected := '{"version":1,"configured":${counts.configured},"enabled":${counts.enabled},"requested":${counts.requested},"states":{"stopped":${counts.stopped},"starting":0,"running":${counts.running},"stopping":0,"backoff":${counts.backoff},"failed":0}}'
+	if admin.exit_code != 0 || direct.exit_code != 0 || admin.output != direct.output
+		|| admin.output.trim_space() != expected {
+		return error('service status export differs from the expected count-only report: ${admin.output}')
+	}
+}
+
 fn service_admin_log_report(home string) ! {
 	directory := os.join_path(home, '.vinix-service-logs')
 	os.mkdir_all(directory, mode: 0o700)!
@@ -205,6 +225,7 @@ fn service_admin_restart_status(home string, password string) ! {
 	os.write_file(home + '/.service-admin-exit', 'exit')!
 	service_admin_cli('start', password)!
 	service_admin_wait('backoff', false, true)!
+	service_admin_status_export(configured: 1, requested: 1, backoff: 1)!
 	backoff := run(command, '')
 	retry_report := json2.decode[ServiceDetailReport](backoff.output)!
 	if backoff.exit_code != 0 || retry_report.version != 1 || retry_report.services.len != 1 {
@@ -304,6 +325,7 @@ fn service_admin_dependency_status(home string, password string) ! {
 	}
 	service_admin_change('start', provider_name, password)!
 	service_admin_wait_dependencies(true)!
+	service_admin_status_export(configured: 3, enabled: 2, requested: 3, running: 3)!
 	before := service_admin_graph_status()!
 	invalid := run([admin_program, 'services', 'restart', provider_name], 'incorrect\n')
 	if invalid.exit_code == 0 || service_admin_graph_status()! != before {
@@ -357,6 +379,18 @@ fn service_admin_as_owner(home string, uid u32, password string) ! {
 		return error('service status failed: ${status.output}')
 	}
 	service_admin_status_json('stopped', false, false)!
+	service_admin_status_export(configured: 1, stopped: 1)!
+	export_help := run([admin_program, 'help', 'services'], '')
+	if export_help.exit_code != 0 || !export_help.output.contains('services export-status') {
+		return error('service status export missing from CLI help')
+	}
+	for command in [[service_cli_broker, '--service-export-status', '--system'],
+		[admin_program, 'services', 'export-status', '--system']] {
+		denied := run(command, '')
+		if denied.exit_code != 2 || denied.output.contains('"states"') {
+			return error('service status export accepted an extra operand: ${denied.output}')
+		}
+	}
 	service_admin_log_report(home)!
 	invalid := run([service_cli_broker, '--service-status-json', service_cli_name], '')
 	if invalid.exit_code != 2 || invalid.output.contains('"services"') {
@@ -390,6 +424,7 @@ fn service_admin_as_owner(home string, uid u32, password string) ! {
 	service_admin_cli('start', password)!
 	service_admin_wait('running', false, true)!
 	service_admin_status_json('running', false, true)!
+	service_admin_status_export(configured: 1, requested: 1, running: 1)!
 	for _ in 0 .. 100 {
 		if (os.read_file(service_cli_worker_record) or { '' }) == uid.str() { break }
 		time.sleep(20 * time.millisecond)
@@ -404,6 +439,7 @@ fn service_admin_as_owner(home string, uid u32, password string) ! {
 	service_admin_cli('stop', password)!
 	service_admin_wait('stopped', true, false)!
 	service_admin_status_json('stopped', true, false)!
+	service_admin_status_export(configured: 1, enabled: 1, stopped: 1)!
 	service_admin_stop_broker(broker)!
 	broker = sessionipc.session_start_broker_at(home, service_cli_broker) or {
 		return error('could not restart service broker')
@@ -422,6 +458,7 @@ fn service_admin_as_owner(home string, uid u32, password string) ! {
 	service_admin_restart_status(home, password)!
 	service_admin_stop_broker(broker)!
 	service_admin_dependency_status(home, password)!
+	println('administrative service status export matched anonymous lifecycle and graph counts')
 }
 
 fn main() {
