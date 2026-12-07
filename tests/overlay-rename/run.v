@@ -30,10 +30,10 @@ fn main() {
 		hosttest.Option{
 			name:    '--case'
 			value:   true
-			choices: ['atomic', 'retention', 'failure', 'disk', 'opaque', 'opaque-full', 'sockets', 'socket-access', 'flags-persistence', 'all']
+			choices: ['atomic', 'retention', 'failure', 'disk', 'opaque', 'opaque-full', 'sockets', 'socket-access', 'flags-persistence', 'rootless', 'all']
 		},
 		hosttest.Option{ name: '--timeout', value: true },
-	], [], 'Usage: run.v --arch ARCH --kernel-dir DIR --state-dir FRESH-DIR [--case atomic|retention|failure|disk|opaque|opaque-full|sockets|socket-access|flags-persistence|all] [--timeout SECONDS]')!
+	], [], 'Usage: run.v --arch ARCH --kernel-dir DIR --state-dir FRESH-DIR [--case atomic|retention|failure|disk|opaque|opaque-full|sockets|socket-access|flags-persistence|rootless|all] [--timeout SECONDS]')!
 	for key in ['--arch', '--kernel-dir', '--state-dir'] {
 		if !options.has(key) {
 			eprintln('missing ' + key)
@@ -78,10 +78,11 @@ fn main() {
 		'protected_copyup_fixture': digest(state + '/sources/overlayfixture/protected_copyup.v')!
 		'stack_depth_fixture': digest(state + '/sources/overlayfixture/overlay_depth.v')!
 		'security_events_fixture': digest(state + '/sources/overlayfixture/security_events.v')!
+		'rootless_fixture':      digest(state + '/sources/overlayfixture/rootless.v')!
 		'abi_header':          digest(state + '/sources/overlayfixture/native-abi.h')!
 	}
-	disk := state + '/store.ext2'
-	if case_name !in ['atomic', 'retention', 'socket-access'] {
+	disk := if case_name in ['atomic', 'retention', 'socket-access', 'rootless'] { '' } else { state + '/store.ext2' }
+	if disk != '' {
 		os.write_file(disk, '')!
 		size_mb := if case_name == 'opaque-full' { 4 } else { 128 }
 		if unsafe { C.truncate(disk.str, i64(size_mb) * 1024 * 1024) } != 0 {
@@ -122,7 +123,7 @@ fn main() {
 	} {
 		inputs[name] = digest(path) or { '' }
 	}
-	if case_name !in ['atomic', 'retention', 'socket-access'] { inputs['disk_after'] = digest(disk) or { '' } }
+	if disk != '' { inputs['disk_after'] = digest(disk) or { '' } }
 	os.write_file(state + '/receipt.json', json2.encode(Receipt{
 		architecture: arch
 		case_name:    case_name
@@ -139,12 +140,12 @@ fn run_guest(state string, arch string, case_name string, disk string, timeout i
 	os.mkdir_all(state + '/rootfs')!
 	os.write_file(state + '/rootfs/overlay-case', case_name)!
 	archive := guesthost.image(init, state)!
-	if arch == 'x86_64' && case_name !in ['atomic', 'retention', 'socket-access'] {
+	if arch == 'x86_64' && disk != '' {
 		os.setenv('VINIX_CMDLINE', os.getenv('VINIX_CMDLINE') + ' vinix.disk=auto', true)
 	}
 	configured := guesthost.launch(init, archive, state, state + '/kernel', arch, true)!
 	mut command := configured.command.clone()
-	if case_name !in ['atomic', 'retention', 'socket-access'] {
+	if disk != '' {
 		command << if arch == 'aarch64' {
 			['-drive', 'if=none,format=raw,file=' + disk + ',id=overlay-data', '-device',
 				'virtio-blk-device,drive=overlay-data']
@@ -153,6 +154,10 @@ fn run_guest(state string, arch string, case_name string, disk string, timeout i
 		}
 	}
 	mut expected := ['OVERLAY GUEST: PASS']
+	if case_name == 'rootless' {
+		expected << ['ROOTLESS OVERLAY: LAYER ADMISSION PASS', 'ROOTLESS OVERLAY: COPY-UP PASS',
+			'ROOTLESS OVERLAY: FLAG LOCKS PASS', 'ROOTLESS OVERLAY: REMOUNT PASS', 'ROOTLESS OVERLAY: NAMESPACE ISOLATION PASS']
+	}
 	if case_name == 'flags-persistence' { expected << 'EXT2 FLAGS REMOUNT: PASS' }
 	if case_name in ['disk', 'all', 'sockets'] {
 		expected << ['OVERLAY PROTECTED COPY-UP: PASS', 'OVERLAY PROTECTED PERSISTENCE: PASS', 'OVERLAY STACK DEPTH: PASS', 'SECURITY EVENT PRODUCERS: PASS']

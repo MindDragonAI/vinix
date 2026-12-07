@@ -912,6 +912,8 @@ struct TmpFS {
 pub mut:
 	dev_id        u64
 	inode_counter u64
+	// Set at creation. An inherited or bound host tmpfs keeps its original owner.
+	user_namespace u64
 	// The root's initial configuration, independent of chmod and chown.
 	mount_options TmpFSMountOptions
 	// See as_filesystem().
@@ -951,6 +953,7 @@ fn (this TmpFS) populate(_node &VFSNode) {}
 
 fn (mut this TmpFS) mount(parent &VFSNode, name string, _source &VFSNode) ?&VFSNode {
 	this.dev_id = resource.create_dev_id()
+	this.user_namespace = proc.user_namespace_of(calling_process())
 	return this.create(parent, name, 0o755 | stat.ifdir)
 }
 

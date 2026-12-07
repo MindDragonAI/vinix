@@ -42,6 +42,7 @@ import stat
 
 // Bound lazy layer population and other callbacks through stacked overlays.
 const overlay_max_layer_depth = 8
+const namespace_overlay_flags = ms_nosuid | ms_nodev | ms_noexec
 
 struct OverlayFS {
 mut:
@@ -51,6 +52,8 @@ mut:
 	lowers []&VFSNode
 	staging_serial u64
 	staging_owner u32
+	staging_group u32
+	private_layers bool
 	work_next &OverlayFS = unsafe { nil }
 	layer_depth int
 }
@@ -671,13 +674,23 @@ fn overlay_copy_up_locked(mut node VFSNode) ? {
 		errno.set(errno.eio)
 		return none
 	}
-	mut parent := node.parent
-	overlay_copy_up_locked(mut parent)?
-	mut upper_dir := parent.overlay.upper
 	lower := entry.lowers[0]
 	mut from := lower.resource
 	mode := from.stat.mode
 	name := node.name
+	if entry.fs.private_layers {
+		// Copy-up writes to an independently reachable directory and carries
+		// the original inode metadata. Confine this to the mounting identity.
+		if from.stat.uid != entry.fs.staging_owner || from.stat.gid != entry.fs.staging_group
+			|| mode & stat.ifmt in [stat.ifchr, stat.ifblk]! {
+			errno.set(errno.eperm)
+			return none
+		}
+		if stat.isreg(mode) { require_access(lower, access_read)? }
+	}
+	mut parent := node.parent
+	overlay_copy_up_locked(mut parent)?
+	mut upper_dir := parent.overlay.upper
 
 	mut real := &VFSNode(unsafe { nil })
 	match mode & stat.ifmt {
@@ -1070,8 +1083,20 @@ fn overlay_rename(mut old_dir VFSNode, old_name string, mut old_node VFSNode, mu
 
 // ── Mounting ─────────────────────────────────────────────────────────────────
 
-fn overlay_directory(parent &VFSNode, path string) ?&VFSNode {
-	node := get_node(parent, path, true)?
+fn overlay_directory(parent &VFSNode, path string, private_mount &Mount, writable bool) ?&VFSNode {
+	node := if private_mount == unsafe { nil } {
+		get_node(parent, path, true)?
+	} else {
+		identity := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
+		resolved := get_node_and_mount(parent, path, true, identity)?
+		if voidptr(namespace_mount(lib.mount_context_top(identity))) != voidptr(private_mount)
+			|| !same_filesystem(resolved, private_mount.root) || !is_ancestor(private_mount.root, resolved) {
+			errno.set(errno.exdev)
+			return none
+		}
+		validate_private_overlay_directory(resolved, identity, writable)?
+		resolved
+	}
 	require_linked(node)?
 	if node.resource == unsafe { nil } || !stat.isdir(node.resource.stat.mode) {
 		errno.set(errno.enotdir)
@@ -1080,21 +1105,87 @@ fn overlay_directory(parent &VFSNode, path string) ?&VFSNode {
 	return node
 }
 
+fn validate_private_overlay_directory(node &VFSNode, identity &lib.MountContext, writable bool) ? {
+	if node.resource == unsafe { nil } || !stat.isdir(node.resource.stat.mode) {
+		errno.set(errno.enotdir)
+		return none
+	}
+	require_linked(node)?
+	if node.resource.stat.uid != calling_process().fsuid {
+		errno.set(errno.eacces)
+		return none
+	}
+	if writable {
+		if read_only_on_mount(node, identity) { errno.set(errno.erofs); return none }
+		if !attr_allows_dir_remove(node) { return none }
+	}
+	require_access(node, access_read | access_exec | if writable { access_write } else { u32(0) })?
+}
+
+fn mount_namespace_overlay(parent &VFSNode, mount_parent &VFSNode, mut target VFSNode, component string,
+	source string, flags u64, options string, identity &lib.MountContext, mut table MountTable) ? {
+	caller := calling_process()
+	owner := proc.user_namespace_of(caller)
+	mut namespace := proc.mount_namespace_of(caller)
+	// Keep the table live through publication, even if a thread using the
+	// process-wide mount namespace changes its attachment concurrently.
+	if namespace == unsafe { nil } || namespace.owner_user != owner || namespace.data != voidptr(table)
+		|| !proc.try_get_namespace(mut namespace) {
+		errno.set(errno.eperm)
+		return none
+	}
+	defer { release_namespace(mut namespace) }
+	backing := attached_namespace_mount(mut table, lib.mount_context_top(identity))
+	if backing == unsafe { nil } || backing.fstype != 'tmpfs' || backing.options == 'bind'
+		|| voidptr(target) == voidptr(backing.root) || !same_filesystem(&target, backing.root)
+		|| !is_ancestor(backing.root, &target) {
+		errno.set(errno.eperm)
+		return none
+	}
+	filesystem := backing.root.filesystem
+	if filesystem is TmpFS {
+		if filesystem.user_namespace != owner { errno.set(errno.eperm); return none }
+	} else {
+		errno.set(errno.eperm)
+		return none
+	}
+	validate_private_overlay_directory(&target, identity, true)?
+	name := component.clone()
+	mut root := overlay_mount_locked(parent, mount_parent, name, options, backing, &target) or {
+		unsafe { name.free() }
+		return none
+	}
+	root.create_dotentries(mount_parent)
+	shown_source := if source.len == 0 { 'overlay' } else { source }
+	publish_mount_attachment(mut table, mut target, root, shown_source, 'overlay',
+		flags | namespace_overlay_flags, options, identity, unsafe { nil })?
+}
+
 // The root of a new overlay mount, from the options mount(2) was given.
 // Relative layer paths are taken from `parent`, the caller's directory:
 // Docker gives them so when the absolute ones would not fit in a page.
 fn overlay_mount(parent &VFSNode, mount_parent &VFSNode, name string, options string) ?&VFSNode {
+	// Keep layer resolution and work-owner registration together so rmdir
+	// cannot queue a resolved work node before its owner is attached.
+	vfs_lock.acquire()
+	defer { vfs_lock.release() }
+	return overlay_mount_locked(parent, mount_parent, name, options, unsafe { nil }, unsafe { nil })
+}
+
+fn overlay_mount_locked(parent &VFSNode, mount_parent &VFSNode, name string, options string,
+	private_mount &Mount, target &VFSNode) ?&VFSNode {
+	private_layers := private_mount != unsafe { nil }
 	mut lower_spec := ''
 	mut upper_path := ''
 	mut work_path := ''
-	// Docker mounts one of these for every container. split() and the halves
-	// of each option were copies nothing freed; the list is freed here and
-	// the halves are views into it.
-	option_list := options.split(',')
-	defer {
-		unsafe { option_list.free() }
-	}
-	for option in option_list {
+	// View each option in place. Mount failure only needs to release the
+	// backing directory array, even for a long list of options.
+	mut start := 0
+	for start < options.len {
+		mut end := start
+		for end < options.len && options[end] != `,` { end++ }
+		option := unsafe { tos(options.str + start, end - start) }
+		start = end + 1
 		if option.len == 0 {
 			continue
 		}
@@ -1124,25 +1215,25 @@ fn overlay_mount(parent &VFSNode, mount_parent &VFSNode, name string, options st
 		errno.set(errno.einval)
 		return none
 	}
-	// new_mount releases this lock before calling the overlay factory. Keep
-	// layer resolution and work-owner registration together so rmdir cannot
-	// queue a resolved work node before its owner is attached.
-	vfs_lock.acquire()
-	defer { vfs_lock.release() }
+	if private_layers && (upper_path.len == 0 || lower_spec.index_u8(`:`) >= 0) {
+		errno.set(errno.einval)
+		return none
+	}
 	mut lowers := []&VFSNode{}
 	mut layer_depth := 1
 	mut layers_assigned := false
  defer { if !layers_assigned { unsafe { lowers.free() } } }
-	lower_paths := lower_spec.split(':')
-	defer {
-		unsafe { lower_paths.free() }
-	}
-	for path in lower_paths {
+	start = 0
+	for start <= lower_spec.len {
+		mut end := start
+		for end < lower_spec.len && lower_spec[end] != `:` { end++ }
+		path := unsafe { tos(lower_spec.str + start, end - start) }
+		start = end + 1
 		if path.len == 0 {
 			errno.set(errno.einval)
 			return none
 		}
-		layer := overlay_directory(parent, path)?
+		layer := overlay_directory(parent, path, private_mount, false)?
 		depth := overlay_layer_depth(layer)
 		if depth > overlay_max_layer_depth { errno.set(errno.eloop); return none }
 		if depth > layer_depth { layer_depth = depth }
@@ -1151,8 +1242,8 @@ fn overlay_mount(parent &VFSNode, mount_parent &VFSNode, name string, options st
 	mut upper := &VFSNode(unsafe { nil })
 	mut work := &VFSNode(unsafe { nil })
 	if upper_path.len > 0 {
-		upper = overlay_directory(parent, upper_path)?
-		work = overlay_directory(parent, work_path)?
+		upper = overlay_directory(parent, upper_path, private_mount, true)?
+		work = overlay_directory(parent, work_path, private_mount, true)?
 		for layer in [upper, work]! {
 			depth := overlay_layer_depth(layer)
 			if depth > overlay_max_layer_depth { errno.set(errno.eloop); return none }
@@ -1164,6 +1255,22 @@ fn overlay_mount(parent &VFSNode, mount_parent &VFSNode, name string, options st
 		// An ext2 upper or work directory reads its entries in when first
 		// looked in; what follows looks at them directly.
 		if !ensure_loaded(upper) || !ensure_loaded(work) { return none }
+	}
+	if private_layers {
+		// Every layer and the mount point must have an independent subtree.
+		directories := [lowers[0], upper, work, target]!
+		for i, first in directories {
+			for j in i + 1 .. directories.len {
+				second := directories[j]
+				if is_ancestor(first, second) || is_ancestor(second, first) {
+					errno.set(errno.einval)
+					return none
+				}
+			}
+		}
+		// tmpfs commits directly and does not need a persistent staging inode.
+		if work.children.len > 2 { errno.set(errno.enotempty); return none }
+	} else if work != unsafe { nil } {
 		// Persistent staging stays in a mode-zero directory owned by the
 		// mount creator. Validate preexisting directories before trusting them.
 		if 'work' !in work.children {
@@ -1179,7 +1286,10 @@ fn overlay_mount(parent &VFSNode, mount_parent &VFSNode, name string, options st
 		lowers: lowers.clone()
 		layer_depth: layer_depth
   staging_owner: proc.current_thread().process.euid
+		staging_group: proc.current_thread().process.fsgid
+		private_layers: private_layers
 	}
+	if private_layers { ofs.staging_owner = calling_process().fsuid }
 	mut root := create_node(ofs, mount_parent, name, true)
 	root.resource = if upper != unsafe { nil } { upper.resource } else { lowers[0].resource }
 	root.read_only = upper == unsafe { nil }

@@ -272,6 +272,11 @@ fn publish_mount_attachment(mut table MountTable, mut covered VFSNode, root &VFS
 
 fn new_mount_record(covered &VFSNode, root &VFSNode, source string,
 	fstype string, flags u64, options string, parent_mount &lib.MountContext) &Mount {
+	locked_flags := match fstype {
+		'mqueue' { ms_noexec | ms_nodev }
+		'overlay' { if root.overlay != unsafe { nil } && root.overlay.fs.private_layers { namespace_overlay_flags } else { u64(0) } }
+		else { u64(0) }
+	}
 	mut entry := &Mount{
 		covered: unsafe { covered }
 		root:    unsafe { root }
@@ -279,7 +284,7 @@ fn new_mount_record(covered &VFSNode, root &VFSNode, source string,
 		source:  source.clone()
 		fstype:  fstype.clone()
 		flags:   flags & ms_per_mount
-		locked_flags: if fstype == 'mqueue' { ms_noexec | ms_nodev } else { u64(0) }
+		locked_flags: locked_flags
 		options: public_mount_options(root, options).clone()
 	}
 	lib.copy_mount_context(&entry.parent, parent_mount)
@@ -692,9 +697,16 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 		errno.set(errno.enoent)
 		return none
 	}
-	mut table := table_of(calling_process())
+	requester := calling_process()
+	mut table := table_of(requester)
 	require_mount_destination(mut table, target_mount, voidptr(target_node) == voidptr(vfs_root))?
 	if volume_mount_node(target_node) { errno.set(errno.ebusy); return none }
+	if kind == 'overlay' && requester != unsafe { nil } && !proc.is_initial_namespace(requester.ns.user) {
+		// Validate the covered directory, layer routes and mount publication
+		// together. All backing operations in this branch use private tmpfs.
+		return mount_namespace_overlay(parent, parent_of_tgt_node, mut target_node,
+			final_component, source, flags, options, target_mount, mut table)
+	}
 	vfs_lock.release()
 	resolving = false
 	mounting_root := voidptr(target_node) == voidptr(vfs_root)
@@ -1873,7 +1885,7 @@ fn user_namespace_mount_allowed(fstype string, flags u64, options string) ? {
 				return none
 			}
 		}
-		'mqueue', 'devpts' {}
+		'mqueue', 'devpts', 'overlay' {}
 		else {
 			errno.set(errno.eperm)
 			return none
