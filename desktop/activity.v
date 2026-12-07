@@ -769,7 +769,6 @@ const activity_action_kill = 'activity.kill'
 const activity_action_select = 'activity.select.'
 
 const activity_row_height = 22
-const activity_toolbar_height = 68
 const activity_header_height = 26
 const activity_footer_height = 26
 const activity_padding = 10
@@ -901,10 +900,11 @@ fn (mut a ActivityApp) build(size ui.Rect) !ui.Element {
 	width := int(size.width)
 	height := int(size.height)
 	inner := width - 2 * activity_padding
+	toolbar := activity_toolbar_layout(width)
 
-	show_table_details := height >= activity_toolbar_height + activity_header_height
+	show_table_details := height >= toolbar.height + activity_header_height
 		+ activity_footer_height + activity_row_height
-	list_top := activity_toolbar_height + if show_table_details { activity_header_height } else { 0 }
+	list_top := toolbar.height + if show_table_details { activity_header_height } else { 0 }
 	list_height := height - list_top - if show_table_details { activity_footer_height } else { 0 }
 	a.rows_top = list_top
 	a.rows_height = list_height
@@ -921,26 +921,22 @@ fn (mut a ActivityApp) build(size ui.Rect) !ui.Element {
 	// Include the toolbar, all optional column headings, scrolling controls
 	// and popup. Borrowed pool arrays must not grow beyond their owner.
 	mut children := frame_elements(a.monitor.visible_rows + 56)
-	children << ui.view('', ui.rect(0, 0, f64(width), f64(activity_toolbar_height)), ui.BoxStyle{
+	children << ui.view('', ui.rect(0, 0, f64(width), f64(toolbar.height)), ui.BoxStyle{
 		bg: body_panel
 	}, [])
-	can_kill := a.view != .groups && a.monitor.can_kill_selected()
 	if a.monitor.selected_pid == 0 { a.kill_failed = false }
-	label := tr('activity.kill')
-	children << activity_icon_enabled(activity_toolbar_icon(activity_action_kill, label, 'builtin:close',
-		activity_padding, 4, 28, false), can_kill)
 
-	a.build_browse_toolbar(mut children, width)
-	a.build_view_tabs(mut children, width)
+	a.build_browse_toolbar(mut children, width, toolbar)
+	a.build_view_tabs(mut children, toolbar)
 	if a.inspector_open || a.view != .processes {
 		warning_height := if a.view_preferences_warning().len > 0 { activity_footer_height } else { 0 }
-		a.build_view_body(mut children, width, height - warning_height)
+		a.build_view_body(mut children, width, height - warning_height, toolbar.height)
 		a.build_preferences_warning(mut children, width, height)
 		return ui.screen(app_surface, children)
 	}
 
 	// Column headings, then the rule the list hangs from.
-	if show_table_details { activity_browse_header(mut children, width, a.monitor) }
+	if show_table_details { activity_browse_header(mut children, width, toolbar.height, a.monitor) }
 	children << ui.view('', ui.rect(0, f64(list_top - 1), f64(width), 1), ui.BoxStyle{
 		bg: body_rule
 	}, [])
@@ -1018,7 +1014,7 @@ fn (mut a ActivityApp) build(size ui.Rect) !ui.Element {
 	}
 
 	if a.columns_open {
-		a.build_columns_menu(mut children, width, height)
+		a.build_columns_menu(mut children, width, height, toolbar)
 	}
 	return ui.screen(app_surface, children)
 }
@@ -1033,26 +1029,6 @@ const activity_sort_arrow_gap = 4
 // run right up to the next column, so a rule on the boundary would touch them.
 const activity_rule_gap = 6
 
-// activity_header lays the column headings below the toolbar, as Files' list view
-// does: clicking a heading sorts the list by that column, the one in use is
-// darker and has an arrow for its direction, and a rule between headings
-// shows where one target ends and the next begins.
-fn activity_header(mut children []ui.Element, width int, sort ActivitySort, descending bool) {
-	name_width := width - activity_padding * 2 - activity_pid_column - activity_cpu_column - activity_mem_column
-	pid_x := activity_padding + name_width
-	cpu_x := pid_x + activity_pid_column
-	mem_x := cpu_x + activity_cpu_column
-	children << ui.view('', ui.rect(0, f64(activity_toolbar_height), f64(width), f64(activity_header_height)), ui.BoxStyle{
-		bg: body_panel
-	}, [])
-	// Each target reaches to the next rule, and the outer two to the window's
-	// edges, so no part of the heading row is a click that does nothing.
-	activity_heading(mut children, .name, activity_padding, name_width, 0, pid_x + activity_rule_gap, sort, descending)
-	activity_heading(mut children, .pid, pid_x, activity_pid_column, pid_x + activity_rule_gap, cpu_x + activity_rule_gap, sort, descending)
-	activity_heading(mut children, .cpu, cpu_x, activity_cpu_column, cpu_x + activity_rule_gap, mem_x + activity_rule_gap, sort, descending)
-	activity_heading(mut children, .memory, mem_x, activity_mem_column, mem_x + activity_rule_gap, width, sort, descending)
-}
-
 // activity_heading draws one column's heading over the span its cells use,
 // and the target that sorts by it from `target_x` to `target_end`, with a rule
 // at the target's left edge. The name reads from the left like the names
@@ -1060,11 +1036,11 @@ fn activity_header(mut children []ui.Element, width int, sort ActivitySort, desc
 // takes the right of the span and pushes the text over rather than covering
 // it. The strings belong to the translation table, so building these each
 // frame allocates nothing.
-fn activity_heading(mut children []ui.Element, column ActivitySort, x int, width int,
+fn activity_heading(mut children []ui.Element, column ActivitySort, top int, x int, width int,
 	target_x int, target_end int, sort ActivitySort, descending bool) {
 	selected := column == sort
 	if column != .name {
-		children << ui.view('', ui.rect(f64(target_x), f64(activity_toolbar_height + 5), 1, f64(activity_header_height - 10)), ui.BoxStyle{
+		children << ui.view('', ui.rect(f64(target_x), f64(top + 5), 1, f64(activity_header_height - 10)), ui.BoxStyle{
 			bg: body_rule
 		}, [])
 	}
@@ -1073,7 +1049,7 @@ fn activity_heading(mut children []ui.Element, column ActivitySort, x int, width
 	text_width := if label_width > 0 { label_width } else { 1 }
 	// Every heading is bold, the sorted one only darker: the atlas has no bold
 	// face this small, and a heading that grew when clicked would jog the row.
-	children << ui.label('', activity_column_title(column), ui.rect(f64(x), f64(activity_toolbar_height), f64(text_width), f64(activity_header_height)), ui.TextStyle{
+	children << ui.label('', activity_column_title(column), ui.rect(f64(x), f64(top), f64(text_width), f64(activity_header_height)), ui.TextStyle{
 		color: if selected { body_heading } else { body_muted }
 		size:  11
 		bold:  true
@@ -1082,7 +1058,7 @@ fn activity_heading(mut children []ui.Element, column ActivitySort, x int, width
 	if selected {
 		children << ui.Element{
 			...ui.image('', if descending { 'builtin:arrow_down' } else { 'builtin:arrow_up' },
-				ui.rect(f64(arrow_x + (activity_sort_arrow - activity_sort_arrow_box) / 2), f64(activity_toolbar_height + (activity_header_height - activity_sort_arrow_box) / 2), f64(activity_sort_arrow_box), f64(activity_sort_arrow_box)))
+				ui.rect(f64(arrow_x + (activity_sort_arrow - activity_sort_arrow_box) / 2), f64(top + (activity_header_height - activity_sort_arrow_box) / 2), f64(activity_sort_arrow_box), f64(activity_sort_arrow_box)))
 			text_style: ui.TextStyle{
 				color: body_heading
 			}
@@ -1090,7 +1066,7 @@ fn activity_heading(mut children []ui.Element, column ActivitySort, x int, width
 	}
 	label := activity_sort_label(column)
 	children << ui.Element{
-		...ui.clickable_view(activity_action_of(column), ui.rect(f64(target_x), f64(activity_toolbar_height), f64(target_end - target_x), f64(activity_header_height)), ui.BoxStyle{
+		...ui.clickable_view(activity_action_of(column), ui.rect(f64(target_x), f64(top), f64(target_end - target_x), f64(activity_header_height)), ui.BoxStyle{
 			transparent: true
 		}, [])
 		tooltip:             label

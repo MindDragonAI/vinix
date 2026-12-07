@@ -44,7 +44,7 @@ fn test_activity_alternate_views_replace_process_body_and_place_below_toolbar() 
 		app.view = view
 		tree := app.build(ui.rect(0, 0, 900, 640))!
 		body := activity_views_element(tree, id) or { panic('missing view body ${id}') }
-		assert body.frame.y == f64(activity_toolbar_height)
+		assert body.frame.y == f64(activity_toolbar_layout(900).height)
 		assert activity_views_element(tree, activity_action_name) == none
 		free_tree(tree)
 	}

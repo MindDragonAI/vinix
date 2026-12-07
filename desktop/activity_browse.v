@@ -11,7 +11,6 @@ const activity_default_columns = activity_legacy_default_columns | u32(32 | 64) 
 const activity_all_columns = u32(2047)
 const activity_search_limit = 128
 const activity_action_search = 'activity.search'
-const activity_action_search_done = 'activity.search.done'
 const activity_action_filter = 'activity.filter'
 const activity_action_tree = 'activity.tree'
 const activity_action_columns = 'activity.columns'
@@ -336,12 +335,16 @@ fn activity_toolbar_icon(action string, label string, image string, x int, y int
 			}, ui.TextStyle{ color: body_text })
 			tooltip:             label
 			accessibility_label: label
+			accessibility_value: if selected { tr('settings.choice.selected') } else { '' }
 		}
 	}
 	glyph := match image {
-		'builtin:finder_search' { 'builtin:toolbar_search' }
 		'builtin:finder_list' { 'builtin:toolbar_list' }
+		'builtin:finder_document' { 'builtin:toolbar_document' }
+		'builtin:finder_gear' { 'builtin:toolbar_gear' }
+		'builtin:dual_pane' { 'builtin:toolbar_panes' }
 		'builtin:column_view' { 'builtin:toolbar_columns' }
+		'builtin:activity' { 'builtin:toolbar_activity' }
 		'builtin:close' { 'builtin:toolbar_close' }
 		else { image }
 	}
@@ -351,14 +354,15 @@ fn activity_toolbar_icon(action string, label string, image string, x int, y int
 	}
 	return ui.Element{
 		...button
-		box:          ui.BoxStyle{
+		box: ui.BoxStyle{
 			bg:     control_chosen_face
 			radius: 6
 		}
-		text_style:   ui.TextStyle{
+		text_style: ui.TextStyle{
 			color: control_chosen_ink
 		}
-		native_style: false
+		native_style:        false
+		accessibility_value: tr('settings.choice.selected')
 	}
 }
 
@@ -387,83 +391,125 @@ fn activity_clear_icon() string {
 }
 
 fn (a &ActivityApp) build_search_field(mut children []ui.Element, x int, y int, width int) {
+	label := tr('activity.search')
 	children << ui.Element{
-		...ui.text_field(activity_action_search, tr('activity.search'), rename_buffer_text(a.monitor.query),
+		...ui.text_field(activity_action_search, label, rename_buffer_text(a.monitor.query),
 			ui.rect(f64(x), f64(y), f64(width), 26), ui.BoxStyle{ bg: app_surface, radius: 4 },
 			ui.TextStyle{ color: body_text }, 0)
-		image_path: 'builtin:finder_search'
-		focused: a.search_focused
-		text_selection: ui.TextSelection{ anchor: files_rune_count(a.monitor.query), caret: files_rune_count(a.monitor.query) }
-		accessibility_label: tr('activity.search')
+		image_path:          'builtin:finder_search'
+		focused:             a.search_focused
+		text_selection:     ui.TextSelection{ anchor: files_rune_count(a.monitor.query), caret: files_rune_count(a.monitor.query) }
+		tooltip:             label
+		accessibility_label: label
 	}
 }
 
-// Top row reserves x=10..38 for force-kill; x=44..164 is intentionally
-// available for additional icon controls. Search follows the right edge.
-fn (a &ActivityApp) build_browse_toolbar(mut children []ui.Element, width int) {
-	inspect := if controls_modern() {
-		activity_toolbar_icon(activity_action_inspect, tr('activity.inspect'), 'builtin:toolbar_info',
-			44, 4, 28, a.inspector_open)
+const activity_toolbar_y = 5
+const activity_toolbar_row_step = 32
+const activity_toolbar_interval_width = 36
+const activity_toolbar_views_width = 350
+
+struct ActivityToolbarLayout {
+	height       int
+	compact      bool
+	button_width int
+	options_x    int
+	options_y    int
+	columns_x    int
+	views_x      int
+	views_y      int
+	search_x     int
+}
+
+fn activity_toolbar_layout(width int) ActivityToolbarLayout {
+	compact := width < 2 * activity_padding + activity_toolbar_views_width
+	single_row := width >= 760
+	// Five buttons and the interval share the second row at the minimum width.
+	compact_button := (width - 2 * activity_padding - activity_toolbar_interval_width) / 5
+	button_width := if !compact { 28 } else if compact_button < 24 { compact_button } else { 24 }
+	primary_end := activity_padding + 4 * button_width
+	options_x := if compact { activity_padding } else { primary_end + 8 }
+	columns_x := options_x + 3 * button_width + activity_toolbar_interval_width
+	options_end := columns_x + button_width
+	views_x := if compact {
+		width - activity_padding - button_width
+	} else if single_row {
+		options_end + 12
 	} else {
-		activity_toolbar_button(activity_action_inspect, 'i', 44, 4, 28, a.inspector_open)
+		activity_padding
+	}
+	search_min_x := if compact {
+		primary_end + 6
+	} else if single_row {
+		views_x + activity_toolbar_views_width + 12
+	} else {
+		options_end + 8
+	}
+	search_preferred_x := width - activity_padding - 210
+	return ActivityToolbarLayout{
+		height:       36 + if single_row { 0 } else { activity_toolbar_row_step }
+		compact:      compact
+		button_width: button_width
+		options_x:    options_x
+		options_y:    activity_toolbar_y + if compact { activity_toolbar_row_step } else { 0 }
+		columns_x:    columns_x
+		views_x:      views_x
+		views_y:      activity_toolbar_y + if single_row { 0 } else { activity_toolbar_row_step }
+		search_x:     if search_min_x > search_preferred_x { search_min_x } else { search_preferred_x }
+	}
+}
+
+fn (a &ActivityApp) build_browse_toolbar(mut children []ui.Element, width int, layout ActivityToolbarLayout) {
+	x := activity_padding
+	y := activity_toolbar_y
+	button := layout.button_width
+	can_kill := a.view != .groups && a.monitor.can_kill_selected()
+	children << activity_icon_enabled(activity_toolbar_icon(activity_action_kill, tr('activity.kill'),
+		'builtin:close', x, y, button, false), can_kill)
+	inspect_label := tr('activity.inspect')
+	inspect := if controls_modern() {
+		activity_toolbar_icon(activity_action_inspect, inspect_label, 'builtin:toolbar_info',
+			x + button, y, button, a.inspector_open)
+	} else {
+		activity_toolbar_button(activity_action_inspect, 'i', x + button, y, button, a.inspector_open)
 	}
 	children << ui.Element{
 		...activity_icon_enabled(inspect, a.monitor.selected_pid > 0)
-		tooltip:             tr('activity.inspect')
-		accessibility_label: tr('activity.inspect')
+		tooltip:             inspect_label
+		accessibility_label: inspect_label
 	}
-	if width < 480 {
-		pause_label := if a.monitor.paused { tr('activity.resume_refresh') } else { tr('activity.pause_refresh') }
-		children << ui.Element{
-			...if controls_modern() {
-				activity_toolbar_icon(activity_action_pause, pause_label, if a.monitor.paused {
-					'builtin:toolbar_play'
-				} else {
-					'builtin:toolbar_pause'
-				}, 78, 4, 28, a.monitor.paused)
-			} else {
-				activity_toolbar_button(activity_action_pause, if a.monitor.paused { '>' } else { '||' },
-					78, 4, 28, a.monitor.paused)
-			}
-			tooltip:             pause_label
-			accessibility_label: pause_label
-		}
-		children << activity_toolbar_button(activity_action_interval, activity_interval_text(a.monitor.interval_ms), 112, 4, 28, false)
-		children << activity_toolbar_icon(activity_action_search, tr('activity.search'), 'builtin:finder_search', 146, 4, 24,
-			a.search_focused || a.monitor.query.len > 0)
-		if width >= 246 {
-			children << activity_toolbar_icon(activity_action_export_list, tr('activity.list.export'), 'builtin:finder_list', 180, 4, 28, false)
-			children << activity_toolbar_icon(activity_action_clear_history, tr('activity.history.clear'), activity_clear_icon(), 214, 4, 28, false)
-		}
-		if a.search_focused {
-			a.build_search_field(mut children, activity_padding, 36, width - 54)
-			children << activity_toolbar_icon(activity_action_search_done, tr('activity.search.done'), 'builtin:close', width - 34, 36, 24, false)
+	children << activity_toolbar_icon(activity_action_export_list, tr('activity.list.export'), 'builtin:finder_document',
+		x + 2 * button, y, button, false)
+	children << activity_toolbar_icon(activity_action_clear_history, tr('activity.history.clear'), activity_clear_icon(),
+		x + 3 * button, y, button, false)
+
+	options_x := layout.options_x
+	options_y := layout.options_y
+	pause_label := if a.monitor.paused { tr('activity.resume_refresh') } else { tr('activity.pause_refresh') }
+	pause := if controls_modern() {
+		activity_toolbar_icon(activity_action_pause, pause_label, if a.monitor.paused {
+			'builtin:toolbar_play'
 		} else {
-			children << activity_toolbar_icon(activity_action_filter, activity_filter_text(a.monitor.filter), 'builtin:finder_list', 10, 36, 28, a.monitor.filter != .all)
-			children << ui.Element{
-				...activity_toolbar_button(activity_action_tree, '↳', 44, 36, 28, a.monitor.hierarchy)
-				tooltip: tr('activity.tree')
-				accessibility_label: tr('activity.tree')
-			}
-			children << activity_toolbar_icon(activity_action_columns, tr('activity.columns'), 'builtin:column_view', 78, 36, 28, a.columns_open)
-		}
-		return
-	}
-	children << activity_toolbar_icon(activity_action_export_list, tr('activity.list.export'), 'builtin:finder_list', 78, 4, 28, false)
-	children << activity_toolbar_icon(activity_action_clear_history, tr('activity.history.clear'), activity_clear_icon(), 112, 4, 28, false)
-	children << activity_toolbar_button(activity_action_pause, if a.monitor.paused {
-		tr('activity.resume_refresh')
+			'builtin:toolbar_pause'
+		}, options_x, options_y, button, a.monitor.paused)
 	} else {
-		tr('activity.pause_refresh')
-	}, 170, 4, 72, a.monitor.paused)
+		activity_toolbar_button(activity_action_pause, if a.monitor.paused { '>' } else { '||' },
+			options_x, options_y, button, a.monitor.paused)
+	}
+	children << ui.Element{
+		...pause
+		tooltip:             pause_label
+		accessibility_label: pause_label
+	}
 	children << activity_toolbar_button(activity_action_interval, activity_interval_text(a.monitor.interval_ms),
-		246, 4, 64, false)
-	search_left := if width > 630 { width - 300 } else { 318 }
-	a.build_search_field(mut children, search_left, 4, width - search_left - activity_padding)
-	children << activity_toolbar_button(activity_action_filter, activity_filter_text(a.monitor.filter),
-		activity_padding, 36, if width >= 640 { 138 } else { 96 }, a.monitor.filter != .all)
-	children << activity_toolbar_button(activity_action_tree, tr('activity.tree'), if width >= 640 { 154 } else { 112 }, 36, if width >= 640 { 96 } else { 80 }, a.monitor.hierarchy)
-	children << activity_toolbar_button(activity_action_columns, tr('activity.columns'), if width >= 640 { 256 } else { 198 }, 36, if width >= 640 { 96 } else { 70 }, a.columns_open)
+		options_x + button, options_y, activity_toolbar_interval_width, false)
+	children << activity_toolbar_icon(activity_action_filter, activity_filter_text(a.monitor.filter), 'builtin:finder_gear',
+		layout.columns_x - 2 * button, options_y, button, a.monitor.filter != .all)
+	children << activity_toolbar_icon(activity_action_tree, tr('activity.tree'), 'builtin:dual_pane',
+		layout.columns_x - button, options_y, button, a.monitor.hierarchy)
+	children << activity_toolbar_icon(activity_action_columns, tr('activity.columns'), 'builtin:column_view',
+		layout.columns_x, options_y, button, a.columns_open)
+	a.build_search_field(mut children, layout.search_x, y, width - layout.search_x - activity_padding)
 }
 
 fn activity_column_bit(column ActivitySort) u32 {
@@ -528,8 +574,8 @@ fn activity_column_layout(width int, columns u32) (int, int) {
 	return 120, if available > 120 { (available - 120) / count } else { 1 }
 }
 
-fn activity_browse_header(mut children []ui.Element, width int, monitor &ActivityMonitor) {
-	children << ui.view('', ui.rect(0, f64(activity_toolbar_height), f64(width), f64(activity_header_height)),
+fn activity_browse_header(mut children []ui.Element, width int, top int, monitor &ActivityMonitor) {
+	children << ui.view('', ui.rect(0, f64(top), f64(width), f64(activity_header_height)),
 		ui.BoxStyle{ bg: body_panel }, [])
 	name_width, compressed := activity_column_layout(width, monitor.columns)
 	mut x := activity_padding
@@ -544,7 +590,7 @@ fn activity_browse_header(mut children []ui.Element, width int, monitor &Activit
 		} else {
 			activity_column_width(column)
 		}
-		activity_heading(mut children, column, x, column_width, if column == .name {
+		activity_heading(mut children, column, top, x, column_width, if column == .name {
 			0
 		} else {
 			x + activity_rule_gap
@@ -615,12 +661,14 @@ fn activity_browse_row_cells(row &ActivityRow, width int, columns u32, depth int
 	return cells
 }
 
-fn activity_columns_geometry(width int, height int) (int, int, int, int) {
+fn activity_columns_geometry(width int, height int, layout ActivityToolbarLayout) (int, int, int, int, int) {
 	menu_width := if width >= 210 { 190 } else { width - 2 * activity_padding }
-	left := if width > 446 { 256 } else { width - menu_width - activity_padding }
-	fit := (height - 64 - 6) / 25
+	max_left := width - menu_width - activity_padding
+	left := if layout.columns_x < max_left { layout.columns_x } else { max_left }
+	top := layout.height - 4
+	fit := (height - top - 6) / 25
 	visible := if fit >= activity_toggle_count { activity_toggle_count } else if fit > 0 { fit } else { 1 }
-	return left, menu_width, visible * 25 + 6, visible
+	return left, top, menu_width, visible * 25 + 6, visible
 }
 
 fn (mut a ActivityApp) clamp_columns_scroll() {
@@ -629,8 +677,8 @@ fn (mut a ActivityApp) clamp_columns_scroll() {
 	if a.columns_scroll < 0 { a.columns_scroll = 0 }
 }
 
-fn (mut a ActivityApp) build_columns_menu(mut children []ui.Element, width int, height int) {
-	left, menu_width, menu_height, visible := activity_columns_geometry(width, height)
+fn (mut a ActivityApp) build_columns_menu(mut children []ui.Element, width int, height int, layout ActivityToolbarLayout) {
+	left, top, menu_width, menu_height, visible := activity_columns_geometry(width, height, layout)
 	a.columns_visible = visible
 	a.clamp_columns_scroll()
 	mut menu := frame_elements(activity_toggle_count + 2)
@@ -660,7 +708,7 @@ fn (mut a ActivityApp) build_columns_menu(mut children []ui.Element, width int, 
 			}
 		}
 	}
-	children << ui.view('activity.columns.menu', ui.rect(f64(left), 64, f64(menu_width), f64(menu_height)), ui.BoxStyle{
+	children << ui.view('activity.columns.menu', ui.rect(f64(left), f64(top), f64(menu_width), f64(menu_height)), ui.BoxStyle{
 		bg:            body_panel
 		border_color:  body_rule
 		border_left:   1
@@ -721,7 +769,6 @@ fn (mut a ActivityApp) handle_browse(action string) bool {
 			a.search_focused = true
 			a.columns_open = false
 		}
-		activity_action_search_done { a.search_focused = false }
 		activity_action_filter {
 			a.monitor.filter = match a.monitor.filter {
 				.all { ActivityFilter.applications }
@@ -915,22 +962,23 @@ fn (a &ActivityApp) pointer_moves_matter() bool { return a.scroll_drag || a.insp
 
 fn (mut a ActivityApp) pointer_event(phase AppPointerPhase, button AppPointerButton, scroll int,
 	x int, y int, width int, height int) {
+	layout := activity_toolbar_layout(width)
 	if a.columns_open && phase == .scroll {
-		left, menu_width, menu_height, _ := activity_columns_geometry(width, height)
-		if x >= left && x < left + menu_width && y >= 64 && y < 64 + menu_height {
+		left, top, menu_width, menu_height, _ := activity_columns_geometry(width, height, layout)
+		if x >= left && x < left + menu_width && y >= top && y < top + menu_height {
 			a.columns_scroll -= scroll
 			a.clamp_columns_scroll()
 			return
 		}
 	}
-	if a.panel_pointer_event(phase, button, scroll, x, y, width) { return }
+	if a.panel_pointer_event(phase, button, scroll, x, y, width, layout.height) { return }
 	if a.inspector_open {
-		a.inspector.pointer_event(phase, button, scroll, x, y - activity_toolbar_height + a.panel_scroll,
+		a.inspector.pointer_event(phase, button, scroll, x, y - layout.height + a.panel_scroll,
 			if a.panel_content_height > a.panel_height { width - 12 } else { width }, a.panel_content_height - 70)
 		return
 	}
 	if a.view != .processes {
-		if a.view == .startup && phase == .scroll && y >= activity_toolbar_height {
+		if a.view == .startup && phase == .scroll && y >= layout.height {
 			a.startup.scroll -= scroll * 3
 			if a.startup.scroll < 0 { a.startup.scroll = 0 }
 		}

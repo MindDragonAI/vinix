@@ -76,7 +76,7 @@ fn test_activity_kill_button_is_an_icon_at_the_top_left_and_disabled_without_sel
 	assert button.accessibility_label == tr('activity.kill')
 	assert !button.enabled
 	assert button.frame.x == f64(activity_padding)
-	assert button.frame.y >= 0 && button.frame.y + button.frame.height <= activity_toolbar_height
+	assert button.frame.y >= 0 && button.frame.y + button.frame.height <= activity_toolbar_layout(520).height
 	heading := activity_kill_element_named(tree, activity_action_name) or {
 		panic('missing Name heading')
 	}
@@ -112,7 +112,7 @@ fn test_activity_kill_selection_follows_the_pid_through_sort_and_refresh() {
 		panic('missing selected process row')
 	}
 	assert row.box.bg == files_sidebar_selected && !row.box.transparent
-	assert row.frame.y >= activity_toolbar_height + activity_header_height
+	assert row.frame.y >= activity_toolbar_layout(520).height + activity_header_height
 	free_tree(tree)
 
 	app.handle(activity_action_pid)!

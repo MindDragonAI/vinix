@@ -2893,7 +2893,7 @@ fn check_activity_view_client(home string, mut desktop Desktop) {
 	processes := reopened.build(ui.rect(0, 0, 900, 600)) or { panic(err) }
 	assert tree_has_id(processes, 'activity.sort.ppid')
 	tree_color := integration_tree_background(processes, 'activity.tree') or { panic('missing hierarchy control') }
-	assert tree_color == files_sidebar_selected
+	assert tree_color == control_chosen_face
 	free_tree(processes)
 	println('IPC Activity saved view and reopen passed')
 }

@@ -15,32 +15,36 @@ enum ActivityView {
 const activity_view_keys = ['activity.view.processes', 'activity.view.resources', 'activity.view.gpu',
 	'activity.view.energy', 'activity.view.startup', 'activity.view.groups']!
 
-fn (a &ActivityApp) build_view_tabs(mut children []ui.Element, width int) {
-	if width < 480 {
-		if a.search_focused { return }
+fn (a &ActivityApp) build_view_tabs(mut children []ui.Element, layout ActivityToolbarLayout) {
+	x := layout.views_x
+	y := layout.views_y
+	button := layout.button_width
+	if layout.compact {
 		children << ui.Element{
-			...activity_toolbar_button('activity.view.next', tr(activity_view_keys[int(a.view)]), 112, 36,
-				width - 122, true)
-			tooltip: tr('activity.view.next')
+			...activity_toolbar_icon('activity.view.next', tr('activity.view.next'), 'builtin:activity',
+				x, y, button, false)
+			accessibility_value: tr(activity_view_keys[int(a.view)])
 		}
 		return
 	}
-	// The views are one segmented control; none is chosen while the
-	// inspector covers them.
-	left := if width >= 640 { 360 } else { 270 }
-	span := width - left - activity_padding
-	chosen := if a.inspector_open { -1 } else { int(a.view) }
-	control_segment_groove(mut children, left, 35, span, activity_view_keys.len, chosen)
+	processes := activity_view_keys[0]
+	children << activity_toolbar_icon(processes, tr(processes), 'builtin:finder_list', x, y,
+		button, a.view == .processes && !a.inspector_open)
+	left := x + button + 4
+	span := activity_toolbar_views_width - button - 4
+	count := activity_view_keys.len - 1
+	chosen := if a.inspector_open { -1 } else { int(a.view) - 1 }
+	control_segment_groove(mut children, left, y - 1, span, count, chosen)
 	for index, key in activity_view_keys {
+		if index == 0 { continue }
 		children << ui.Element{
-			...control_segment(key, tr(key), left, 35, span, activity_view_keys.len, index, index == chosen)
+			...control_segment(key, tr(key), left, y - 1, span, count, index - 1, index - 1 == chosen)
 			tooltip: tr(key)
 		}
 	}
 }
 
-fn (mut a ActivityApp) build_view_body(mut children []ui.Element, width int, height int) {
-	top := activity_toolbar_height
+fn (mut a ActivityApp) build_view_body(mut children []ui.Element, width int, height int, top int) {
 	a.panel_height = if height > top { height - top } else { 1 }
 	minimum := if a.inspector_open { 240 + a.inspector.report_footer_extra(width - 12) } else {
 		match a.view {
@@ -115,13 +119,13 @@ fn (mut a ActivityApp) panel_key_input(input string) bool {
 }
 
 fn (mut a ActivityApp) panel_pointer_event(phase AppPointerPhase, button AppPointerButton, scroll int,
-	x int, y int, width int) bool {
+	x int, y int, width int, top int) bool {
 	if phase == .up {
 		a.panel_dragging = false
 		return false
 	}
 	if !a.panel_overflows() { return false }
-	if phase == .scroll && y >= activity_toolbar_height {
+	if phase == .scroll && y >= top {
 		before := a.panel_scroll
 		a.panel_scroll -= scroll * 33
 		a.clamp_panel_scroll()
@@ -136,10 +140,10 @@ fn (mut a ActivityApp) panel_pointer_event(phase AppPointerPhase, button AppPoin
 		}
 		return true
 	}
-	if phase != .down || button != .left || x < width - 12 || y < activity_toolbar_height
-		|| y >= activity_toolbar_height + a.panel_height { return false }
+	if phase != .down || button != .left || x < width - 12 || y < top
+		|| y >= top + a.panel_height { return false }
 	position, thumb := activity_scroll_thumb(a.panel_height, a.panel_height, a.panel_content_height, a.panel_scroll)
-	offset := y - activity_toolbar_height
+	offset := y - top
 	if offset < position || offset >= position + thumb {
 		a.panel_scroll += if offset < position { -a.panel_height } else { a.panel_height }
 		a.clamp_panel_scroll()

@@ -27,27 +27,46 @@ fn activity_layout_disjoint(elements []ui.Element) {
 fn test_activity_toolbar_controls_fit_and_do_not_overlap_at_minimum_width() {
 	mut app := ActivityApp{}
 	defer { app.close_app() }
-	for width in [180, 240, 400, 480, 900] {
+	for width in [164, 180, 240, 369, 370, 480, 759, 760, 900]! {
 		for focused in [false, true] {
 			app.search_focused = focused
 			tree := app.build(ui.rect(0, 0, width, 360))!
+			heading := activity_views_element(tree, activity_action_name) or { panic('missing Name heading') }
+			top := heading.frame.y
 			mut controls := []ui.Element{}
 			for child in tree.children {
-				if child.id == '' || child.frame.y >= activity_toolbar_height { continue }
+				if child.id == '' || child.frame.y >= top { continue }
 				assert child.frame.width > 0 && child.frame.height > 0
 				assert child.frame.x >= 0 && child.frame.x + child.frame.width <= width
-				assert child.frame.y + child.frame.height <= activity_toolbar_height
+				assert child.frame.y + child.frame.height <= top
+				if width >= 760 { assert child.frame.y < 10 }
 				controls << child
 			}
 			activity_layout_disjoint(controls)
-			unsafe { controls.free() }
+			for action in [activity_action_kill, activity_action_inspect, activity_action_export_list,
+				activity_action_clear_history, activity_action_pause, activity_action_interval,
+				activity_action_filter, activity_action_tree, activity_action_columns, activity_action_search]! {
+				assert controls.any(it.id == action), 'missing ${action} at ${width}px'
+			}
 			kill := activity_views_element(tree, activity_action_kill) or { panic('missing kill') }
 			assert kill.text == '' && kill.image_path == 'builtin:toolbar_close'
 			inspect := activity_views_element(tree, activity_action_inspect) or { panic('missing inspect') }
 			assert inspect.text == '' && inspect.image_path == 'builtin:toolbar_info'
-			assert activity_views_element(tree, activity_action_pause) != none
-			assert activity_views_element(tree, activity_action_interval) != none
-			assert activity_views_element(tree, activity_action_search) != none
+			search := activity_views_element(tree, activity_action_search) or { panic('missing search') }
+			assert search.kind == .text_field && search.focused == focused
+			if width >= 370 {
+				for key in activity_view_keys { assert controls.any(it.id == key) }
+				processes := activity_views_element(tree, activity_view_keys[0]) or { panic('missing process list') }
+				assert processes.text == '' && processes.image_path == 'builtin:toolbar_list'
+				assert processes.accessibility_label == tr(activity_view_keys[0])
+				assert processes.accessibility_value == tr('settings.choice.selected')
+				assert processes.frame.width == kill.frame.width
+			} else {
+				switcher := activity_views_element(tree, 'activity.view.next') or { panic('missing view switcher') }
+				assert switcher.text == '' && switcher.frame.width == kill.frame.width
+				assert controls.any(it.id == switcher.id)
+			}
+			unsafe { controls.free() }
 			free_tree(tree)
 		}
 	}
@@ -77,8 +96,9 @@ fn test_activity_search_activation_from_other_panes_edits_process_filter() {
 	}
 	assert app.monitor.query.len == 4
 	for byte in app.monitor.query { assert byte == `x` }
-	app.handle(activity_action_search_done)!
+	app.key_input('\r')
 	assert !app.search_focused
+	assert app.monitor.query.len == 4
 	tree := app.build(ui.rect(0, 0, 180, 360))!
 	assert activity_views_element(tree, 'activity.view.next') != none
 	free_tree(tree)
@@ -176,7 +196,7 @@ fn test_activity_minimum_process_body_has_a_visible_row_and_bounded_columns_menu
 	defer { app.close_app() }
 	tree := app.build(ui.rect(0, 0, 180, 96))!
 	row := activity_views_element(tree, 'activity.select.900000') or { panic('missing row') }
-	assert row.frame.y == activity_toolbar_height
+	assert row.frame.y == activity_toolbar_layout(180).height
 	assert row.frame.y + row.frame.height <= 96
 	free_tree(tree)
 	app.columns_open = true
@@ -191,7 +211,7 @@ fn test_activity_minimum_process_body_has_a_visible_row_and_bounded_columns_menu
 	mut visible_error := false
 	for child in error_tree.children {
 		if child.text == tr('activity.error.kill') {
-			visible_error = child.frame.y >= activity_toolbar_height && child.frame.y + child.frame.height <= 96
+			visible_error = child.frame.y >= activity_toolbar_layout(180).height && child.frame.y + child.frame.height <= 96
 		}
 	}
 	assert visible_error
@@ -206,7 +226,10 @@ fn test_activity_columns_popup_bounds_and_pagination_reach_every_choice() {
 		for height in [96, 132, 200, 360] {
 			tree := app.build(ui.rect(0, 0, width, height))!
 			menu := activity_views_element(tree, 'activity.columns.menu') or { panic('missing columns menu') }
+			columns := activity_views_element(tree, activity_action_columns) or { panic('missing columns button') }
 			assert menu.frame.x >= 0 && menu.frame.x + menu.frame.width <= width
+			assert menu.frame.y >= columns.frame.y + columns.frame.height
+			assert menu.frame.x <= columns.frame.x && columns.frame.x < menu.frame.x + menu.frame.width
 			assert menu.frame.y + menu.frame.height <= height
 			activity_layout_positive(menu, int(menu.frame.width), int(menu.frame.height))
 			activity_layout_disjoint(menu.children)
