@@ -422,6 +422,15 @@ The updated runner booted the same candidate from the disk and verified the
 same ELF as UID/GID 1000 under an equally long path. The control logs are in
 `~/.local/state/vinix/section17-installed-kernel-x86-20261202/long-state-control`.
 
+The earlier x86-64 `r3` trial in that state completed the native sampler
+steps and reached GCC's `-O2` kernel compilation before the host deadline.
+Its stopped disk is stored as `r3/vm/target.img.zst`. Verify
+`SHA256SUMS.compressed-disk` there before decoding it and checking the result
+against `SHA256SUMS.raw-disk`. The `r3`, `r2` and `run` installer ISOs contain
+the exact `boot/initramfs.tar.gz` from their original staging directories.
+Each directory's `restore-fixture-archive.txt` records how to recover the
+archive and reconstruct the expanded root.
+
 ## AArch64 installed desktop qualification on 2 December 2026
 
 QEMU 11.1.3 with HVF ran the partition installer and two disk-only boots.
