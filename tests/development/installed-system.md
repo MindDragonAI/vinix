@@ -487,6 +487,9 @@ The `r3`, `r2` and `run` installer ISOs contain
 the exact `boot/initramfs.tar.gz` from their original staging directories.
 Each directory's `restore-fixture-archive.txt` records how to recover the
 archive and reconstruct the expanded root.
+The separate `interrupted-5787-checkpoint` directory retains the stopped
+clone and its scratch filesystem view as Zstandard archives. Its
+`RESTORE.txt` records the verified hashes and reconstruction steps.
 
 ## AArch64 installed desktop qualification on 2 December 2026
 
