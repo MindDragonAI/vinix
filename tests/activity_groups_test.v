@@ -398,7 +398,7 @@ fn test_activity_groups_only_use_counters_from_the_bound_directory() ! {
 	pressure_snapshot := 'level warning\ngeneration 4\nmemory_current 4194304\nmemory_max 18446744073709551615\nmemory_high 2097152\nmemory_max_events 0\nmemory_high_events 7\ncpu_throttled_events 42\nio_throttled_events 0\nmemory_peak 6291456\nswap_max_events 27\n'
 	os.write_file(memory_file, pressure_snapshot)!
 	memory_stat := hierarchy + '/batch/memory.stat'
-	os.write_file(memory_stat, 'anon 3145728\nfile 0\nkernel 1048576\nshmem 0\nanon_paged 0\n')!
+	os.write_file(memory_stat, 'anon 3145728\nfile 0\nkernel 1048576\nshmem 0\nanon_paged 2097152\n')!
 	os.write_file(oom_file, 'low 0\nhigh 7\nmax 0\noom 0\noom_kill 3\noom_group_kill 0\n')!
 	os.write_file(policy_file, '0\n')!
 	os.write_file(swap_file, '524288\n')!
@@ -456,7 +456,11 @@ fn test_activity_groups_only_use_counters_from_the_bound_directory() ! {
 	assert live.cpu_limit?.quota_us? == 25000 && live.cpu_limit?.period_us == 100000
 	assert live.memory_bytes? == 4194304
 	assert live.memory_peak_bytes? == 6291456
-	assert live.memory_breakdown == activitygroupio.MemoryBreakdown{anonymous_bytes: u64(3145728), kernel_bytes: u64(1048576)}
+	assert live.memory_breakdown == activitygroupio.MemoryBreakdown{
+		anonymous_bytes: u64(3145728)
+		kernel_bytes: u64(1048576)
+		paged_anonymous_bytes: u64(2097152)
+	}
 	assert live.memory.high_bytes? == 2097152 && live.memory.max_bytes? == max_u64
 	assert live.memory.high_events? == 7 && live.memory.max_events? == 0
 	assert live.memory_oom.events? == 0 && live.memory_oom.kill_targets? == 3
@@ -479,6 +483,8 @@ fn test_activity_groups_only_use_counters_from_the_bound_directory() ! {
 	assert app.groups.rows[0].memory_peak_text == human_size(6291456)
 	assert app.groups.rows[0].memory_anonymous_text == human_size(3145728)
 	assert app.groups.rows[0].memory_kernel_text == human_size(1048576)
+	assert app.groups.rows[0].memory_anonymous_paged_text == human_size(2097152)
+	assert app.groups.rows[0].swap_text == human_size(524288)
 	assert app.groups.rows[0].disk_read_text == human_size(4096)
 	assert app.groups.rows[0].disk_write_text == human_size(8192)
 	assert app.groups.rows[0].disk_read_ops_text == '1' && app.groups.rows[0].disk_write_ops_text == '2'
@@ -617,6 +623,10 @@ fn test_activity_groups_only_use_counters_from_the_bound_directory() ! {
 	assert narrow.children.any(it.text == tr('activity.groups.memory_kernel')
 		&& it.frame.y == breakdown_top && it.frame.x >= 220 && it.frame.x + it.frame.width <= 440)
 	assert narrow.children.filter(it.text == '—' && it.frame.y == breakdown_top + 18).len == 2
+	paged_top := activity_group_top + activity_group_paged_memory_top
+	assert narrow.children.any(it.text == tr('activity.groups.memory_anonymous_paged')
+		&& it.frame.y == paged_top && it.frame.x + it.frame.width <= 220)
+	assert narrow.children.any(it.text == '—' && it.frame.y == paged_top + 18)
 	free_tree(narrow)
 	begin_frame_elements()
 	memory_panel := app.groups.build(440, app.groups.content_height(), 0, activity_group_height)
@@ -624,20 +634,35 @@ fn test_activity_groups_only_use_counters_from_the_bound_directory() ! {
 		&& it.frame.x < 220)
 	assert memory_panel.children.any(it.text == human_size(1048576) && it.frame.y == breakdown_top + 18
 		&& it.frame.x >= 220)
+	assert memory_panel.children.any(it.text == human_size(2097152) && it.frame.y == paged_top + 18
+		&& it.frame.x < 220)
 	free_tree(memory_panel)
 	app.groups.sample(&app.monitor, proc_root, height: int(breakdown_top))
 	assert app.groups.rows[0].memory_anonymous_text == '—'
 	assert app.groups.rows[0].memory_kernel_text == '—'
+	assert app.groups.rows[0].memory_anonymous_paged_text == '—'
 	assert app.groups.rows[0].memory_text == human_size(4194304)
+	// Open a viewport showing only the new row, beneath the old breakdown.
+	os.write_file(memory_stat, 'anon 9\nkernel -1\nanon_paged 0\n')!
+	app.groups.sample(&app.monitor, proc_root, scroll: paged_top, height: 38)
+	assert app.groups.rows[0].memory_anonymous_paged_text == human_size(0)
+	begin_frame_elements()
+	paged_panel := app.groups.build(440, app.groups.content_height(), paged_top, 38)
+	assert paged_panel.children.any(it.text == human_size(0) && it.frame.y == paged_top + 18
+		&& it.frame.x < 220)
+	free_tree(paged_panel)
+	// The older control still supplies the independent anonymous charge.
 	os.write_file(memory_stat, 'anon 0\nkernel -1\n')!
 	app.groups.sample(&app.monitor, proc_root, height: int(breakdown_top) + 1)
 	assert app.groups.rows[0].memory_anonymous_text == human_size(0)
 	assert app.groups.rows[0].memory_kernel_text == '—'
+	assert app.groups.rows[0].memory_anonymous_paged_text == '—'
 	os.rm(memory_stat)!
 	os.symlink(misleading + '/batch/memory.stat', memory_stat)!
 	app.groups.sample(&app.monitor, proc_root)
 	assert app.groups.rows[0].memory_anonymous_text == '—'
 	assert app.groups.rows[0].memory_kernel_text == '—'
+	assert app.groups.rows[0].memory_anonymous_paged_text == '—'
 	for invalid in ['', '0', '2\n', '0\n1\n']! {
 		os.write_file(freeze_file, invalid)!
 		app.groups.sample(&app.monitor, proc_root)
@@ -1097,6 +1122,8 @@ fn test_activity_group_labels_are_available_in_each_desktop_language() {
 			['activity.groups.cpu_user_time', 'activity.groups.cpu_system_time']!,
 			['activity.groups.cpu_period', 'activity.groups.cpu_periods_elapsed']!,
 			['activity.groups.live_memory', 'activity.groups.memory_peak']!,
+			['activity.groups.memory_anonymous_paged', 'activity.groups.memory_anonymous']!,
+			['activity.groups.memory_anonymous_paged', 'activity.groups.swap']!,
 			['activity.groups.freeze_on', 'activity.groups.freeze_off']!,
 			['activity.groups.local_freeze', 'activity.groups.effective_freeze']!,
 			['activity.groups.populated', 'activity.groups.empty']!,
@@ -1111,7 +1138,7 @@ fn test_activity_group_labels_are_available_in_each_desktop_language() {
 		for key in ['activity.view.groups', 'activity.groups.scope', 'activity.groups.skipped',
 			'activity.groups.rss', 'activity.groups.live_count', 'activity.groups.sampled_count',
 			'activity.groups.live_cpu', 'activity.groups.sampled_cpu', 'activity.groups.live_memory', 'activity.groups.memory_peak',
-			'activity.groups.memory_anonymous', 'activity.groups.memory_kernel',
+			'activity.groups.memory_anonymous', 'activity.groups.memory_kernel', 'activity.groups.memory_anonymous_paged',
 			'activity.groups.cpu_user_time', 'activity.groups.cpu_system_time',
 			'activity.groups.memory_pressure', 'activity.groups.cpu_throttles', 'activity.groups.cpu_throttle_time',
 			'activity.groups.cpu_quota', 'activity.groups.cpu_period', 'activity.groups.cpu_periods_elapsed',
@@ -1194,7 +1221,7 @@ fn test_activity_group_labels_are_available_in_each_desktop_language() {
 				'activity.groups.disk_read_device', 'activity.groups.disk_write_device',
 				'activity.groups.cpu_user_time', 'activity.groups.cpu_system_time',
 				'activity.groups.memory_peak', 'activity.groups.cpu_periods_elapsed',
-				'activity.groups.memory_anonymous', 'activity.groups.memory_kernel',
+				'activity.groups.memory_anonymous', 'activity.groups.memory_kernel', 'activity.groups.memory_anonymous_paged',
 				'activity.groups.swap_limit_events', 'activity.groups.descendants',
 				'activity.groups.descendant_limit', 'activity.groups.depth_limit',
 				'activity.groups.local_freeze', 'activity.groups.effective_freeze', 'activity.groups.population']! {

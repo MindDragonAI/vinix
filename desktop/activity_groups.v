@@ -14,7 +14,8 @@ const activity_group_control_top = activity_group_status_top + 4 * activity_grou
 const activity_group_freeze_top = activity_group_control_top + 9 * activity_group_control_row_height
 const activity_group_population_top = activity_group_freeze_top + activity_group_control_row_height
 const activity_group_memory_breakdown_top = activity_group_control_top + 11 * activity_group_control_row_height
-const activity_group_available_controllers_top = activity_group_memory_breakdown_top + activity_group_control_row_height
+const activity_group_paged_memory_top = activity_group_memory_breakdown_top + activity_group_control_row_height
+const activity_group_available_controllers_top = activity_group_paged_memory_top + activity_group_control_row_height
 const activity_group_enabled_controllers_top = activity_group_available_controllers_top + activity_group_control_row_height
 const activity_group_configured_cpus_top = activity_group_enabled_controllers_top + activity_group_control_row_height
 const activity_group_configured_memory_nodes_top = activity_group_configured_cpus_top + activity_group_control_row_height
@@ -115,6 +116,7 @@ mut:
 	memory_peak_text        string = '—'
 	memory_anonymous_text   string = '—'
 	memory_kernel_text      string = '—'
+	memory_anonymous_paged_text string = '—'
 	memory_high_text        string = '—'
 	memory_limit_text       string = '—'
 	memory_high_events_text string = '—'
@@ -523,7 +525,8 @@ fn (mut groups ActivityGroups) sample(monitor &ActivityMonitor, proc_root string
 	for index, mut row in groups.rows {
 		top := activity_group_top + index * activity_group_height
 		memory_visible := memory_slot < groups.memory_samples.len
-			&& activity_group_field_visible(top + activity_group_memory_breakdown_top, scroll, viewport.height)
+			&& (activity_group_field_visible(top + activity_group_memory_breakdown_top, scroll, viewport.height)
+				|| activity_group_field_visible(top + activity_group_paged_memory_top, scroll, viewport.height))
 		row.live = activity_group_live_accounting(proc_root, &monitor.rows[row.member], row.path, mounts,
 			groups.buffer.data, activity_group_read_limit,
 			read_events: activity_group_field_visible(top + activity_group_freeze_top, scroll, viewport.height)
@@ -568,6 +571,7 @@ fn (mut groups ActivityGroups) sample(monitor &ActivityMonitor, proc_root string
 			if peak := live.memory_peak_bytes { row.memory_peak_text = human_size(peak) }
 			if anonymous := live.memory_breakdown.anonymous_bytes { row.memory_anonymous_text = human_size(anonymous) }
 			if kernel := live.memory_breakdown.kernel_bytes { row.memory_kernel_text = human_size(kernel) }
+			if paged := live.memory_breakdown.paged_anonymous_bytes { row.memory_anonymous_paged_text = human_size(paged) }
 			high := live.memory.high_bytes or { u64(max_u64) }
 			limit := live.memory.max_bytes or { u64(max_u64) }
 			if high != max_u64 { row.memory_high_text = human_size(high) }
@@ -732,6 +736,7 @@ fn (mut groups ActivityGroups) clear_rows() {
 			row.memory_peak_text.free()
 			row.memory_anonymous_text.free()
 			row.memory_kernel_text.free()
+			row.memory_anonymous_paged_text.free()
 			row.memory_high_text.free()
 			row.memory_limit_text.free()
 			row.memory_high_events_text.free()
@@ -867,7 +872,7 @@ fn (groups &ActivityGroups) build(width int, height int, scroll int, viewport in
 	}
 	last := (scroll + viewport - activity_group_top) / activity_group_height + 1
 	end := if last < groups.rows.len { last } else { groups.rows.len }
-	mut children := frame_elements(2 + if end > first { (end - first) * 110 } else { 0 })
+	mut children := frame_elements(2 + if end > first { (end - first) * 114 } else { 0 })
 	if scroll < activity_group_top {
 		if groups.skipped > 0 {
 			count := groups.skipped.str()
@@ -980,14 +985,15 @@ fn (groups &ActivityGroups) build(width int, height int, scroll int, viewport in
 		}
 		memory_breakdown_values := if groups.memory_viewport.scroll == scroll
 			&& groups.memory_viewport.height == viewport {
-			[row.memory_anonymous_text, row.memory_kernel_text]!
+			[row.memory_anonymous_text, row.memory_kernel_text, row.memory_anonymous_paged_text]!
 		} else {
-			['—', '—']!
+			['—', '—', '—']!
 		}
-		for metric, title in ['activity.groups.memory_anonymous', 'activity.groups.memory_kernel']! {
+		for metric, title in ['activity.groups.memory_anonymous', 'activity.groups.memory_kernel',
+			'activity.groups.memory_anonymous_paged']! {
 			span := inner / 2
-			x := pad + metric * span
-			top := y + activity_group_memory_breakdown_top
+			x := pad + (metric % 2) * span
+			top := y + activity_group_memory_breakdown_top + (metric / 2) * activity_group_control_row_height
 			children << ui.label('', tr(title), ui.rect(f64(x), f64(top), f64(span), 18),
 				ui.TextStyle{ color: body_muted, size: 11 })
 			children << ui.label('', memory_breakdown_values[metric], ui.rect(f64(x), f64(top + 18), f64(span), 20),

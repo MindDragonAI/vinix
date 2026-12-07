@@ -47,8 +47,9 @@ pub:
 
 pub struct MemoryBreakdown {
 pub:
-	anonymous_bytes ?u64
-	kernel_bytes    ?u64
+	anonymous_bytes       ?u64
+	kernel_bytes          ?u64
+	paged_anonymous_bytes ?u64
 }
 
 pub struct MemoryOomEvents {
@@ -167,8 +168,9 @@ pub fn memory_breakdown(directory int, device u64, buffer &u8) MemoryBreakdown {
 	}
 	if data.len == 0 || data[data.len - 1] != `\n` { return MemoryBreakdown{} }
 	return MemoryBreakdown{
-		anonymous_bytes: control_number(data, 'anon ')
-		kernel_bytes: control_number(data, 'kernel ')
+		anonymous_bytes:       control_number(data, 'anon ')
+		kernel_bytes:          control_number(data, 'kernel ')
+		paged_anonymous_bytes: control_number(data, 'anon_paged ')
 	}
 }
 

@@ -2399,6 +2399,9 @@ Memoria anónima
 activity.groups.memory_kernel
 Reservas del núcleo
 -----
+activity.groups.memory_anonymous_paged
+Memoria anónima paginada
+-----
 activity.groups.live_cpu
 CPU del grupo
 -----

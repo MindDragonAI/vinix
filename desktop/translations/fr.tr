@@ -2398,6 +2398,9 @@ Mémoire anonyme
 activity.groups.memory_kernel
 Réserves du noyau
 -----
+activity.groups.memory_anonymous_paged
+Mémoire anonyme paginée
+-----
 activity.groups.live_cpu
 CPU du groupe
 -----

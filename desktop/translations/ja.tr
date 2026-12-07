@@ -2398,6 +2398,9 @@ activity.groups.memory_anonymous
 activity.groups.memory_kernel
 カーネル予約
 -----
+activity.groups.memory_anonymous_paged
+ページアウト済み無名メモリ
+-----
 activity.groups.live_cpu
 グループの CPU 時間
 -----

@@ -970,6 +970,19 @@ fn check_group_oom_policy() ! {
 	report('HWTEST CASE verified OOM policy 0 -> 1 -> 0, independent counters and same-device bind refusal PASS')
 }
 
+fn expect_paged_anonymous(directory i32, path string, device u64, data &u8, expected u64) ! {
+	breakdown := activitygroupio.memory_breakdown(directory, device, data)
+	fd := open_read(path + '/memory.stat')!
+	defer { C.close(fd) }
+	stat := read_at(fd, 0, 256)!
+	lines := stat.split_into_lines().filter(it.starts_with('anon_paged '))
+	if lines.len != 1 || lines[0] != 'anon_paged ${expected}'
+		|| breakdown.paged_anonymous_bytes != ?u64(expected)
+		|| (breakdown.anonymous_bytes or { u64(0) }) < expected {
+		return error('paged anonymous charge differs from the workload or memory.stat: ${breakdown}, ${stat}')
+	}
+}
+
 fn pageout_group_memory(ancestor i32, descendant i32, device u64, data &u8, expected_charge u64) ! {
 	write_control(leaf + '/cgroup.procs', '0', 0)!
 	region := C.mmap(unsafe { nil }, swap_workload, C.PROT_READ | C.PROT_WRITE,
@@ -985,6 +998,8 @@ fn pageout_group_memory(ancestor i32, descendant i32, device u64, data &u8, expe
 	if leaf_swap.bytes != ?u64(expected_charge) || parent_swap.bytes != leaf_swap.bytes {
 		return error('leaf or ancestor swap charge differs from ${expected_charge}: ${leaf_swap}, ${parent_swap}')
 	}
+	expect_paged_anonymous(descendant, leaf, device, data, expected_charge)!
+	expect_paged_anonymous(ancestor, parent, device, data, expected_charge)!
 }
 
 fn run_group_pageout(ancestor i32, descendant i32, device u64, data &u8, expected_charge u64) ! {
@@ -1055,6 +1070,9 @@ fn check_group_swap() ! {
 		|| group_swap_denials(ancestor, device, &data[0])! != ancestor_denials {
 		return error('swap denials did not survive quota changes and worker exits')
 	}
+	expect_paged_anonymous(descendant, leaf, device, &data[0], 0)!
+	expect_paged_anonymous(ancestor, parent, device, &data[0], 0)!
+	report('HWTEST CASE verified paged anonymous charge through denied pageout, ${swap_workload} bytes paged, and zero after unmap PASS')
 	report('HWTEST CASE verified swap limit denials retained after exit and quota changes: leaf ${leaf_denials}, ancestor ${ancestor_denials} PASS')
 	for file in ['memory.swap.current', 'memory.swap.max']! {
 		source := sibling + '/' + file
@@ -1491,6 +1509,15 @@ fn run(scenario string) ! {
 		check_group_disk_io()!
 		return
 	}
+	if scenario == 'paged-anonymous' {
+		check_group_swap()!
+		descendant := open_group(leaf)!
+		defer { C.close(descendant) }
+		device := u64(os.stat(leaf + counts_name)!.dev)
+		mut data := [768]u8{}
+		check_memory_breakdown_mount(descendant, device, &data[0])!
+		return
+	}
 	check_group_descendants()!
 	check_group_topology_limits()!
 	check_group_local_freeze()!
@@ -1533,7 +1560,7 @@ fn run(scenario string) ! {
 
 fn main() {
 	scenario := (os.read_file('/etc/hwtest-scenario') or { '' }).trim_space()
-	if scenario !in ['process-counts', 'disk-throughput', 'cpu-utilization'] {
+	if scenario !in ['process-counts', 'disk-throughput', 'cpu-utilization', 'paged-anonymous'] {
 		report('HWTEST FAIL unknown cgroup process-counts scenario')
 		C.reboot(C.RB_POWER_OFF)
 		exit(1)

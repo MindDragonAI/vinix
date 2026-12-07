@@ -2399,6 +2399,9 @@ activity.groups.memory_anonymous
 activity.groups.memory_kernel
 Резервы ядра
 -----
+activity.groups.memory_anonymous_paged
+Выгруженная анонимная память
+-----
 activity.groups.live_cpu
 ЦП группы
 -----

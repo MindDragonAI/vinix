@@ -20,7 +20,7 @@ fn test_pressure_notice_reads_generation_and_coalesced_state() ? {
 	}
 }
 
-fn test_memory_breakdown_reads_only_verified_anonymous_and_kernel_fields() ! {
+fn test_memory_breakdown_reads_only_verified_charge_fields() ! {
 	root := os.join_path(os.temp_dir(), 'vinix-group-memory-breakdown-${os.getpid()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
@@ -32,20 +32,34 @@ fn test_memory_breakdown_reads_only_verified_anonymous_and_kernel_fields() ! {
 	path := root + '/memory.stat'
 	assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{}
 	assert !memory_breakdown_available(directory, device)
-	os.write_file(path, 'file 9\nkernel 4096\nshmem 17\nanon 0\nanon_paged 7\n')!
-	assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{anonymous_bytes: u64(0), kernel_bytes: u64(4096)}
+	os.write_file(path, 'file 9\nkernel 4096\nshmem 17\nanon 12\nanon_paged 7\n')!
+	assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{
+		anonymous_bytes: u64(12)
+		kernel_bytes: u64(4096)
+		paged_anonymous_bytes: u64(7)
+	}
 	assert memory_breakdown_available(directory, device)
-	os.write_file(path, 'anon 18446744073709551615\nkernel 0\n')!
-	assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{anonymous_bytes: u64(max_u64), kernel_bytes: u64(0)}
+	os.write_file(path, 'anon 18446744073709551615\nkernel 0\nanon_paged 0\n')!
+	assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{
+		anonymous_bytes: u64(max_u64)
+		kernel_bytes: u64(0)
+		paged_anonymous_bytes: u64(0)
+	}
 	assert memory_breakdown(directory, device + 1, &buffer[0]) == MemoryBreakdown{}
 	assert !memory_breakdown_available(directory, device + 1)
 	for invalid in ['', 'anon -1\n', 'anon  1\n', 'anon 1\nanon 2\n', 'anon 1 extra\n',
-		'anon 18446744073709551616\n', 'anon_paged 7\n']! {
-		os.write_file(path, invalid + 'kernel 4\n')!
-		assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{kernel_bytes: u64(4)}
+		'anon 18446744073709551616\n']! {
+		os.write_file(path, invalid + 'kernel 4\nanon_paged 7\n')!
+		assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{
+			kernel_bytes: u64(4)
+			paged_anonymous_bytes: u64(7)
+		}
 	}
-	os.write_file(path, 'anon 9\nkernel -1\n')!
-	assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{anonymous_bytes: u64(9)}
+	for invalid in ['', 'anon_paged -1\n', 'anon_paged  1\n', 'anon_paged 1\nanon_paged 2\n',
+		'anon_paged 1 extra\n', 'anon_paged 18446744073709551616\n']! {
+		os.write_file(path, 'anon 9\nkernel -1\n' + invalid)!
+		assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{anonymous_bytes: u64(9)}
+	}
 	for invalid in ['anon 1\nkernel 2', 'anon 1\nkernel 2\n' + 'x'.repeat(buffer.len)] {
 		os.write_file(path, invalid)!
 		assert memory_breakdown(directory, device, &buffer[0]) == MemoryBreakdown{}

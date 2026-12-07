@@ -7,6 +7,7 @@ import os
 
 fn main() {
 	cpu_utilization_check := 'HWTEST CASE verified group CPU utilization including exited work, idle zero PASS'
+	paged_check := 'HWTEST CASE verified paged anonymous charge through denied pageout, 262144 bytes paged, and zero after unmap PASS'
 	disk_checks := ['HWTEST GROUP DISK I/O PASS inclusive bytes and operations after exit',
 		'HWTEST CASE verified group read and write throughput from elapsed observations, followed by measured zero PASS',
 		'HWTEST CASE verified group read and write operations per second, followed by measured zero PASS',
@@ -78,6 +79,7 @@ fn main() {
 					'HWTEST CASE verified OOM counters refuse a same-device bind PASS',
 					'HWTEST CASE verified OOM policy 0 -> 1 -> 0, independent counters and same-device bind refusal PASS',
 					'HWTEST CASE verified hierarchical swap charge, configured limits and same-device bind refusal PASS',
+					paged_check,
 					'HWTEST CASE verified swap limit denials retained after exit and quota changes',
 					'HWTEST CASE verified swap limit denials refuse a same-device bind PASS',
 					'HWTEST CASE ordinary UID read its namespace root split CPU time PASS',
@@ -113,6 +115,17 @@ fn main() {
 					'HWTEST PASS process-counts']
 			},
 			disk_scenario,
+			hwhost.Scenario{
+				name: 'paged-anonymous'
+				about: 'verified cgroup paged anonymous memory, hierarchy, and bind refusal'
+				arches: ['aarch64', 'x86_64']
+				qemu: ['-smp', '1']
+				required: ['HWTEST START paged-anonymous', paged_check,
+					'HWTEST CASE verified memory breakdown rejects a same-device bind PASS',
+					'HWTEST PASS paged-anonymous']
+				ending: .poweroff
+				timeout: 70
+			},
 			hwhost.Scenario{
 				name: 'cpu-utilization'
 				about: 'verified cgroup CPU utilization with active and idle intervals'
