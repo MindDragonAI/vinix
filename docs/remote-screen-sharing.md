@@ -1514,3 +1514,34 @@ checksums. The archive contains frame captures, guest and host logs, the
 first x86-64 attempt, the source patch, and pinned replay inputs. It is at
 `~/.local/state/vinix/section18-graphical-view-expiry.MZ8ZrY/view-expiry.tar.gz`
 with SHA-256 `1111dabf651dd0d4fb1c6b5b141771632e7376eb24ebadafb6a0ce5b74a40263`.
+
+### Graphical OpenSSH audio during video pause qualification
+
+Fixture revision `b011c05a4` passed on AArch64 QEMU HVF with VirtIO sound
+and x86-64 QEMU TCG with Intel HDA. Both guests ran packaged OpenSSH 9.9p2
+and the pinned `2618a06c5` compositor. The ordinary desktop account paused
+video while keeping the authenticated RFB viewer connected and separately
+approved one audio clip. The upload returned HTTP 204 after playback. The
+SSH audio forward refused access before approval and on replay.
+
+Both recordings contained all 12,000 frames of the approved 48 kHz stereo
+clip byte for byte and no denied tone. The HDA recording ended with another
+636 silent frames. The pending framebuffer request received zero bytes
+during consent, playback and replay. **Resume video** answered that same
+request. After closing the panel, the next frame matched all 307,200 local
+pixels. Local lock closed the viewer while its SSH tunnel stayed connected.
+The owner-only journals recorded exactly one approval and playback
+completion between pause and resume, followed by the stop at lock.
+
+Both AArch64 clipboard regressions and all 38 native RFB cases passed,
+including the AddressSanitizer and UndefinedBehaviorSanitizer run. The
+first x86-64 attempt stopped during ISO assembly because the default V
+compiler emitted a missing runtime helper. The successful replay used the
+pinned `v-cefix` compiler for guest and ISO preparation.
+[Graphical audio pause fixture](../tests/remote-screen-sharing/ssh/README.md#viewer-audio-during-video-pause)
+
+The archive at
+`~/.local/state/vinix/section18-graphical-pause-audio.j4w9nz/pause-audio.tar.gz`
+has SHA-256 `48a3558dfced27da7d684427dc86b0dc764f0e416d70be72873a2734485a0e48`.
+A fresh restoration verified all 187 entries, the five fixture executables
+and both PCM captures against the approved bytes.
