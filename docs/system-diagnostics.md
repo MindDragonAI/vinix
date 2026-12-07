@@ -613,6 +613,29 @@ Both commands use the caller's task-inspection permissions. An invalid
 process and thread pair, revoked access, a substituted procfs entry,
 or thread exit yields an error and empty standard output.
 
+#### Thread scheduling qualification
+
+Revision `05731438f` passed 26 native diagnostics and administrative CLI
+test files. Three focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. The PID-numbering test checked rejection of
+multiple namespace IDs, including identical numbers in two namespaces.
+
+The packaged `thread-cpu` fixture passed on AArch64 QEMU HVF and x86-64
+QEMU TCG. Both guests reported `SCHED_RR` with priority 17 for the root
+fixture and distinguished the ordinary account's `SCHED_OTHER` leader from
+its `SCHED_BATCH` worker at nice 5. Both verified affinity against the
+configured CPU mask. The retained AArch64 kernel booted with only CPU 0.
+The x86-64 guest verified CPU 0 for the leader and CPU 1 for the worker.
+The fixture checked caller credentials, task exit, revoked access and
+refusal of a bind-mounted `stat` entry. The existing single-thread and
+all-thread interval checks also passed, followed by QMP guest shutdown.
+
+The archive retains the earlier AArch64 setup and single-CPU fixture failures
+alongside the successful staged replay from a shorter QMP socket path.
+All 107 entries matched after restoration. The archive is at
+`~/.local/state/vinix/section18-thread-scheduling.0wgPqw/thread-scheduling.tar.gz`
+with SHA-256 `0b9ffa3419f1abf92ae387200d5c8e69ffe41c9252938609a21be196a5f12963`.
+
 ### Measure CPU time across a process's threads
 
 ```sh

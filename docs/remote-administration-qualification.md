@@ -84,6 +84,13 @@ Both guest transports checked that disconnect wakes the consent wait, a stale
 approval leaves the connection silent, and a fresh invitation still works.
 [Pending viewer disconnect qualification](remote-screen-sharing.md#pending-viewer-disconnect-qualification)
 
+Both graphical OpenSSH guests dismissed local consent when a waiting viewer
+disconnected. A stale click left the panel closed, and both pinned forwards
+refused the retired endpoint. A new invitation and local approval let the
+replacement receive a pixel-matched frame. The journal recorded only the
+approved replacement session.
+[Graphical OpenSSH pending consent qualification](remote-screen-sharing.md#graphical-openssh-pending-consent-qualification)
+
 An approved share stops when the valid framebuffer size changes. Its private
 journal records the cause without recording the dimensions or viewer data.
 Both guest architectures verified that a new share at the new size requires
@@ -531,6 +538,11 @@ an interval. Both guests matched a worker's counters to procfs and observed
 zeroes while its sibling ran. Inspection revocation and thread exit
 withheld the report.
 [Thread CPU diagnostics qualification](system-diagnostics.md#thread-cpu-diagnostics-qualification)
+
+`vinix-admin diagnostics thread-scheduling-json` shows the selected thread's
+policy, nice value, real-time priority and available CPU affinity. The direct
+command and administrative alias both use the caller's inspection permissions.
+[Thread scheduling qualification](system-diagnostics.md#thread-scheduling-qualification)
 
 `vinix-admin diagnostics process-threads-cpu-delta-json` reports user and
 system CPU time for every verified thread in a single bounded sample. It
@@ -2115,6 +2127,12 @@ between two approved ISOs. Signed test images covered both architectures.
 Retained x86-64 previews without the optional receipt confirmed that archive
 comparison still worked and that provenance comparison refused the input.
 [Signed native desktop comparison qualification](system-update-review.md#signed-native-desktop-comparison-qualification)
+
+`vinix-system-update export-native-desktop-changes` verifies both approved
+native desktop receipts and reports whether the receipt changed and how many
+tracked archive members changed. Signed replays with retained desktop binaries
+passed on both architectures. The export omits member paths and digests.
+[Signed native desktop count export qualification](system-update-review.md#signed-native-desktop-count-export-qualification)
 
 `vinix-system-update compare-images` authenticates two approved cached releases
 and reports changes to their signed boot archive inventories. The retained
