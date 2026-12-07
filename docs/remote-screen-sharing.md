@@ -889,6 +889,37 @@ checksums. It is at
 `~/.local/state/vinix/section18-graphical-consent-expiry.xTjFo6/consent-expiry.tar.gz`
 with SHA-256 `92a7c344858ea2900ee29f6139e855edaae3aaf209e68aabfe20f2ae46fc3e09`.
 
+### Graphical OpenSSH unused invitation expiry qualification
+
+Fixture revision `f7ee17ad1` passed with packaged OpenSSH 9.9p2 and the
+pinned `2618a06c5` desktop on AArch64 QEMU HVF and x86-64 QEMU TCG. Two
+independently authenticated, host-key-pinned SSH forwards connected while
+the invitation waited. The guest watched the owner socket without opening
+a viewer. It observed the socket retire at 119.994 seconds on AArch64 and
+120.023 seconds on x86-64, measured from its first observation of the live
+socket using the guest monotonic clock. The ordinary desktop seat stayed
+active. Both forwards then refused the retired socket and returned EOF with
+zero RFB bytes.
+
+The share journal was empty at expiry and when the new invitation appeared.
+The replacement stayed silent until a separate local approval, then its
+frame matched all 307,200 local pixels. Local lock sent EOF to the
+replacement while both SSH forwards stayed connected. The owner-only journal
+recorded the replacement start, handshake, stop, and session switch.
+[Unused invitation expiry fixture](../tests/remote-screen-sharing/ssh/README.md#let-an-unused-invitation-expire)
+
+The first AArch64 attempt stopped before opening its SSH forwards because
+kernel output followed the UID on the same serial line. The fixture now
+reads the decimal UID token. The AArch64 waiting-consent expiry regression
+and all 38 native RFB cases passed. The native cases also passed with
+AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The restored archive matched all 134 typed entries and six fixture executable
+checksums. It includes the first AArch64 attempt, final guest and host logs,
+frame captures, and pinned replay inputs. It is at
+`~/.local/state/vinix/section18-graphical-unused-expiry.Z1OFoa/unused-expiry.tar.gz`
+with SHA-256 `1c9719ac75c703e2a7bc7223d18b6fc35534b2b19a4c2fbfa867627ca92a78d2`.
+
 ### Framebuffer resize stop qualification
 
 Revision `0d2c7906d` passed all 24 native transport cases in standard and
