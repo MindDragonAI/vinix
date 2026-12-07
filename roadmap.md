@@ -3187,6 +3187,11 @@ records the native workflows and the remaining acceptance gates.
   [bounded serial replay](tests/development/vm-installed-host.md#bounded-serial-waits-in-the-installed-fixture)
   enforced read and write readiness deadlines after connection and recorded
   both complete shutdown commands. The
+  [direct-boot loopback SSH replay](tests/development/vm-installed-host.md#direct-boot-loopback-ssh-replay)
+  on installed x86-64 Vinix passed guest-agent queries, pinned-key SSH as UID
+  1000 and both key refusal checks on the first cold boot. The second boot
+  passed agent queries and no-key refusal before the signed SSH command
+  reached its 150-second watchdog without a reply. The
   [ARM64 guest integration check](tests/development/vm-installed-host.md#guest-integration-on-2-december-2026)
   verified the Alpine guest agent, a loopback-only forward and SSH that
   refused connections without a key and accepted the pinned key. The
