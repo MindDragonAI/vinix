@@ -230,6 +230,8 @@ and the actual runtime tuple separately.
 
 HTTP transport failures identify the request method, path and operation
 (`connect`, `write`, `read` or `response`) and retain the underlying error code.
+If readiness expires or the server exits during readiness, the qualifier
+includes the last transport failure when one occurred.
 Authorization headers and request bodies are excluded from those diagnostics.
 The qualifier still records a failed project receipt when a connection fails;
 it does not repeat a CGI request after a transport failure.
@@ -240,8 +242,8 @@ server that returns incomplete headers: its failure identifies
 qualifiers also passed both fresh-workspace HTTP/account/job/build gates on
 x86_64 TCG and AArch64 HVF, with 19 independently validated records each in
 `build/development17-20261013/http-diagnostic-x86` and `http-diagnostic-arm`.
-The earlier x86 connection-aborted receipt remains evidence for further
-network reliability work; adding request context does not close that issue.
+The [historical x86 connection abort](../../tests/development/README.md#october-2026-x86-http-transport-failure)
+remains unresolved.
 
 `vinix-build` is a V build runner for installed Vinix systems and build hosts.
 It runs a pinned build plan in a new private workspace, preserves source links

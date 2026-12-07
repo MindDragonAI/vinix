@@ -452,7 +452,8 @@ Earlier prepared binaries also failed: the x86 package lacked `httpd`, and
 the older AArch64 binary terminated with SIGSEGV before serving. Those runs
 remain failed receipts; qualification applies to the exact tuples above.
 Server diagnostics remain in private logs, including on failure; the guest
-emits bounded qualifier diagnostics and public case receipts.
+emits bounded qualifier diagnostics and public case receipts. See the
+[review of the x86 transport failure](#october-2026-x86-http-transport-failure).
 
 For the scheduled native Go CI gate, set `VINIX_DEVELOPMENT_REFERENCE_CI=1`
 with the prepared Go prefix and development tools that support reserved
@@ -1019,3 +1020,21 @@ receipt are retained under
 `/Users/alex/.local/state/vinix/section17-ssh.LiCTbB`, with the guest in
 `go-ci-amd64`. Run the scheduled Go gate above with `x86_64`, the matching
 SDK and `VFLAGS=-enable-globals` for this revision of the guest fixture.
+
+## October 2026 x86 HTTP transport failure
+
+The [rename qualification](../vfs-rename/README.md#concurrent-rename-replacement)
+records errno `103` (`ECONNABORTED`) in `rename-x86-http-synced` and a later
+pass on the same final kernel in `rename-x86-http-synced-b` with 19 validated
+records. The historical `build/development17-20261013` directory was unavailable
+for the 7 December review. The surviving summary establishes the error and
+the successful replay. It gives no request, socket operation or cause for the
+abort.
+
+The current qualifier includes the last transport error and its code when a
+server fails to become ready by the deadline or exits during readiness. A host
+test keeps a loopback port bound without listening and checks that the failed
+gate reports the POST request's connect error and matches the underlying
+socket error code without exposing credentials.
+An authenticated CGI POST is still attempted once. The historical x86 abort
+remains unresolved.
