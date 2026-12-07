@@ -4,6 +4,7 @@ module main
 
 import crypto.sha256
 import os
+import serialcore as _
 
 #include <grp.h>
 #include <sys/mount.h>

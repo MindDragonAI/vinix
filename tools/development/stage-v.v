@@ -43,6 +43,7 @@ fn patch_source(path string, contents string) !SourcePatch {
 
 // Include library/compiler production sources and headers without copying
 // tests, untracked inputs, host TCC binaries or any Python source.
+// The V tool launcher uses GNUmakefile to recognize this installation's root.
 fn production_source(path string) bool {
 	if path.starts_with('thirdparty/tcc/') || path.contains('/tests/')
 		|| path.contains('/testdata/') || path.contains('/test_data/') || path.ends_with('_test.v') {
@@ -50,7 +51,7 @@ fn production_source(path string) bool {
 	}
 	return path.ends_with('.v') || path.ends_with('.vh') || path.ends_with('.c')
 		|| path.ends_with('.h') || path.ends_with('.inc') || path.ends_with('/v.mod')
-		|| path == 'v.mod'
+		|| path in ['v.mod', 'GNUmakefile']
 		|| (path.starts_with('vlib/v/help/') && path.ends_with('.txt'))
 		|| os.file_name(path).starts_with('LICENSE')
 }
@@ -82,7 +83,8 @@ fn stage_v() ! {
 	output := os.real_path(args[2])
 	root := output + '/vlang'
 	os.mkdir(root, mode: 0o755)!
-	sourcecore.export(source, commit, ['cmd', 'vlib', 'thirdparty', 'LICENSE', 'v.mod'], root, production_source)!
+	sourcecore.export(source, commit, ['cmd', 'vlib', 'thirdparty', 'LICENSE', 'v.mod', 'GNUmakefile'],
+		root, production_source)!
 	input_hash := devcore.tree_hash(root)!
 	mut patches := map[string]SourcePatch{}
 	pref_source := 'vlib/v/pref/pref.v'
