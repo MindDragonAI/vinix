@@ -75,6 +75,26 @@ The retained archive restored all 143 typed entries. It is stored at
 `~/.local/state/vinix/section18-admin-capture.R9yKk7/admin-stack-capture.tar.gz`
 with SHA-256 `a434fd4b0351607be2813e05acfad987f8c79f754230399461567061de3985b3`.
 
+### Non-leader thread capture qualification
+
+Revision `51074b208` passed on AArch64 HVF and x86-64 TCG under QEMU as UID
+and GID 1000. A blocked `pthread` had a distinct TID and a call chain through
+`stack_fixture_worker`. Administrative capture matched the independently
+read process mappings and raw stack, and offline symbolization and profiling
+preserved the boot ID, process accounting ID, PID, TID, and worker frames.
+The AArch64 fixture retains leaf frame pointers so the unwind includes the
+worker caller.
+
+The guests rejected the live worker TID paired with a different process.
+After the first sample they separately verified empty standard output when
+the worker disabled dumpability or exited with its leader still alive.
+Four native symbolizer test files passed normally and with AddressSanitizer
+and UndefinedBehaviorSanitizer.
+
+The archive at `~/.local/state/vinix/section18-worker-capture.L1FS00/worker-stack-capture.tar.gz`
+restored all 170 typed entries and has SHA-256
+`ba7d7ab34db388159873df5f20a9252cb1b51a8ab1306d478ccf52287810a884`.
+
 ## Collect and verify the input
 
 Capture the stack and maps while the same process is blocked, with the
