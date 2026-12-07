@@ -110,6 +110,12 @@ verified the timeout reasons, and the headless compositor checked the
 fixed event fields and silence before consent.
 [Approved connection timeout qualification](remote-screen-sharing.md#approved-connection-timeout-qualification)
 
+Both graphical OpenSSH guests verified the 30-second pending-consent
+deadline. The waiting viewer received EOF without RFB bytes, and both
+live SSH forwards refused the retired endpoint. The replacement received
+a pixel-matched frame after a new invitation and local approval.
+[Graphical OpenSSH consent expiry qualification](remote-screen-sharing.md#graphical-openssh-consent-expiry-qualification)
+
 The private screen-sharing journal records protocol rejection for an
 approved RFB connection. Both guest transports reported the rejection,
 and the headless compositor verified one fixed-field event with no viewer
@@ -546,6 +552,12 @@ for the same verified live process. Both guest architectures matched the
 kernel counters for an ordinary worker and refused reports after exit,
 revoked access, and procfs substitution.
 [Process page-fault report qualification](system-diagnostics.md#process-page-fault-report-qualification)
+
+`vinix-admin diagnostics thread-page-faults-json` reads cumulative fault
+counters for a selected thread. `thread-page-faults-delta-json` measures
+the increases over a bounded interval while holding the same protected
+thread identity.
+[Thread page-fault qualification](system-diagnostics.md#thread-page-fault-qualification)
 
 `vinix-admin diagnostics process-limits-json` reports the open-file,
 locked-memory and address-space limits of an inspectable process. It
@@ -1748,6 +1760,13 @@ checked escaped paths, a read-only bind, zero procfs totals, and missing
 capacity for covered and inaccessible mounts in an ordinary caller's namespace.
 The physical M1 matched all eight live mounts as UID 1000 over pinned SSH.
 [Mount capacity inventory qualification](administration.md#mount-capacity-inventory-qualification)
+
+`vinix-admin storage export-mount-capacity-status` counts measured and
+unavailable readings in the caller's namespace, along with paths that
+resolve to a different mount. Both packaged guests verified all three
+outcomes and namespace isolation. The export omits mount identities and
+capacity values.
+[Mount capacity status export qualification](administration.md#mount-capacity-status-export-qualification)
 
 The x86-64 UEFI alternate-slot fixture installed an original ext2 system,
 refused an occupied alternate and interrupted a separate install after a

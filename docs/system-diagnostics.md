@@ -907,6 +907,28 @@ holds the thread's protected identity across both reads. An invalid process
 and thread pair, revoked access, a substituted procfs entry, thread exit,
 or a counter rollback causes an error with empty standard output.
 
+#### Thread page-fault qualification
+
+Revision `87864546a` passed 29 native diagnostics and administrative CLI
+test files. Three focused files also passed AddressSanitizer and
+UndefinedBehaviorSanitizer. The native tests verified the existing process
+JSON, exact counter widths and zeroes, and rejection of a sample from a
+different thread in the same process.
+
+The packaged `thread-page-faults` scenario passed on AArch64 QEMU HVF and
+x86-64 QEMU TCG. Both guests matched an ordinary worker's total and interval
+counters to `/proc/PID/task/TID/stat` after it faulted in 32 anonymous pages.
+The idle worker reported zero while its leader faulted in pages. Both
+guests withheld output for foreign targets, a mismatched process and thread,
+substituted procfs, revoked access, and an exited thread.
+
+The existing `thread-cpu` and `process-diagnostics` scenarios passed on
+both architectures. All six guest runs ended with QMP guest shutdown.
+The archive restored all 105 entries, including six staged executable
+hashes. It is at
+`~/.local/state/vinix/section18-thread-faults.Oct6z5/thread-page-faults.tar.gz`
+with SHA-256 `389b3298ec3a9b0491d48973c69c5fab7811d05b7f5c632a61833f1504e74fc6`.
+
 ### Read per-process I/O counters
 
 `vinix-diagnostics process-io-json PID` and `vinix-admin diagnostics
