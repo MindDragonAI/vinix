@@ -132,8 +132,15 @@ fn main() {
 		}
 		return
 	}
-	if os.args.len == 5 && os.args[1] == 'compare-bootloader' {
-		qualify_bootloader_comparison(os.args[2], os.args[3], os.args[4]) or {
+	if os.args.len == 5 && os.args[1] in ['compare-bootloader', 'export-bootloader-changes'] {
+		qualify_bootloader_comparison(os.args[2], os.args[3], os.args[4], os.args[1]) or {
+			eprintln(err)
+			exit(1)
+		}
+		return
+	}
+	if os.args.len == 7 && os.args[1] == 'export-arm64-bootloader-fixtures' {
+		qualify_arm_bootloader_export(os.args[2..]) or {
 			eprintln(err)
 			exit(1)
 		}
@@ -166,6 +173,8 @@ fn main() {
 		eprintln('       system-update-review export-package-changes SYSTEM_UPDATE RETAINED_PACKAGE_COMPARISON NEW_STATE_DIR')
 		eprintln('       system-update-review compare-packages RELEASE_SIGNATURE SYSTEM_UPDATE BEFORE_ROOT AFTER_ROOT NEW_STATE_DIR')
 		eprintln('       system-update-review compare-bootloader SYSTEM_UPDATE RETAINED_COMPARISON NEW_STATE_DIR')
+		eprintln('       system-update-review export-bootloader-changes SYSTEM_UPDATE RETAINED_COMPARISON NEW_STATE_DIR')
+		eprintln('       system-update-review export-arm64-bootloader-fixtures IMAGE_MANIFEST SYSTEM_UPDATE V RETAINED_LIMINE NEW_STATE_DIR')
 		eprintln('       system-update-review compare-native-desktop SYSTEM_UPDATE RETAINED_COMPARISON NEW_STATE_DIR')
 		eprintln('       system-update-review export-native-desktop-changes SYSTEM_UPDATE RETAINED_COMPARISON NEW_STATE_DIR')
 		eprintln('       system-update-review export-native-desktop-fixtures IMAGE_MANIFEST SYSTEM_UPDATE UI2 V RETAINED_NATIVE_OVERLAYS RETAINED_RECEIPTS NEW_STATE_DIR')

@@ -20,7 +20,7 @@ const fixture_native_before = 'iso-preview-2026-12-05'
 const fixture_native_after = 'iso-preview-2026-12-06'
 const ownership_changes = ['/usr/bin/vinix-session', '/usr/bin/vinix-timesync']!
 
-struct NativeFixtureTools {
+struct SignedFixtureTools {
 	manifest string
 	update   string
 	source   []string
@@ -55,25 +55,20 @@ fn native_fixture_iso(tree string, iso string, overlay string, receipt string, t
 	command(['xorriso', '-no_rc', '-as', 'mkisofs', '-quiet', '-R', '-o', iso, tree])!
 }
 
-fn stage_native_fixture(state string, tools NativeFixtureTools, arch string, overlay string, receipt string,
-	installed string, tag string, uid i64) ![]string {
-	work := sourcecommand.temporary('vinix-native-desktop-export')!
-	defer { os.rmdir_all(work) or {} }
-	release := work + '/release'
-	os.mkdir(release, mode: 0o700)!
+fn stage_signed_fixture(state string, iso string, tools SignedFixtureTools, arch string,
+	installed string, tag string) ![]string {
+	release := os.dir(iso)
 	suffix := if arch == 'aarch64' { 'arm64' } else { 'amd64' }
-	iso_name := 'vinix-${suffix}.iso'
+	iso_name := os.file_name(iso)
 	inventory_name := 'vinix-image-${suffix}.json'
-	iso := release + '/' + iso_name
 	inventory := release + '/' + inventory_name
-	native_fixture_iso(work + '/tree', iso, overlay, receipt, tag, uid)!
 	manifest := command([tools.manifest, 'record', iso, arch, tag, 'preview', repository, ...tools.source])!
 	os.write_file(inventory, manifest.stdout)!
 	verified := command([tools.manifest, 'verify', iso, inventory])!
 	os.write_file(state + '/' + tag + '-manifest.log', verified.stdout)!
 	unsigned := '${pkgcore.hash_file(iso)!}  ${iso_name}\n${pkgcore.hash_file(inventory)!}  ${inventory_name}\n'
 	commit := tools.source[1]
-	message := work + '/message'
+	message := os.dir(release) + '/message'
 	os.write_file(message, releasesignature.signing_message(repository, tag, commit, unsigned)!)!
 	command(['ssh-keygen', '-q', '-Y', 'sign', '-n', releasesignature.signature_namespace,
 		'-f', tools.key, message])!
@@ -92,6 +87,18 @@ fn stage_native_fixture(state string, tools NativeFixtureTools, arch string, ove
 	return [cache, review_path, plan.fingerprint]
 }
 
+fn stage_native_fixture(state string, tools SignedFixtureTools, arch string, overlay string, receipt string,
+	installed string, tag string, uid i64) ![]string {
+	work := sourcecommand.temporary('vinix-native-desktop-export')!
+	defer { os.rmdir_all(work) or {} }
+	release := work + '/release'
+	os.mkdir(release, mode: 0o700)!
+	suffix := if arch == 'aarch64' { 'arm64' } else { 'amd64' }
+	iso := release + '/vinix-${suffix}.iso'
+	native_fixture_iso(work + '/tree', iso, overlay, receipt, tag, uid)!
+	return stage_signed_fixture(state, iso, tools, arch, installed, tag)
+}
+
 fn qualify_native_desktop_fixtures(args []string) ! {
 	manifest := os.find_abs_path_of_executable(args[0])!
 	update := os.find_abs_path_of_executable(args[1])!
@@ -105,7 +112,7 @@ fn qualify_native_desktop_fixtures(args []string) ! {
 	signers := state + '/allowed-signers'
 	command(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key])!
 	os.write_file(signers, '${repository} namespaces="${releasesignature.signature_namespace}" ${os.read_file(key + '.pub')!}')!
-	tools := NativeFixtureTools{manifest, update, [root, commit, os.abs_path(args[2]), os.abs_path(args[3])], signers, key}
+	tools := SignedFixtureTools{manifest, update, [root, commit, os.abs_path(args[2]), os.abs_path(args[3])], signers, key}
 	for architecture in ['aarch64', 'x86_64']! {
 		arch_state := state + '/' + architecture
 		os.mkdir(arch_state, mode: 0o700)!

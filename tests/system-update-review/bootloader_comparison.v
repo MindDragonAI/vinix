@@ -20,16 +20,16 @@ struct ReplayedBootloaderComparison {
 	changes         []json2.Any @[required]
 }
 
-fn bootloader_from_retained_iso(iso string, work string) !limineprovenance.Layer {
+fn bootloader_from_retained_iso(iso string, work string, arch string) !limineprovenance.Layer {
 	os.mkdir(work, mode: 0o700)!
 	mut extract := ['xorriso', '-no_rc', '-osirrox', 'on', '-indev', iso]
-	for path in [limineprovenance.receipt_path, ...limineprovenance.member_paths('x86_64')!] {
+	for path in [limineprovenance.receipt_path, ...limineprovenance.member_paths(arch)!] {
 		extract << ['-extract_single', path, os.join_path(work, os.file_name(path))]
 	}
 	command(extract)!
 	content := os.read_file(os.join_path(work, os.file_name(limineprovenance.receipt_path)))!
-	// Independently read the receipt and exact shipped bytes from each signed ISO.
-	return limineprovenance.match_image(content, 'x86_64', work)
+	// Independently read the receipt and exact shipped bytes from the ISO.
+	return limineprovenance.match_image(content, arch, work)
 }
 
 fn verify_bootloader_comparison(state string, label string, update string, signers string,
@@ -42,12 +42,13 @@ fn verify_bootloader_comparison(state string, label string, update string, signe
 	report := json2.decode[ReplayedBootloaderComparison](result.stdout)!
 	if report.format != 1 || report.before.review.fingerprint != before[2]
 		|| report.after.review.fingerprint != after[2] || report.before.limine != previous
-		|| report.after.limine != current || report.receipt_changed || report.changes.len != 0 {
+		|| report.after.limine != current || report.receipt_changed != (previous.receipt_sha256 != current.receipt_sha256)
+		|| report.changes.len != 0 {
 		return error('${label} bootloader comparison differs from the independently extracted inputs')
 	}
 }
 
-fn qualify_bootloader_comparison(update string, retained string, state string) ! {
+fn qualify_bootloader_comparison(update string, retained string, state string, verb string) ! {
 	executable := os.find_abs_path_of_executable(update)!
 	os.mkdir(state, mode: 0o700)!
 	os.write_file(os.join_path(state, 'input-sha256.txt'), verify_retained_image_inputs(retained)!)!
@@ -60,9 +61,9 @@ fn qualify_bootloader_comparison(update string, retained string, state string) !
 	fixture := sourcecommand.temporary('vinix-bootloader-comparison')!
 	defer { os.rmdir_all(fixture) or {} }
 	left := bootloader_from_retained_iso(os.join_path(before[0], 'vinix-amd64.iso'),
-		os.join_path(fixture, 'before'))!
+		os.join_path(fixture, 'before'), 'x86_64')!
 	right := bootloader_from_retained_iso(os.join_path(after[0], 'vinix-amd64.iso'),
-		os.join_path(fixture, 'after'))!
+		os.join_path(fixture, 'after'), 'x86_64')!
 	if left != right {
 		return error('retained previews no longer have identical Limine measurements')
 	}
@@ -71,7 +72,13 @@ fn qualify_bootloader_comparison(update string, retained string, state string) !
 	verify_bootloader_comparison(state, 'forward', executable, signers, before, after, left, right)!
 	verify_bootloader_comparison(state, 'reverse', executable, signers, after, before, right, left)!
 	verify_bootloader_comparison(state, 'identical', executable, signers, before, before, left, left)!
-	prefix := [executable, 'compare-bootloader', signers]
+	prefix := [executable, verb, signers]
+	if verb == 'export-bootloader-changes' {
+		expected := '{"format":1,"receipt_changed":false,"members_changed":0}\n'
+		expect_image_export(state, 'export-forward', [...prefix, ...before, ...after], expected)!
+		expect_image_export(state, 'export-reverse', [...prefix, ...after, ...before], expected)!
+		expect_image_export(state, 'export-identical', [...prefix, ...before, ...before], expected)!
+	}
 	refuse_image_export(state, 'wrong-pin', [...prefix, ...before[..2], after_image_approval, ...after],
 		'before image: system update review fingerprint differs')!
 	changed := os.join_path(fixture, 'changed')
@@ -89,5 +96,6 @@ fn qualify_bootloader_comparison(update string, retained string, state string) !
 	refuse_image_export(state, 'changed-inventory', [...prefix, ...before, changed, ...after[1..]],
 		'after image: vinix-image-amd64.json differs from the signed checksums')!
 	os.write_file(os.join_path(state, 'input-sha256-after.txt'), verify_retained_image_inputs(retained)!)!
-	println('x86-64 signed bootloader comparison, independently extracted measurements and refusal checks PASS')
+	operation := if verb == 'compare-bootloader' { 'bootloader comparison' } else { 'bootloader count export' }
+	println('x86-64 signed ${operation}, independently extracted measurements and refusal checks PASS')
 }

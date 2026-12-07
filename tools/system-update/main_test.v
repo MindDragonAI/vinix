@@ -220,11 +220,32 @@ fn test_bootloader_comparison_reverifies_approved_signed_iso_layers() ! {
 	assert report.receipt_changed
 	assert report.changes == [BootloaderMemberChange{bios_cd, false, true},
 		BootloaderMemberChange{third_party_notices, true, true}]
-	assert compare_bootloader(signers, after, before)!.changes == report.changes
+	reverse := compare_bootloader(signers, after, before)!
+	assert reverse.changes == report.changes
+	assert reverse.counts() == report.counts()
+	assert json2.encode(report.counts()) == '{"format":1,"receipt_changed":true,"members_changed":2}'
 	unchanged := compare_bootloader(signers, after, after)!
 	assert !unchanged.receipt_changed && unchanged.changes.len == 0
+	assert json2.encode(unchanged.counts()) == '{"format":1,"receipt_changed":false,"members_changed":0}'
 	run(['compare-bootloader', signers, before.cache, before.review_path, before.fingerprint,
 		after.cache, after.review_path, after.fingerprint])!
+	export_before := ['export-bootloader-changes', signers, before.cache, before.review_path,
+		before.fingerprint]
+	run([...export_before, after.cache, after.review_path, after.fingerprint])!
+
+	receipt_only := limineprovenance.Receipt{...previous.receipt, upstream_sources: current.receipt.upstream_sources}
+	new_receipt := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'receipt-only')},
+		key, none, limineprovenance.Layer{...previous, receipt: receipt_only,
+		receipt_sha256: sha256.hexhash(json2.encode(receipt_only) + '\n')})!
+	assert compare_bootloader(signers, before, new_receipt)!.counts() == BootloaderChangeCounts{receipt_changed: true}
+
+	mut final_members := previous.iso_members.clone()
+	for index, member in final_members {
+		if member.path == bios_cd { final_members[index] = current.iso_members[index] }
+	}
+	layout_only := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'layout-only')},
+		key, none, limineprovenance.Layer{...previous, iso_members: final_members})!
+	assert compare_bootloader(signers, before, layout_only)!.counts() == BootloaderChangeCounts{members_changed: 1}
 
 	legacy := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'legacy')},
 		key, none, none)!
@@ -241,6 +262,7 @@ fn test_bootloader_comparison_reverifies_approved_signed_iso_layers() ! {
 	assert arm_report.after.limine.receipt.vinix_efi_patch_sha256 == ''
 	assert arm_report.receipt_changed
 	assert arm_report.changes == [BootloaderMemberChange{third_party_notices, true, true}]
+	assert json2.encode(arm_report.counts()) == '{"format":1,"receipt_changed":true,"members_changed":1}'
 	invalid := limineprovenance.Layer{...current, receipt_sha256: '1'.repeat(64)}
 	wrong_receipt := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'wrong-receipt')},
 		key, none, invalid)!

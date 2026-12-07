@@ -247,6 +247,22 @@ The restored replay archive matched its complete typed inventory. It is at
 `~/.local/state/vinix/section18-bootloader-comparison.kjIkLi.tar.gz`,
 SHA-256 `7d161f749007ffad28a892a38f34d4439d88aa67a94dad70c64ace1f17ab4feb`.
 
+### Export bootloader change counts
+
+```sh
+/tmp/vinix-system-update export-bootloader-changes "$allowed_signers" \
+    "$before_cache" "$before_review" "$before_fingerprint" \
+    "$after_cache" "$after_review" "$after_fingerprint"
+```
+
+The shareable export performs the same offline checks as `compare-bootloader`.
+The format 1 JSON contains only `format`, `receipt_changed` and
+`members_changed`. The flag records whether the signed receipt changed.
+The count includes each tracked file whose receipt measurement or final ISO
+measurement changed. A receipt-only provenance change can produce a count
+of zero, and an ISO layout change can increase the count while the receipt
+stays the same. Invalid inputs exit nonzero with empty standard output.
+
 ## Compare native desktop provenance on two approved ISOs
 
 Use two local staged caches with their saved reviews and separately approved

@@ -32,6 +32,19 @@ struct BootloaderComparison {
 	changes         []BootloaderMemberChange
 }
 
+struct BootloaderChangeCounts {
+	format          int = 1
+	receipt_changed bool
+	members_changed int
+}
+
+fn (comparison BootloaderComparison) counts() BootloaderChangeCounts {
+	return BootloaderChangeCounts{
+		receipt_changed: comparison.receipt_changed
+		members_changed: comparison.changes.len
+	}
+}
+
 fn bootloader_side(media ReviewedMedia) !BootloaderSide {
 	inventory := json2.decode[BootloaderInventory](media.inventory) or {
 		return error('invalid signed bootloader inventory')
