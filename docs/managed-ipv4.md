@@ -399,6 +399,29 @@ account runs, final guests, production binaries, input hashes, and SSH
 transcripts. It is `~/.local/state/vinix/section18-ipv4-trial-json.UWlJvP.tar.gz`
 with SHA-256 `fb4b7e82e5ec6059e92486bb1295240558992ada377b689a509d600d9b7135b0`.
 
+### IPv4 trial status export qualification
+
+Revision `1c02bc122` passed eight native IPv4, administrative routing and
+shipped action test files. The focused status and routing tests also passed
+with address and undefined-behavior sanitizers.
+
+The packaged `managed-ipv4-cancel` fixture passed on AArch64 HVF (10.0 s)
+and x86-64 TCG (119.0 s) with the retained live-profile kernels. Both guests
+checked the exact active, superseded and inactive JSON objects. Only the
+active object carried a bounded countdown. Both guests checked CLI,
+system-tool and daemon refusal for unauthorized calls, audit attribution to
+the requesting UID without logging the fingerprint, and the existing private
+status and cancellation workflows. Both guests powered off through QMP guest
+shutdown.
+
+The first x86-64 ISO build lacked a module in the sparse checkout. The
+successful replay added the module and used the previously staged fixture
+and tools through the same QEMU controller. The earlier preflight logs,
+staged binaries, source patch and guest logs are in
+`~/.local/state/vinix/section18-ipv4-trial-export.DvOoDB/ipv4-trial-status-export.tar.gz`.
+The complete 346-entry inventory matched after restoration. The archive's
+SHA-256 is `b0814f59f2db354aa999d46cd10ef5ba1db128a0224e9b1bc4295ad79d371453`.
+
 ### IPv4 trial journal outcome qualification
 
 Revision `d34632260` passed eight native account and IPv4 test files and
