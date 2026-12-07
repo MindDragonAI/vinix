@@ -297,9 +297,9 @@ pub mut:
 	wait_stop_epoch         u64
 	wait_continue_epoch     u64
 	// Explicit parent tracing shares job_lock with wait publication. A stop
-	// borrows an immutable register snapshot on the stopped thread's stack.
+	// borrows immutable registers and signal info on the stopped thread's stack.
 	tracer_id               u64
-	trace_registers         voidptr
+	trace_stop              voidptr
 	trace_signal            int
 	trace_generation        u64
 	trace_wait_epoch        u64

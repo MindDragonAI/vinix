@@ -14,6 +14,15 @@ returns the native Linux general-purpose register layout. Aligned shorter
 buffers receive a prefix and the iovec length records the bytes copied.
 [Linux ptrace ABI](https://man7.org/linux/man-pages/man2/ptrace.2.html)
 
+`PTRACE_GETSIGINFO` returns 128 bytes for the current trace stop. For
+`SIGSTOP` it preserves the recorded sender code, PID and UID, plus the
+value when the signal was queued. `kill` and `tgkill` currently record the
+sender's global UID, including when the tracee maps that UID to another
+number. The legacy exec `SIGTRAP` reports `SI_USER` with the child's PID and
+real UID as seen in its namespaces.
+Both inspection requests recheck the tracing relationship and inspection
+permissions before copying data to the parent.
+
 `PTRACE_CONT` and `PTRACE_DETACH` accept a zero signal argument. The
 tracing parent can release a stopped child with detach after a credential
 change. Tracer exit also releases a stop. External `SIGKILL` can terminate
@@ -39,6 +48,11 @@ The UID/GID 1000 fixture checks both wait interfaces, malformed register
 requests, and the program counter at the exact ELF entry before the new
 program executes. It verifies same-UID peer refusal, revoked dumpability,
 32 distinct wait events, delivery of `SIGKILL` and release on tracer exit.
+It also checks the sender of `raise`, `kill`, and a queued `SIGSTOP`, the
+legacy exec origin, zeroed siginfo padding, and `EFAULT` for a null output.
+Use the [Linux reference controller](../linux-compat/README.md) with
+`--case ptrace` and the same fixture ELF from the native run to compare
+these signal and exec stops against a supplied Linux kernel.
 
 ## 8 December 2026 native qualification
 
@@ -55,4 +69,21 @@ and allocation comparison are retained at
 `SHA256SUMS` verified with SHA-256
 `310609817650c930a0b7784cc8292a6c5d10fdea79b0cdbac563457fdd4e58c4`.
 Extracting `final-media.tar.zst` reproduced all seven entries in
+`media-raw.sha256`.
+
+## 8 December 2026 signal info qualification
+
+The fixture passed on AArch64 HVF and x86-64 TCG as UID/GID 1000. Boot-media
+readback matched each exact native kernel and fixture. The same fixture
+ELFs checked signal and exec stops on Alpine Linux 6.12.51 for both
+architectures. Both native kernels also passed the terminal job-control
+suite. The allocation scan matched all 201 baseline file and allocation
+kind counts, including its existing 164 allowlist exceptions. Generated C
+keeps the trace stop on the stopped thread's stack.
+
+The tested base is `f71f49435` plus `tested-source.patch`. The audit bundle
+under `~/.local/state/vinix/section17-ptrace-siginfo.iahDbK` preserves the
+exact boot media, both Linux controls, and the readbacks. Its `SHA256SUMS`
+digest is `7c78fa74bd06107b38a50120ece055e0bf5b01106654b4d9339c9cbe2d564be3`.
+Extracting `native-and-linux.tar.zst` reproduced all 43 entries in
 `media-raw.sha256`.

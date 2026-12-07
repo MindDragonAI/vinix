@@ -452,7 +452,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 	handler := sigaction.sa_sigaction
 
 	if which == sigstop || (handler == sig_dfl && stop_signal(which)) {
-		if which == sigstop && trace_stop_at(voidptr(context), which) { return }
+		if which == sigstop && trace_stop_at(voidptr(context), which, timer_info) { return }
 		request_group_stop(mut t, which)
 		return
 	}
