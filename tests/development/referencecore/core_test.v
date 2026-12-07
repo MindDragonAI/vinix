@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module referencecore
 
+import crypto.sha256
 import json2
 import os
 import tools.sourcecommand
@@ -216,6 +217,53 @@ fn test_node_scripts_are_pinned_inside_the_sdk_and_use_the_pinned_interpreter() 
 	os.rm(root + '/bin/npm')!
 	os.symlink('/usr/bin/npm', root + '/bin/npm')!
 	if _ := options(root, 'npm', 'aarch64') { assert false, 'escaping JavaScript launcher accepted' }
+}
+
+fn test_perl_requires_both_local_tests_and_the_pinned_harness() {
+	work := '/home/developer/reference-a/work'
+	project := work + '/qualification/perl'
+	bin := '/opt/reference/bin/'
+	arch_lib := '-I/opt/reference/share/perl5/arch'
+	core_lib := '-I/opt/reference/share/perl5/core'
+	qualifier := 'a'.repeat(64)
+	profile := ['perl']
+	tools := {'perl': devcore.Pin{bin + 'perl', 'b'.repeat(64)},
+		'prove': devcore.Pin{bin + 'prove', 'c'.repeat(64)}}
+	argv := [[bin + 'perl', arch_lib, core_lib, '-Ilib', '-c', 'project.pl'],
+		[bin + 'perl', arch_lib, core_lib, bin + 'prove', '--norc', '--nocolor', '--verbose',
+			arch_lib, core_lib, '-Ilib', 't/total.t', 't/serialization.t'],
+		[bin + 'perl', arch_lib, core_lib, '-Ilib', 'project.pl']]
+	mut receipts := []Command{}
+	for i, args in argv {
+		receipts << Command{argv: args, executable_sha256: tools['perl'].sha256,
+			log: project + '/command-' + i.str() + '.log'}
+	}
+	report := Report{schema: 1, kernel: 'Vinix', architecture: 'aarch64', uid: 1000,
+		context: 'vinix-native', runner_sha256: qualifier, requested: profile,
+		command_timeout_seconds: 600, complete: true, all_selected_passed: true,
+		results: [Verdict{profile: 'perl', status: 'passed', commands: receipts}]}
+	mut outputs := map[string]string{}
+	for name in ['lib/Vinix/Total.pm', 'project.pl', 't/total.t', 't/serialization.t'] {
+		outputs['qualification/perl/' + name] = 'd'.repeat(64)
+	}
+	for name, payload in {'project.data': '42', 'test-total.data': '42', 'test-serialization.data': '[42]'} {
+		outputs['qualification/perl/' + name] = sha256.hexhash(payload)
+	}
+	verify_report(json2.encode(report), 'aarch64', profile, qualifier, tools, work, outputs)!
+	assert version_argv('prove') == ['{perl}', arch_lib, core_lib, '{prove}', '--version']
+	if _ := verify_report(json2.encode(report), 'aarch64', profile, qualifier, {'perl': tools['perl']}, work, outputs) {
+		assert false, 'an unpinned Perl harness was accepted'
+	}
+	mut changed := receipts.clone()
+	changed[1] = Command{...changed[1], argv: argv[1][..argv[1].len - 1]}
+	shallow := Report{...report, results: [Verdict{...report.results[0], commands: changed}]}
+	if _ := verify_report(json2.encode(shallow), 'aarch64', profile, qualifier, tools, work, outputs) {
+		assert false, 'a single test was accepted as the complete Perl workflow'
+	}
+	outputs['qualification/perl/test-serialization.data'] = sha256.hexhash('43')
+	if _ := verify_report(json2.encode(report), 'aarch64', profile, qualifier, tools, work, outputs) {
+		assert false, 'altered Perl harness evidence was accepted'
+	}
 }
 
 fn test_npm_receipt_requires_offline_pack_install_and_execution_of_the_project() {

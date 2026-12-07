@@ -40,6 +40,7 @@ uploads are disabled in project command environments.
 | JavaScript / TypeScript | Run Node file/crypto checks, compile strict typed code with tsc, and execute the resulting JavaScript with a file readback. |
 | GNU make / CMake / Ninja | Build and execute the same C thread/file project through each build system. |
 | Lua | Run a local-module project from source, compile both files with `luac`, and rerun from bytecode with the same readback. |
+| Perl | Check a local-module project with `perl -c`, run two test files through `prove` and read back the project and test outputs. |
 | npm | Pack a local dependency, install its archive offline with scripts disabled, and resolve it from a Node project that writes and reads the dependency's result. |
 | GDB | Compile a child with symbols, break at main, run, obtain a source-level backtrace and continue to the success marker. No attach to another user's process or permission override. |
 | SQLite | Commit and roll back transactions, reopen the database, check integrity and validate the retained row. |
@@ -76,7 +77,7 @@ qualify the complete catalog or IDE workflows.
 The guest controller also accepts a separate prepared reference prefix through
 `VINIX_DEVELOPMENT_REFERENCE_SDK`, with an explicit comma-separated
 `VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from
-`make,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,http`.
+`make,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,http`.
 Its [reference-mode instructions](../../tests/development/README.md) describe the
 flat prefix, required tool entries and native runtime closure. Each selected
 workflow runs twice as UID/GID 1000 through a pinned build plan. The controller
@@ -87,6 +88,10 @@ x86_64 has passed SQLite. AArch64 has also passed Go 1.23.9 native compilation
 and execution with identical artifacts in both fresh workspaces. Lua source
 and bytecode execution with a local module passed on both architectures.
 [Native Lua qualification](../../tests/development/lua.md#8-december-2026-qualification)
+
+The [native Perl profile](../../tests/development/perl.md) stages the matching
+signed Perl and `perl-utils` packages, binds `prove` to the pinned interpreter
+and checks the results of six offline tests across two fresh workspaces.
 
 [stage-cmake.v](stage-cmake.v) prepares the CMake reference prefix from existing
 compiler/Ninja/shell and developer-package inputs. It records the base closure,

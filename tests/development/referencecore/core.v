@@ -2,12 +2,14 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module referencecore
 
+import crypto.sha256
 import json2
 import os
 import tools.development.devcore
 
 pub const catalog = ['make', 'make-pkgconfig', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
-	'go', 'go-module', 'java', 'lua', 'http']
+	'go', 'go-module', 'java', 'lua', 'perl', 'http']
+const perl_core_args = ['-I/opt/reference/share/perl5/arch', '-I/opt/reference/share/perl5/core']
 
 pub struct Settings {
 pub:
@@ -33,6 +35,7 @@ pub fn required_tools(profiles []string) []string {
 			'go', 'go-module' { ['go'] }
 			'java' { ['java', 'javac', 'jar'] }
 			'lua' { ['lua', 'luac'] }
+			'perl' { ['perl', 'prove'] }
 			'http' { ['busybox'] }
 			else { []string{} }
 		}
@@ -65,7 +68,15 @@ pub fn options(root string, selection string, arch string) !Settings {
 			|| os.stat(path)!.mode & 0o6000 != 0 {
 			return error('reference tool must be executable, without set-ID bits, and inside the SDK: ' + name)
 		}
-		if name in ['tsc', 'npm'] { node_script(path)! }
+		if name in ['tsc', 'npm'] {
+			if script_shebang(path)! !in ['#!/usr/bin/env node', '#!/usr/bin/node'] {
+				return error('reference tool must be a Node.js script: ' + path)
+			}
+		} else if name == 'prove' {
+			if script_shebang(path)! != '#!/usr/bin/perl' {
+				return error('reference prove must be a packaged Perl script: ' + path)
+			}
+		}
 		else { elf(path, arch)! }
 		tools[name] = devcore.Pin{path, devcore.file_hash(path)!}
 	}
@@ -96,6 +107,16 @@ pub fn options(root string, selection string, arch string) !Settings {
 			elf(library, arch)!
 		}
 	}
+	if 'perl' in profiles {
+		for name in ['lib/libperl.so', 'lib/libbz2.so.1', 'lib/libz.so.1',
+			'share/perl5/arch/auto/Digest/SHA/SHA.so'] {
+			elf(perl_file(base, name)!, arch)!
+		}
+		for name in ['share/perl5/arch/Config.pm', 'share/perl5/core/App/Prove.pm',
+			'share/perl5/core/Test/More.pm'] {
+			perl_file(base, name)!
+		}
+	}
 	return Settings{base, profiles, tools}
 }
 
@@ -104,6 +125,7 @@ pub fn version_argv(name string) []string {
 	return match name {
 		'go' { [tool, 'version'] }
 		'lua', 'luac' { [tool, '-v'] }
+		'prove' { ['{perl}', ...perl_core_args, tool, '--version'] }
 		'busybox' { [tool, '--help'] }
 		'tsc', 'npm' { ['{node}', '--jitless', tool, '--version'] }
 		else { [tool, '--version'] }
@@ -114,15 +136,20 @@ pub fn command_timeout_seconds(arch string, profiles []string) int {
 	return if arch == 'x86_64' && 'go-module' in profiles { 900 } else { 600 }
 }
 
-fn node_script(path string) ! {
+fn script_shebang(path string) !string {
 	mut file := os.open(path)!
 	defer { file.close() }
 	mut header := []u8{len: 64}
 	count := file.read(mut header)!
-	line := header[..count].bytestr().all_before('\n')
-	if line !in ['#!/usr/bin/env node', '#!/usr/bin/node'] {
-		return error('reference tool must be a Node.js script: ' + path)
+	return header[..count].bytestr().all_before('\n')
+}
+
+fn perl_file(base string, name string) !string {
+	path := base + '/' + name
+	if os.lstat(path)!.get_filetype() != .regular || !os.real_path(path).starts_with(base + '/') {
+		return error('expected an ordinary Perl runtime file inside the SDK: ' + name)
 	}
+	return path
 }
 
 pub fn elf(path string, arch string) ! {
@@ -153,6 +180,8 @@ pub fn artifacts(profiles []string) []string {
 			'java' { paths << [base + 'Project.class', base + 'project.jar', base + 'project.data'] }
 			'lua' { paths << [base + 'source/project.lua', base + 'source/answer.lua', base + 'source.data',
 				base + 'bytecode/project.luac', base + 'bytecode/answer.luac', base + 'project.data'] }
+			'perl' { paths << [base + 'lib/Vinix/Total.pm', base + 'project.pl', base + 't/total.t',
+				base + 't/serialization.t', base + 'test-total.data', base + 'test-serialization.data', base + 'project.data'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
 			else { paths << [base + 'project', base + 'project.data'] }
 		}
@@ -265,6 +294,9 @@ fn commands(profile string, work string, arch string) [][]string {
 			[bin + 'luac', '-o', 'bytecode/project.luac', 'source/project.lua'],
 			[bin + 'luac', '-o', 'bytecode/answer.luac', 'source/answer.lua'],
 			[bin + 'lua', '-E', 'bytecode/project.luac', 'bytecode/?.luac', 'project.data']] }
+		'perl' { return [[bin + 'perl', ...perl_core_args, '-Ilib', '-c', 'project.pl'],
+			[bin + 'perl', ...perl_core_args, bin + 'prove', '--norc', '--nocolor', '--verbose', ...perl_core_args,
+				'-Ilib', 't/total.t', 't/serialization.t'], [bin + 'perl', ...perl_core_args, '-Ilib', 'project.pl']] }
 		'sqlite' { return [[bin + 'sqlite3', 'project.db',
 			'CREATE TABLE answer(n INTEGER); BEGIN; INSERT INTO answer VALUES(42); COMMIT; BEGIN; INSERT INTO answer VALUES(7); ROLLBACK;'],
 			[bin + 'sqlite3', 'project.db', 'PRAGMA integrity_check; SELECT n FROM answer;']] }
@@ -325,7 +357,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['make-pkgconfig', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua'] {
+		if profile in ['make-pkgconfig', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
@@ -340,6 +372,11 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 		}
 		if profile == 'lua' && outputs['qualification/lua/source.data'] != outputs['qualification/lua/project.data'] {
 			return error('Lua source and bytecode readbacks differ')
+		}
+		if profile == 'perl' && (outputs['qualification/perl/project.data'] != sha256.hexhash('42')
+			|| outputs['qualification/perl/test-total.data'] != sha256.hexhash('42')
+			|| outputs['qualification/perl/test-serialization.data'] != sha256.hexhash('[42]')) {
+			return error('Perl project and harness readbacks failed validation')
 		}
 		project := work + '/qualification/' + profile
 		expected := commands(profile, project, arch)
