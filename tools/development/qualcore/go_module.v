@@ -94,7 +94,9 @@ fn (mut runner Runner) go_module_project() ! {
 	if 'example.org/vinix/project example.org/vinix/answer@v0.1.0' !in graph.split_into_lines() {
 		return error('Go module graph did not resolve the declared dependency')
 	}
-	runner.command('go', ['vet', '-mod=readonly', '-p=2', './...', 'example.org/vinix/answer'])!
+	// Match the test's build mode on x86-64 so vet warms the same Go cache.
+	vet_flags := if os.uname().machine == 'x86_64' { ['-trimpath'] } else { []string{} }
+	runner.command('go', ['vet', '-mod=readonly', '-p=2', ...vet_flags, './...', 'example.org/vinix/answer'])!
 	tests := runner.command('go', ['test', '-mod=readonly', '-p=2', '-trimpath', '-count=1',
 		'-v', './...', 'example.org/vinix/answer'])!
 	for name in ['TestCalculate', 'TestSum'] {

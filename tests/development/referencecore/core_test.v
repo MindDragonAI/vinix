@@ -228,7 +228,7 @@ fn test_go_module_receipts_require_dependency_tests_and_module_metadata() {
 	tools := {'go': devcore.Pin{'/opt/reference/bin/go', tool_hash}}
 	profiles := ['go-module']
 	mut executed := []Command{}
-	for i, argv in commands('go-module', project) {
+	for i, argv in commands('go-module', project, 'aarch64') {
 		executed << Command{argv: argv, executable_sha256: if i == 4 { executable } else { tool_hash },
 			log: project + '/command-${i}.log'}
 	}
@@ -243,6 +243,16 @@ fn test_go_module_receipts_require_dependency_tests_and_module_metadata() {
 		'qualification/go-module/project.data':  'f'.repeat(64)
 	}
 	verify_report(json2.encode(report), 'aarch64', profiles, qualifier, tools, work, outputs)!
+	mut x86_commands := executed.clone()
+	x86_commands[1] = Command{...executed[1], argv: commands('go-module', project, 'x86_64')[1]}
+	assert '-trimpath' in x86_commands[1].argv
+	x86_result := Verdict{...report.results[0], commands: x86_commands}
+	x86_report := Report{...report, architecture: 'x86_64', command_timeout_seconds: 900, results: [x86_result]}
+	verify_report(json2.encode(x86_report), 'x86_64', profiles, qualifier, tools, work, outputs)!
+	if _ := verify_report(json2.encode(Report{...x86_report, command_timeout_seconds: 600}),
+		'x86_64', profiles, qualifier, tools, work, outputs) {
+		assert false, 'report accepted the wrong x86-64 Go command deadline'
+	}
 	mut changed := executed.clone()
 	changed[2] = Command{...executed[2], argv: executed[2].argv[..executed[2].argv.len - 1].clone()}
 	forged := Report{...report, results: [Verdict{...report.results[0], commands: changed}]}
@@ -266,7 +276,7 @@ fn test_cargo_reference_requires_the_offline_locked_build_test_and_linker_pin() 
 		tools[name] = devcore.Pin{'/opt/reference/bin/' + name, tool_hash}
 	}
 	mut executed := []Command{}
-	for i, argv in commands('cargo', project) {
+	for i, argv in commands('cargo', project, 'aarch64') {
 		executed << Command{argv: argv, executable_sha256: if i < 3 { tool_hash } else { executable },
 			log: project + '/command-' + i.str() + '.log'}
 	}

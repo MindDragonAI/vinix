@@ -84,6 +84,10 @@ pub fn version_argv(name string) []string {
 	}
 }
 
+pub fn command_timeout_seconds(arch string, profiles []string) int {
+	return if arch == 'x86_64' && 'go-module' in profiles { 900 } else { 600 }
+}
+
 fn node_script(path string) ! {
 	mut file := os.open(path)!
 	defer { file.close() }
@@ -181,7 +185,7 @@ pub fn verify_http_proof(text string) ! {
 
 // Independent receipt contracts for the public reference workflows. A passing
 // marker or a version command cannot substitute for the planned project.
-fn commands(profile string, work string) [][]string {
+fn commands(profile string, work string, arch string) [][]string {
 	bin := '/opt/reference/bin/'
 	match profile {
 		'make' { return [[bin + 'make', 'CC=' + bin + 'cc'], [work + '/project']] }
@@ -207,8 +211,9 @@ fn commands(profile string, work string) [][]string {
 		'go' { return [[bin + 'go', 'build', '-trimpath', '-buildvcs=false', '-o', 'project', 'main.go'],
 			[work + '/project']] }
 		'go-module' {
+			vet_flags := if arch == 'x86_64' { ['-trimpath'] } else { []string{} }
 			return [[bin + 'go', 'mod', 'graph'],
-				[bin + 'go', 'vet', '-mod=readonly', '-p=2', './...', 'example.org/vinix/answer'],
+				[bin + 'go', 'vet', '-mod=readonly', '-p=2', ...vet_flags, './...', 'example.org/vinix/answer'],
 				[bin + 'go', 'test', '-mod=readonly', '-p=2', '-trimpath', '-count=1', '-v',
 					'./...', 'example.org/vinix/answer'],
 				[bin + 'go', 'build', '-mod=readonly', '-p=2', '-trimpath', '-buildvcs=false',
@@ -241,7 +246,8 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 	tool_pins map[string]devcore.Pin, work string, outputs map[string]string, jit bool) ! {
 	report := json2.decode[Report](text, strict: true)!
 	if report.schema != 1 || report.kernel != 'Vinix' || report.architecture != arch
-		|| report.uid != 1000 || report.context != 'vinix-native' || report.command_timeout_seconds != 600
+		|| report.uid != 1000 || report.context != 'vinix-native'
+		|| report.command_timeout_seconds != command_timeout_seconds(arch, profiles)
 		|| report.runner_sha256 != qualifier_sha || !report.complete || !report.all_selected_passed
 		|| report.jit_requested != jit || (jit && profiles != ['java'])
 		|| report.requested != profiles || report.results.len != profiles.len {
@@ -292,7 +298,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 			}
 		}
 		project := work + '/qualification/' + profile
-		expected := commands(profile, project)
+		expected := commands(profile, project, arch)
 		if result.profile != profile || result.status != 'passed' || result.commands.len != expected.len {
 			return error('reference profile workflow is incomplete')
 		}

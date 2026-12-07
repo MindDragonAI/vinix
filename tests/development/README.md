@@ -599,8 +599,10 @@ both readback files contain `42` and hash to
 `73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049`.
 The completed stage is retained in
 `build/development17-20261013/reference-arm-go-b`. This qualifies the tested
-pure-Go project through Vinix's Linux ABI; native x86 Go, cgo, wider module,
-network, debugger and production-server workflows remain separate gates.
+pure-Go project through Vinix's Linux ABI. The later
+[offline Go module gate](go-module.md) passed native module builds and tests
+on both architectures. cgo, wider module, network, debugger and
+production-server workflows remain separate gates.
 
 Java uses the [native SDK stager](../../tools/development/stage-java.v) and
 the explicit JIT gate shown in [tests/java](../java/README.md). The qualifier

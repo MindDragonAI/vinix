@@ -225,6 +225,7 @@ fn run() !int {
 	if arch !in ['aarch64', 'x86_64'] { return error('unsupported architecture') }
 	reference := referencecore.options(os.getenv('VINIX_DEVELOPMENT_REFERENCE_SDK'),
 		os.getenv('VINIX_DEVELOPMENT_REFERENCE_PROFILES'), arch)!
+	x86_go_module := arch == 'x86_64' && 'go-module' in reference.profiles
 	jit_value := os.getenv('VINIX_DEVELOPMENT_REFERENCE_JIT')
 	if jit_value !in ['', '0', '1'] { return error('VINIX_DEVELOPMENT_REFERENCE_JIT must be 0 or 1') }
 	reference_jit := jit_value == '1'
@@ -408,7 +409,10 @@ fn run() !int {
 			artifacts: referencecore.artifacts(reference.profiles) }
 		mut tools := reference_tools.clone()
 		tools['qualifier'] = Pin{'/usr/bin/vinix-qualify', hashes['vinix-qualify']}
-		mut environment := { 'PATH': '/opt/reference/bin:/usr/bin:/bin', 'VINIX_QUALIFY_TIMEOUT_SECONDS': '600' }
+		mut environment := {
+			'PATH': '/opt/reference/bin:/usr/bin:/bin'
+			'VINIX_QUALIFY_TIMEOUT_SECONDS': referencecore.command_timeout_seconds(arch, reference.profiles).str()
+		}
 		if reference_ci {
 			tools['ci_proof'] = Pin{'/usr/bin/development-payload', digest(init)!}
 			environment['VINIX_DEVELOPMENT_PAYLOAD'] = 'ci-check'
@@ -427,7 +431,7 @@ fn run() !int {
 			inputs: [Pin{'/opt/reference', reference_hash}, Pin{'/lib', reference_runtime_hash}]
 			tools: tools
 			environment: environment
-			timeout_seconds: 1800
+			timeout_seconds: if x86_go_module { 2700 } else { 1800 }
 			steps: steps
 		}
 		plan_text := json2.encode(reference_plan)
@@ -602,6 +606,7 @@ fn run() !int {
 	mut command := launch.command.clone()
 	if arch == 'x86_64' {
 		if cpu := os.getenv_opt('VINIX_QEMU_CPU') { command[command.index('-cpu') + 1] = cpu }
+		if x86_go_module { command[command.index('-smp') + 1] = '4' }
 	}
 	if sdk_hash != '' || reference_hash != '' {
 		for i, argument in command { if argument == '-m' {
@@ -630,8 +635,12 @@ fn run() !int {
 	if 'lscpu-smoke' in hashes { expected << 'DEVELOPMENT CPU PASS:' }
 	if 'v-smoke' in hashes { expected << 'DEVELOPMENT V SMOKE PASS:' }
 	if 'vinix-desktop' in hashes { expected << 'DEVELOPMENT SERVICE LIFECYCLE PASS:' }
+	// Cold Go module workspaces compile the runtime, vet and testing packages
+	// under TCG. Leave room for both qualification steps and guest setup.
+	timeout := if selfhost_v { 7200 } else if x86_go_module { 2 * reference_plan.timeout_seconds + 300 }
+		else if v_root_hash != '' { 2400 } else { 900 }
 	result := guesthost.boot(command, launch.env, state, expected,
-		['DEVELOPMENT GUEST FAIL', 'KERNEL PANIC', 'vinix-native-fixture-secret'], if selfhost_v { 7200 } else if v_root_hash != '' { 2400 } else { 900 }, true)!
+		['DEVELOPMENT GUEST FAIL', 'KERNEL PANIC', 'vinix-native-fixture-secret'], timeout, true)!
 	mut receipts := map[string]string{}
 	for line in os.read_lines(state + '/serial.log')! {
 		if !line.starts_with('DEVELOPMENT RECEIPT ') { continue }
