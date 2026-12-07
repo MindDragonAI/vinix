@@ -384,6 +384,13 @@ Local lock discarded the unsaved second upload, closed the viewer, and
 left SSH connected.
 [Graphical paused video and incoming file qualification](remote-screen-sharing.md#graphical-openssh-incoming-file-during-video-pause-qualification)
 
+Both graphical guests sent one locally approved file over packaged OpenSSH
+while video was paused. The viewer received the selected bytes once and its
+pending framebuffer request stayed silent through selection and download. After
+local resume, the stable frame matched the display pixel for pixel. Lock
+closed the viewer while its SSH forwards stayed connected.
+[Graphical paused video and outgoing file qualification](remote-screen-sharing.md#graphical-openssh-outgoing-file-during-video-pause-qualification)
+
 One-shot audio playback reached the emulated active-seat output on both
 architectures, using VirtIO sound on AArch64 and Intel HDA on x86-64. The
 guest checks rejected another UID and captured both a completed tone and
@@ -680,6 +687,12 @@ process group. Both guest architectures checked the limits and policy and
 omitted values from substituted controls. Older kernels without the peak
 field can still report the other verified values.
 [Process group memory qualification](system-diagnostics.md#process-group-memory-qualification)
+
+`vinix-admin diagnostics process-group-memory-delta-json PID SECONDS` reports
+signed memory and swap changes and counts new memory limit and OOM events for
+the verified group. The report preserves measured zeroes and omits fields
+whose controls could not be verified at both samples.
+[Process group memory interval qualification](system-diagnostics.md#process-group-memory-interval-qualification)
 
 `vinix-admin diagnostics process-group-topology-json PID` reports descendant
 groups, topology limits, subtree population, and the local and effective
@@ -2263,6 +2276,13 @@ both guests an ordinary account claimed the notice once per boot, another
 account had its own claim, and release status returned the same cached tag
 afterward.
 [Retained release cache qualification](release-management.md#retained-boot-release-cache-qualification)
+
+`vinix-admin updates export-status` shares whether the installed and cached
+releases are known, whether a same-channel update is available, and whether
+the caller's desktop already claimed its notice this boot. It omits release
+tags and paths. Both QEMU architectures verified that the export reads the
+notice state without claiming it and preserves isolation between accounts.
+[Shareable release status qualification](release-management.md#shareable-release-status-qualification)
 
 Both ISO builders produced matching SHA-256 digests from two assemblies
 with identical kernel, initramfs and pinned Limine bytes. The fixture varied

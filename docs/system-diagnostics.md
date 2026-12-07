@@ -1157,6 +1157,28 @@ is printed as zero. The report is withheld if either access check fails,
 if the samples identify different processes or groups, or if an event
 counter goes backwards. The report is private and stays outside the journal.
 
+#### Process group memory interval qualification
+
+Revision `e31aca4d0` passed 30 native diagnostics and administrative CLI
+test files. Four focused files also passed AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+The packaged fixture passed on AArch64 QEMU HVF and x86-64 QEMU TCG with
+the pinned peak-memory kernels. Both guests moved an independently started
+worker into and out of a descendant group. They matched the increases and
+decreases to the kernel controls, then lowered the ancestor's limit and
+verified one OOM enforcement decision and one victim killed by SIGKILL. Both
+checked ordinary caller access, measured idle zeroes, omission of a
+substituted event control, and report refusal after the sampled process moved.
+
+The existing group report and pressure scenarios passed on both architectures.
+All six runs recorded a QMP guest shutdown. The first x86-64 attempts ran out
+of temporary space while linking and assembling boot media. The final run
+used a sparse APFS RAM volume. The archive includes those logs and restored
+all 139 typed entries, including six verified guest executables. It is at
+`~/.local/state/vinix/section18-group-memory-interval.OAAdvV/process-group-memory-interval.tar.gz`
+with SHA-256 `2f67fef885f1e90872ad7097cc2e13c60c2b55d99fc40474a96cf67686be6c93`.
+
 ### Read a process group's topology and freeze state
 
 ```sh
