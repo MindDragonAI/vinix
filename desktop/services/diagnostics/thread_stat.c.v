@@ -2,11 +2,16 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
-struct ThreadStatReader {
+struct ThreadInspection {
 	target     TaskTarget
+	directory  string
 	syscall_fd int
 	status_fd  int
-	stat_fd    int
+}
+
+struct ThreadStatReader {
+	ThreadInspection
+	stat_fd int
 }
 
 fn open_thread_stat_reader(pid int, tid int) !ThreadStatReader {
@@ -16,23 +21,40 @@ fn open_thread_stat_reader(pid int, tid int) !ThreadStatReader {
 }
 
 fn open_thread_stat_reader_at(proc_fd int, pid int, tid int) !ThreadStatReader {
+	inspection := open_thread_inspection(proc_fd, pid, tid)!
+	stat_fd := open_inspection_entry(proc_fd, inspection.directory, 'stat') or {
+		inspection.close()
+		return err
+	}
+	return ThreadStatReader{ThreadInspection: inspection, stat_fd: stat_fd}
+}
+
+fn open_thread_inspection(proc_fd int, pid int, tid int) !ThreadInspection {
 	directory := '${pid}/task/${tid}'
-	defer { unsafe { directory.free() } }
 	mut opened := false
+	defer { if !opened { unsafe { directory.free() } } }
 	// The protected syscall descriptor pins the selected thread across reads.
 	syscall_fd := open_inspection_entry(proc_fd, directory, 'syscall')!
 	defer { if !opened { C.close(syscall_fd) } }
 	status_fd := open_inspection_entry(proc_fd, directory, 'status')!
-	defer { if !opened { C.close(status_fd) } }
-	stat_fd := open_inspection_entry(proc_fd, directory, 'stat')!
 	opened = true
-	return ThreadStatReader{TaskTarget{pid: pid, tid: tid, threaded: true}, syscall_fd, status_fd, stat_fd}
+	return ThreadInspection{
+		target: TaskTarget{pid: pid, tid: tid, threaded: true}
+		directory: directory
+		syscall_fd: syscall_fd
+		status_fd: status_fd
+	}
 }
 
 fn (reader ThreadStatReader) close() {
 	C.close(reader.stat_fd)
+	reader.ThreadInspection.close()
+}
+
+fn (reader ThreadInspection) close() {
 	C.close(reader.status_fd)
 	C.close(reader.syscall_fd)
+	unsafe { reader.directory.free() }
 }
 
 fn verify_thread_stat_task(target TaskTarget, syscall_fd int, status_fd int) !u64 {

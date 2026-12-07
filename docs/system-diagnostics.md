@@ -636,6 +636,25 @@ All 107 entries matched after restoration. The archive is at
 `~/.local/state/vinix/section18-thread-scheduling.0wgPqw/thread-scheduling.tar.gz`
 with SHA-256 `0b9ffa3419f1abf92ae387200d5c8e69ffe41c9252938609a21be196a5f12963`.
 
+### Inspect a thread's security state
+
+```sh
+vinix-admin diagnostics thread-security-json PID TID
+vinix-diagnostics thread-security-json PID TID
+```
+
+The version 1 report contains `pid`, `tid` and the available fields
+`no_new_privileges`, `seccomp_mode`, and `seccomp_filter_count`. The mode is
+`disabled`, `strict`, or `filter`. A false flag or a zero count is reported
+explicitly. An unavailable field is omitted. Use the process ID for both
+arguments to inspect its leader. Siblings in the same process can have
+different settings.
+
+The command checks the caller's inspection permissions and verifies the
+thread around one status read. An invalid process and thread pair, revoked
+access, a substituted procfs entry, thread exit, or a snapshot without any
+verified security fields returns an error with empty standard output.
+
 ### Measure CPU time across a process's threads
 
 ```sh

@@ -703,6 +703,7 @@ fn test_scenario(name string) ! {
 		'process-diagnostics' { test_process_guest()! }
 		'process-limits' { test_process_limits_guest()! }
 		'thread-cpu' { test_thread_cpu_guest()! }
+		'thread-security' { test_thread_security_guest()! }
 		'syscall-policy-crash' { test_syscall_policy_crash()! }
 		else { return error('unknown diagnostics scenario') }
 	}

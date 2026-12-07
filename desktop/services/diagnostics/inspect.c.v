@@ -188,10 +188,15 @@ fn read_task_status(fd int) !TaskStatus {
 	capacity := 2048
 	data := unsafe { malloc(capacity) }
 	defer { release_task_bytes(data, uint(capacity)) }
+	return parse_task_status(read_task_status_text(fd, data, capacity)!)
+}
+
+// The returned view borrows the caller's read buffer.
+fn read_task_status_text(fd int, data &u8, capacity int) !string {
 	count := C.diagnostics_pread(fd, data, capacity, 0)
 	if count < 0 { return task_read_error('status', C.errno) }
 	if count == 0 || count >= capacity { return error('task status is unavailable or oversized') }
-	return parse_task_status(unsafe { tos(data, count) })
+	return unsafe { tos(data, count) }
 }
 
 fn open_task_reader(target TaskTarget) !TaskReader {

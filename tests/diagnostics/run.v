@@ -179,6 +179,13 @@ fn main() {
 			ending:   .poweroff
 			timeout:  95
 		}, hwhost.Scenario{
+			name:     'thread-security'
+			about:    'caller-scoped no-new-privileges and seccomp state for distinct live threads'
+			arches:   ['aarch64', 'x86_64']
+			required: ['HWTEST START thread-security', 'HWTEST THREAD SECURITY PASS', 'HWTEST PASS thread-security']
+			ending:   .poweroff
+			timeout:  75
+		}, hwhost.Scenario{
 			name:     'syscall-policy-crash'
 			about:    'retained syscall-site stack for a seccomp process kill, limited to the eligible account'
 			arches:   ['aarch64', 'x86_64']
