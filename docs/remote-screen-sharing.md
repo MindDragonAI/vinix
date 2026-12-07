@@ -1121,6 +1121,31 @@ The archive and a fresh restoration matched the complete byte and metadata
 inventory. Archive SHA-256 is
 `dde19563025a91eb49ad1ab4c518aba961f418f490a8edaa40747e5a16577728`.
 
+### Graphical OpenSSH bulk transfer cancellation qualification
+
+Fixture revision `4e8ac73e4` passed on AArch64 QEMU HVF and x86-64 QEMU TCG
+with packaged OpenSSH and the pinned `2618a06c5` compositor. An ordinary
+desktop account left an Extended Clipboard request unanswered and approved
+file and audio uploads. Each guest verified the two endpoints were live
+together before the local user clicked **Cancel all transfers**.
+
+Both original stream-local forwards refused late uploads because the
+guest endpoints had been removed. The late clipboard reply left the
+local panel unchanged. The same RFB connection received 23,885 changed
+panel pixels on each architecture and all 307,200 matching pixels after
+the panel closed. Local lock gave the viewer EOF while its SSH tunnel
+stayed connected. Each owner-only journal recorded three approvals, one
+bulk cancellation, and the stop at lock.
+
+All 38 native RFB tests passed with and without AddressSanitizer and
+UndefinedBehaviorSanitizer.
+[Graphical cancellation fixture](../tests/remote-screen-sharing/ssh/README.md#cancel-all-pending-transfers)
+
+The archive at
+`~/.local/state/vinix/section18-graphical-cancel-transfers.DeyaiR/cancel-transfers.tar.gz`
+has SHA-256 `a84a3c4ffe023ff5df36e16285672b02f3666c0fa96b289fe2236744e252854c`.
+A fresh restoration verified 96 entries and all three fixture executables.
+
 ### File transfer picker privacy qualification
 
 Revision `346eb5121` passed 37 native transport cases, the same suite with
