@@ -143,6 +143,21 @@ a pixel-matched frame. It waits without unrequested frames before locking.
 Both SSH forwards stay connected through viewer EOF at lock. The private
 journal records only the approved replacement's start, handshake and stop.
 
+### Let an unused invitation expire
+
+Use `--reinvite-unused-expiry` with the same packaged OpenSSH inputs. Both
+pinned SSH forwards authenticate while the invitation is waiting. The guest
+observes the owner socket appear and disappear using its monotonic clock.
+The host opens its first viewer connections only after the guest has witnessed
+the production 120-second deadline. Both probes receive EOF with zero RFB
+bytes and SSH reports that the retired socket is absent.
+
+The ordinary seat remains active, and the journal has no share events before
+the replacement connects. A fresh local invitation and separate approval
+let the replacement receive a pixel-matched frame. Local lock closes RFB
+while both forwards remain connected. The private journal records only the
+approved replacement's start, handshake, and stop.
+
 ### Compositor reload with a pending framebuffer request
 
 Use `--reload` with the same packaged OpenSSH inputs. The local user

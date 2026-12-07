@@ -26,6 +26,7 @@ const login_marker = 'GRAPHICAL SSH wait for login'
 const outgoing_payload = '\x00graphical outgoing file\xff\r\n'
 const outgoing_picker_marker = 'GRAPHICAL SSH outgoing picker ready at row '
 const five_minute_limit = 5 * time.minute
+const unused_invitation_limit = 2 * time.minute
 const reload_request_path = '/home/share-owner/.vinix-fixture-reload'
 const reload_ready_marker = 'GRAPHICAL SSH compositor replaced with the ordinary seat active'
 const local_stop_marker = 'GRAPHICAL SSH local stop retired the invitation with the ordinary seat active'
@@ -45,6 +46,7 @@ enum ViewerCheck {
 	reinvite_pending
 	reinvite_denied
 	reinvite_expired
+	reinvite_unused
 	reload
 	stop_paused
 	pause
@@ -59,6 +61,10 @@ fn wait_marker(mut child os.Process, state string, marker string) ! {
 	// UEFI, initramfs decompression and both SSH logins can take minutes on
 	// an emulated x86-64 CPU before the guest starts its greeter.
 	timeout := if marker == login_marker { 240 * time.second } else { 55 * time.second }
+	wait_marker_for(mut child, state, marker, timeout)!
+}
+
+fn wait_marker_for(mut child os.Process, state string, marker string, timeout time.Duration) ! {
 	deadline := time.sys_mono_now() + timeout
 	for child.is_alive() && !hwhost.interrupted() && time.sys_mono_now() < deadline {
 		serial := os.read_file(state + '/boot/serial.log') or { '' }
@@ -1599,7 +1605,17 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 	defer { tunnel.stop() }
 	mut evidence := ''
 	pending := check != .reinvite
-	if pending {
+	if check == .reinvite_unused {
+		// The forwards authenticate before the deadline. The guest watches
+		// the listener path rather than opening a channel and claiming it.
+		expired := 'GRAPHICAL SSH expired unused invitation has no share journal entry'
+		if os.read_file(state + '/boot/serial.log')!.contains(expired) {
+			return error('unused invitation expired before both SSH forwards connected')
+		}
+		wait_marker_for(mut child, state, expired, unused_invitation_limit + 10 * time.second)!
+		refused_graphical_viewer(state, first_port, remote_socket, '${state}/host-ssh.log', 'unused invitation expiry')!
+		evidence = 'Both pinned SSH forwards connected before expiry without claiming the invitation\nThe guest witnessed the unused invitation socket retire at its production deadline\nThe first pinned SSH forward refused the expired invitation with no RFB bytes\n'
+	} else if pending {
 		evidence = finish_pending_reinvite(mut monitor, mut child, state, first_port, check)!
 		wait_graphical_consent_panel(mut monitor, state, 'reinvite-pending-dismissed', false)!
 		click(mut monitor, 792, 594)!
@@ -1613,10 +1629,12 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 		wait_marker(mut child, state, 'GRAPHICAL SSH first viewer disconnected with the desktop seat active')!
 		evidence = 'First viewer remained silent until local approval\nFirst viewer matched ${before} pixels before the refusal and ${after} afterward\nConcurrent same-UID viewer received EOF and no bytes\n'
 	}
-	refused_graphical_viewer(state, second_port, remote_socket, second_log, 'after the first viewer closed')!
+	refused_graphical_viewer(state, second_port, remote_socket, second_log, 'after the original invitation retired')!
 	invite_graphical_viewer(mut monitor, state, 'reinvite-local-invitation')!
 	if check == .reinvite_expired {
 		wait_marker(mut child, state, 'GRAPHICAL SSH expired consent produced no share journal entry')!
+	} else if check == .reinvite_unused {
+		wait_marker(mut child, state, 'GRAPHICAL SSH new invitation still has no share journal entry')!
 	}
 	wait_marker(mut child, state, 'GRAPHICAL SSH replacement invitation ready')!
 	mut second := net.dial_tcp('127.0.0.1:${second_port}')!
@@ -1628,7 +1646,7 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 	if pending && replacement != 640 * 480 {
 		return error('replacement frame matched only ${replacement} pixels')
 	}
-	if check in [.reinvite_denied, .reinvite_expired]! {
+	if check in [.reinvite_denied, .reinvite_expired, .reinvite_unused]! {
 		expect_quiet(mut second, 500 * time.millisecond,
 			'replacement received an unrequested frame before lock')!
 	}
@@ -1637,7 +1655,7 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 	wait_marker(mut child, state, 'GRAPHICAL SSH lock retired the active seat and invitation')!
 	wait_marker(mut child, state, 'HWTEST PASS screen-sharing-ssh')!
 	if tunnel.poll() { return error('replacement SSH connection stopped during the lock check') }
-	os.write_file(state + '/host-viewer-check.log', '${evidence}After the first viewer closed, its invitation refused a reconnect\nReplacement invitation remained silent until fresh local approval\nReplacement viewer matched ${replacement} pixels after approval\nReplacement viewer reported EOF at local lock\n')!
+	os.write_file(state + '/host-viewer-check.log', '${evidence}The original invitation refused further connections\nReplacement invitation remained silent until fresh local approval\nReplacement viewer matched ${replacement} pixels after approval\nReplacement viewer reported EOF at local lock\n')!
 }
 
 fn drive_desktop_reload(mut monitor qmpclient.Monitor, mut child os.Process, state string, ssh_port u16,
@@ -1762,7 +1780,13 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 fn external_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state string, executable string, ssh_port u16, check ViewerCheck) ! {
 	wait_marker(mut child, state, 'GRAPHICAL SSH invitation ready')!
 	serial := os.read_file(state + '/boot/serial.log')!
-	uid_text := serial.all_after_last('ordinary desktop ready UID=').all_before('\n').trim_space()
+	marker := 'GRAPHICAL SSH ordinary desktop ready UID='
+	if !serial.contains(marker) { return error('guest did not report an ordinary desktop UID') }
+	uid_field := serial.all_after_last(marker)
+	// Kernel output can follow the numeric UID before the guest prints its newline.
+	mut end := 0
+	for end < uid_field.len && uid_field[end].is_digit() { end++ }
+	uid_text := uid_field[..end]
 	uid := uid_text.u32()
 	if uid < 1000 || uid_text != uid.str() { return error('guest did not report an ordinary desktop UID') }
 	remote_socket := '/run/user/${uid}/vinix-session.${uid}/screen-share'
@@ -1770,7 +1794,7 @@ fn external_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state st
 	mut tunnel := start_ssh_forward(state, ssh_port, 'viewer', 'share-owner', '127.0.0.1:${port}:${remote_socket}',
 		'Local forwarding listening on 127.0.0.1 port ${port}', '${state}/host-ssh.log')!
 	defer { tunnel.stop() }
-	if check in [.reinvite, .reinvite_pending, .reinvite_denied, .reinvite_expired]! {
+	if check in [.reinvite, .reinvite_pending, .reinvite_denied, .reinvite_expired, .reinvite_unused]! {
 		drive_reinvited_viewer(mut monitor, mut child, state, ssh_port, port, remote_socket, check)!
 		if tunnel.poll() { return error('first SSH connection stopped during the lock check') }
 		path := state + '/host-viewer-check.log'
@@ -1833,7 +1857,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reinvite-denied | --reinvite-expired | --reload | --stop-paused | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reinvite-denied | --reinvite-expired | --reinvite-unused-expiry | --reload | --stop-paused | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1852,6 +1876,7 @@ fn run() ! {
 		'--reinvite-pending' { ViewerCheck.reinvite_pending }
 		'--reinvite-denied' { ViewerCheck.reinvite_denied }
 		'--reinvite-expired' { ViewerCheck.reinvite_expired }
+		'--reinvite-unused-expiry' { ViewerCheck.reinvite_unused }
 		'--reload' { ViewerCheck.reload }
 		'--stop-paused' { ViewerCheck.stop_paused }
 		'--pause' { ViewerCheck.pause }
@@ -1920,10 +1945,11 @@ fn run() ! {
 	if check == .file { guest_flags << ['-d', 'graphical_ssh_file'] }
 	if check == .file_send { guest_flags << ['-d', 'graphical_ssh_file_send'] }
 	if check == .reinvite { guest_flags << ['-d', 'graphical_ssh_reinvite'] }
-	if check in [.reinvite_pending, .reinvite_denied, .reinvite_expired]! {
+	if check in [.reinvite_pending, .reinvite_denied, .reinvite_expired, .reinvite_unused]! {
 		guest_flags << ['-d', 'graphical_ssh_reinvite_pending']
 	}
 	if check == .reinvite_expired { guest_flags << ['-d', 'graphical_ssh_reinvite_expired'] }
+	if check == .reinvite_unused { guest_flags << ['-d', 'graphical_ssh_reinvite_unused'] }
 	if check == .reload { guest_flags << ['-d', 'graphical_ssh_reload'] }
 	if check == .stop_paused { guest_flags << ['-d', 'graphical_ssh_stop_paused'] }
 	if check == .pause { guest_flags << ['-d', 'graphical_ssh_pause'] }
@@ -1987,7 +2013,11 @@ fn run() ! {
 		&& time.sys_mono_now() < deadline {
 		time.sleep(50 * time.millisecond)
 	}
-	monitor_timeout := 420 * time.second + if check in [.expire_control, .expire_view]! { five_minute_limit } else { time.Duration(0) }
+	monitor_timeout := 420 * time.second + match check {
+		.expire_control, .expire_view { five_minute_limit }
+		.reinvite_unused { unused_invitation_limit }
+		else { time.Duration(0) }
+	}
 	mut monitor := qmpclient.connect_bounded(socket, u64(time.sys_mono_now() + monitor_timeout),
 		hwhost.interrupted)!
 	defer { monitor.close() }

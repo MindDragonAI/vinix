@@ -556,9 +556,34 @@ fn graphical_expire_view(path string, active string, uid u32) ! {
 	report('GRAPHICAL SSH owner-only journal recorded expiry at ${elapsed_ms} ms')
 }
 
-fn graphical_reinvite(path string, active string, uid u32, pending bool, check_expiry bool) ! {
+enum GraphicalReinviteMode {
+	approved
+	pending
+	consent_deadline
+	invitation_deadline
+}
+
+fn graphical_unused_invitation(path string, active string, uid u32, invited i64) ! {
+	listener := os.lstat(path)!
+	seat_inode := os.lstat(active)!.inode
+	if listener.uid != uid || listener.mode & 0o170000 != 0o140000 {
+		return error('the unused invitation did not start with an owner socket')
+	}
+	// Watch the socket path without connecting to it. A connection would start
+	// the separate local-consent timer and remove this listening socket.
+	wait_path(path, false, invited + 125_000)!
+	elapsed_ms := sessionipc.monotonic_millis() - invited
+	if elapsed_ms < 119_750 || elapsed_ms > 125_000
+		|| os.lstat(active)!.inode != seat_inode || os.read_file(active)!.trim_space() != uid.str() {
+		return error('unused invitation retired at ${elapsed_ms} ms or changed the active seat')
+	}
+	report('GRAPHICAL SSH unused invitation socket retired at ${elapsed_ms} ms without a viewer')
+}
+
+fn graphical_reinvite(path string, active string, uid u32, mode GraphicalReinviteMode) ! {
 	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
 	mut expected := []string{}
+	pending := mode != .approved
 	if pending {
 		if os.exists(journal) && sharing_records(journal)!.len != 0 {
 			return error('screen sharing was journaled before local consent')
@@ -571,15 +596,19 @@ fn graphical_reinvite(path string, active string, uid u32, pending bool, check_e
 	if os.read_file(active)!.trim_space() != uid.str() || os.exists(path) {
 		return error('disconnect changed the active seat or left the old invitation available')
 	}
-	report(if pending { 'GRAPHICAL SSH pending consent has no share journal entry' }
-		else { 'GRAPHICAL SSH first viewer disconnected with the desktop seat active' })
-	reinvite_timeout := if check_expiry { 50_000 } else { 20_000 }
+	report(match mode {
+		.approved { 'GRAPHICAL SSH first viewer disconnected with the desktop seat active' }
+		.invitation_deadline { 'GRAPHICAL SSH expired unused invitation has no share journal entry' }
+		else { 'GRAPHICAL SSH pending consent has no share journal entry' }
+	})
+	reinvite_timeout := if mode in [.consent_deadline, .invitation_deadline]! { 50_000 } else { 20_000 }
 	wait_path(path, true, sessionipc.monotonic_millis() + reinvite_timeout)!
-	if check_expiry {
+	if mode in [.consent_deadline, .invitation_deadline]! {
 		if os.exists(journal) && sharing_records(journal)!.len != 0 {
-			return error('screen sharing was journaled while the pending consent expired')
+			return error('screen sharing was journaled before the replacement viewer arrived')
 		}
-		report('GRAPHICAL SSH expired consent produced no share journal entry')
+		report(if mode == .consent_deadline { 'GRAPHICAL SSH expired consent produced no share journal entry' }
+			else { 'GRAPHICAL SSH new invitation still has no share journal entry' })
 	}
 	report('GRAPHICAL SSH replacement invitation ready')
 	wait_path(path, false, sessionipc.monotonic_millis() + 15000)!
@@ -684,9 +713,14 @@ fn graphical_share(uid u32) ! {
 	path := socket_path(uid)
 	wait_path(path, true, sessionipc.monotonic_millis() + 20000)!
 	$if external_graphical_ssh ? {
+		invited := sessionipc.monotonic_millis()
 		report('GRAPHICAL SSH invitation ready')
-		wait_path(path, false, sessionipc.monotonic_millis() + 30000)!
-		report('GRAPHICAL SSH viewer waiting for local consent')
+		$if graphical_ssh_reinvite_unused ? {
+			graphical_unused_invitation(path, active, uid, invited)!
+		} $else {
+			wait_path(path, false, invited + 30000)!
+			report('GRAPHICAL SSH viewer waiting for local consent')
+		}
 		$if graphical_ssh_audio ? {
 			graphical_audio(path, active, uid)!
 		} $else $if graphical_ssh_audio_failure ? {
@@ -706,10 +740,12 @@ fn graphical_share(uid u32) ! {
 		} $else $if graphical_ssh_file_send ? {
 			graphical_file_send(path, active, uid)!
 		} $else $if graphical_ssh_reinvite ? {
-			graphical_reinvite(path, active, uid, false, false)!
+			graphical_reinvite(path, active, uid, .approved)!
 		} $else $if graphical_ssh_reinvite_pending ? {
-			check_expiry := $if graphical_ssh_reinvite_expired ? { true } $else { false }
-			graphical_reinvite(path, active, uid, true, check_expiry)!
+			mode := $if graphical_ssh_reinvite_expired ? { GraphicalReinviteMode.consent_deadline }
+				$else $if graphical_ssh_reinvite_unused ? { GraphicalReinviteMode.invitation_deadline }
+				$else { GraphicalReinviteMode.pending }
+			graphical_reinvite(path, active, uid, mode)!
 		} $else $if graphical_ssh_reload ? {
 			graphical_reload(path, active, ready, manager.pid, uid)!
 			if !manager.is_alive() { return error('session manager exited during compositor reload') }
