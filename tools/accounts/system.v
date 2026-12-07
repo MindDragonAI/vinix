@@ -9,7 +9,7 @@
 //
 //	vinix-system power off|restart|restart-macos|restart-vinix|suspend
 //	vinix-system hostname NAME
-//	vinix-system dns status|status-json|review-static|review-static-json|review-dhcp|review-dhcp-json|apply-static|apply-dhcp
+//	vinix-system dns status|status-json|export-status|review-static|review-static-json|review-dhcp|review-dhcp-json|apply-static|apply-dhcp
 //	vinix-system interfaces
 //	vinix-system routes
 //	vinix-system network-status-json
@@ -112,6 +112,10 @@ fn dns(args []string) ! {
 		println(networkdns.status_json()!)
 		return
 	}
+	if args == ['export-status'] {
+		println(networkdns.export_status()!)
+		return
+	}
 	if args == ['review-dhcp'] {
 		print(networkdns.review(none)!)
 		return
@@ -136,7 +140,7 @@ fn dns(args []string) ! {
 		networkdns.apply(args[1], args[2])!
 		return
 	}
-	return error('usage: vinix-system dns status | status-json | review-static SERVERS | review-static-json SERVERS | review-dhcp | review-dhcp-json | apply-static FINGERPRINT SERVERS | apply-dhcp FINGERPRINT')
+	return error('usage: vinix-system dns status | status-json | export-status | review-static SERVERS | review-static-json SERVERS | review-dhcp | review-dhcp-json | apply-static FINGERPRINT SERVERS | apply-dhcp FINGERPRINT')
 }
 
 fn main() {

@@ -36,6 +36,10 @@ fn dns_json_status(mode string, nameservers []string) string {
 	return '{"version":1,"profile":${profile}}\n'
 }
 
+fn dns_status_summary(mode string, active_count int, dhcp_count int, shared bool) string {
+	return '{"version":1,"profile":{"mode":"${mode}","nameserver_count":${active_count}},"dhcp_source":{"nameserver_count":${dhcp_count},"shares_active_file":${shared}}}\n'
+}
+
 fn dns_json_review(result Ran, before DnsProfileFixture, after DnsProfileFixture) !string {
 	if result.status != 0 { return error('JSON DNS review failed: ${result.output}') }
 	review := json2.decode[DnsReviewFixture](result.output)!
@@ -140,25 +144,35 @@ fn verify_managed_dns_profile(mut t Test) ! {
 	t.start_authd()
 	tool := ['/usr/bin/vinix-admin', 'network']
 	before := DnsProfileFixture{'static', ['192.0.2.53']}
+	lease_servers := source.split_into_lines().filter(it.starts_with('nameserver ')).map(it['nameserver '.len..])
 	static_json := run([...tool, 'dns-json'], '', db, sam)
 	root_json := run(['/usr/sbin/vinix-system', 'dns', 'status-json'], '', none, none)
 	if !t.check(static_json.status == 0 && static_json.output == dns_json_status(before.mode, before.nameservers)
 		&& root_json.status == 0 && root_json.output == static_json.output, 'ordinary and root DNS status report the same active static profile') {
 		return
 	}
+	static_export := run([...tool, 'export-dns-status'], '', db, sam)
+	root_export := run(['/usr/sbin/vinix-system', 'dns', 'export-status'], '', none, none)
+	t.check(static_export.status == 0 && static_export.output == dns_status_summary('static', 1, lease_servers.len, false)
+		&& root_export.status == 0 && root_export.output == static_export.output,
+		'ordinary and root DNS exports contain just the static and published DHCP counts')
 	dual_stack := run([...tool, 'dns-review-static-json', '127.0.0.1,0:0:0:0:0:0:0:1'], '', db, sam)
 	dns_json_review(dual_stack, before, DnsProfileFixture{'static', ['127.0.0.1', '::1']})!
 	bad_review := run([...tool, 'dns-review-static-json', 'resolver.invalid'], '', db, sam)
 	bad_status := run([...tool, 'dns-json', test_dhcp_resolver], '', db, sam)
+	bad_export := run([...tool, 'export-dns-status', test_dhcp_resolver], '', db, sam)
 	if !t.check(bad_review.status == 1 && !bad_review.output.contains('"version":')
-		&& bad_status.status == 2 && !bad_status.output.contains('"version":'), 'DNS JSON rejects invalid addresses and file overrides') {
+		&& bad_status.status == 2 && !bad_status.output.contains('"version":')
+		&& bad_export.status == 2 && !bad_export.output.contains('"version":'), 'DNS JSON rejects invalid addresses and file overrides') {
 		return
 	}
 	os.chmod(test_active_resolver, 0o600)!
 	private_status := run([...tool, 'dns-json'], '', db, sam)
+	private_export := run([...tool, 'export-dns-status'], '', db, sam)
 	os.chmod(test_active_resolver, 0o644)!
 	t.check(private_status.status == 1 && !private_status.output.contains('"version":')
-		&& !private_status.output.contains(before.nameservers[0]), 'ordinary JSON status respects active file permissions')
+		&& !private_status.output.contains(before.nameservers[0]) && private_export.status == 1
+		&& !private_export.output.contains('"version":'), 'ordinary JSON status and export respect active file permissions')
 	initial := run([...tool, 'dns-review-static', '127.0.0.1'], '', db, sam)
 	loopback := DnsProfileFixture{'static', ['127.0.0.1']}
 	initial_json := run([...tool, 'dns-review-static-json', '127.0.0.1'], '', db, sam)
@@ -196,7 +210,7 @@ fn verify_managed_dns_profile(mut t Test) ! {
 	t.check(lookup.status == 0 && lookup.output.contains('192.0.2.70'), 'libc follows the selected nameserver under inet and dns pledges: ${lookup.output}')
 	preview := run([...tool, 'dns-review-dhcp'], '', db, sam)
 	preview_json := run([...tool, 'dns-review-dhcp-json'], '', db, sam)
-	auto := DnsProfileFixture{'dhcp', source.split_into_lines().filter(it.starts_with('nameserver ')).map(it['nameserver '.len..])}
+	auto := DnsProfileFixture{'dhcp', lease_servers}
 	dhcp_fingerprint := dns_json_review(preview_json, loopback, auto)!
 	t.check(preview.status == 0 && hosts_fingerprint(preview.output) == dhcp_fingerprint, 'ordinary DHCP reviews share the same text and JSON fingerprint')
 	before_restore := read_text(test_active_resolver)
@@ -210,8 +224,12 @@ fn verify_managed_dns_profile(mut t Test) ! {
 		&& read_text(test_active_resolver) == source, 'return to the current DHCP resolvers: ${restored.output}')
 	t.check(dhcp_json.status == 0 && dhcp_json.output == dns_json_status(auto.mode, auto.nameservers),
 		'ordinary JSON status reports the live DHCP resolver after restoration')
+	dhcp_export := run([...tool, 'export-dns-status'], '', db, sam)
+	t.check(dhcp_export.status == 0 && dhcp_export.output == dns_status_summary('dhcp', lease_servers.len, lease_servers.len, true),
+		'ordinary DNS export identifies the shared DHCP source after restoration')
 	help := run(['/usr/bin/vinix-admin', 'help', 'network'], '', db, sam)
 	t.check(help.status == 0 && help.output.contains('  network dns-json\n')
+		&& help.output.contains('  network export-dns-status\n')
 		&& help.output.contains('  network dns-review-static-json SERVERS\n')
 		&& help.output.contains('  network dns-review-dhcp-json\n'), 'administrator help lists all JSON DNS commands')
 	log := read_text('/var/log/vinix/auth.log')

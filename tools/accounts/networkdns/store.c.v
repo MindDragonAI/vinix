@@ -175,6 +175,26 @@ fn (store Store) current_profile() !Profile {
 	return parse_resolver(store.read(directory, active_file)!.content)
 }
 
+fn (store Store) dhcp_source_summary(directory int, active ResolverFile, profile Profile) ?DhcpSourceSummary {
+	source := store.read(directory, dhcp_file) or { return none }
+	shares_active_file := source.same_node(active)
+	// Use the same snapshot for both counts when the paths share an inode.
+	automatic := if shares_active_file { profile } else { parse_resolver(source.content) or { return none } }
+	if automatic.manual { return none }
+	return DhcpSourceSummary{automatic.servers.len, shares_active_file}
+}
+
+fn (store Store) status_export() !StatusExport {
+	directory := store.open()!
+	defer { C.close(directory) }
+	active := store.read(directory, active_file)!
+	profile := parse_resolver(active.content)!
+	return StatusExport{
+		profile:     ProfileSummary{profile.mode(), profile.servers.len}
+		dhcp_source: store.dhcp_source_summary(directory, active, profile)
+	}
+}
+
 fn (store Store) review_profile(addresses ?string) !Review {
 	directory := store.open()!
 	defer { C.close(directory) }
@@ -187,6 +207,10 @@ pub fn status() !string {
 
 pub fn status_json() !string {
 	return Store{}.current_profile()!.json()
+}
+
+pub fn export_status() !string {
+	return Store{}.status_export()!.json()
 }
 
 pub fn review(addresses ?string) !string {

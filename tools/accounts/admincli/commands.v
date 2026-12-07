@@ -111,6 +111,7 @@ pub const commands = [
 	Command{'network', 'ipv4-profile-cancel', ['FINGERPRINT'], auth, ['run', 'network-ipv4-profile-cancel'], false},
 	Command{'network', 'dns', [], '/usr/sbin/vinix-system', ['dns', 'status'], false},
 	Command{'network', 'dns-json', [], '/usr/sbin/vinix-system', ['dns', 'status-json'], false},
+	Command{'network', 'export-dns-status', [], '/usr/sbin/vinix-system', ['dns', 'export-status'], false},
 	Command{'network', 'dns-review-static', ['SERVERS'], '/usr/sbin/vinix-system', ['dns', 'review-static'], false},
 	Command{'network', 'dns-review-static-json', ['SERVERS'], '/usr/sbin/vinix-system', ['dns', 'review-static-json'], false},
 	Command{'network', 'dns-apply-static', ['FINGERPRINT', 'SERVERS'], auth, ['run', 'network-dns-static'], false},

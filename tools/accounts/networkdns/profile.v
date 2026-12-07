@@ -113,6 +113,22 @@ struct StatusReport {
 	profile ProfileReport
 }
 
+struct StatusExport {
+	version     int = 1
+	profile     ProfileSummary
+	dhcp_source ?DhcpSourceSummary @[omitempty]
+}
+
+struct ProfileSummary {
+	mode             string
+	nameserver_count int
+}
+
+struct DhcpSourceSummary {
+	nameserver_count   int
+	shares_active_file bool
+}
+
 struct ReviewReport {
 	version     int = 1
 	before      ProfileReport
@@ -126,6 +142,10 @@ fn (profile Profile) report() ProfileReport {
 
 fn (profile Profile) json() string {
 	return json2.encode(StatusReport{profile: profile.report()})
+}
+
+fn (report StatusExport) json() string {
+	return json2.encode(report)
 }
 
 fn (review Review) json() string {

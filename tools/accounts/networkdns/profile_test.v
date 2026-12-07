@@ -33,6 +33,35 @@ fn test_resolver_json_reports_ordered_profiles_and_the_existing_review_fingerpri
 	assert parse_resolver(automatic.content)!.json() == '{"version":1,"profile":{"mode":"dhcp","nameservers":[]}}'
 }
 
+fn test_resolver_export_counts_verified_active_and_published_servers() ! {
+	directory := os.join_path(os.temp_dir(), 'vinix-dns-export-${rand.uuid_v4()}')
+	os.mkdir(directory)!
+	defer { os.rmdir_all(directory) or {} }
+	store := Store{directory, u32(os.geteuid())}
+	active := os.join_path(directory, active_file)
+	source := os.join_path(directory, dhcp_file)
+	os.write_file(active, '${static_header}nameserver 192.0.2.15\nnameserver 2001:db8::4\n${resolver_options}')!
+	os.chmod(active, 0o644)!
+	static_only := '{"version":1,"profile":{"mode":"static","nameserver_count":2}}'
+	assert store.status_export()!.json() == static_only
+	os.write_file(source, leased)!
+	os.chmod(source, 0o644)!
+	assert store.status_export()!.json() == '{"version":1,"profile":{"mode":"static","nameserver_count":2},"dhcp_source":{"nameserver_count":1,"shares_active_file":false}}'
+	os.chmod(source, 0o600)!
+	assert store.status_export()!.json() == static_only
+	os.chmod(source, 0o644)!
+	os.write_file(active, dhcp_header + resolver_options)!
+	assert store.status_export()!.json() == '{"version":1,"profile":{"mode":"dhcp","nameserver_count":0},"dhcp_source":{"nameserver_count":1,"shares_active_file":false}}'
+	os.rm(active)!
+	os.link(source, active)!
+	os.write_file(source, dhcp_header + resolver_options)!
+	assert store.status_export()!.json() == '{"version":1,"profile":{"mode":"dhcp","nameserver_count":0},"dhcp_source":{"nameserver_count":0,"shares_active_file":true}}'
+	os.write_file(active, '# unmanaged resolver\nnameserver 192.0.2.7\n')!
+	if _ := store.status_export() {
+		assert false, 'export described an unmanaged active resolver'
+	}
+}
+
 fn test_bad_resolver_inputs_are_refused() ! {
 	old := ResolverFile{10, 20, leased}
 	for invalid in ['', 'localhost', '127.0.0.1\nsearch site', '127.0.0.1\x00', '192.0.2.2,',

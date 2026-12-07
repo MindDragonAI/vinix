@@ -72,6 +72,25 @@ text commands. Pass the JSON review's fingerprint to the existing
 administrator apply command. For a static profile, supply the reviewed list
 of servers in the same order.
 
+### Export resolver counts
+
+```sh
+vinix-admin network export-dns-status
+```
+
+The version 1 JSON report includes the verified active profile's `mode` and
+`nameserver_count`. When the published DHCP source can also be verified, the
+`dhcp_source` object includes its `nameserver_count` and `shares_active_file`
+flag. A static profile can have a separate DHCP source. A detached DHCP
+profile also has a false flag. `shares_active_file` measures the file identity
+used at read time. The counts describe on-disk resolver lists. They measure
+neither lease freshness nor the success of a DNS query.
+
+A verified empty list has a count of zero. An unreadable, absent, or invalid
+DHCP source is omitted. The active file must be readable and pass the same
+checks as `dns-json`. The export omits addresses, paths, and file identities.
+The equivalent direct command is `vinix-system dns export-status`.
+
 ## Qualification
 
 ```sh

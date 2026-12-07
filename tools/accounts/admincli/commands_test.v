@@ -85,6 +85,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['network', 'dns-json', '/etc/resolv.conf'], ['network', 'dns-review-static-json'],
 		['network', 'dns-review-static-json', '127.0.0.1', '::1'],
 		['network', 'dns-review-dhcp-json', '127.0.0.1'],
+		['network', 'export-dns-status', '/etc/resolv.conf'],
 		['network', 'hosts-json', '/etc/hosts'], ['network', 'hosts-review-set-json', 'example.test'],
 		['network', 'hosts-review-remove-json', 'example.test', '192.0.2.1'],
 		['updates', 'status-json', '--system'],
@@ -440,9 +441,13 @@ fn test_network_inventory_runs_with_the_callers_credentials() ! {
 }
 
 fn test_managed_dns_json_reports_run_with_the_callers_credentials() ! {
-	for verb, action in {'dns-json': 'status-json', 'dns-review-dhcp-json': 'review-dhcp-json'} {
+	for verb, action in {
+		'dns-json':             'status-json'
+		'export-dns-status':    'export-status'
+		'dns-review-dhcp-json': 'review-dhcp-json'
+	} {
 		command := find(['network', verb])!
-		assert command.program == '/usr/sbin/vinix-system'
+		assert command.program == '/usr/sbin/vinix-system' && !command.approves
 		assert command.argv([], false) == ['dns', action]
 		assert command.argv([], true) == ['dns', action]
 	}
