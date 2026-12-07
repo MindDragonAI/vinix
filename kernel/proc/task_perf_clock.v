@@ -5,6 +5,7 @@ module proc
 import katomic
 import kbudget
 import klock
+import memory
 
 // An open event owns the clock, but the clock never pins a Thread or Process.
 // The task-clock lock serializes its borrowed task pointer, exec transfer,
@@ -18,6 +19,7 @@ pub:
 	elapsed_ns   u64
 	switches     u64
 	migrations   u64
+	page_faults  u64
 	minor_faults u64
 	major_faults u64
 }
@@ -42,6 +44,15 @@ pub fn account_task_perf_dispatch(mut task Thread, cpu_number u64) {
 		}
 		task.perf_dispatch_cpu_plus_one = encoded_cpu
 	}
+}
+
+// Called for a user-mode page fault before the resolver classifies it.
+// Kernel user-page materialization and non-memory exceptions do not enter here.
+pub fn account_task_perf_page_fault(address u64) {
+	if address >= memory.user_address_limit() { return }
+	task := current_thread()
+	if task == unsafe { nil } { return }
+	katomic.inc(mut &task.perf_page_faults)
 }
 
 pub fn retain_current_task_perf_clock() ?&TaskPerfClock {
@@ -75,6 +86,7 @@ fn task_perf_sample(task &Thread, elapsed_ns u64) TaskPerfSample {
 		elapsed_ns: elapsed_ns
 		switches: katomic.load(&task.usage.voluntary_switches) + katomic.load(&task.usage.involuntary_switches)
 		migrations: katomic.load(&task.perf_cpu_migrations)
+		page_faults: katomic.load(&task.perf_page_faults)
 		minor_faults: katomic.load(&task.usage.minor_faults)
 		major_faults: katomic.load(&task.usage.major_faults)
 	}
@@ -111,6 +123,7 @@ pub fn transfer_task_perf_clock(mut old_task Thread, mut new_task Thread) {
 	// The old task is still executing and the replacement is not runnable.
 	new_task.perf_dispatch_cpu_plus_one = old_task.perf_dispatch_cpu_plus_one
 	new_task.perf_cpu_migrations = katomic.load(&old_task.perf_cpu_migrations)
+	new_task.perf_page_faults = katomic.load(&old_task.perf_page_faults)
 	clock := old_task.perf_clock
 	if clock == unsafe { nil } { return }
 	old_task.perf_clock = unsafe { nil }

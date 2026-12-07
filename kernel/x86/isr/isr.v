@@ -79,6 +79,8 @@ fn pf_handler(num u32, mut gpr_state cpulocal.GPRState) {
 			exception_handler_at(num, mut gpr_state, fault_addr, .resolved)
 			return
 		}
+	} else if gpr_state.cs & 3 == 3 {
+		proc.account_task_perf_page_fault(fault_addr)
 	}
 	exhausted := memory.exhaustions()
 	fault := mmap.pf_handler(gpr_state) or {

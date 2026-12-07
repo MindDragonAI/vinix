@@ -5,7 +5,9 @@ thread. `PERF_COUNT_SW_TASK_CLOCK` counts user and system CPU time in
 nanoseconds. `PERF_COUNT_SW_CONTEXT_SWITCHES` counts the task's voluntary and
 involuntary switches away from a CPU. `PERF_COUNT_SW_CPU_MIGRATIONS` counts
 dispatches of the task onto a different logical CPU. The first dispatch
-establishes the initial CPU. `PERF_COUNT_SW_PAGE_FAULTS_MIN` and
+establishes the initial CPU. `PERF_COUNT_SW_PAGE_FAULTS` counts entries into the
+page-fault handler for user-mode faults on userspace addresses, including
+faults the kernel cannot resolve. `PERF_COUNT_SW_PAGE_FAULTS_MIN` and
 `PERF_COUNT_SW_PAGE_FAULTS_MAJ` count successfully resolved faults classified
 as minor or major by the Vinix VM subsystem. Use `pid=0` or the caller's TID,
 `cpu=-1`, `group_fd=-1`, and optional `PERF_FLAG_FD_CLOEXEC`.
@@ -30,15 +32,21 @@ Vinix also counts faults resolved explicitly for kernel user-page access.
 Linux separates perf delivery from resource accounting for kernel page
 pinning and applies a separate major-fault rule after retries. See the
 [Linux fault accounting code](https://github.com/torvalds/linux/blob/v6.8/mm/memory.c#L4994-L5055).
+The aggregate counts hardware fault entries in the user thread. The
+minor and major events also include explicit Vinix user-page materialization,
+so their sum can differ from the aggregate. The fixture compares these events
+on anonymous and file mappings and also reads them in a `SIGSEGV` handler
+on a pre-faulted alternate stack after an inaccessible mapping produces an
+unresolved fault. The aggregate also follows the descriptor through leader and
+worker exec.
 
 Linux marks a pending migration when it reassigns a task to another CPU and
 delivers the event at scheduling in. The shared fixture forces migrations
 with `sched_setaffinity` and checks the destination CPU with `getcpu` before
 reading the counter. See [Linux's scheduler perf hooks](https://github.com/torvalds/linux/blob/v6.8/include/linux/perf_event.h#L1376-L1391).
 
-The aggregate `PERF_COUNT_SW_PAGE_FAULTS` event, CPU-wide or foreign-task
-monitoring, filters, event groups, exit notifications, sampling, and hardware
-counters remain open.
+CPU-wide or foreign-task monitoring, filters, event groups, exit notifications,
+sampling and hardware counters remain open.
 
 ## Run
 
@@ -58,6 +66,7 @@ tests/kernel-gaps/run-native --arch aarch64 --no-network \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
   --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
   --expect 'PERF SOFTWARE EVENTS: PASS MINOR FAULTS' \
+  --expect 'PERF SOFTWARE EVENTS: PASS PAGE FAULTS' \
   --expect 'PERF TASK CLOCK: PASS UID/GID 1000' --fail 'FAIL: perf task clock'
 tests/kernel-gaps/run-native --arch x86_64 --no-network \
   --kernel-dir /path/to/x86/kernel --state-dir /path/to/x86-results \
@@ -65,6 +74,7 @@ tests/kernel-gaps/run-native --arch x86_64 --no-network \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
   --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
   --expect 'PERF SOFTWARE EVENTS: PASS MINOR FAULTS' \
+  --expect 'PERF SOFTWARE EVENTS: PASS PAGE FAULTS' \
   --expect 'PERF TASK CLOCK: PASS UID/GID 1000' --fail 'FAIL: perf task clock'
 ```
 
@@ -262,3 +272,37 @@ host wrapper subsequently emitted byte-identical benchmark C.
 
 - Evidence `/Users/alex/.local/state/vinix/section17-perf-migrations.URPl3K`
 - Manifest SHA-256 `941a131d9c273ada9d624f154f3005ff015539544479136c954d9e41ed23f954` for 38 verified `SHA256SUMS` entries
+
+## Aggregate page-fault qualification
+
+On 7 December 2026, the physical ext2 runner passed as UID/GID 1000 on
+AArch64 Vinix with HVF and x86-64 Vinix with TCG. The same AArch64 fixture
+ran on Ubuntu Linux 6.8.0-147-generic with HVF. Each guest had two vCPUs
+under QEMU 11.1.3. The previous AArch64 Vinix kernel refused the same
+fixture's aggregate event with `ENOENT`.
+
+| Guest | Anonymous total / minor / major | Cold file | Warm file | Unresolved |
+| --- | --- | --- | --- | --- |
+| AArch64 Vinix | 32 / 32 / 0 | 8 / 0 / 8 | 8 / 8 / 0 | 1 / 0 / 0 |
+| x86-64 Vinix | 32 / 32 / 0 | 32 / 0 / 32 | 32 / 32 / 0 | 1 / 0 / 0 |
+| AArch64 Linux | 32 / 32 / 0 | 4 / 3 / 1 | 3 / 3 / 0 | 1 / 0 / 0 |
+
+The alternate signal stack is populated before enabling the counters. Signal
+delivery can otherwise materialize the signal frame's pages through checked
+kernel copies, which contributes minor faults alongside the unresolved access.
+Both Vinix guests refused opening the aggregate for the parent task. All
+three guests preserved the aggregate through leader and worker exec. Both
+native guests passed the descriptor replacement race and 512 mixed open,
+duplicate, reset and close cycles. The retained clock is 104 bytes, and the
+event is 480 bytes on AArch64 and 464 bytes on x86-64. The 128-byte and
+512-byte slab classes stayed flat. All stopped filesystem checks passed.
+
+The builds used base `2de4f569cf7c1be1293d6379eb2d22f4f36bb7e8` and the
+retained candidate patch. Both boot images independently matched their
+kernel ELF and fixture. The x86-64 ext2 root and Linux ext4 root were also
+read back independently. The macOS host tool needed an include shim for
+`pty.h` to select Darwin's `util.h`. The kernel and fixture used their
+standard cross-build commands.
+
+- Evidence `/Users/alex/.local/state/vinix/section17-perf-allfaults.t1FGlB`
+- Manifest SHA-256 `2cd9068b18258e3c3454679c4216563fb0995c9a76ad4a6db7da770272c30805` for 41 verified `SHA256SUMS` entries

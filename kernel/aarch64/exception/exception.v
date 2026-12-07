@@ -428,6 +428,10 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 			fault_handler(ec, esr, far, gpr_state)
 		}
 		0x20, 0x24 { // Instruction or Data Abort from a lower EL: userspace
+			status := esr & 0x3f
+			if status >= 0x04 && status <= 0x0f {
+				proc.account_task_perf_page_fault(far)
+			}
 			exhausted := memory.exhaustions()
 			fault := mmap.pf_handler(gpr_state) or {
 				if memory.exhaustions() != exhausted && out_of_memory(gpr_state) {

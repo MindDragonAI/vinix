@@ -6,6 +6,7 @@ module fixture
 #include <fcntl.h>
 #include <grp.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -23,6 +24,12 @@ struct C.pthread_t {}
 
 @[typedef]
 struct C.pthread_barrier_t {}
+@[typedef]
+struct C.stack_t { ss_sp voidptr ss_flags i32 ss_size uint }
+struct C.sigaction {
+	sa_handler fn (i32)
+	sa_flags i32
+}
 struct C.timespec { tv_sec i64 tv_nsec i64 }
 struct C.rusage { ru_nvcsw i64 ru_nivcsw i64 ru_minflt i64 ru_majflt i64 }
 struct C.statfs { f_type i64 }
@@ -52,6 +59,8 @@ fn C.pthread_barrier_wait(&C.pthread_barrier_t) i32
 fn C.pthread_barrier_destroy(&C.pthread_barrier_t) i32
 fn C.clock_gettime(i32, &C.timespec) i32
 fn C.getrusage(i32, &C.rusage) i32
+fn C.sigaltstack(&C.stack_t, &C.stack_t) i32
+fn C.sigaction(i32, &C.sigaction, &C.sigaction) i32
 fn C.sysconf(i32) i64
 fn C.statfs(&char, &C.statfs) i32
 fn C.mmap(voidptr, uint, i32, i32, i32, i64) voidptr
@@ -84,18 +93,24 @@ const format_running = u64(1 << 1)
 const format_id = u64(1 << 2)
 const format_group = u64(1 << 3)
 const format_lost = u64(1 << 4)
+const count_page_faults = u64(2)
 const count_context_switches = u64(3)
 const count_cpu_migrations = u64(4)
 const count_minor_faults = u64(5)
 const count_major_faults = u64(6)
 // Leave room for filesystem metadata in Vinix's backing-device cache.
 const fault_file_bytes = uint(128 * 1024)
+const signal_stack_bytes = uint(64 * 1024)
 const fault_file = c'/root/perf-fault-data'
 const cloexec = u64(1 << 3)
 const continuation_fd = i32(40)
 const discarded_fd = i32(41)
 const switch_continuation_fd = i32(42)
 const migration_continuation_fd = i32(43)
+const failed_fault_total_fd = i32(44)
+const failed_fault_minor_fd = i32(45)
+const failed_fault_major_fd = i32(46)
+const fault_continuation_fd = i32(47)
 const replaced_fd = i32(55)
 const replacements = 400
 const slab_classes = 18
@@ -126,8 +141,15 @@ struct ContextSample {
 }
 
 struct FaultCounts {
+	total u64
 	minor u64
 	major u64
+}
+
+struct FaultEvents {
+	total i32
+	minor i32
+	major i32
 }
 
 struct AffinityPair {
@@ -513,21 +535,25 @@ fn fault_mapping(fd i32, page uint) {
 	if C.munmap(ptr, length) != 0 { fail(95) }
 }
 
-fn fault_counts(minor i32, major i32) FaultCounts {
-	return FaultCounts{minor: read_count(minor), major: read_count(major)}
+fn fault_counts(events FaultEvents) FaultCounts {
+	return FaultCounts{total: read_count(events.total), minor: read_count(events.minor),
+		major: read_count(events.major)}
 }
 
-fn measure_faults(minor i32, major i32, fd i32, page uint) FaultCounts {
-	do_ioctl(minor, ioc_reset)
-	do_ioctl(major, ioc_reset)
-	do_ioctl(minor, ioc_enable)
-	do_ioctl(major, ioc_enable)
+fn measure_faults(events FaultEvents, fd i32, page uint) FaultCounts {
+	do_ioctl(events.total, ioc_reset)
+	do_ioctl(events.minor, ioc_reset)
+	do_ioctl(events.major, ioc_reset)
+	do_ioctl(events.total, ioc_enable)
+	do_ioctl(events.minor, ioc_enable)
+	do_ioctl(events.major, ioc_enable)
 	before := usage_faults()
 	fault_mapping(fd, page)
 	after := usage_faults()
-	do_ioctl(minor, ioc_disable)
-	do_ioctl(major, ioc_disable)
-	counts := fault_counts(minor, major)
+	do_ioctl(events.minor, ioc_disable)
+	do_ioctl(events.major, ioc_disable)
+	do_ioctl(events.total, ioc_disable)
+	counts := fault_counts(events)
 	minor_delta := after.minor - before.minor
 	major_delta := after.major - before.major
 	if counts.minor < minor_delta || counts.minor > minor_delta + 4 || counts.major != major_delta {
@@ -538,6 +564,57 @@ fn measure_faults(minor i32, major i32, fd i32, page uint) FaultCounts {
 	return counts
 }
 
+// The fatal access is an expected SIGSEGV in a disposable child. Only the
+// aggregate event should include the unresolved fault that reached this handler.
+fn failed_fault_signal(_signal i32) {
+	counts := fault_counts(FaultEvents{failed_fault_total_fd, failed_fault_minor_fd, failed_fault_major_fd})
+	C.printf(c'PERF SOFTWARE EVENTS: UNRESOLVED total=%lu minor=%lu major=%lu\n', counts.total,
+		counts.minor, counts.major)
+	if counts.total <= counts.minor + counts.major { fail(162) }
+	unsafe { C.fflush(nil) }
+	C._exit(0)
+}
+
+fn install_fault_signal_stack() {
+	stack := unsafe { C.mmap(nil, signal_stack_bytes, C.PROT_READ | C.PROT_WRITE,
+		C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0) }
+	if stack == voidptr(C.MAP_FAILED) { fail(161) }
+	// Prepare the signal frame's pages before enabling counters. The kernel's
+	// checked copy to userspace can otherwise resolve faults while delivering it.
+	unsafe { C.memset(stack, 0, signal_stack_bytes) }
+	alternate := C.stack_t{ss_sp: stack, ss_size: signal_stack_bytes}
+	action := C.sigaction{sa_handler: failed_fault_signal, sa_flags: C.SA_ONSTACK}
+	if unsafe { C.sigaltstack(&alternate, nil) != 0 || C.sigaction(C.SIGSEGV, &action, nil) != 0 } {
+		fail(161)
+	}
+}
+
+fn open_fault_event_at(config u64, target i32) {
+	attr := Attr{config: config}
+	event := open_event(unsafe { &attr }, 0, -1, -1, 0)
+	if event < 0 || C.dup2(event, target) != target || C.close(event) != 0 { fail(161) }
+	read_count(target)
+}
+
+fn failed_page_fault(page uint) {
+	child := C.fork()
+	if child < 0 { fail(160) }
+	if child == 0 {
+		mapping := unsafe { C.mmap(nil, page, C.PROT_NONE, C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0) }
+		if mapping == voidptr(C.MAP_FAILED) { fail(161) }
+		install_fault_signal_stack()
+		open_fault_event_at(count_page_faults, failed_fault_total_fd)
+		open_fault_event_at(count_minor_faults, failed_fault_minor_fd)
+		open_fault_event_at(count_major_faults, failed_fault_major_fd)
+		do_ioctl(failed_fault_minor_fd, ioc_enable)
+		do_ioctl(failed_fault_major_fd, ioc_enable)
+		do_ioctl(failed_fault_total_fd, ioc_enable)
+		C.printf(c'unexpected protected mapping value %d\n', unsafe { *&u8(mapping) })
+		fail(163)
+	}
+	if !wait_ok(child) { fail(164) }
+}
+
 fn warm_fault_file(file i32) {
 	mut data := [8192]u8{}
 	for offset := i64(0); offset < i64(fault_file_bytes); offset += i64(sizeof(data)) {
@@ -546,33 +623,48 @@ fn warm_fault_file(file i32) {
 	}
 }
 
-fn page_fault_counters(file i32) {
+fn task_page_size() uint {
 	native_page := C.sysconf(C._SC_PAGESIZE)
 	if native_page < 4096 || native_page > 65536 { fail(97) }
-	page := uint(native_page)
+	return uint(native_page)
+}
+
+fn page_fault_counters(file i32, linux bool) {
+	page := task_page_size()
+	total_attr := Attr{config: count_page_faults}
 	minor_attr := Attr{config: count_minor_faults}
 	major_attr := Attr{config: count_major_faults}
-	minor := open_event(unsafe { &minor_attr }, 0, -1, -1, 0)
-	major := open_event(unsafe { &major_attr }, 0, -1, -1, 0)
-	if minor < 0 || major < 0 { fail(98) }
+	events := FaultEvents{
+		total: open_event(unsafe { &total_attr }, 0, -1, -1, 0)
+		minor: open_event(unsafe { &minor_attr }, 0, -1, -1, 0)
+		major: open_event(unsafe { &major_attr }, 0, -1, -1, 0)
+	}
+	if events.total < 0 || events.minor < 0 || events.major < 0 { fail(98) }
+	if !linux && (open_event(unsafe { &total_attr }, C.getppid(), -1, -1, 0) != -1
+		|| errno() != C.EACCES) { fail(165) }
 	fault_mapping(-1, page)
-	if fault_counts(minor, major) != FaultCounts{} { fail(99) }
-	anonymous := measure_faults(minor, major, -1, page)
+	if fault_counts(events) != FaultCounts{} { fail(99) }
+	anonymous := measure_faults(events, -1, page)
 	fault_mapping(-1, page)
-	if anonymous.minor < 32 || anonymous.major != 0 || fault_counts(minor, major) != anonymous { fail(100) }
-	C.printf(c'PERF SOFTWARE EVENTS: ANONYMOUS minor=%lu major=%lu\n', anonymous.minor, anonymous.major)
+	if anonymous.total < 32 || anonymous.minor < 32 || anonymous.major != 0
+		|| fault_counts(events) != anonymous { fail(100) }
+	C.printf(c'PERF SOFTWARE EVENTS: ANONYMOUS total=%lu minor=%lu major=%lu\n', anonymous.total,
+		anonymous.minor, anonymous.major)
 	if file >= 0 {
 		if C.posix_fadvise(file, 0, 0, C.POSIX_FADV_DONTNEED) != 0 { fail(101) }
-		cold := measure_faults(minor, major, file, page)
+		cold := measure_faults(events, file, page)
 		warm_fault_file(file)
-		warm := measure_faults(minor, major, file, page)
-		C.printf(c'PERF SOFTWARE EVENTS: FILE cold minor=%lu major=%lu, warm minor=%lu major=%lu\n',
-			cold.minor, cold.major, warm.minor, warm.major)
-		if cold.major == 0 || warm.minor == 0 || warm.major != 0 { fail(102) }
+		warm := measure_faults(events, file, page)
+		C.printf(c'PERF SOFTWARE EVENTS: FILE cold total=%lu minor=%lu major=%lu, warm total=%lu minor=%lu major=%lu\n',
+			cold.total, cold.minor, cold.major, warm.total, warm.minor, warm.major)
+		if cold.total == 0 || cold.major == 0 || warm.total == 0 || warm.minor == 0
+			|| warm.major != 0 { fail(102) }
 		C.puts(c'PERF SOFTWARE EVENTS: PASS MAJOR FAULTS')
 	}
-	if C.close(minor) != 0 || C.close(major) != 0 { fail(103) }
+	if C.close(events.total) != 0 || C.close(events.minor) != 0 || C.close(events.major) != 0 { fail(103) }
 	C.puts(c'PERF SOFTWARE EVENTS: PASS MINOR FAULTS')
+	failed_page_fault(page)
+	C.puts(c'PERF SOFTWARE EVENTS: PASS PAGE FAULTS')
 }
 
 fn prepare_fault_file(linux bool) i32 {
@@ -601,6 +693,10 @@ fn exec_with_clock() {
 	switch_fd := open_event(unsafe { &switch_attr }, 0, -1, -1, 0)
 	if switch_fd < 0 || C.dup2(switch_fd, switch_continuation_fd) != switch_continuation_fd
 		|| C.close(switch_fd) != 0 { fail(89) }
+	open_fault_event_at(count_page_faults, fault_continuation_fd)
+	do_ioctl(fault_continuation_fd, ioc_enable)
+	fault_mapping(-1, task_page_size())
+	do_ioctl(fault_continuation_fd, ioc_disable)
 	if pair := affinity_pair() {
 		pin_cpu(pair.first)
 		migration_fd := open_migrations()
@@ -710,11 +806,12 @@ fn slab_snapshot() SlabCounts {
 fn churn(count int) {
 	mut attr := Attr{}
 	for i in 0 .. count {
-		attr.config = match i % 5 {
+		attr.config = match i % 6 {
 			0 { u64(1) }
 			1 { count_context_switches }
 			2 { count_minor_faults }
 			3 { count_major_faults }
+			4 { count_page_faults }
 			else { count_cpu_migrations }
 		}
 		fd := open_event(unsafe { &attr }, 0, -1, -1, 0)
@@ -768,6 +865,12 @@ pub fn run(argc i32, argv &&char) i32 {
 			pin_cpu(pair.second)
 			if read_count(migration_continuation_fd) != 2 { fail(159) }
 		}
+		faults := read_count(fault_continuation_fd)
+		if faults < 32 { fail(166) }
+		do_ioctl(fault_continuation_fd, ioc_enable)
+		fault_mapping(-1, task_page_size())
+		do_ioctl(fault_continuation_fd, ioc_disable)
+		if read_count(fault_continuation_fd) < faults + 32 || C.close(fault_continuation_fd) != 0 { fail(167) }
 		return 0
 	}
 	linux := argc == 2 && unsafe { C.strcmp(argv[1], c'--linux-control') == 0 }
@@ -788,9 +891,10 @@ pub fn run(argc i32, argv &&char) i32 {
 		context_switch_counter()
 		final_switch_count()
 		cpu_migration_counter()
-		page_fault_counters(file)
+		page_fault_counters(file, linux)
 		exec_counter(false)
 		exec_counter(true)
+		C.puts(c'PERF SOFTWARE EVENTS: PASS PAGE FAULTS EXEC')
 		C.puts(c'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES')
 		if !linux {
 			concurrent_replace()

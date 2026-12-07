@@ -14,6 +14,7 @@ import usercopy
 
 const perf_type_software = u32(1)
 const perf_count_sw_task_clock = u64(1)
+const perf_count_sw_page_faults = u64(2)
 const perf_count_sw_context_switches = u64(3)
 const perf_count_sw_cpu_migrations = u64(4)
 const perf_count_sw_minor_faults = u64(5)
@@ -42,6 +43,11 @@ struct PerfSoftwareAttr {
 	config      u64
 }
 
+struct PerfSoftwareReading {
+	count      u64
+	elapsed_ns u64
+}
+
 struct PerfSoftwareEvent {
 	id          u64
 	read_format u64
@@ -58,42 +64,48 @@ mut:
 	charge      kbudget.Charge
 	box         &resource.Resource = unsafe { nil }
 	enabled     bool
-	started     proc.TaskPerfSample
-	total       proc.TaskPerfSample
+	started     PerfSoftwareReading
+	total       PerfSoftwareReading
 	reset_count u64
 }
 
-fn (this &PerfSoftwareEvent) running_locked(now proc.TaskPerfSample) proc.TaskPerfSample {
+fn (this &PerfSoftwareEvent) running_locked() PerfSoftwareReading {
 	if !this.enabled { return this.total }
+	now := this.sample()
 	interval_ns := if now.elapsed_ns >= this.started.elapsed_ns {
 		now.elapsed_ns - this.started.elapsed_ns
 	} else {
 		u64(0)
 	}
-	return proc.TaskPerfSample{
+	interval_count := if this.config == perf_count_sw_task_clock {
+		interval_ns
+	} else {
+		now.count - this.started.count
+	}
+	return PerfSoftwareReading{
+		count: this.total.count + interval_count
 		elapsed_ns: this.total.elapsed_ns + interval_ns
-		switches: this.total.switches + (now.switches - this.started.switches)
-		migrations: this.total.migrations + (now.migrations - this.started.migrations)
-		minor_faults: this.total.minor_faults + (now.minor_faults - this.started.minor_faults)
-		major_faults: this.total.major_faults + (now.major_faults - this.started.major_faults)
 	}
 }
 
-fn (this &PerfSoftwareEvent) count(sample proc.TaskPerfSample) u64 {
-	return match this.config {
+fn (this &PerfSoftwareEvent) sample() PerfSoftwareReading {
+	sample := this.clock.sample()
+	count := match this.config {
+		perf_count_sw_page_faults { sample.page_faults }
 		perf_count_sw_context_switches { sample.switches }
 		perf_count_sw_cpu_migrations { sample.migrations }
 		perf_count_sw_minor_faults { sample.minor_faults }
 		perf_count_sw_major_faults { sample.major_faults }
 		else { sample.elapsed_ns }
 	}
+	return PerfSoftwareReading{count: count, elapsed_ns: sample.elapsed_ns}
 }
 
 fn (mut this PerfSoftwareEvent) read(_handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
 	values := unsafe { &u64(C.vinix_stack_alloc(5 * sizeof(u64))) }
 	this.l.acquire()
-	running := this.running_locked(this.clock.sample())
-	value := this.count(running) - this.reset_count
+	running := this.running_locked()
+	value := running.count - this.reset_count
 	this.l.release()
 	mut words := 1
 	unsafe {
@@ -134,18 +146,18 @@ fn (mut this PerfSoftwareEvent) ioctl(handle voidptr, request u64, argument void
 	match request {
 		perf_event_ioc_enable {
 			if !this.enabled {
-				this.started = this.clock.sample()
+				this.started = this.sample()
 				this.enabled = true
 			}
 		}
 		perf_event_ioc_disable {
 			if this.enabled {
-				this.total = this.running_locked(this.clock.sample())
+				this.total = this.running_locked()
 				this.enabled = false
 			}
 		}
 		perf_event_ioc_reset {
-			this.reset_count = this.count(this.running_locked(this.clock.sample()))
+			this.reset_count = this.running_locked().count
 		}
 		else { return resource.default_ioctl(handle, request, argument) }
 	}
@@ -223,7 +235,7 @@ fn perf_software_attr(address u64) ?PerfSoftwareAttr {
 	}
 	config := unsafe { *&u64(attr + 8) }
 	if unsafe { *&u32(attr) != perf_type_software }
-		|| config !in [perf_count_sw_task_clock, perf_count_sw_context_switches,
+		|| config !in [perf_count_sw_task_clock, perf_count_sw_page_faults, perf_count_sw_context_switches,
 			perf_count_sw_cpu_migrations, perf_count_sw_minor_faults, perf_count_sw_major_faults]! {
 		errno.set(errno.enoent)
 		return none
@@ -264,8 +276,8 @@ pub fn syscall_perf_event_open(_ voidptr, attr u64, pid i32, cpu i32, group i32,
 		clock: clock
 		charge: charge
 		enabled: !settings.disabled
-		started: if settings.disabled { proc.TaskPerfSample{} } else { clock.sample() }
 	} @[freed]
+	if counter.enabled { counter.started = counter.sample() }
 	counter.stat.mode = stat.ifchr | 0o600
 	counter.stat.blksize = 8
 	counter.box = &resource.Resource(unsafe { counter }) @[freed]

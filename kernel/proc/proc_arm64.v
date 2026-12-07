@@ -46,6 +46,7 @@ pub mut:
 	perf_clock &TaskPerfClock = unsafe { nil }
 	perf_dispatch_cpu_plus_one u64
 	perf_cpu_migrations u64
+	perf_page_faults u64
 	syscall_sample SyscallSample
 	// Correlates a selected seccomp action with this syscall's result.
 	audit_sequence u64
