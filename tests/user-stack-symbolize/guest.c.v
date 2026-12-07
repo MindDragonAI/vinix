@@ -24,6 +24,9 @@ fn C.setgid(u32) int
 fn C.setuid(u32) int
 fn C.prctl(int, ...int) int
 
+const diagnostics_program = '/usr/bin/vinix-diagnostics'
+const admin_program = '/usr/bin/vinix-admin'
+
 @[noinline]
 fn stack_fixture_block(fd int) {
 	mut byte := u8(0)
@@ -60,15 +63,15 @@ fn emit(label string, data string) {
 	flush_stdout()
 }
 
-fn capture(args []string) !string {
-	mut child := os.new_process('/usr/bin/vinix-diagnostics')
+fn capture(program string, args []string) !string {
+	mut child := os.new_process(program)
 	defer { child.close() }
 	child.set_args(args)
 	child.set_redirect_stdio_merged()
 	child.run()
 	output := child.stdout_slurp()
 	child.wait()
-	if child.code != 0 { return error('production diagnostics command: ${output.trim_space()}') }
+	if child.code != 0 { return error('${program}: ${output.trim_space()}') }
 	return output
 }
 
@@ -76,16 +79,21 @@ fn sample(pid int) !string {
 	maps_path := '/proc/${pid}/maps'
 	for _ in 0 .. 30 {
 		before := os.read_file(maps_path)!
-		output := capture(['stack', pid.str()])!
+		output := capture(diagnostics_program, ['stack', pid.str()])!
 		after := os.read_file(maps_path)!
 		if before == after && after.contains('/sbin/init') && output.contains('"sampled"') {
-			observation := capture(['observe', pid.str(), '1', '--stack'])!
-			stack_capture := capture(['capture-stack', pid.str(), '--thread', pid.str(), '1'])!
+			observation := capture(diagnostics_program, ['observe', pid.str(), '1', '--stack'])!
+			stack_capture := capture(diagnostics_program, ['capture-stack', pid.str(), '--thread', pid.str(), '1'])!
+			admin_capture := capture(admin_program, ['diagnostics', 'capture-stack', pid.str(), '1'])!
+			thread_capture := capture(admin_program, ['diagnostics', 'capture-stack', pid.str(),
+				'--thread', pid.str(), '1'])!
 			if os.read_file(maps_path)! != after { return error('fixture mappings changed during observation') }
 			emit('STACK', output)
 			emit('MAPS', after)
 			emit('OBSERVATION', observation)
 			emit('CAPTURE', stack_capture)
+			emit('ADMIN_CAPTURE', admin_capture)
+			emit('ADMIN_THREAD_CAPTURE', thread_capture)
 			emit('BOOT_ID', os.read_file('/proc/sys/kernel/random/boot_id')!.trim_space())
 			return after
 		}
@@ -113,9 +121,9 @@ fn refused_capture(change_maps bool) ! {
 	C.close(gate[0])
 	defer { C.close(gate[1]) }
 	if pid < 0 { return error('could not fork capture test child') }
-	mut collector := os.new_process('/usr/bin/vinix-diagnostics')
+	mut collector := os.new_process(admin_program)
 	defer { collector.close() }
-	collector.set_args(['capture-stack', pid.str(), '3'])
+	collector.set_args(['diagnostics', 'capture-stack', pid.str(), '3'])
 	collector.set_redirect_stdio()
 	collector.run()
 	if collector.pid <= 0 { return error('could not launch stack capture') }
@@ -172,10 +180,14 @@ fn capture_crash(pid int, gate int, maps string) ! {
 		return error('fixture did not execute the expected faulting instruction')
 	}
 	emit('CRASH_ID', ids[0][prefix.len..].trim_space())
-	emit('CRASHES', capture(['crashes'])!)
+	emit('CRASHES', capture(diagnostics_program, ['crashes'])!)
 }
 
 fn exercise() ! {
+	help := capture(admin_program, ['help', 'diagnostics'])!
+	if !help.contains('diagnostics capture-stack PID [--thread TID] SECONDS') {
+		return error('stack capture is missing from administrative help')
+	}
 	mut pipe := [2]i32{}
 	if C.pipe(&pipe[0]) != 0 { return error('could not make a fixture pipe') }
 	pid := C.fork()

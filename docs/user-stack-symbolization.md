@@ -20,9 +20,12 @@ executables and libraries at capture time.
 
 ```sh
 umask 077
-vinix-diagnostics capture-stack "$pid" 5 > stack-capture.json
+vinix-admin diagnostics capture-stack "$pid" 5 > stack-capture.json
 sha256sum stack-capture.json application.elf
 ```
+
+Both `vinix-admin diagnostics capture-stack` and `vinix-diagnostics
+capture-stack` use the calling account's task inspection permissions.
 
 On the workstation, give the symbolizer the capture and ELF digests and the
 path as it appears inside Vinix. `--captured-maps` uses the maps in the capture.

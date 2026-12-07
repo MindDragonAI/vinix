@@ -96,6 +96,9 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['diagnostics', 'observe', '1'], ['diagnostics', 'observe', '1', '2', '3'],
 		['diagnostics', 'observe-summary', '1'], ['diagnostics', 'observe-summary', '1', '2', '--stack'],
 		['diagnostics', 'stack'], ['diagnostics', 'stack', '1', '--thread', '2'],
+		['diagnostics', 'capture-stack', '1'], ['diagnostics', 'capture-stack', '1', '--thread', '2'],
+		['diagnostics', 'capture-stack', '1', '--system', '2', '3'],
+		['diagnostics', 'capture-stack', '1', '--thread', '2', '3', '--system'],
 		['diagnostics', 'failures', '--system'], ['diagnostics', 'export-failures', '--system'],
 		['diagnostics', 'crashes', '42'], ['diagnostics', 'export-crashes', '--system'],
 		['services', 'start'], ['services', 'stop', 'owner', 'name'], ['services', 'logs', 'clock-sync'],
@@ -313,6 +316,16 @@ fn test_process_inspection_runs_with_the_callers_credentials() ! {
 		command := find(['diagnostics', verb])!
 		assert command.program == '/usr/bin/vinix-diagnostics'
 		assert command.argv([], false) == [verb]
+	}
+}
+
+fn test_stack_capture_forwards_optional_thread_without_elevation() ! {
+	for tail in [['42', '3'], ['42', '--thread', '43', '3']] {
+		command := find(['diagnostics', 'capture-stack', ...tail])!
+		assert command.program == '/usr/bin/vinix-diagnostics'
+		assert command.usage() == 'diagnostics capture-stack PID [--thread TID] SECONDS'
+		assert command.argv(tail, false) == ['capture-stack', ...tail]
+		assert command.argv(tail, true) == ['capture-stack', ...tail]
 	}
 }
 

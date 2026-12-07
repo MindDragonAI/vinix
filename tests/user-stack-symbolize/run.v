@@ -133,6 +133,9 @@ fn run() ! {
 	diagnostics := hwhost.build_program_with_flags(host, root + '/desktop/services/diagnostics',
 		state + '/build', 'vinix-diagnostics', ['.'], ['-manualfree'])!
 	os.cp(diagnostics, stage + '/usr/bin/vinix-diagnostics')!
+	admin := hwhost.build_program(host, root + '/tools/accounts/admin.v', state + '/admin-build',
+		'vinix-admin', ['.', 'tools/accounts'])!
+	os.cp(admin, stage + '/usr/bin/vinix-admin')!
 	// Compile the init fixture as a native PIE with a known frame-pointer chain.
 	generated := state + '/guest.c'
 	actor := state + '/fixture.elf'
@@ -243,8 +246,14 @@ fn run() ! {
 		return error('stack profile did not preserve the observed leaf')
 	}
 	check_crash(symbolizer, state, arch, resolved.pid, crash_id.bytestr(), crashes_pin, inputs[2..])!
-	check_capture(symbolizer, state, serial, maps, crash_id.bytestr(), resolved_observation, grouped,
+	check_capture(symbolizer, state, serial, 'CAPTURE', maps, crash_id.bytestr(), resolved_observation, grouped,
 		inputs[4..])!
+	for label in ['ADMIN_CAPTURE', 'ADMIN_THREAD_CAPTURE']! {
+		out := state + '/' + label.to_lower()
+		os.mkdir(out, mode: 0o700)!
+		check_capture(symbolizer, out, serial, label, maps, crash_id.bytestr(), resolved_observation,
+			grouped, inputs[4..])!
+	}
 	observed_inputs[3] = '0'.repeat(64)
 	bad_observation := command(symbolizer, observed_inputs, state + '/rejected-observation.log')!
 	if bad_observation.exit_code != 1 || !bad_observation.output.contains('observation evidence does not match its SHA-256')
@@ -264,12 +273,12 @@ fn run() ! {
 			return error('accepted a mismatched ${label} evidence digest')
 		}
 	}
-	println('PASS native ${arch} UID/GID 1000 blocked and faulting PIE stacks, verified capture, permission and maps refusals, profile, DWARF ${dwarf_version} and digest mismatches')
+	println('PASS native ${arch} UID/GID 1000 blocked and faulting PIE stacks, direct and admin captures, permission and maps refusals, profile, DWARF ${dwarf_version} and digest mismatches')
 }
 
-fn check_capture(symbolizer string, state string, serial string, maps []u8, accounting_id string,
+fn check_capture(symbolizer string, state string, serial string, label string, maps []u8, accounting_id string,
 	standalone ObservationResolution, profile ProfileResolution, artifacts []string) ! {
-	capture_bytes := payload(serial, 'CAPTURE')!
+	capture_bytes := payload(serial, label)!
 	path := state + '/stack-capture.json'
 	os.write_file_array(path, capture_bytes)!
 	pin := sha256.sum(capture_bytes).hex()

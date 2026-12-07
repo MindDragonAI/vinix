@@ -209,6 +209,8 @@ pub const commands = [
 	Command{'diagnostics', 'observe-threads-summary', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics', [
 		'observe-threads-summary'], false},
 	Command{'diagnostics', 'stack', ['PID'], '/usr/bin/vinix-diagnostics', ['stack'], false},
+	Command{'diagnostics', 'capture-stack', ['PID', 'SECONDS'],
+		'/usr/bin/vinix-diagnostics', ['capture-stack'], false},
 	Command{'diagnostics', 'failures', [], '/usr/bin/vinix-diagnostics', ['failures'], false},
 	Command{'diagnostics', 'export-failures', [], '/usr/bin/vinix-diagnostics', ['export-failures'], false},
 	Command{'diagnostics', 'crashes', [], '/usr/bin/vinix-diagnostics', ['crashes'], false},
@@ -216,6 +218,9 @@ pub const commands = [
 ]
 
 pub fn (command Command) usage() string {
+	if command.group == 'diagnostics' && command.verb == 'capture-stack' {
+		return 'diagnostics capture-stack PID [--thread TID] SECONDS'
+	}
 	return ([command.group, command.verb, ...command.parameters]).join(' ')
 }
 
@@ -223,7 +228,9 @@ pub fn find(args []string) !Command {
 	if args.len >= 2 {
 		for command in commands {
 			if args[0] != command.group || args[1] != command.verb { continue }
-			if args.len != command.parameters.len + 2 {
+			thread_capture := command.group == 'diagnostics' && command.verb == 'capture-stack'
+				&& args.len == 6 && args[3] == '--thread'
+			if args.len != command.parameters.len + 2 && !thread_capture {
 				return error('usage: vinix-admin ' + command.usage())
 			}
 			// The direct diagnostics command also accepts a shorter automatic

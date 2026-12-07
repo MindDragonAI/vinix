@@ -1123,6 +1123,22 @@ to resolve addresses to function names and offsets. With embedded DWARF,
 `--source-lines` adds file, line and column.
 [Kernel stack sampling](../tests/process-inspection/README.md#blocked-user-stack-samples) · [Offline symbolization](user-stack-symbolization.md)
 
+### Capture a stack with its memory maps
+
+```sh
+umask 077
+vinix-admin diagnostics capture-stack 2471 5 > stack-capture.json
+vinix-admin diagnostics capture-stack 2471 --thread 2476 5 > thread-capture.json
+```
+
+The command samples an inspectable task initially and once per second for
+1 to 30 seconds. It includes the sampled stacks, boot ID, process accounting
+ID, and up to 2 MiB of stable memory mappings in one private JSON record.
+It prints no report if it detects changes to the task's identity, its
+mappings, or the caller's inspection access during collection. Keep the
+record and exact ELF files for offline symbolization.
+[Stack capture and symbolization](user-stack-symbolization.md#capture-a-task-and-its-mappings-together)
+
 ### Read final counters for recent process exits
 
 ```sh
