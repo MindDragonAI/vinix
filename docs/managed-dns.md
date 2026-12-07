@@ -83,8 +83,7 @@ The version 1 JSON report includes the verified active profile's `mode` and
 `dhcp_source` object includes its `nameserver_count` and `shares_active_file`
 flag. A static profile can have a separate DHCP source. A detached DHCP
 profile also has a false flag. `shares_active_file` measures the file identity
-used at read time. The counts describe on-disk resolver lists. They measure
-neither lease freshness nor the success of a DNS query.
+used at read time. The counts describe the on-disk resolver lists.
 
 A verified empty list has a count of zero. An unreadable, absent, or invalid
 DHCP source is omitted. The active file must be readable and pass the same
@@ -188,3 +187,24 @@ The verified archive contains the source patch, build and replay logs,
 kernel pins, staged tools and final guest workspaces. It is
 `~/.local/state/vinix/section18-dns-outcomes.HSTXzI.tar.gz` with SHA-256
 `bc6f10896115f5860d1a7723e6bd8d301a59dd65a948ac79f783c9069aaf91e5`.
+
+### Resolver count export qualification
+
+Revision `bf8b303d3` passed four native resolver and admin CLI test files.
+The focused resolver and dispatch files also passed under AddressSanitizer
+and UndefinedBehaviorSanitizer. The resolver test distinguished an empty
+verified list, an omitted DHCP source, and a separate DHCP file.
+
+The packaged `managed-dns` scenario passed on AArch64 HVF and x86-64 TCG
+using the retained `c69c7fb04` kernels. Both guests matched the exact export
+as root and as an ordinary account while a static profile was active, then
+verified the shared DHCP file after an authorized switch. The guests refused
+an unreadable active file and an extra path operand. The existing
+authorization, private journal, and libc resolver checks also passed.
+The AArch64 build reused the earlier pointer-type warning override for
+generated guest C after the first Clang build stopped at those diagnostics.
+
+The archive restored all 335 typed entries and matched the six retained
+guest init, admin, and system tool checksums. It is stored at
+`~/.local/state/vinix/section18-dns-summary.hdDV43/dns-status-export.tar.gz`
+with SHA-256 `09179f2b814849f2c59a556823f740e1802c98e65483fd6785c549ae67843294`.
