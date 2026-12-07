@@ -4,6 +4,16 @@ module main
 
 import json2
 
+fn test_thread_affinity_requires_one_matching_procfs_pid() {
+	assert procfs_local_pid_status('Pid:\t27\nNSpid:\t27\nThreads:\t1\n', 27)
+	assert !procfs_local_pid_status('NSpid:\t27\t27\n', 27)
+	assert !procfs_local_pid_status('NSpid:\t41\t27\n', 27)
+	assert !procfs_local_pid_status('NSpid:\t41\n', 27)
+	assert !procfs_local_pid_status('NSpid:\t27\nNSpid:\t27\n', 27)
+	assert !procfs_local_pid_status('NSpid:\t27', 27)
+	assert !procfs_local_pid_status('Pid:\t27\n', 27)
+}
+
 fn test_task_state_uses_only_named_numeric_fields() ! {
 	for indicator, expected in {
 		'R (running)':  'running'

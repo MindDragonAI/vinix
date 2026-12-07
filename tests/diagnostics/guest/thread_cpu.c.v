@@ -155,6 +155,7 @@ fn thread_cpu_ordinary() ! {
 	if !ordinary_group_credentials() { return error('cannot switch to ordinary thread CPU observer') }
 	check_denied(admin_program, ['diagnostics', 'thread-cpu-json', '1', '1'])!
 	check_denied(admin_program, ['diagnostics', 'thread-cpu-delta-json', '1', '1', '1'])!
+	check_denied(admin_program, ['diagnostics', 'thread-scheduling-json', '1', '1'])!
 	check_denied(admin_program, ['diagnostics', 'process-threads-cpu-delta-json', '1', '1'])!
 	mut gate := [2]i32{}
 	mut ready := [2]i32{}
@@ -175,6 +176,7 @@ fn thread_cpu_ordinary() ! {
 	require_thread_cpu_workload(pid, tid, gate[1], ready[0])!
 	require_idle_thread_cpu(pid, tid)!
 	require_revoked_thread_cpu(pid, tid)!
+	check_sibling_scheduling(pid, tid)!
 	mut group := start_observer(['process-threads-cpu-delta-json', pid.str(), '3'])
 	defer { close_observer(mut group) }
 	wait_for_diagnostics_sleep(mut group)!
@@ -191,6 +193,7 @@ fn thread_cpu_ordinary() ! {
 	if group.code != 1 || group.stdout_slurp() != '' || group.stderr_slurp() == '' {
 		return error('process thread CPU report was printed after a worker exited')
 	}
+	check_no_process_counter_report(['thread-scheduling-json', pid.str(), tid.str()])!
 }
 
 fn test_thread_cpu_guest() ! {
@@ -202,6 +205,13 @@ fn test_thread_cpu_guest() ! {
 	}
 	check_no_process_counter_report(['thread-cpu-delta-json', '1', '1', '11'])!
 	check_no_process_counter_report(['process-threads-cpu-delta-json', '1', '11'])!
+	if !help.output.contains('diagnostics thread-scheduling-json PID TID')
+		|| !run(program, ['help']).output.contains('vinix-diagnostics thread-scheduling-json PID TID') {
+		return error('thread scheduling report missing from help')
+	}
+	check_no_process_counter_report(['thread-scheduling-json', '1'])!
+	check_realtime_scheduling()!
+	check_scheduling_stat_substitution()!
 	child := C.fork()
 	if child == 0 {
 		thread_cpu_ordinary() or {
@@ -218,4 +228,5 @@ fn test_thread_cpu_guest() ! {
 	}
 	report('HWTEST THREAD CPU PASS per-thread user and system times, sibling isolation and caller scope')
 	report('HWTEST PROCESS THREADS CPU PASS ordered thread intervals, sibling usage and incomplete-report refusal')
+	report('HWTEST THREAD SCHEDULING PASS sibling policy, priority and affinity with protected task inspection')
 }

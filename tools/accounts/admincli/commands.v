@@ -175,6 +175,8 @@ pub const commands = [
 	Command{'diagnostics', 'process-cpu-json', ['PID'], '/usr/bin/vinix-diagnostics', ['process-cpu-json'], false},
 	Command{'diagnostics', 'process-cpu-delta-json', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics', ['process-cpu-delta-json'], false},
 	Command{'diagnostics', 'thread-cpu-json', ['PID', 'TID'], '/usr/bin/vinix-diagnostics', ['thread-cpu-json'], false},
+	Command{'diagnostics', 'thread-scheduling-json', ['PID', 'TID'], '/usr/bin/vinix-diagnostics',
+		['thread-scheduling-json'], false},
 	Command{'diagnostics', 'thread-cpu-delta-json', ['PID', 'TID', 'SECONDS'], '/usr/bin/vinix-diagnostics',
 		['thread-cpu-delta-json'], false},
 	Command{'diagnostics', 'process-resident-json', ['PID'], '/usr/bin/vinix-diagnostics', ['process-resident-json'], false},

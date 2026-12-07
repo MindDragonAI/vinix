@@ -592,6 +592,27 @@ The archive restored all 92 typed entries. It is stored at
 `~/.local/state/vinix/section18-thread-cpu.tL1zRe/thread-cpu.tar.gz`
 with SHA-256 `ca1412625277d2b473adba12e0cce0dc7a731ef856580dd5d2bd6e3c9cd87f0b`.
 
+### Inspect a thread's scheduling state
+
+```sh
+vinix-admin diagnostics thread-scheduling-json PID TID
+vinix-diagnostics thread-scheduling-json PID TID
+```
+
+Use the process ID and the selected thread ID to read that thread's
+scheduling policy, nice value, real-time priority and CPU affinity. Use
+the process ID for both arguments to select its leader. The version 1
+JSON includes `pid`, `tid`, `policy`, `nice`, and `realtime_priority`.
+For normal, batch, idle and deadline policies, the real-time priority is
+zero. When procfs uses the caller's PID numbering and the kernel supplies
+an affinity mask, `cpu_affinity` lists the CPUs where the thread may run
+as numbers and inclusive ranges such as `0-2,4`. The report samples
+policy and affinity separately.
+
+Both commands use the caller's task-inspection permissions. An invalid
+process and thread pair, revoked access, a substituted procfs entry,
+or thread exit yields an error and empty standard output.
+
 ### Measure CPU time across a process's threads
 
 ```sh

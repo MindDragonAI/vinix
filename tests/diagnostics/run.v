@@ -165,10 +165,10 @@ fn main() {
 			timeout:  90
 		}, hwhost.Scenario{
 			name:     'thread-cpu'
-			about:    'user and kernel CPU time for verified threads and complete process thread groups'
+			about:    'CPU time and scheduling state for verified threads and process thread groups'
 			arches:   ['aarch64', 'x86_64']
 			required: ['HWTEST START thread-cpu', 'HWTEST THREAD CPU PASS',
-				'HWTEST PROCESS THREADS CPU PASS', 'HWTEST PASS thread-cpu']
+				'HWTEST PROCESS THREADS CPU PASS', 'HWTEST THREAD SCHEDULING PASS', 'HWTEST PASS thread-cpu']
 			ending:   .poweroff
 			timeout:  95
 		}, hwhost.Scenario{
