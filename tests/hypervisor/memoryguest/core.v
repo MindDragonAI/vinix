@@ -179,20 +179,50 @@ fn exercise(iteration int) {
 	}
 }
 
+fn exercise_large_memory() {
+	unsafe {
+		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
+		maximum := u64(C.VINIX_HV_MAX_GUEST_MEMORY)
+		mut request := C.vinix_hv_create{ memory_size: maximum }
+		check(fd >= 0 && C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM), &request) == 0, 170)
+		boundary := isize(maximum / 4)
+		mapping := C.mmap(nil, 8192, C.PROT_READ | C.PROT_WRITE, C.MAP_SHARED, fd, boundary - 4096)
+		check(mapping != voidptr(C.MAP_FAILED), 172)
+		mut bytes := &u8(mapping)
+		mut pair := [2]u8{}
+		bytes[4095] = 0x53
+		bytes[4096] = 0xa5
+		check(C.pread(fd, &pair[0], 2, boundary - 1) == 2 && pair[0] == 0x53 && pair[1] == 0xa5, 178)
+		check(C.pwrite(fd, &pair[0], 2, boundary * 3 - 1) == 2, 179)
+		mut edge := u8(0x8d)
+		check(C.pwrite(fd, &edge, 1, isize(maximum - 1)) == 1, 181)
+		edge = 0
+		check(C.pread(fd, &edge, 1, isize(maximum - 1)) == 1 && edge == 0x8d, 183)
+		pair[0] = 0
+		pair[1] = 0
+		check(C.pread(fd, &pair[0], 2, boundary * 3 - 1) == 2 && pair[0] == 0x53 && pair[1] == 0xa5, 186)
+		check(C.munmap(mapping, 8192) == 0, 187)
+		C.puts(c'HYPERVISOR MEMORY API MAXIMUM PASS: 4 GiB, high-offset IO, directory-spanning shared mmap')
+
+		retry := C.open(c'/dev/hypervisor', C.O_RDWR)
+		request.memory_size = maximum / 2
+		check(retry >= 0 && C.ioctl(retry, usize(C.VINIX_HV_CREATE_VM), &request) == -1
+			&& *C.__errno_location() == C.ENOMEM, 192)
+		request.memory_size = 4096
+		check(C.ioctl(retry, usize(C.VINIX_HV_CREATE_VM), &request) == 0, 194)
+		edge = 0
+		check(C.pread(fd, &edge, 1, isize(maximum - 1)) == 1 && edge == 0x8d, 196)
+		check(C.close(retry) == 0 && C.close(fd) == 0, 197)
+		C.puts(c'HYPERVISOR MEMORY PRESSURE PASS: ENOMEM, retry on same fd, first VM intact')
+	}
+}
+
 @[export: 'main']
 pub fn run() i32 {
 	unsafe {
 		C.setvbuf(C.stdout, nil, C._IONBF, 0)
 		exercise_interrupt_queue()
-		large := C.open(c'/dev/hypervisor', C.O_RDWR)
-		mut maximum := C.vinix_hv_create{ memory_size: u64(C.VINIX_HV_MAX_GUEST_MEMORY) }
-		check(large >= 0 && C.ioctl(large, usize(C.VINIX_HV_CREATE_VM), &maximum) == 0, 170)
-		mut edge := u8(0x8d)
-		check(C.pwrite(large, &edge, 1, isize(maximum.memory_size - 1)) == 1, 172)
-		edge = 0
-		check(C.pread(large, &edge, 1, isize(maximum.memory_size - 1)) == 1 && edge == 0x8d, 174)
-		check(C.close(large) == 0, 175)
-		C.puts(c'HYPERVISOR MEMORY API MAXIMUM PASS: 1 GiB, last-byte IO')
+		exercise_large_memory()
 		// Warm nodes, mappings and deferred queues, then wait beyond the five
 		// second resource retirement grace before each live-allocation sample.
 		exercise(0)

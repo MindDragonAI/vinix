@@ -7,10 +7,12 @@ import os
 import crypto.sha256
 import json2
 
+const ram_mib = 5120
+
 struct Receipt {
 	schema         int    = 1
 	arch           string = 'x86_64'
-	ram_mib        int    = 2048
+	ram_mib        int    = ram_mib
 	kernel_sha256  string
 	fixture_sha256 string
 	iso_sha256     string
@@ -44,12 +46,13 @@ fn main() {
 	launch := guesthost.launch(init, archive, state, owned_kernel, 'x86_64', true) or { panic(err) }
 	mut command := launch.command.clone()
 	for i, argument in command {
-		if argument == '-m' { command[i + 1] = '2048' }
+		if argument == '-m' { command[i + 1] = ram_mib.str() }
 	}
 	result := guesthost.boot(command, launch.env, state, [
-		'HYPERVISOR MEMORY SELFTEST PASS:',
+		'HYPERVISOR MEMORY SELFTEST PASS: 4 GiB, directory boundaries, rollback, 100 VM lifetimes',
 		'hypervisor: memory fixture; VM entry disabled',
-		'HYPERVISOR MEMORY API MAXIMUM PASS:',
+		'HYPERVISOR MEMORY API MAXIMUM PASS: 4 GiB, high-offset IO, directory-spanning shared mmap',
+		'HYPERVISOR MEMORY PRESSURE PASS: ENOMEM, retry on same fd, first VM intact',
 		'HYPERVISOR MEMORY GUEST PASS:',
 		'HYPERVISOR INTERRUPT QUEUE PASS:',
 	],

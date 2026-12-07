@@ -11,10 +11,12 @@ continues booting normally. On supported systems an EPT-backed real-mode guest
 is run as a boot-time self-test before `/dev/hypervisor` is registered.
 
 The initial interface intentionally targets small firmware, boot-loader, and
-device-model experiments. Each VM has one vCPU and up to 1 GiB of guest RAM,
+device-model experiments. Each VM has one vCPU and up to 4 GiB of guest RAM,
 backed by separate 4 KiB physical pages and a four-level EPT. Sizes are rounded
-up to a page; creation fails with `ENOMEM` if the complete allocation cannot
-be made. Guest execution stops for `HLT`, I/O,
+up to a page. Creation returns `ENOMEM` if the allocation would run into the
+kernel's critical page reserve or VM setup cannot finish. An allocation failure
+releases partial RAM and allows another create request on the same descriptor.
+Guest execution stops for `HLT`, I/O,
 CPUID, external interrupts, EPT faults, and the other architectural VM exits;
 userspace decides how to emulate each exit.
 
@@ -70,10 +72,10 @@ Userspace supplies the vector selection, timing, HLT scheduling and device
 emulation. An interrupt controller, NMI and SIPI remain open.
 
 The [memory checks](../tests/hypervisor/README.md) boot the production allocator
-with a test-only device that disables VM entry. They qualify 1 GiB allocation,
-rollback, I/O and mapping lifetimes; real VM entry still requires Intel VMX
-hardware or a host exposing nested VT-x. This larger memory limit does not
-provide additional vCPUs, AMD/ARM hardware backends or a complete device model.
+with a test-only device that disables VM entry. They exercise 4 GiB allocation,
+I/O and shared mappings across EPT directory boundaries, and rollback under
+memory pressure. Real VM entry requires Intel VMX hardware or a host exposing
+nested VT-x.
 
 This example executes an `OUT 0xe9, AL` followed by `HLT`:
 

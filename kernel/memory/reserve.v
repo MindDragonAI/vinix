@@ -137,6 +137,22 @@ pub fn pmm_alloc_file(count u64) voidptr {
 	return pmm_alloc_fallible(count)
 }
 
+// Guest RAM stays pinned until the VM releases it. Leave the critical reserve
+// under the PMM lock and report exhaustion to the VMM without a user OOM pass.
+pub fn pmm_alloc_guest_page() voidptr {
+	reserve := user_reserve_pages()
+	mut page := try_alloc_nozero_above(1, reserve)
+	if page == unsafe { nil } {
+		reclaim_pages(reserve_reclaim_batch)
+		page = try_alloc_nozero_above(1, reserve)
+		if page == unsafe { nil } {
+			return unsafe { nil }
+		}
+	}
+	unsafe { C.memset(voidptr(u64(page) + higher_half), 0, page_size) }
+	return page
+}
+
 // Pages for a process' own memory, or nil when only the kernel's reserve is
 // left; the caller's fault or syscall then goes through
 // recover_from_exhaustion().

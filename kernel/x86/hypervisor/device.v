@@ -213,12 +213,12 @@ fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp void
 			errno.set(errno.efault)
 			return none
 		}
-		if create_request.memory_size == 0 || create_request.memory_size > max_guest_memory {
+		if !guest_memory_size_valid(create_request.memory_size) {
 			errno.set(errno.einval)
 			return none
 		}
 		// Reserve the one creation slot briefly. Holding a spinlock while
-		// allocating up to 1 GiB would disable interrupts for that whole time.
+		// allocating guest RAM would disable interrupts for that whole time.
 		session.l.acquire()
 		if session.vm != unsafe { nil } || session.creating {
 			session.l.release()

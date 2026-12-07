@@ -7,7 +7,7 @@ native Intel VT-x hypervisor. These use different userspace APIs:
 | --- | --- |
 | Run amd64 Vinix under QEMU/KVM on an x86_64 Linux host | Supported by the desktop launcher and ISO boot checks. |
 | Run arm64 Vinix under QEMU/KVM on an AArch64 Linux host | Supported by the ISO boot checks. |
-| Create hardware-accelerated VMs inside amd64 Vinix | Intel VT-x through `/dev/hypervisor`; one vCPU and at most 1 GiB RAM per VM. Larger-memory allocation and mappings are tested separately from physical VM entry. |
+| Create hardware-accelerated VMs inside amd64 Vinix | Intel VT-x through `/dev/hypervisor`, with one vCPU and at most 4 GiB RAM per VM. The allocator and mapping checks use a device fixture with VM entry disabled. |
 | Use Linux's `/dev/kvm` API inside Vinix | Not implemented on either architecture. |
 | Run another arm64 Vinix instance through QEMU inside Vinix | TCG software emulation through `vinix-qemu`. |
 

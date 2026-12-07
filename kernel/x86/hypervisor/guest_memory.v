@@ -4,18 +4,17 @@ module hypervisor
 
 import memory
 
-// One PD covers 1 GiB with 512 independently allocated 4 KiB leaf tables.
-// The leaf entries own the RAM frames too, so no second page-pointer array
-// or physically contiguous guest-RAM allocation is needed.
-pub const max_guest_memory = u64(1024 * 1024 * 1024)
+// The first PDPT covers the 32-bit guest physical address range through four
+// page directories. Leaf entries own the RAM frames, which need not be contiguous.
+pub const max_guest_memory = u64(4) * 1024 * 1024 * 1024
 const ept_entries = u64(512)
+const ept_directory_pages = ept_entries * ept_entries
+const ept_directory_span = ept_directory_pages * page_size
 const ept_address_mask = u64(0x000ffffffffff000)
 
 struct GuestMemory {
 mut:
 	pml4  u64
-	pdpt  u64
-	pd    u64
 	pages u64
 	ready bool
 }
@@ -29,7 +28,7 @@ fn guest_memory_alloc_page() ?u64 {
 		if memory_test_fail_after == 0 { return none }
 		if memory_test_fail_after > 0 { memory_test_fail_after-- }
 	}
-	page := memory.pmm_alloc_fallible(1)
+	page := memory.pmm_alloc_guest_page()
 	if page == unsafe { nil } { return none }
 	address := u64(page)
 	if address & ~ept_address_mask != 0 {
@@ -43,6 +42,10 @@ fn guest_memory_entry(table u64, index u64) u64 {
 	unsafe {
 		return (&u64(table + memory.get_hhdm_offset()))[index]
 	}
+}
+
+fn guest_memory_child(table u64, index u64) u64 {
+	return guest_memory_entry(table, index) & ept_address_mask
 }
 
 fn guest_memory_set_entry(table u64, index u64, value u64) {
@@ -59,32 +62,36 @@ fn (mut ram GuestMemory) initialise(size u64) bool {
 		ram.release()
 		return false
 	}
-	ram.pdpt = guest_memory_alloc_page() or {
+	pdpt := guest_memory_alloc_page() or {
 		ram.release()
 		return false
 	}
-	ram.pd = guest_memory_alloc_page() or {
-		ram.release()
-		return false
-	}
-	guest_memory_set_entry(ram.pml4, 0, ram.pdpt | 7)
-	guest_memory_set_entry(ram.pdpt, 0, ram.pd | 7)
+	guest_memory_set_entry(ram.pml4, 0, pdpt | 7)
+	mut directory := u64(0)
+	mut table := u64(0)
 	for page := u64(0); page < ram.pages; page++ {
-		table_index := page / ept_entries
-		if page % ept_entries == 0 {
-			table := guest_memory_alloc_page() or {
+		directory_page := page % ept_directory_pages
+		if directory_page == 0 {
+			directory = guest_memory_alloc_page() or {
 				ram.release()
 				return false
 			}
-			guest_memory_set_entry(ram.pd, table_index, table | 7)
+			guest_memory_set_entry(pdpt, page / ept_directory_pages, directory | 7)
 		}
-		table := guest_memory_entry(ram.pd, table_index) & ept_address_mask
+		leaf_index := directory_page % ept_entries
+		if leaf_index == 0 {
+			table = guest_memory_alloc_page() or {
+				ram.release()
+				return false
+			}
+			guest_memory_set_entry(directory, directory_page / ept_entries, table | 7)
+		}
 		frame := guest_memory_alloc_page() or {
 			ram.release()
 			return false
 		}
 		// RWX and write-back memory, without accessed/dirty tracking.
-		guest_memory_set_entry(table, page % ept_entries, frame | 0x37)
+		guest_memory_set_entry(table, leaf_index, frame | 0x37)
 	}
 	ram.ready = true
 	return true
@@ -92,29 +99,26 @@ fn (mut ram GuestMemory) initialise(size u64) bool {
 
 // Used for both partial allocation rollback and final destruction. Every
 // successfully allocated page is published into this private ownership tree
-// before another allocation can fail. Clear children before their parent.
+// before another allocation can fail. Free children before their parent.
+fn guest_memory_release_table(table u64, levels int) {
+	for index := u64(0); index < ept_entries; index++ {
+		child := guest_memory_child(table, index)
+		if child == 0 { break }
+		if levels == 1 {
+			memory.pmm_free(voidptr(child), 1)
+		} else {
+			guest_memory_release_table(child, levels - 1)
+		}
+	}
+	memory.pmm_free(voidptr(table), 1)
+}
+
 fn (mut ram GuestMemory) release() {
 	ram.ready = false
-	if ram.pd != 0 {
-		for table_index := u64(0); table_index < ept_entries; table_index++ {
-			table := guest_memory_entry(ram.pd, table_index) & ept_address_mask
-			if table == 0 { continue }
-			for page := u64(0); page < ept_entries; page++ {
-				frame := guest_memory_entry(table, page) & ept_address_mask
-				if frame == 0 { continue }
-				guest_memory_set_entry(table, page, 0)
-				memory.pmm_free(voidptr(frame), 1)
-			}
-			guest_memory_set_entry(ram.pd, table_index, 0)
-			memory.pmm_free(voidptr(table), 1)
-		}
-		memory.pmm_free(voidptr(ram.pd), 1)
+	if ram.pml4 != 0 {
+		guest_memory_release_table(ram.pml4, 4)
 	}
-	if ram.pdpt != 0 { memory.pmm_free(voidptr(ram.pdpt), 1) }
-	if ram.pml4 != 0 { memory.pmm_free(voidptr(ram.pml4), 1) }
 	ram.pml4 = 0
-	ram.pdpt = 0
-	ram.pd = 0
 	ram.pages = 0
 }
 
@@ -122,9 +126,13 @@ fn (ram &GuestMemory) size() u64 { return ram.pages * page_size }
 
 fn (ram &GuestMemory) page(index u64) voidptr {
 	if !ram.ready || index >= ram.pages { return unsafe { nil } }
-	table := guest_memory_entry(ram.pd, index / ept_entries) & ept_address_mask
+	pdpt := guest_memory_child(ram.pml4, 0)
+	if pdpt == 0 { return unsafe { nil } }
+	directory := guest_memory_child(pdpt, index / ept_directory_pages)
+	if directory == 0 { return unsafe { nil } }
+	table := guest_memory_child(directory, index / ept_entries % ept_entries)
 	if table == 0 { return unsafe { nil } }
-	return voidptr(guest_memory_entry(table, index % ept_entries) & ept_address_mask)
+	return voidptr(guest_memory_child(table, index % ept_entries))
 }
 
 // File I/O is not necessarily page aligned, and adjacent GPAs need not have

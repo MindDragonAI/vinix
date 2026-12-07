@@ -51,21 +51,23 @@ tests/hypervisor/run-memory /path/to/isolated/kernel /path/to/new/state
 ```
 
 The opt-in early kernel test uses the real PMM before other CPUs or the
-scheduler start. It checks sizes from one byte through 1 GiB, page rounding,
-zeroed frames, EPT flags, unaligned copies across 4 KiB/2 MiB boundaries,
-overflow refusal and idempotent teardown. It injects allocation failures at
-root, leaf-table, RAM and FPU allocation boundaries and measures exact physical
-free bytes after rollback and 100 VM lifetimes.
+scheduler start. It checks sizes from one byte through 4 GiB, page rounding,
+zeroed frames, EPT flags, unaligned copies across 4 KiB, 2 MiB and 1 GiB
+boundaries, overflow refusal and idempotent teardown. It injects allocation
+failures at root, directory, leaf-table, RAM and FPU allocation boundaries and
+measures exact physical free bytes after rollback and 100 VM lifetimes.
 
 The test-only device uses the same allocation path and keeps VM entry disabled.
-The V guest creates a 1 GiB VM and checks its last byte through the public API,
-then checks 100 sessions, size limits, file I/O, shared mappings
-after final close and fork, concurrent CREATE_VM, ordinary-user denial and
-rejection of private/out-of-bounds mappings. Its test-only interrupt capability
-qualifies discovery, invalid requests, pending-slot protection and failed RUN
-preserving that slot. It warms the workload and waits
+The V guest creates a 4 GiB VM and checks high-offset I/O and shared mappings
+across directory boundaries through the public API. It forces a second VM's
+allocation to return `ENOMEM`, retries on the same descriptor and verifies
+that the first VM's memory survived. It also checks 100 sessions, size limits,
+shared mappings after final close and fork, concurrent CREATE_VM, ordinary-user
+denial and rejection of private and out-of-bounds mappings. Its test-only
+interrupt capability qualifies discovery, invalid requests, pending-slot
+protection and retention after failed RUN. It warms the workload and waits
 eight seconds past deferred retirement before comparing live slab counts.
-The controller owns a 2 GiB QEMU TCG guest and retains the ISO, fixture, serial
+The controller owns a 5 GiB QEMU TCG guest and retains the ISO, fixture, serial
 transcript and SHA-256 receipt in the new state directory. It copies the input
 kernel before preparing the ISO. Production kernels enable neither tag;
 their device still requires a successful hardware VM-entry self-test.
@@ -87,3 +89,27 @@ VMX delivery and interrupted-vectoring retry await a nested-VT-x run.
 
 Kernel images, guest fixtures, ISO images, transcripts and checksums are
 retained in `~/.local/state/vinix/section17-vmx-irq-20261201/`.
+
+## 4 GiB memory qualification, 2026-12-07
+
+The isolated x86-64 build used `1b3143227cc5f161e1e2bb286bb3aa1e1b7157c2`
+plus the 4 GiB change, V `05e6af6` and QEMU 11.1.3. The 5 GiB TCG run passed
+4 GiB allocation and zeroing, EPT directory-boundary copies, injected rollback,
+high-offset public I/O and directory-spanning shared mappings. Under physical
+memory pressure a second allocation returned `ENOMEM`, a smaller retry worked
+on the same descriptor, and the first VM retained its data.
+
+All 100 user sessions passed, including shared mapping lifetime, concurrent
+creation and ordinary-user denial. Live slab counts increased by at most three
+objects in any class, within the four-object tolerance. The kernel self-test
+verified exact physical free bytes after rollback and teardown. The production
+x86-64 TCG and AArch64 HVF kernels passed the unavailable-device boot check
+with both memory fixture tags disabled. The AArch64 guest fixture linked with
+musl GCC. Host checks passed the public ABI, interrupt policy, 19-case sanitizer
+comparison and the 7,680-case VMX control model with assembly inspection.
+
+The controller ran with `VFLAGS=-nocache` to work around the local V module
+cache build failure. All three ISO kernels matched their pinned ELFs. The
+receipt, transcripts, ISOs and checksums are retained in
+`~/.local/state/vinix/section17-vm-memory.Vmqm1W/`. Hardware entry with the
+larger memory layout needs a host with nested VT-x or physical Intel hardware.
