@@ -3028,6 +3028,10 @@ records the native workflows and the remaining acceptance gates.
   and [x86-64](tests/development/v-module.md#7-december-2026-x86-64-qualification),
   then built matching application binaries and checked their output on
   each architecture.
+  [Native GNU GDB](tests/development/native-gdb.md#8-december-2026-qualification)
+  recovered saved registers and the faulting signal, resolved V DWARF symbols
+  and source, and handled GDB/MI2 symbol queries as UID/GID 1000 on both
+  architectures.
 - [ ] Complete tracing/debugging interfaces, core dumps, symbols, profiling,
   process stack sampling and hang/crash reports without bypassing authorization.
   Both native architectures passed authorized
@@ -3045,12 +3049,20 @@ records the native workflows and the remaining acceptance gates.
   `RLIMIT_CORE`. GNU GDB recovered the faulting function and saved registers
   on both architectures. Both wait APIs reported a core after successful
   output.
+  The [fatal signal note](tests/dumpability/README.md#7-december-2026-fault-signal-qualification)
+  records the available fault address and code. GNU GDB and Readelf
+  verified instruction and data faults from both native architectures,
+  and exact byte ceilings retained the register-only file.
   [Blocked-stack profiles](docs/user-stack-symbolization.md#profile-the-captured-stacks)
   count repeated stacks and leaf and inclusive locations from those captures.
   [Private stack captures](docs/user-stack-symbolization.md#stack-capture-qualification)
   now record authorized samples, the memory map, and boot and task identity
   together. Both architectures matched independent maps and rejected captures
   when mappings or inspection permissions changed.
+  [Per-thread hang reports](docs/user-stack-symbolization.md#8-december-2026-hang-report-qualification)
+  identify threads observed sleeping in the same syscall at every sample.
+  Both architectures verified the ordinary-account command and refused
+  reports after a worker exited or inspection permission was revoked.
   [Software task-clock counters](tests/perf-task-clock/README.md) measure
   the calling thread's CPU time on both architectures, with enable, disable,
   reset and a retained count across exec and exit. The
@@ -3074,6 +3086,9 @@ records the native workflows and the remaining acceptance gates.
   [user-namespace file ownership](docs/linux-posix-qualification.md#user-namespace-file-ownership)
   and [confined `openat2` lookup](docs/linux-posix-qualification.md#confined-openat2-beneath-paths)
   checks against Linux.
+  [Administrator-provisioned UID and GID maps](docs/linux-posix-qualification.md#administrator-provisioned-user-namespace-id-ranges)
+  support up to five ranges. Both Vinix architectures and Linux verified
+  ownership translation, nested maps and rejection of invalid writes.
   [Rootful `crun`](tests/development/oci.md) created, inspected, deleted and
   ran offline OCI containers on both architectures. The payload observed
   PID 1, the container hostname, a separate root and `EROFS` on root writes.
@@ -3097,6 +3112,11 @@ records the native workflows and the remaining acceptance gates.
   passed create, state, forced deletion, and run as UID/GID 1000 on both
   Vinix architectures. It verified one-ID user namespace maps, filesystem
   isolation and runtime state retirement with cgroup management disabled.
+  [Delegated cgroup placement](tests/resource-groups/delegation/README.md#8-december-2026-qualification)
+  passed ownership, PID migration and direct child placement checks on
+  both architectures. [Stock rootless `crun` with `cgroupfs`](tests/development/oci.md#administrator-delegated-cgroup-with-rootless-crun)
+  enforced its delegated two-task limit and retired the group after create,
+  state, forced delete and run on both architectures and ARM64 Linux.
   With an [administrator-provisioned overlay](tests/development/oci.md#administrator-provisioned-overlay-with-rootless-crun),
   the same rootless workflow passed copy-up, whiteouts, and remount readback
   on both architectures. The container bind retained `nodev`, `nosuid`,
@@ -3122,6 +3142,10 @@ records the native workflows and the remaining acceptance gates.
   verified up to eight vCPUs with one shared EPT, independent register and
   interrupt state, and allocation rollback. Guest entry, interrupt delivery
   and starting secondary guest CPUs require a host exposing VT-x.
+  [Detailed EPT exit results](tests/hypervisor/README.md#detailed-ept-exit-qualification-2026-12-07)
+  expose guest physical and valid linear addresses for device emulation.
+  The address model and both ioctl forms passed. The MMIO execution fixture
+  requires guest entry on a VT-x host.
 - [ ] Provide a maintained QEMU/backend integration or compatible host API,
   guest tools, snapshots, networking, shared folders and VM lifecycle management.
   [Offline snapshot recovery](tools/development/virtual-machines.md#offline-snapshot-flush-qualification)
