@@ -291,6 +291,45 @@ receipt input changed. The export omits file paths, receipt inputs, digests,
 approval fingerprints and release identities. A verification failure or a
 missing receipt exits nonzero with empty stdout.
 
+#### Signed native desktop count export qualification
+
+Revision `9832a7a0e` passed nine native test files and two focused files
+with AddressSanitizer and UndefinedBehaviorSanitizer. The signed native
+fixtures checked executable changes, receipt-only input changes and
+ownership-only changes independently.
+
+Signed AArch64 and x86-64 ISO fixtures used the retained qualified
+executables, diagnostics boot link and pinned receipts. The release image
+manifest recorded and verified both ISOs for each architecture. Changing
+the archive ownership of two tracked executables produced exactly two
+member changes and a false receipt-change flag in both directions.
+Self-comparisons returned zero. Incorrect approvals exited with empty
+stdout, and the private comparison matched the previous executable byte
+for byte on both architectures.
+
+The retained signed x86-64 previews lack the optional desktop receipt.
+The export refused both orders with empty stdout, and the detailed
+boot archive comparison still matched its historical result byte for byte.
+The replay verified all eleven original input hashes before and after.
+
+```sh
+v -cc clang -path '@vlib|@vmodules|.|tools/accounts|build-support' run \
+    tests/system-update-review export-native-desktop-fixtures \
+    "$image_manifest" "$vinix_system_update" "$ui2_checkout" "$(command -v v)" \
+    "$retained_native_overlays" "$retained_native_receipts" "$new_fixture_state"
+v -cc clang -path '@vlib|@vmodules|.|tools/accounts|build-support' run \
+    tests/system-update-review export-native-desktop-changes \
+    "$vinix_system_update" "$retained_comparison" "$new_legacy_state"
+```
+
+The fixture replay used `section18-native-overlay.gLf50v/native-desktop`
+and `section18-native-receipt/final` under the external Vinix state directory.
+
+The restored evidence matched all 120 typed entries, including the staged
+signed fixtures and saved reviews. The archive is at
+`~/.local/state/vinix/section18-native-desktop-export.St88U2/native-desktop-change-export.tar.gz`
+with SHA-256 `2d5627def25c045e57de8364e9a5da1c05d02b8043700d30a05f88c9ee5e2b43`.
+
 ### Signed native desktop comparison qualification
 
 Revision `71bb58398` passed nine native test files. Two also passed with
