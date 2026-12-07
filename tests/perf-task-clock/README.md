@@ -3,7 +3,9 @@
 An ordinary process can open a Linux `PERF_TYPE_SOFTWARE` event on the calling
 thread. `PERF_COUNT_SW_TASK_CLOCK` counts user and system CPU time in
 nanoseconds. `PERF_COUNT_SW_CONTEXT_SWITCHES` counts the task's voluntary and
-involuntary switches away from a CPU. `PERF_COUNT_SW_PAGE_FAULTS_MIN` and
+involuntary switches away from a CPU. `PERF_COUNT_SW_CPU_MIGRATIONS` counts
+dispatches of the task onto a different logical CPU. The first dispatch
+establishes the initial CPU. `PERF_COUNT_SW_PAGE_FAULTS_MIN` and
 `PERF_COUNT_SW_PAGE_FAULTS_MAJ` count successfully resolved faults classified
 as minor or major by the Vinix VM subsystem. Use `pid=0` or the caller's TID,
 `cpu=-1`, `group_fd=-1`, and optional `PERF_FLAG_FD_CLOEXEC`.
@@ -28,6 +30,12 @@ Vinix also counts faults resolved explicitly for kernel user-page access.
 Linux separates perf delivery from resource accounting for kernel page
 pinning and applies a separate major-fault rule after retries. See the
 [Linux fault accounting code](https://github.com/torvalds/linux/blob/v6.8/mm/memory.c#L4994-L5055).
+
+Linux marks a pending migration when it reassigns a task to another CPU and
+delivers the event at scheduling in. The shared fixture forces migrations
+with `sched_setaffinity` and checks the destination CPU with `getcpu` before
+reading the counter. See [Linux's scheduler perf hooks](https://github.com/torvalds/linux/blob/v6.8/include/linux/perf_event.h#L1376-L1391).
+
 The aggregate `PERF_COUNT_SW_PAGE_FAULTS` event, CPU-wide or foreign-task
 monitoring, filters, event groups, exit notifications, sampling, and hardware
 counters remain open.
@@ -36,6 +44,8 @@ counters remain open.
 
 Build matching kernels in separate worktrees. Run the fixture with the
 repository's native guest runner and retain the outputs in fresh directories.
+Enable `LIMINE_MP=1` for the AArch64 QEMU kernel. The migration check needs at
+least two online CPUs in the fixture's affinity mask.
 Set `VINIX_AARCH64_SYSROOT` if the ARM64 musl SDK is outside the repository's
 default build directory. To share the exact ARM64 ELF with Linux for the
 control below, follow the archive's fixture build commands and pass that ELF
@@ -46,12 +56,14 @@ tests/kernel-gaps/run-native --arch aarch64 --no-network \
   --kernel-dir /path/to/arm64/kernel --state-dir /path/to/arm64-results \
   --source tests/perf-task-clock/fixture/core.v \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
+  --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
   --expect 'PERF SOFTWARE EVENTS: PASS MINOR FAULTS' \
   --expect 'PERF TASK CLOCK: PASS UID/GID 1000' --fail 'FAIL: perf task clock'
 tests/kernel-gaps/run-native --arch x86_64 --no-network \
   --kernel-dir /path/to/x86/kernel --state-dir /path/to/x86-results \
   --source tests/perf-task-clock/fixture/core.v \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
+  --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
   --expect 'PERF SOFTWARE EVENTS: PASS MINOR FAULTS' \
   --expect 'PERF TASK CLOCK: PASS UID/GID 1000' --fail 'FAIL: perf task clock'
 ```
@@ -218,3 +230,35 @@ earlier preserved qualification bundle.
 - Manifest SHA-256 `5342e5318a093d0463bd56a59ad5e9b5c29b1799fce0a4002294ae64b56b9b4a`
 - x86-64 resource-accounting baseline `base-x-SHA256SUMS` in the same directory
 - Manifest SHA-256 `d1845a500118ea0149a98b3a26134c54a550386056d29316247c367562e7bc98`
+
+## CPU-migration qualification
+
+The fixture pins the thread to each CPU in turn and verifies exact enabled
+counts, disabled intervals, a reset through a duplicated descriptor and
+unchanged counts while blocking on one CPU. It also checks that the final
+count survives thread exit and that the descriptor keeps counting after
+both leader and worker exec.
+
+On 7 December 2026, both Vinix QEMU guests and Ubuntu Linux AArch64
+6.8.0-147-generic passed as UID/GID 1000 with two vCPUs. Vinix ran under HVF
+on AArch64 and TCG on x86-64. The Linux HVF guest ran the byte-identical
+AArch64 fixture. Independent readback matched the kernel and fixture in
+each Vinix ISO and the fixture on the Linux ext4 disk. The stopped Linux disk
+passed `e2fsck`.
+
+Both Vinix guests passed 400 descriptor replacements racing 500 procfs
+lookups. The 512-cycle churn check mixed all five software event types and
+found no retained growth across 18 AArch64 and 14 x86-64 slab classes.
+The compiled event is 528 bytes on AArch64 and uses its 768-byte slab class.
+On x86-64 the event is 512 bytes. The retained task clock is 96 bytes on
+both architectures. The existing budget reservations are 768 bytes per
+event and 128 bytes per retained task clock.
+
+The builds used base `71bb5839865c7995aeccd23bb4be92307f13e05e` and the
+preserved candidate patch. The initial x86-64 host benchmark generator
+failed to compile `sourcecommand`. Direct V emission using the same
+heapbench source and flags supplied the required benchmark C. The fixed
+host wrapper subsequently emitted byte-identical benchmark C.
+
+- Evidence `/Users/alex/.local/state/vinix/section17-perf-migrations.URPl3K`
+- Manifest SHA-256 `941a131d9c273ada9d624f154f3005ff015539544479136c954d9e41ed23f954` for 38 verified `SHA256SUMS` entries

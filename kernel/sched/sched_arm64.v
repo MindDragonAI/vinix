@@ -709,6 +709,7 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 		println('exec[gpu]/sched: replacement published; starting CPU-time accounting')
 	}
 	proc.begin_cpu_time(mut current_thread, now_ns)
+	proc.account_task_perf_dispatch(mut current_thread, cpu_local.cpu_number)
 	if trace_gpu_restore {
 		println('exec[gpu]/sched: CPU-time accounting started')
 	}

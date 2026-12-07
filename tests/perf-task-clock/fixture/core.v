@@ -85,6 +85,7 @@ const format_id = u64(1 << 2)
 const format_group = u64(1 << 3)
 const format_lost = u64(1 << 4)
 const count_context_switches = u64(3)
+const count_cpu_migrations = u64(4)
 const count_minor_faults = u64(5)
 const count_major_faults = u64(6)
 // Leave room for filesystem metadata in Vinix's backing-device cache.
@@ -94,6 +95,7 @@ const cloexec = u64(1 << 3)
 const continuation_fd = i32(40)
 const discarded_fd = i32(41)
 const switch_continuation_fd = i32(42)
+const migration_continuation_fd = i32(43)
 const replaced_fd = i32(55)
 const replacements = 400
 const slab_classes = 18
@@ -126,6 +128,12 @@ struct ContextSample {
 struct FaultCounts {
 	minor u64
 	major u64
+}
+
+struct AffinityPair {
+	mask u64
+	first u32
+	second u32
 }
 
 struct ReplaceContext {
@@ -388,6 +396,97 @@ fn final_switch_count() {
 	if read_count(fd) != 0 || C.close(fd) != 0 { fail(88) }
 }
 
+fn first_cpu(mask u64) u32 {
+	for index in u32(0) .. 64 {
+		if mask & (u64(1) << index) != 0 { return index }
+	}
+	fail(140)
+	return 0
+}
+
+fn affinity_pair() ?AffinityPair {
+	mut mask := u64(0)
+	if unsafe { C.syscall(C.SYS_sched_getaffinity, i64(0), u64(sizeof(mask)), &mask) } <= 0 || mask == 0 {
+		fail(141)
+	}
+	first := first_cpu(mask)
+	others := mask & ~(u64(1) << first)
+	if others == 0 { return none }
+	return AffinityPair{mask: mask, first: first, second: first_cpu(others)}
+}
+
+fn set_affinity(mask u64) {
+	if unsafe { C.syscall(C.SYS_sched_setaffinity, i64(0), u64(sizeof(mask)), &mask) } != 0 { fail(142) }
+}
+
+fn pin_cpu(target u32) {
+	set_affinity(u64(1) << target)
+	deadline := clock_ns(C.CLOCK_MONOTONIC) + 2000000000
+	for {
+		mut current := u32(0)
+		if unsafe { C.syscall(C.SYS_getcpu, &current, u64(0), u64(0)) } != 0 { fail(143) }
+		if current == target { return }
+		if clock_ns(C.CLOCK_MONOTONIC) >= deadline { fail(144) }
+		C.usleep(1000)
+	}
+}
+
+fn open_migrations() i32 {
+	attr := Attr{config: count_cpu_migrations}
+	fd := open_event(unsafe { &attr }, 0, -1, -1, 0)
+	if fd < 0 { fail(145) }
+	return fd
+}
+
+fn migration_worker(context voidptr) voidptr {
+	pair := affinity_pair() or { fail(146); return unsafe { nil } }
+	pin_cpu(pair.first)
+	fd := open_migrations()
+	do_ioctl(fd, ioc_enable)
+	pin_cpu(pair.second)
+	unsafe { *&i32(context) = fd }
+	return unsafe { nil }
+}
+
+fn cpu_migration_counter() {
+	pair := affinity_pair() or {
+		C.puts(c'PERF SOFTWARE EVENTS: SKIP CPU MIGRATIONS (requires two eligible CPUs)')
+		return
+	}
+	pin_cpu(pair.first)
+	fd := open_migrations()
+	duplicate := C.dup(fd)
+	if duplicate < 0 { fail(147) }
+	pin_cpu(pair.second)
+	if read_count(fd) != 0 { fail(148) }
+	do_ioctl(duplicate, ioc_enable)
+	pin_cpu(pair.first)
+	if read_count(fd) != 1 { fail(149) }
+	pin_cpu(pair.first)
+	sleep_for_switches(4)
+	if read_count(fd) != 1 { fail(150) }
+	pin_cpu(pair.second)
+	do_ioctl(duplicate, ioc_disable)
+	pin_cpu(pair.first)
+	if read_count(fd) != 2 { fail(151) }
+	do_ioctl(duplicate, ioc_reset)
+	if read_count(fd) != 0 { fail(152) }
+	do_ioctl(fd, ioc_enable)
+	pin_cpu(pair.second)
+	if read_count(duplicate) != 1 || C.close(fd) != 0 || C.close(duplicate) != 0 { fail(153) }
+	set_affinity(pair.mask)
+
+	mut exited_fd := i32(-1)
+	mut worker_id := C.pthread_t{}
+	if unsafe { C.pthread_create(&worker_id, nil, migration_worker, &exited_fd) != 0
+		|| C.pthread_join(worker_id, nil) != 0 } || exited_fd < 0 { fail(154) }
+	pin_cpu(pair.first)
+	pin_cpu(pair.second)
+	if read_count(exited_fd) != 1 || C.close(exited_fd) != 0 { fail(155) }
+	set_affinity(pair.mask)
+	C.puts(c'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS')
+}
+
 fn usage_faults() FaultCounts {
 	mut usage := C.rusage{}
 	if unsafe { C.getrusage(C.RUSAGE_THREAD, &usage) } != 0 { fail(92) }
@@ -502,6 +601,16 @@ fn exec_with_clock() {
 	switch_fd := open_event(unsafe { &switch_attr }, 0, -1, -1, 0)
 	if switch_fd < 0 || C.dup2(switch_fd, switch_continuation_fd) != switch_continuation_fd
 		|| C.close(switch_fd) != 0 { fail(89) }
+	if pair := affinity_pair() {
+		pin_cpu(pair.first)
+		migration_fd := open_migrations()
+		do_ioctl(migration_fd, ioc_enable)
+		pin_cpu(pair.second)
+		do_ioctl(migration_fd, ioc_disable)
+		if C.dup2(migration_fd, migration_continuation_fd) != migration_continuation_fd
+			|| C.close(migration_fd) != 0 { fail(156) }
+		set_affinity(pair.mask)
+	}
 	sleep_for_switches(4)
 	unsafe {
 		argv := [c'/sbin/init', c'--perf-exec', &char(nil)]!
@@ -601,11 +710,12 @@ fn slab_snapshot() SlabCounts {
 fn churn(count int) {
 	mut attr := Attr{}
 	for i in 0 .. count {
-		attr.config = match i & 3 {
+		attr.config = match i % 5 {
 			0 { u64(1) }
 			1 { count_context_switches }
 			2 { count_minor_faults }
-			else { count_major_faults }
+			3 { count_major_faults }
+			else { count_cpu_migrations }
 		}
 		fd := open_event(unsafe { &attr }, 0, -1, -1, 0)
 		if fd < 0 { fail(49) }
@@ -650,6 +760,14 @@ pub fn run(argc i32, argv &&char) i32 {
 		if read_count(continuation_fd) < before + 15000000 { fail(32) }
 		sleep_for_switches(6)
 		if switches < 4 || read_count(switch_continuation_fd) < switches + 6 { fail(90) }
+		if C.fcntl(migration_continuation_fd, C.F_GETFD) >= 0 {
+			pair := affinity_pair() or { fail(157); return 1 }
+			if read_count(migration_continuation_fd) != 1 { fail(158) }
+			pin_cpu(pair.first)
+			do_ioctl(migration_continuation_fd, ioc_enable)
+			pin_cpu(pair.second)
+			if read_count(migration_continuation_fd) != 2 { fail(159) }
+		}
 		return 0
 	}
 	linux := argc == 2 && unsafe { C.strcmp(argv[1], c'--linux-control') == 0 }
@@ -669,6 +787,7 @@ pub fn run(argc i32, argv &&char) i32 {
 		final_count()
 		context_switch_counter()
 		final_switch_count()
+		cpu_migration_counter()
 		page_fault_counters(file)
 		exec_counter(false)
 		exec_counter(true)

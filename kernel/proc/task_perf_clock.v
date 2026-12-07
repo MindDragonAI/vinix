@@ -17,6 +17,7 @@ pub struct TaskPerfSample {
 pub:
 	elapsed_ns   u64
 	switches     u64
+	migrations   u64
 	minor_faults u64
 	major_faults u64
 }
@@ -28,6 +29,19 @@ mut:
 	paused     bool
 	final      TaskPerfSample
 	charge     kbudget.Charge
+}
+
+// Called when dispatch commits with the thread's scheduling lock held.
+// The first dispatch only establishes the CPU. Queue placement and rescans
+// leave this counter alone.
+pub fn account_task_perf_dispatch(mut task Thread, cpu_number u64) {
+	encoded_cpu := cpu_number + 1
+	if task.perf_dispatch_cpu_plus_one != encoded_cpu {
+		if task.perf_dispatch_cpu_plus_one != 0 {
+			katomic.inc(mut &task.perf_cpu_migrations)
+		}
+		task.perf_dispatch_cpu_plus_one = encoded_cpu
+	}
 }
 
 pub fn retain_current_task_perf_clock() ?&TaskPerfClock {
@@ -60,6 +74,7 @@ fn task_perf_sample(task &Thread, elapsed_ns u64) TaskPerfSample {
 	return TaskPerfSample{
 		elapsed_ns: elapsed_ns
 		switches: katomic.load(&task.usage.voluntary_switches) + katomic.load(&task.usage.involuntary_switches)
+		migrations: katomic.load(&task.perf_cpu_migrations)
 		minor_faults: katomic.load(&task.usage.minor_faults)
 		major_faults: katomic.load(&task.usage.major_faults)
 	}
@@ -93,6 +108,9 @@ pub fn pause_task_perf_clock_for_exec(mut task Thread) {
 pub fn transfer_task_perf_clock(mut old_task Thread, mut new_task Thread) {
 	task_perf_lock.acquire()
 	defer { task_perf_lock.release() }
+	// The old task is still executing and the replacement is not runnable.
+	new_task.perf_dispatch_cpu_plus_one = old_task.perf_dispatch_cpu_plus_one
+	new_task.perf_cpu_migrations = katomic.load(&old_task.perf_cpu_migrations)
 	clock := old_task.perf_clock
 	if clock == unsafe { nil } { return }
 	old_task.perf_clock = unsafe { nil }

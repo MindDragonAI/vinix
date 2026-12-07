@@ -356,6 +356,7 @@ fn scheduler_isr(_ u32, gpr_state &cpulocal.GPRState) {
 		}
 	}
 	proc.begin_cpu_time(mut current_thread, now_ns)
+	proc.account_task_perf_dispatch(mut current_thread, cpu_local.cpu_number)
 
 	// The first CPU to run a thread claims it for its node, so that the pages
 	// the thread goes on to fault in and the CPU it keeps returning to are on
