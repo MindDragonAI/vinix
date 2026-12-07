@@ -8,7 +8,7 @@ import os
 import time
 
 pub const catalog = ['c', 'cpp', 'v', 'v-module', 'node', 'typescript', 'rust', 'cargo', 'go', 'go-module', 'java', 'make', 'make-pkgconfig',
-	'cmake', 'ninja', 'npm', 'gdb', 'sqlite', 'http']
+	'cmake', 'ninja', 'npm', 'gdb', 'sqlite', 'lua', 'http']
 const marker = 'VINIX-TOOLCHAIN:PASS'
 
 struct MissingTool {

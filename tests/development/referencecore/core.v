@@ -7,7 +7,7 @@ import os
 import tools.development.devcore
 
 pub const catalog = ['make', 'make-pkgconfig', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
-	'go', 'go-module', 'java', 'http']
+	'go', 'go-module', 'java', 'lua', 'http']
 
 pub struct Settings {
 pub:
@@ -32,6 +32,7 @@ pub fn required_tools(profiles []string) []string {
 			'cargo' { ['cargo', 'rustc', 'gcc', 'ld'] }
 			'go', 'go-module' { ['go'] }
 			'java' { ['java', 'javac', 'jar'] }
+			'lua' { ['lua', 'luac'] }
 			'http' { ['busybox'] }
 			else { []string{} }
 		}
@@ -86,6 +87,15 @@ pub fn options(root string, selection string, arch string) !Settings {
 		}
 		elf(runtime, arch)!
 	}
+	if 'lua' in profiles {
+		for name in ['liblua-5.4.so.0', 'libreadline.so.8', 'libncursesw.so.6'] {
+			library := base + '/lib/' + name
+			if os.lstat(library)!.get_filetype() != .regular || !os.real_path(library).starts_with(base + '/') {
+				return error('expected an ordinary Lua runtime library inside the SDK: ' + name)
+			}
+			elf(library, arch)!
+		}
+	}
 	return Settings{base, profiles, tools}
 }
 
@@ -93,6 +103,7 @@ pub fn version_argv(name string) []string {
 	tool := '{' + name + '}'
 	return match name {
 		'go' { [tool, 'version'] }
+		'lua', 'luac' { [tool, '-v'] }
 		'busybox' { [tool, '--help'] }
 		'tsc', 'npm' { ['{node}', '--jitless', tool, '--version'] }
 		else { [tool, '--version'] }
@@ -140,6 +151,8 @@ pub fn artifacts(profiles []string) []string {
 			'go-module' { paths << [base + 'go.mod', base + 'answer/go.mod', base + 'project', base + 'project.data'] }
 			'cmake' { paths << [base + 'build/project', base + 'project.data'] }
 			'java' { paths << [base + 'Project.class', base + 'project.jar', base + 'project.data'] }
+			'lua' { paths << [base + 'source/project.lua', base + 'source/answer.lua', base + 'source.data',
+				base + 'bytecode/project.luac', base + 'bytecode/answer.luac', base + 'project.data'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
 			else { paths << [base + 'project', base + 'project.data'] }
 		}
@@ -248,6 +261,10 @@ fn commands(profile string, work string, arch string) [][]string {
 			[bin + 'javac', 'Project.java'],
 			[bin + 'jar', '--create', '--date=2023-11-14T22:13:20Z', '--file', 'project.jar', '--main-class', 'Project', 'Project.class'],
 			[bin + 'java', '-jar', 'project.jar']] }
+		'lua' { return [[bin + 'lua', '-E', 'source/project.lua', 'source/?.lua', 'source.data'],
+			[bin + 'luac', '-o', 'bytecode/project.luac', 'source/project.lua'],
+			[bin + 'luac', '-o', 'bytecode/answer.luac', 'source/answer.lua'],
+			[bin + 'lua', '-E', 'bytecode/project.luac', 'bytecode/?.luac', 'project.data']] }
 		'sqlite' { return [[bin + 'sqlite3', 'project.db',
 			'CREATE TABLE answer(n INTEGER); BEGIN; INSERT INTO answer VALUES(42); COMMIT; BEGIN; INSERT INTO answer VALUES(7); ROLLBACK;'],
 			[bin + 'sqlite3', 'project.db', 'PRAGMA integrity_check; SELECT n FROM answer;']] }
@@ -308,7 +325,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['make-pkgconfig', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module'] {
+		if profile in ['make-pkgconfig', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
@@ -320,6 +337,9 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 					return error('invalid reference workload input pin: ' + name)
 				}
 			}
+		}
+		if profile == 'lua' && outputs['qualification/lua/source.data'] != outputs['qualification/lua/project.data'] {
+			return error('Lua source and bytecode readbacks differ')
 		}
 		project := work + '/qualification/' + profile
 		expected := commands(profile, project, arch)

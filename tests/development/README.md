@@ -352,6 +352,7 @@ are refused before creating state. The reference catalog is:
 | `go` | `go`, with its matching standard library and native compiler subprograms |
 | `go-module` | `go`, with its matching standard library, compiler and vet subprograms |
 | `java` | `java`, `javac`, `jar`, with a complete matching JDK |
+| [`lua`](lua.md) | `lua`, `luac`, with their packaged Lua 5.4 and terminal libraries |
 | `http` | `busybox`, with the HTTP applet, Basic authentication and CGI support |
 
 The controller imports the prefix as `/opt/reference`, excludes Python helpers,

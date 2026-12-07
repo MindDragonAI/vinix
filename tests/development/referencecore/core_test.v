@@ -133,6 +133,68 @@ fn test_make_pkgconfig_requires_the_qualified_dependency_workflow() {
 	}
 }
 
+fn test_lua_requires_pinned_source_and_bytecode_workflows() {
+	work := '/home/developer/reference-a/work'
+	project := work + '/qualification/lua'
+	bin := '/opt/reference/bin/'
+	qualifier := 'a'.repeat(64)
+	tools := {
+		'lua':  devcore.Pin{bin + 'lua', 'b'.repeat(64)}
+		'luac': devcore.Pin{bin + 'luac', 'c'.repeat(64)}
+	}
+	argv := [[bin + 'lua', '-E', 'source/project.lua', 'source/?.lua', 'source.data'],
+		[bin + 'luac', '-o', 'bytecode/project.luac', 'source/project.lua'],
+		[bin + 'luac', '-o', 'bytecode/answer.luac', 'source/answer.lua'],
+		[bin + 'lua', '-E', 'bytecode/project.luac', 'bytecode/?.luac', 'project.data']]
+	mut receipts := []Command{}
+	for i, args in argv {
+		receipts << Command{
+			argv: args
+			executable_sha256: tools[os.base(args[0])].sha256
+			log: project + '/command-' + i.str() + '.log'
+		}
+	}
+	report := Report{
+		schema: 1
+		kernel: 'Vinix'
+		architecture: 'aarch64'
+		uid: 1000
+		context: 'vinix-native'
+		runner_sha256: qualifier
+		requested: ['lua']
+		command_timeout_seconds: 600
+		complete: true
+		all_selected_passed: true
+		results: [Verdict{profile: 'lua', status: 'passed', commands: receipts}]
+	}
+	mut outputs := {
+		'qualification/lua/source/project.lua':    'd'.repeat(64)
+		'qualification/lua/source/answer.lua':     'e'.repeat(64)
+		'qualification/lua/bytecode/project.luac': 'f'.repeat(64)
+		'qualification/lua/bytecode/answer.luac':  '1'.repeat(64)
+		'qualification/lua/source.data':           '2'.repeat(64)
+		'qualification/lua/project.data':          '2'.repeat(64)
+	}
+	verify_report(json2.encode(report), 'aarch64', ['lua'], qualifier, tools, work, outputs)!
+	assert required_tools(['lua']) == ['lua', 'luac']
+	assert version_argv('luac') == ['{luac}', '-v']
+	mut changed := receipts.clone()
+	changed[3] = Command{...changed[3], argv: argv[0]}
+	wrong_execution := Report{...report, results: [Verdict{...report.results[0], commands: changed}]}
+	if _ := verify_report(json2.encode(wrong_execution), 'aarch64', ['lua'], qualifier, tools, work, outputs) {
+		assert false, 'source execution substituted for the bytecode run'
+	}
+	outputs['qualification/lua/source.data'] = '3'.repeat(64)
+	if _ := verify_report(json2.encode(report), 'aarch64', ['lua'], qualifier, tools, work, outputs) {
+		assert false, 'mismatched Lua readbacks accepted'
+	}
+	outputs['qualification/lua/source.data'] = '2'.repeat(64)
+	outputs.delete('qualification/lua/bytecode/answer.luac')
+	if _ := verify_report(json2.encode(report), 'aarch64', ['lua'], qualifier, tools, work, outputs) {
+		assert false, 'missing compiled Lua module accepted'
+	}
+}
+
 fn test_node_scripts_are_pinned_inside_the_sdk_and_use_the_pinned_interpreter() {
 	root := sourcecommand.temporary('vinix-reference-node')!
 	defer { os.rmdir_all(root) or {} }

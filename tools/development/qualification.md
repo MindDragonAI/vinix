@@ -39,6 +39,7 @@ uploads are disabled in project command environments.
 | Java | Record JDK/JAR versions, compile, create an executable JAR with fixed entry timestamps, run it, join a thread and write/read a file. |
 | JavaScript / TypeScript | Run Node file/crypto checks, compile strict typed code with tsc, and execute the resulting JavaScript with a file readback. |
 | GNU make / CMake / Ninja | Build and execute the same C thread/file project through each build system. |
+| Lua | Run a local-module project from source, compile both files with `luac`, and rerun from bytecode with the same readback. |
 | npm | Pack a local dependency, install its archive offline with scripts disabled, and resolve it from a Node project that writes and reads the dependency's result. |
 | GDB | Compile a child with symbols, break at main, run, obtain a source-level backtrace and continue to the success marker. No attach to another user's process or permission override. |
 | SQLite | Commit and roll back transactions, reopen the database, check integrity and validate the retained row. |
@@ -75,7 +76,7 @@ qualify the complete catalog or IDE workflows.
 The guest controller also accepts a separate prepared reference prefix through
 `VINIX_DEVELOPMENT_REFERENCE_SDK`, with an explicit comma-separated
 `VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from
-`make,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,http`.
+`make,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,http`.
 Its [reference-mode instructions](../../tests/development/README.md) describe the
 flat prefix, required tool entries and native runtime closure. Each selected
 workflow runs twice as UID/GID 1000 through a pinned build plan. The controller
@@ -83,9 +84,9 @@ checks the exact plan, SDK/runtime and executable hashes, executed project argv,
 native reports and matching project artifacts. Startup/version checks cannot
 replace a project. AArch64 has passed GNU make, CMake, Samurai/Ninja and SQLite;
 x86_64 has passed SQLite. AArch64 has also passed Go 1.23.9 native compilation
-and execution with identical artifacts in both fresh workspaces. The remaining
-reference-mode profiles are supported test gates awaiting native qualification,
-alongside the wider catalog.
+and execution with identical artifacts in both fresh workspaces. Lua source
+and bytecode execution with a local module passed on both architectures.
+[Native Lua qualification](../../tests/development/lua.md#8-december-2026-qualification)
 
 [stage-cmake.v](stage-cmake.v) prepares the CMake reference prefix from existing
 compiler/Ninja/shell and developer-package inputs. It records the base closure,
