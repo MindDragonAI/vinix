@@ -213,8 +213,9 @@ fn replace_namespace(process &proc.Process, mut old proc.Namespace) &proc.Namesp
 			ns.owner_user = ns.parent_user
 			ns.user_depth = if proc.is_initial_namespace(old) { 1 } else { old.user_depth + 1 }
 			ns.user_owner_uid = process.euid
+			ns.user_creator_setfcap = proc.has_own_capability(process, proc.cap_setfcap)
 			ns.user_msgqueue_limit = proc.soft_limit(process, proc.rlimit_msgqueue)
-			// Ids map through the parent's extent. A parent that denied setgroups
+			// IDs map through the parent's extents. A parent that denied setgroups
 			// passes that on (Linux copies the flag), so a nested gid map needs no
 			// second "deny": bubblewrap writes none.
 			if !proc.is_initial_namespace(old) {

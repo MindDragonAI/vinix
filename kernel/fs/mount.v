@@ -824,8 +824,8 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 			mount_node.resource.stat.gid = mounter.fsgid
 		}
 		apply_tmpfs_options(mut mount_node, options)
-		// In a child user namespace uid= and gid= could only name the mapped id
-		// (owner_options_mapped), which stands for the mounter's own.
+		// The options admitted in a child user namespace denote the same global
+		// IDs as the mounter's filesystem credentials.
 		if mounter != unsafe { nil } && mount_node.resource != unsafe { nil }
 			&& !proc.is_initial_namespace(mounter.ns.user) {
 			mount_node.resource.stat.uid = mounter.fsuid
@@ -1935,8 +1935,8 @@ fn user_namespace_proc_allowed(flags u64) ? {
 	return none
 }
 
-// Whether every uid= and gid= in a tmpfs option string names the id the
-// caller's user namespace maps (its one extent's inside id).
+// An unprivileged tmpfs root uses the caller's existing filesystem IDs.
+// Explicit owner options must resolve to those same IDs.
 fn owner_options_mapped(options string) bool {
 	process := calling_process()
 	if process == unsafe { nil } || process.ns.user == unsafe { nil } {
@@ -1955,9 +1955,14 @@ fn owner_options_mapped(options string) bool {
 		if !user && !option.starts_with('gid=') {
 			continue
 		}
-		mapped := if user { katomic.load(&process.ns.user.uid_inside) } else { katomic.load(&process.ns.user.gid_inside) }
 		value := unsafe { tos(option.str + 4, option.len - 4) }
-		if mapped < 0 || value.len == 0 || value.i64() != mapped {
+		id := value.i64()
+		if value.len == 0 || id < 0 || id >= i64(0xffffffff) {
+			return false
+		}
+		mapped := proc.global_id(process.ns.user, u32(id), !user) or { return false }
+		owner := if user { process.fsuid } else { process.fsgid }
+		if mapped != owner {
 			return false
 		}
 	}

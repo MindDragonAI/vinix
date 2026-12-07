@@ -11634,10 +11634,12 @@ The focused run artifacts and their checksum list are in
 `namespace-focused.sha256` is
 `0ac05414ae7714500f1d8ba7cd0b0961d972b3bedb07e93823122698839ca7fb`.
 
-Open work includes several map extents, credential IDs in socket messages
-and `/proc` status, entering user and network namespaces with `setns`, IP
+Open work includes credential IDs in socket messages and `/proc` status,
+entering user and network namespaces with `setns`, IP
 networking inside network namespaces, idmapped mounts, and reclamation of
-namespace and mount trees.
+namespace and mount trees. See
+[administrator-provisioned ID ranges](#administrator-provisioned-user-namespace-id-ranges)
+for the wider map ABI.
 
 ### User namespace file ownership
 
@@ -11675,6 +11677,38 @@ with `RESOLVE_NO_XDEV`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_SYMLINKS`.
 The package list and serial output are in `docker-staging/packages` and
 `docker-native-serial.log` in the same evidence directory.
 [runc cgroup file lookup](https://github.com/opencontainers/runc/blob/v1.2.2/libcontainer/cgroups/file.go)
+
+### Administrator-provisioned user namespace ID ranges
+
+An initial-namespace writer with effective `CAP_SETUID` or `CAP_SETGID` can
+install up to five extents in the corresponding map of a direct child user
+namespace. Each line of `/proc/<pid>/uid_map` or `gid_map` gives the inside
+start, parent start and length. One write from offset zero publishes the
+complete map. Local and parent ranges must be disjoint within their
+respective ID spaces. A range cannot contain the all-ones ID, which
+remains reserved. Mapping parent UID 0 requires `CAP_SETFCAP`. The writer
+must deny `setgroups` before publishing the GID map.
+
+Ordinary namespace owners can still map a single effective UID or GID.
+Nested maps resolve that ID through the immediate parent's extents.
+Ownership APIs translate across the full ranges and still report 65534
+for unmapped owners. The maps share the user namespace's allocation and
+are immutable after publication. Subordinate-ID account delegation through
+`/etc/subuid` and `/etc/subgid`, stock `newuidmap` and `newgidmap`, and
+arbitrary credential switching within a child namespace remain open.
+
+The V `userns` fixture checks authorization, malformed and empty writes,
+overlapping and overflowing ranges, atomic publication, ownership at
+range boundaries, and translation across a nested namespace. The AArch64
+HVF and x86-64 TCG Vinix guests passed all 25 administrator-map checks and
+14 child checks. The existing single-ID, 100-cycle slab retention and
+`fsuid` suites also passed. The same guest ELF per architecture passed
+23 administrator-map checks and 14 child checks on Linux 6.12.51. The Linux
+reference skips the five-extent ceiling and mandatory GID setup checks.
+
+The Vinix builds use base `9dcbb2088` and the range-map change. Build logs,
+guest receipts, probe ELFs, serial output and kernel hashes are in
+`~/.local/state/vinix/section17-user-maps.yuaW64/qualified`.
 
 ### Confined openat2 BENEATH paths
 

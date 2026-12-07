@@ -1052,9 +1052,6 @@ fn (mut this ProcFSResource) read(_handle voidptr, buf voidptr, loc u64, count u
 }
 
 fn (mut this ProcFSResource) write(_handle voidptr, buf voidptr, loc u64, count u64) ?i64 {
-	// A write must change the advertised state or return an error. User-id
-	// remapping and setgroups namespace policy are not implemented; never let
-	// a runtime infer that writing these files established isolation.
 	match this.kind {
 		.livepatch { return livepatch_write(buf, loc, count) }
 		.memfd_noexec {
@@ -1091,41 +1088,12 @@ fn (mut this ProcFSResource) write(_handle voidptr, buf voidptr, loc u64, count 
 			return i64(count)
 		}
 		.uid_map, .gid_map {
-			// One "inside outside count" line; proc.write_id_map decides.
-			if count == 0 || count > 64 {
+			if loc != 0 || count == 0 || count > u64(proc.user_id_map_write_max) {
 				errno.set(errno.einval)
 				return none
 			}
 			written := unsafe { tos(&u8(buf), int(count)) }
-			mut values := [3]i64{}
-			mut fields := 0
-			mut value := i64(-1)
-			for c in written {
-				if c >= `0` && c <= `9` {
-					value = if value < 0 { i64(c - `0`) } else { value * 10 + i64(c - `0`) }
-					if value > 4294967295 { errno.set(errno.einval); return none }
-				} else if c == ` ` || c == `\t` || c == `\n` {
-					if value >= 0 {
-						if fields == 3 { errno.set(errno.einval); return none }
-						values[fields] = value
-						fields++
-						value = -1
-					}
-				} else {
-					errno.set(errno.einval)
-					return none
-				}
-			}
-			if value >= 0 {
-				if fields == 3 { errno.set(errno.einval); return none }
-				values[fields] = value
-				fields++
-			}
-			if fields != 3 {
-				errno.set(errno.einval)
-				return none
-			}
-			proc.write_id_map(this.pid, this.kind == .gid_map, values[0], values[1], values[2])?
+			proc.write_id_map(this.pid, this.kind == .gid_map, written)?
 			return i64(count)
 		}
 		.setgroups {

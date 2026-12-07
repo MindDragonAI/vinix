@@ -353,7 +353,7 @@ fn added_markers(name string, arch string, marker string, two_nodes bool) ?[]str
 		'futex2' { [marker, 'LINUX FUTEX2 SUMMARY: checks=86 failures=0'] }
 		'mseal' { [marker, 'LINUX MSEAL SUMMARY: checks=' + (if arch == 'aarch64' { '168' } else { '167' }) + ' failures=0'] }
 		'textbusy' { [marker, 'LINUX TEXTBUSY SUMMARY: writer and image lifetime controls passed'] }
-		'userns' { [marker, 'LINUX USERNS SUMMARY: checks=17 failures=0', 'LINUX USERNS CHILD: checks=6 failures=0', 'LINUX USERNS SANDBOX: checks=56 failures=0', 'LINUX USERNS JAIL: checks=2 failures=0', 'LINUX USERNS MASK: checks=3 failures=0', 'LINUX USERNS THREAD FS: checks=7 failures=0', 'LINUX USERNS PARENT MAPS: checks=12 failures=0'] }
+		'userns' { [marker, 'LINUX USERNS SUMMARY: checks=18 failures=0', 'LINUX USERNS CHILD: checks=6 failures=0', 'LINUX USERNS SANDBOX: checks=56 failures=0', 'LINUX USERNS JAIL: checks=2 failures=0', 'LINUX USERNS MASK: checks=3 failures=0', 'LINUX USERNS THREAD FS: checks=7 failures=0', 'LINUX USERNS PARENT MAPS: checks=12 failures=0', 'LINUX USERNS ADMIN MAPS: checks=25 failures=0', 'LINUX USERNS RANGE CHILD: checks=14 failures=0'] }
 		else { none }
 	}
 }

@@ -102,6 +102,7 @@ fn C.ioctl(i32, u64, ...) i32
 fn C.send(i32, voidptr, usize, i32) isize
 fn C.recv(i32, voidptr, usize, i32) isize
 fn C.pread(i32, voidptr, usize, i64) isize
+fn C.pwrite(i32, voidptr, usize, i64) isize
 fn C.sscanf(&char, &char, ...) i32
 fn C.usleep(u32) i32
 fn C.malloc(usize) voidptr
@@ -149,13 +150,13 @@ fn write_file(path &char, text &char) i64 {
 // Whether the file holds exactly `expected`.
 fn file_is(path &char, expected &char) bool {
 	unsafe {
-		buffer := &u8(C.alloca(128))
-		C.memset(buffer, 0, 128)
+		buffer := &u8(C.alloca(256))
+		C.memset(buffer, 0, 256)
 		fd := C.open(path, C.O_RDONLY)
 		if fd < 0 {
 			return false
 		}
-		size := C.read(fd, buffer, 127)
+		size := C.read(fd, buffer, 255)
 		C.close(fd)
 		return size >= 0 && C.strcmp(&char(buffer), expected) == 0
 	}
@@ -537,6 +538,147 @@ fn parent_maps_user_namespace() i32 {
 	}
 }
 
+// A rootless child can use a wider map provisioned by its initial-namespace
+// administrator. Its original effective IDs still control host file access.
+fn range_mapped_child(ready i32, mapped i32) i32 {
+	unsafe {
+		mut s := State{}
+		drop_to_user()
+		created := failure(i64(C.syscall(isize(C.SYS_unshare), u64(0x10000000))))
+		check(mut s, c'ordinary child enters user namespace', created == 0, created)
+		if created != 0 { return 1 }
+		wide := write_file(c'/proc/self/uid_map', c'0 1000 2')
+		check(mut s, c'ordinary child cannot publish a wider extent', wide == -C.EPERM, wide)
+		several := write_file(c'/proc/self/uid_map', c'0 1000 1\n10 200000 16\n')
+		check(mut s, c'ordinary child cannot publish multiple extents', several == -C.EPERM, several)
+		check(mut s, c'unpublished child UID map is empty', file_is(c'/proc/self/uid_map', c''), 0)
+		mut byte := u8(1)
+		if C.write(ready, &byte, 1) != 1 || C.read(mapped, &byte, 1) != 1 { return 2 }
+		C.close(ready)
+		C.close(mapped)
+		check(mut s, c'ordinary child sees local UID and GID 0', C.geteuid() == 0 && C.getgid() == 0, 0)
+		check(mut s, c'GID map keeps setgroups denied', file_is(c'/proc/self/setgroups', c'deny\n'), 0)
+
+		for i, path in [c'/tmp/ns/range-start', c'/tmp/ns/range-end', c'/tmp/ns/range-edge', c'/tmp/ns/range-gap']! {
+			uids := [u32(10), 25, 34, 65534]!
+			gids := [u32(20), 35, 65534, 65534]!
+			mut info := C.stat{}
+			result := C.stat(path, &info)
+			check(mut s, path, result == 0 && owner_is(&info, uids[i], gids[i]), i64(result))
+		}
+		// A nested child can name its original effective IDs using the new
+		// map's local IDs, including UID 0 in the parent.
+		created_nested := failure(i64(C.syscall(isize(C.SYS_unshare), u64(0x10000000))))
+		check(mut s, c'child enters a second user namespace', created_nested == 0, created_nested)
+		if created_nested != 0 { return 3 }
+		foreign := write_file(c'/proc/self/uid_map', c'1 10 1')
+		check(mut s, c'nested ordinary child cannot take a mapped foreign UID', foreign == -C.EPERM, foreign)
+		check(mut s, c'nested same-UID map sees the parent extent',
+			write_file(c'/proc/self/uid_map', c'1 0 1') == 5 && C.geteuid() == 1, 0)
+		check(mut s, c'nested same-GID map inherits group policy',
+			write_file(c'/proc/self/gid_map', c'2 0 1') == 5 && C.getgid() == 2, 0)
+		C.printf(c'LINUX USERNS RANGE CHILD: checks=%d failures=%d\n', s.checks, s.failures)
+		C.fflush(nil)
+		return if s.failures == 0 { 0 } else { 1 }
+	}
+}
+
+fn administrator_maps_user_namespace(reference bool) i32 {
+	unsafe {
+		mut s := State{}
+		for i, path in [c'/tmp/ns/range-start', c'/tmp/ns/range-end', c'/tmp/ns/range-edge', c'/tmp/ns/range-gap']! {
+			uids := [u32(200000), 200015, 4294967294, 200016]!
+			gids := [u32(300000), 300015, 300016, 300016]!
+			fd := C.open(path, C.O_WRONLY | C.O_CREAT | C.O_EXCL, 0o600)
+			check(mut s, path, fd >= 0 && C.fchown(fd, uids[i], gids[i]) == 0, i64(fd))
+			if fd >= 0 { C.close(fd) }
+		}
+
+		mut ready := [2]i32{}
+		mut mapped := [2]i32{}
+		if C.pipe(&ready[0]) != 0 || C.pipe(&mapped[0]) != 0 { return 1 }
+		child := C.fork()
+		if child == 0 {
+			C.close(ready[0])
+			C.close(mapped[1])
+			C._exit(range_mapped_child(ready[1], mapped[0]))
+		}
+		C.close(ready[1])
+		C.close(mapped[0])
+		mut byte := u8(0)
+		wait_ready := C.read(ready[0], &byte, 1)
+		C.close(ready[0])
+		if child < 0 || wait_ready != 1 {
+			C.close(mapped[1])
+			return 2
+		}
+		mut uid := [64]char{}
+		mut gid := [64]char{}
+		mut groups := [64]char{}
+		C.snprintf(&uid[0], uid.len, c'/proc/%d/uid_map', child)
+		C.snprintf(&gid[0], gid.len, c'/proc/%d/gid_map', child)
+		C.snprintf(&groups[0], groups.len, c'/proc/%d/setgroups', child)
+
+		empty := write_file(&uid[0], c'')
+		check(mut s, c'UID map rejects an empty write', empty == -C.EINVAL, empty)
+		bad_maps := [c'0 1000 1\n0 200000 16\n', c'0 1000 2\n10 1001 1\n',
+			c'4294967294 1000 2\n', c'10 4294967294 2\n', c'0 1000 0\n',
+			c'0 1000 1\n10 200000\n']!
+		for bad in bad_maps {
+			result := write_file(&uid[0], bad)
+			check(mut s, bad, result == -C.EINVAL, result)
+		}
+		header := [u32(0x20080522), 0]!
+		mut caps := [6]u32{}
+		had_caps := C.syscall(isize(C.SYS_capget), &header[0], &caps[0]) == 0
+		effective := caps[0]
+		caps[0] &= ~(u32(1) << 31)
+		dropped := had_caps && C.syscall(isize(C.SYS_capset), &header[0], &caps[0]) == 0
+		check(mut s, c'administrator drops effective CAP_SETFCAP', dropped
+			&& !capability_effective_has(31) && capability_effective_has(7), 0)
+		root_uid := write_file(&uid[0], c'10 0 2')
+		check(mut s, c'parent UID 0 requires CAP_SETFCAP', root_uid == -C.EPERM, root_uid)
+		caps[0] = effective
+		check(mut s, c'administrator restores effective CAP_SETFCAP', had_caps
+			&& C.syscall(isize(C.SYS_capset), &header[0], &caps[0]) == 0, 0)
+		if !reference {
+			six := write_file(&uid[0], c'0 1000 1\n10 200000 1\n20 200002 1\n30 200003 1\n40 200004 1\n50 200005 1\n')
+			check(mut s, c'bounded map rejects a sixth extent', six == -C.EINVAL, six)
+			before_deny := write_file(&gid[0], c'0 1000 1\n20 300000 16\n')
+			check(mut s, c'administration requires setgroups deny for GID maps', before_deny == -C.EPERM, before_deny)
+		}
+		offset_fd := C.open(&uid[0], C.O_WRONLY)
+		offset_write := if offset_fd < 0 { -i64(errno_value()) } else {
+			failure(i64(C.pwrite(offset_fd, c'0 1000 1', 8, 1)))
+		}
+		if offset_fd >= 0 { C.close(offset_fd) }
+		check(mut s, c'UID map rejects a nonzero write offset', offset_write == -C.EINVAL
+			|| (reference && offset_write == -C.ESPIPE), offset_write)
+		check(mut s, c'rejected writes leave the map empty', file_is(&uid[0], c'')
+			&& file_is(&gid[0], c''), 0)
+
+		uid_rows := c'0\t1000 1\n10 200000 16\n34 4294967294 1\n40 220000 1\n41 220001 1'
+		gid_rows := c'0 1000 1\n20 300000 16\n'
+		check(mut s, c'administrator installs five UID extents', write_file(&uid[0], uid_rows) == i64(C.strlen(uid_rows)), 0)
+		check(mut s, c'administrator denies setgroups', write_file(&groups[0], c'deny') == 4, 0)
+		check(mut s, c'administrator installs two GID extents', write_file(&gid[0], gid_rows) == i64(C.strlen(gid_rows)), 0)
+		check(mut s, c'UID extent text shows initial namespace IDs', file_is(&uid[0],
+			c'         0       1000          1\n        10     200000         16\n        34 4294967294          1\n        40     220000          1\n        41     220001          1\n'), 0)
+		check(mut s, c'GID extent text shows initial namespace IDs', file_is(&gid[0],
+			c'         0       1000          1\n        20     300000         16\n'), 0)
+		read_only := write_file(&uid[0], c'0 1000 1')
+		check(mut s, c'administrator may publish each map once', read_only == -C.EPERM, read_only)
+		release := C.write(mapped[1], &byte, 1)
+		C.close(mapped[1])
+		mut status := i32(-1)
+		check(mut s, c'child translates ownership through the published maps', release == 1
+			&& C.waitpid(child, &status, 0) == child && status == 0, i64(status))
+		C.printf(c'LINUX USERNS ADMIN MAPS: checks=%d failures=%d\n', s.checks, s.failures)
+		C.fflush(nil)
+		return if s.failures == 0 { 0 } else { 1 }
+	}
+}
+
 // A chrooted process could pivot out of its jail with namespace capabilities.
 fn chrooted() i32 {
 	unsafe {
@@ -643,6 +785,7 @@ fn run_child(mut s State, label &char, which int, reference bool) {
 				2 { masked_proc() }
 				4 { own_fs_mount_namespace() }
 				5 { parent_maps_user_namespace() }
+				6 { administrator_maps_user_namespace(reference) }
 				else { boot_root() }
 			})
 		}
@@ -701,6 +844,7 @@ pub fn run(argc i32, argv &&char) i32 {
 		run_child(mut s, c'chrooted child', 1, reference)
 		run_child(mut s, c'own-fs user and mount namespaces', 4, reference)
 		run_child(mut s, c'parent user namespace ID maps', 5, reference)
+		run_child(mut s, c'administrator-provisioned user namespace ID maps', 6, reference)
 		C.close(listener)
 		if !reference {
 			retention(mut s)
@@ -822,8 +966,8 @@ fn sandbox_growth(observer i32, user bool, growth &Slabs) bool {
 // What a user and a network namespace cost once their sandbox has exited.
 // Vinix frees no namespace and no mount tree yet (fs.release_namespace drops
 // only references), so a sandbox is not free; but one with a user and a
-// network namespace may keep exactly those two namespace objects (one slab
-// class) more than the same sandbox made by root without them. Anything else
+// network namespace may keep exactly those two namespace objects more than
+// the same sandbox made by root without them. Anything else
 // -- id maps, socket names, netlink, credentials -- would grow for good.
 fn retention(mut s State) {
 	unsafe {
@@ -838,28 +982,21 @@ fn retention(mut s State) {
 		good := sandbox_growth(observer, false, plain) && sandbox_growth(observer, true, sandboxed)
 		check(mut s, c'sandbox cycles', good && plain.rows == sandboxed.rows, 0)
 		mut kept := good && i64(sandboxed.large) - i64(plain.large) <= 1
-		// The two namespace objects (200 per 100 sandboxes) land in whichever
-		// class holds a proc.Namespace; this does not hardcode its size.
-		mut namespaces := -1
+		mut namespace_objects := i64(0)
 		for index in 0 .. int(plain.rows) {
-			extra := i64(sandboxed.live[index]) - i64(plain.live[index])
-			if extra >= 175 && extra <= 225 && namespaces < 0 {
-				namespaces = index
-			}
-		}
-		kept = kept && namespaces >= 0
-		for index in 0 .. int(plain.rows) {
-			allowed := if index == namespaces { i64(200) } else { i64(0) }
 			// Other work in the guest (procfs nodes of earlier processes going, for
 			// one) moves a class by up to a dozen objects either way; a leak per
 			// sandbox moves it by at least 100.
-			extra := i64(sandboxed.live[index]) - i64(plain.live[index]) - allowed
-			if extra > 25 || extra < -25 {
+			extra := i64(sandboxed.live[index]) - i64(plain.live[index])
+			expected := if extra > 150 { i64(200) } else if extra > 50 { i64(100) } else { i64(0) }
+			namespace_objects += expected
+			if extra > expected + 25 || extra < expected - 25 {
 				kept = false
 				C.printf(c'LINUX USERNS SLAB: size=%lu root=%ld user=%ld cycles=100\n', plain.sizes[index],
 					plain.live[index], sandboxed.live[index])
 			}
 		}
+		kept = kept && namespace_objects == 200
 		C.printf(c'LINUX USERNS STORAGE: cycles=100 big_pages=%ld/%ld %s\n', plain.large, sandboxed.large,
 			if kept { &char(c'PASS') } else { &char(c'FAIL') })
 		C.fflush(nil)

@@ -58,8 +58,8 @@ pub mut:
 	// UTS namespaces.
 	hostname   string
 	domainname string
-	// Mount namespaces carry their mount table, cgroup namespaces the cgroup
-	// that is their root. Both belong to fs.
+	// Mount and cgroup namespaces use fs state here. A noninitial user
+	// namespace points to its enclosing UserNamespace.
 	data voidptr
 	// Pid namespaces: the process that is their init, once there is one.
 	init_pid int
@@ -79,23 +79,16 @@ pub mut:
 	// namespace created in the same clone/unshare call. Capabilities held in
 	// a user namespace act only on the namespaces it owns.
 	owner_user u64 = initial_user_namespace_id
-	// User namespaces: the parent (nil for a child of the initial one; never
-	// freed, see fs.release_namespace), nesting depth, and the id maps written
-	// to /proc/<pid>/uid_map and gid_map: one extent each, `uid_inside` here
-	// standing for the global uid `uid_global` (-1 until written). Every other
-	// id is unmapped. Credentials stay global; ids are translated where they
-	// cross the system call boundary (visible_id, global_id).
-	parent_user    u64
-	parent_ns      voidptr
-	user_depth     int
+	// User namespaces keep their parent alive (see fs.release_namespace).
+	// Their embedded UID and GID maps translate IDs at the syscall boundary.
+	parent_user u64
+	parent_ns   voidptr
+	user_depth  int
 	// The parent's quota account and ceiling for charges from this subtree.
-	user_owner_uid u32
-	user_msgqueue_limit u64
-	uid_inside     i64 = -1
-	uid_global     i64 = -1
-	gid_inside     i64 = -1
-	gid_global     i64 = -1
-	setgroups_deny bool
+	user_owner_uid       u32
+	user_msgqueue_limit  u64
+	user_creator_setfcap bool
+	setgroups_deny       bool
 	// The nsfs file /proc/<pid>/ns/<kind> leads to. One per namespace, so that
 	// comparing two of them by inode tells whether they are the same one.
 	node voidptr
@@ -185,6 +178,9 @@ pub fn register_ipc_namespace_release_hook(hook voidptr) {
 }
 
 fn new_namespace(kind u64, id u64) &Namespace {
+	if kind == clone_newuser && id != initial_user_namespace_id {
+		return new_user_namespace(id)
+	}
 	return &Namespace{
 		kind:     kind
 		id:       id
@@ -580,166 +576,6 @@ pub fn set_process_oom_score_adj(pid int, value int) {
 		clamped = 1000
 	}
 	process.oom_score_adj = clamped
-}
-
-// Linux's overflow uid and gid: what an id no mapping covers reads as.
-pub const overflow_id = u32(65534)
-
-// A mapping is immutable once its inside ID is published. Read that ID
-// before reading the corresponding global ID.
-fn mapped_inside_id(ns &Namespace, group bool) i64 {
-	return if group { katomic.load(&ns.gid_inside) } else { katomic.load(&ns.uid_inside) }
-}
-
-// The id `global` as a process in user namespace `ns` sees it.
-pub fn visible_id(ns &Namespace, global u32, group bool) u32 {
-	if unsafe { ns == nil } || is_initial_namespace(ns) {
-		return global
-	}
-	inside := mapped_inside_id(ns, group)
-	if inside < 0 {
-		return overflow_id
-	}
-	mapped := if group { ns.gid_global } else { ns.uid_global }
-	if i64(global) == mapped {
-		return u32(inside)
-	}
-	return overflow_id
-}
-
-// The global id that `id`, as user namespace `ns` names it, stands for.
-pub fn global_id(ns &Namespace, id u32, group bool) ?u32 {
-	if unsafe { ns == nil } || is_initial_namespace(ns) {
-		return id
-	}
-	inside := mapped_inside_id(ns, group)
-	if inside >= 0 && i64(id) == inside {
-		mapped := if group { ns.gid_global } else { ns.uid_global }
-		return u32(mapped)
-	}
-	return none
-}
-
-// How the calling process sees one of its own ids (getuid and friends).
-pub fn own_visible_id(process &Process, global u32, group bool) u32 {
-	if unsafe { process == nil } {
-		return global
-	}
-	return visible_id(process.ns.user, global, group)
-}
-
-// /proc/<pid>/uid_map or gid_map: the initial namespace's identity map, or
-// the one extent written, its outside id as the parent namespace names it.
-pub fn id_map_text(pid int, group bool) string {
-	lock_table()
-	defer { unlock_table() }
-	process := process_at(pid)
-	if process == unsafe { nil } || is_initial_namespace(process.ns.user) {
-		return '         0          0 4294967295\n'
-	}
-	user := process.ns.user
-	inside := mapped_inside_id(user, group)
-	if inside < 0 {
-		return ''
-	}
-	mapped := if group { user.gid_global } else { user.uid_global }
-	outside := visible_id(unsafe { &Namespace(user.parent_ns) }, u32(mapped), group)
-	// Linux's format: three right-aligned ten-wide fields.
-	// On the stack: a plain local builder would be moved to the heap.
-	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
-	unsafe { *text = lib.new_text(40) }
-	fields := [inside, i64(outside), i64(1)]!
-	for i in 0 .. 3 {
-		value := unsafe { fields[i] }
-		mut digits := 1
-		for rest := value / 10; rest > 0; rest /= 10 { digits++ }
-		for pad := digits; pad < 10; pad++ { text.add_byte(` `) }
-		text.add_decimal(value)
-		text.add_byte(if i == 2 { `\n` } else { ` ` })
-	}
-	return text.str()
-}
-
-pub fn setgroups_text(pid int) string {
-	lock_table()
-	defer { unlock_table() }
-	process := process_at(pid)
-	if process != unsafe { nil } && !is_initial_namespace(process.ns.user)
-		&& process.ns.user.setgroups_deny {
-		return 'deny\n'
-	}
-	return 'allow\n'
-}
-
-// The user namespace of `pid` that the caller may configure. Its owner in
-// the direct parent has the required authority for ID maps and setgroups.
-// Called with the table lock held.
-fn configurable_user_namespace(pid int, cap int) ?&Namespace {
-	writer := current_thread().process
-	target := process_at(pid)
-	if target == unsafe { nil } {
-		errno.set(errno.esrch)
-		return none
-	}
-	mut user := target.ns.user
-	writer_ns := user_namespace_of(writer)
-	if is_initial_namespace(user) || (writer_ns != user.id && writer_ns != user.parent_user)
-		|| !mac_peer_allowed(writer, target) {
-		errno.set(errno.eperm)
-		return none
-	}
-	if !owns_child_user_namespace(writer, user) && !has_namespace_capability(writer, cap, user.id) {
-		errno.set(errno.eperm)
-		return none
-	}
-	return user
-}
-
-// Write /proc/<pid>/uid_map or gid_map: the one-line map Linux lets any user
-// write, "inside outside 1", where `outside` -- named as the parent user
-// namespace names ids, whether the writer is in it or in the target -- is
-// the writer's own effective uid or gid. Written once. A gid map needs
-// setgroups "deny" first. Several extents, or another id, are refused.
-pub fn write_id_map(pid int, group bool, inside i64, outside i64, count i64) ? {
-	lock_table()
-	defer { unlock_table() }
-	mut user := configurable_user_namespace(pid, if group { cap_setgid } else { cap_setuid })?
-	writer := current_thread().process
-	own := if group { writer.egid } else { writer.euid }
-	current := mapped_inside_id(user, group)
-	if current >= 0 || count != 1 || inside < 0 || inside >= i64(u32(0xffffffff))
-		|| outside < 0 || outside >= i64(u32(0xffffffff)) || (group && !user.setgroups_deny) {
-		errno.set(errno.eperm)
-		return none
-	}
-	global := global_id(unsafe { &Namespace(user.parent_ns) }, u32(outside), group) or {
-		errno.set(errno.eperm)
-		return none
-	}
-	if global != own {
-		errno.set(errno.eperm)
-		return none
-	}
-	if group {
-		user.gid_global = i64(global)
-		katomic.store(mut &user.gid_inside, inside)
-	} else {
-		user.uid_global = i64(global)
-		katomic.store(mut &user.uid_inside, inside)
-	}
-}
-
-// Write /proc/<pid>/setgroups: "deny" must precede an unprivileged gid map
-// and is permanent; nothing may change it once the gid map is written.
-pub fn write_setgroups(pid int, deny bool) ? {
-	lock_table()
-	defer { unlock_table() }
-	mut user := configurable_user_namespace(pid, cap_sys_admin)?
-	if mapped_inside_id(user, true) >= 0 || (user.setgroups_deny && !deny) {
-		errno.set(errno.eperm)
-		return none
-	}
-	user.setgroups_deny = deny
 }
 
 // Every live process whose pid namespace is `ns`, other than its init.
