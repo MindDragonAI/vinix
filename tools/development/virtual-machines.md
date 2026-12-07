@@ -589,6 +589,35 @@ images, compressed installed disks and the native readback. All 55 entries in
 `SHA256SUMS` verified. The manifest SHA-256 is
 `c8b0040be34b8b4e1e3d414715ea0741bc4a5d50bdc2b5fb52f4d64ac2ebbdd1`.
 
+### Paired disk and firmware on 7 December 2026
+
+The installed fixture also checks disk contents. It writes `0xa5` to all
+512 bytes of the second virtual disk sector before creating the snapshot,
+then changes the sector to `0x5a` and changes the live firmware variables.
+After restoring the snapshot it requires the original firmware hash and
+all 512 original sector bytes. A second disk-only boot checks both again
+before and after deleting the snapshot. Pass
+`-path '@vlib|@vmodules|tests/kernel-gaps'` when cross-translating the
+fixture from the repository root. This supplies the serial routing used by
+the x86-64 partition runner.
+
+The pinned AArch64 and x86-64 partition installers refused occupied
+targets. UID/GID 1000 then created and restored the snapshot with
+native `qemu-img` 9.1.2, cold-verified it and deleted it. QEMU 11.1.3
+ran the AArch64 host with HVF and the x86-64 host with TCG. Independent
+stopped VJFS readback matched each original firmware input and the exact
+512-byte sector. Host `qemu-img` verified both qcow2 images and found no
+internal snapshots. Both firmware sidecar directories were empty.
+The restored sector SHA-256 on both architectures was
+`2ea16988ca9a3b973ff11693e6de4bd078775655cd6715c5a06a120f71b3e827`.
+
+The retained bundle at
+`/Users/alex/.local/state/vinix/section17-snapshot-pair.7LSZJj` contains
+both fixture ISOs, exact stopped disk archives and raw SHA-256s, source
+and tool pins, boot transcripts, and independent readbacks. All 173
+entries in `SHA256SUMS` verified. The manifest SHA-256 is
+`4707b1c815dcb9656e1b4af28dba9cef6d28c7f0630679cdfeeb343485e34f16`.
+
 ## Alpine guest integration check
 
 The qualification runner boots a pinned Alpine Standard 3.22.2 ISO through

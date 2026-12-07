@@ -5,6 +5,7 @@ module main
 import crypto.sha256
 import json2
 import os
+import serialcore as _
 
 #include <grp.h>
 #include <sys/reboot.h>
@@ -25,6 +26,9 @@ const home = '/home/developer'
 const state = home + '/snapshot-vm'
 const manager = '/usr/bin/vinix-vm'
 const image_tool = '/usr/bin/qemu-img'
+const disk = state + '/disk.qcow2'
+const original_byte = u8(0xa5)
+const changed_byte = u8(0x5a)
 
 struct FirmwarePin {
 	sha256 string
@@ -50,8 +54,25 @@ fn restored_firmware(expected string) ! {
 }
 
 fn disk_snapshots() ![]DiskSnapshot {
-	info := os.exec_opt([image_tool, 'info', '-f', 'qcow2', '--output=json', state + '/disk.qcow2'])!
+	info := os.exec_opt([image_tool, 'info', '-f', 'qcow2', '--output=json', disk])!
 	return json2.decode[DiskInfo](info.output)!.snapshots
+}
+
+fn write_sector(pattern u8) ! {
+	os.exec_opt([image_tool, 'bench', '-q', '-w', '-c', '1', '-d', '1', '-f', 'qcow2',
+		'-o', '512', '-s', '512', '--pattern=${pattern}', '--flush-interval=1', disk])!
+}
+
+fn expect_sector(pattern u8) ! {
+	path := state + '/sector.raw'
+	defer { os.rm(path) or {} }
+	// qemu-img dd counts input blocks before skipping the first one.
+	os.exec_opt([image_tool, 'dd', '-f', 'qcow2', 'if=${disk}', 'of=${path}',
+		'bs=512', 'skip=1', 'count=2'])!
+	bytes := os.read_bytes(path)!
+	if bytes.len != 512 || !bytes.all(it == pattern) {
+		return error('snapshot data sector differs from byte ${pattern}')
+	}
 }
 
 fn workload(verify bool) ! {
@@ -69,7 +90,11 @@ fn workload(verify bool) ! {
 		version := os.exec_opt([image_tool, '--version'])!
 		println(version.output.trim_space())
 		os.exec_opt([manager, 'init', config_path, state])!
+		write_sector(original_byte)!
+		expect_sector(original_byte)!
 		os.exec_opt([manager, 'snapshot-create', state, 'paired'])!
+		write_sector(changed_byte)!
+		expect_sector(changed_byte)!
 		mut vars := os.open_file(state + '/vars.fd', 'r+')!
 		vars.seek(4096, .start)!
 		vars.write_string('snapshot fixture')!
@@ -80,6 +105,7 @@ fn workload(verify bool) ! {
 		os.exec_opt([manager, 'snapshot-restore', state, 'paired'])!
 	}
 	restored_firmware(expected)!
+	expect_sector(original_byte)!
 	snapshots := disk_snapshots()!
 	if snapshots.len != 1 || snapshots[0].name != 'paired' {
 		return error('missing paired qcow2 snapshot')
@@ -90,9 +116,10 @@ fn workload(verify bool) ! {
 			return error('snapshot deletion left backend or firmware metadata')
 		}
 		restored_firmware(expected)!
+		expect_sector(original_byte)!
 	}
-	os.exec_opt([image_tool, 'check', '-f', 'qcow2', state + '/disk.qcow2'])!
-	println('NATIVE OFFLINE SNAPSHOT: ${if verify { 'cold readback and delete' } else { 'create and restore' }} passed')
+	os.exec_opt([image_tool, 'check', '-f', 'qcow2', disk])!
+	println('NATIVE OFFLINE SNAPSHOT: ${if verify { 'cold readback and delete' } else { 'create and restore' }} passed with matching firmware and data sector')
 }
 
 fn run() !string {
