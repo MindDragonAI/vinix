@@ -25,7 +25,7 @@ const lock_tail_level = 16_000
 const login_marker = 'GRAPHICAL SSH wait for login'
 const outgoing_payload = '\x00graphical outgoing file\xff\r\n'
 const outgoing_picker_marker = 'GRAPHICAL SSH outgoing picker ready at row '
-const five_minute_view = 5 * time.minute
+const five_minute_limit = 5 * time.minute
 
 enum ViewerCheck {
 	none_
@@ -35,6 +35,7 @@ enum ViewerCheck {
 	clipboard
 	clipboard_send
 	control_takeback
+	expire_control
 	file
 	file_send
 	reinvite
@@ -167,7 +168,7 @@ fn drive(mut monitor qmpclient.Monitor, mut child os.Process, state string, view
 	}
 	wait_marker(mut child, state, 'GRAPHICAL SSH ordinary desktop ready')!
 	time.sleep(700 * time.millisecond)
-	if check == .control_takeback { prepare_control_calculator(mut monitor, state)! }
+	if check in [.control_takeback, .expire_control]! { prepare_control_calculator(mut monitor, state)! }
 	invite_graphical_viewer(mut monitor, state, '02-invitation')!
 	if viewer != '' || check != .none_ {
 		external_viewer(mut monitor, mut child, state, viewer, ssh_port, check)!
@@ -1092,6 +1093,59 @@ fn drive_control_takeback(mut monitor qmpclient.Monitor, mut child os.Process, m
 	return 'Local approval let the outside viewer type 7 in Calculator\nThe local 5 revoked control and produced 75, and the later remote 9 was ignored\nLocal Backspace restored 7\nAfter takeback ${matches} framebuffer pixels matched and ${changed} changed pixels reached the same viewer\n'
 }
 
+fn drive_expiring_control(mut monitor qmpclient.Monitor, mut child os.Process,
+	mut viewer net.TcpConn, state string, granted i64) !string {
+	zero := hwhost.read_picture(os.read_bytes('${state}/control-reference-zero.ppm')!)!
+	seven := hwhost.read_picture(os.read_bytes('${state}/control-reference-seven.ppm')!)!
+	seventy_five := hwhost.read_picture(os.read_bytes('${state}/control-reference-seventy-five.ppm')!)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH local control deadline started')!
+	wait_calculator_display(mut monitor, state, '04-live-sharing', zero, false)!
+	send_viewer_key(mut viewer, `7`)!
+	wait_calculator_display(mut monitor, state, 'expire-control-remote-seven', seven, false)!
+
+	// Only the viewer touches Calculator until the guest records expiry.
+	wait_quiet_until(mut viewer, granted + five_minute_limit - 10 * time.second)!
+	send_viewer_key(mut viewer, `5`)!
+	wait_calculator_display(mut monitor, state, 'expire-control-remote-seventy-five', seventy_five, false)!
+	last_frame_ms := (time.sys_mono_now() - granted) / time.millisecond
+	if last_frame_ms < 290_000 || last_frame_ms >= 299_000 {
+		return error('viewer did not control Calculator near the real deadline: ${last_frame_ms} ms')
+	}
+	wait_marker(mut child, state, 'GRAPHICAL SSH control expired while viewing remained active')!
+	elapsed_ms := (time.sys_mono_now() - granted) / time.millisecond
+	if elapsed_ms < 299_000 || elapsed_ms > 308_000 {
+		return error('observed control expiry ${elapsed_ms} ms after approval')
+	}
+	send_viewer_key(mut viewer, `9`)!
+	request_desktop_picture(mut viewer)!
+	late := read_desktop_picture(mut viewer, state + '/expire-control-late-key-rfb.ppm')!
+	time.sleep(500 * time.millisecond)
+	local_late := shot(mut monitor, state, 'expire-control-late-key-local')!
+	if calculator_display_changed(seventy_five, local_late)! {
+		return error('the viewer changed Calculator after its control grant expired')
+	}
+	late_matches := count_matching_pixels(late, local_late)!
+	// If the viewer's delayed 9 reached Calculator, Backspace would leave 75.
+	key(mut monitor, ['backspace'])!
+	local := wait_calculator_display(mut monitor, state, 'expire-control-local-backspace', seven, false)!
+	request_desktop_picture(mut viewer)!
+	frame := read_desktop_picture(mut viewer, state + '/expire-control-final-rfb.ppm')!
+	matches := count_matching_pixels(frame, local)!
+	changes := count_updated_pixels(late, local_late, frame, local)
+	if late_matches != late.width * late.height || matches != frame.width * frame.height || changes == 0 {
+		return error('the same viewer did not receive matching changed frames after expiry: ${late_matches}, ${matches}, ${changes}')
+	}
+	key(mut monitor, ['meta_l', 'l'])!
+	return [
+		'Local approval allowed the viewer to type 7 in Calculator',
+		'The viewer typed 5 at ${last_frame_ms} ms after approval',
+		'The guest recorded expiry before the host observed it at ${elapsed_ms} ms',
+		'The late viewer 9 was ignored and local Backspace restored 7',
+		'After expiry both frames matched all ${matches} local pixels and ${changes} changed pixels reached the same viewer',
+		'',
+	].join('\n')
+}
+
 fn expect_clipboard_text(mut viewer net.TcpConn, expected string) ! {
 	mut header := []u8{len: 12}
 	io.read_full(mut viewer, mut header)!
@@ -1382,7 +1436,7 @@ fn drive_expiring_view(mut monitor qmpclient.Monitor, mut child os.Process, mut 
 	shot(mut monitor, state, 'expire-view-countdown')!
 	click(mut monitor, 792, 752)!
 
-	wait_quiet_until(mut viewer, clicked + five_minute_view - 8 * time.second)!
+	wait_quiet_until(mut viewer, clicked + five_minute_limit - 8 * time.second)!
 	last_matches := capture_matching_desktop(mut monitor, mut viewer, state, 'expire-view-near-deadline')!
 	last_frame_ms := (time.sys_mono_now() - clicked) / time.millisecond
 	// The taskbar clock may repaint between a streamed frame and its QMP capture.
@@ -1390,7 +1444,7 @@ fn drive_expiring_view(mut monitor qmpclient.Monitor, mut child os.Process, mut 
 		return error('timed share did not deliver matching frames before expiry: ${initial_matches}, ${last_matches} at ${last_frame_ms} ms')
 	}
 
-	wait_quiet_until(mut viewer, clicked + five_minute_view - 3 * time.second)!
+	wait_quiet_until(mut viewer, clicked + five_minute_limit - 3 * time.second)!
 	require_graphical_viewer_eof(mut viewer, 'viewing deadline')!
 	elapsed_ms := (time.sys_mono_now() - clicked) / time.millisecond
 	if elapsed_ms < 298_000 || elapsed_ms > 308_000 {
@@ -1406,10 +1460,13 @@ fn drive_expiring_view(mut monitor qmpclient.Monitor, mut child os.Process, mut 
 }
 
 fn approve_graphical_viewer(mut monitor qmpclient.Monitor, mut viewer net.TcpConn, state string,
-	picture string, approve_y int) ! {
+	picture string, approve_y int) !i64 {
 	expect_quiet(mut viewer, 300 * time.millisecond, 'RFB started before the local approval click')!
 	shot(mut monitor, state, picture)!
-	click(mut monitor, 792, approve_y)!
+	move_pointer(mut monitor, 792, approve_y)!
+	clicked := time.sys_mono_now()
+	set_pointer_button(mut monitor, true)!
+	set_pointer_button(mut monitor, false)!
 	viewer.set_read_deadline(time.now().add(5 * time.second))
 	version := 'RFB 003.008\n'
 	expect_rfb(mut viewer, version.bytes())!
@@ -1421,6 +1478,7 @@ fn approve_graphical_viewer(mut monitor qmpclient.Monitor, mut viewer net.TcpCon
 	expect_rfb(mut viewer, [u8(2), 128, 1, 224, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0,
 		0, 0, 0, 0, 0, 0, 20])!
 	expect_rfb(mut viewer, 'Vinix Screen Sharing'.bytes())!
+	return clicked
 }
 
 fn require_graphical_viewer_eof(mut viewer net.TcpConn, phase string) ! {
@@ -1503,11 +1561,11 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	defer { viewer.close() or {} }
 	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
 	approve_y := match check {
-		.control_takeback { 666 }
+		.control_takeback, .expire_control { 666 }
 		.limit_view, .expire_view, .audio_failure, .cancel_transfers, .clipboard, .clipboard_send, .file_send, .pause_audio, .pause_clipboard, .pause_file { 594 }
 		else { 630 }
 	}
-	approve_graphical_viewer(mut monitor, mut viewer, state, '03-local-consent', approve_y)!
+	approved := approve_graphical_viewer(mut monitor, mut viewer, state, '03-local-consent', approve_y)!
 	if check == .expire_view {
 		evidence := drive_expiring_view(mut monitor, mut child, mut viewer, state, rfb_port, remote_socket)!
 		os.write_file('${state}/host-viewer-check.log', evidence)!
@@ -1534,6 +1592,8 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 		evidence = drive_clipboard_send(mut monitor, mut child, mut viewer, state)!
 	} else if check == .control_takeback {
 		evidence = drive_control_takeback(mut monitor, mut child, mut viewer, state)!
+	} else if check == .expire_control {
+		evidence = drive_expiring_control(mut monitor, mut child, mut viewer, state, approved)!
 	} else if check == .file_send {
 		evidence = drive_file_send(mut monitor, mut child, mut viewer, state, ssh_port, remote_socket)!
 	} else {
@@ -1551,7 +1611,7 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	}
 	mut byte := []u8{len: 1}
 	// Give the stream-local SSH channel time to propagate EOF on both guests.
-	eof_timeout := if check in [.cancel_transfers, .file_send, .pause_audio, .pause_clipboard, .pause_file]! { 10 * time.second } else { 3 * time.second }
+	eof_timeout := if check in [.cancel_transfers, .expire_control, .file_send, .pause_audio, .pause_clipboard, .pause_file]! { 10 * time.second } else { 3 * time.second }
 	viewer.set_read_deadline(time.now().add(eof_timeout))
 	if _ := viewer.read(mut byte) {
 		return error('viewer received RFB data after local lock')
@@ -1619,7 +1679,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --file | --file-send | --reinvite | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1631,6 +1691,7 @@ fn run() ! {
 		'--clipboard' { ViewerCheck.clipboard }
 		'--clipboard-send' { ViewerCheck.clipboard_send }
 		'--control-takeback' { ViewerCheck.control_takeback }
+		'--expire-control' { ViewerCheck.expire_control }
 		'--file' { ViewerCheck.file }
 		'--file-send' { ViewerCheck.file_send }
 		'--reinvite' { ViewerCheck.reinvite }
@@ -1674,7 +1735,7 @@ fn run() ! {
 	}
 	os.cp(desktop, stage + '/usr/bin/vinix-desktop')!
 	os.chmod(stage + '/usr/bin/vinix-desktop', 0o755)!
-	if check in [.clipboard_send, .control_takeback, .pause_clipboard]! {
+	if check in [.clipboard_send, .control_takeback, .expire_control, .pause_clipboard]! {
 		calculator := stage + '/usr/bin/vinix-calculator'
 		if os.is_link(calculator) || os.exists(calculator) { os.rm(calculator)! }
 		os.symlink('vinix-desktop', calculator)!
@@ -1711,6 +1772,7 @@ fn run() ! {
 	if check == .clipboard { guest_flags << ['-d', 'graphical_ssh_clipboard'] }
 	if check == .clipboard_send { guest_flags << ['-d', 'graphical_ssh_clipboard_send'] }
 	if check == .control_takeback { guest_flags << ['-d', 'graphical_ssh_control_takeback'] }
+	if check == .expire_control { guest_flags << ['-d', 'graphical_ssh_expire_control'] }
 	mut sound := []string{}
 	if check == .audio { guest_flags << ['-d', 'graphical_ssh_audio'] }
 	if check in [.audio, .audio_failure, .pause_audio]! {
@@ -1760,7 +1822,7 @@ fn run() ! {
 		&& time.sys_mono_now() < deadline {
 		time.sleep(50 * time.millisecond)
 	}
-	monitor_timeout := 420 * time.second + if check == .expire_view { five_minute_view } else { time.Duration(0) }
+	monitor_timeout := 420 * time.second + if check in [.expire_control, .expire_view]! { five_minute_limit } else { time.Duration(0) }
 	mut monitor := qmpclient.connect_bounded(socket, u64(time.sys_mono_now() + monitor_timeout),
 		hwhost.interrupted)!
 	defer { monitor.close() }

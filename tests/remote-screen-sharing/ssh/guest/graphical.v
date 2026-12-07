@@ -448,6 +448,29 @@ fn graphical_control_takeback(active string, uid u32) ! {
 	report('GRAPHICAL SSH owner-only journal contains one control grant, one revocation and one lock stop')
 }
 
+fn graphical_expire_control(active string, uid u32) ! {
+	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
+	wait_sharing_record(journal, 'screen_share_control_granted', 1)!
+	report('GRAPHICAL SSH local control deadline started')
+	// The fixture has no collector. Read the journal near the fixed deadline.
+	time.sleep(280 * time.second)
+	wait_sharing_record_for(journal, 'screen_share_control_expired', 1, 35_000)!
+	if os.read_file(active)!.trim_space() != uid.str() {
+		return error('control expiry retired the desktop seat')
+	}
+	report('GRAPHICAL SSH control expired while viewing remained active')
+	wait_path(active, false, sessionipc.monotonic_millis() + 15000)!
+	wait_sharing_record(journal, 'screen_share_stopped_session_switch', 1)!
+	uptimes := check_sharing_records(journal, uid, ['screen_share_started', 'screen_share_control_granted',
+		'screen_share_handshake_completed', 'screen_share_control_revoked', 'screen_share_control_expired',
+		'screen_share_stopped', 'screen_share_stopped_session_switch'])!
+	elapsed_ms := uptimes[4] - uptimes[1]
+	if uptimes[1] <= 0 || elapsed_ms < 299_750 || elapsed_ms > 305_000 {
+		return error('guest journal recorded control expiry ${elapsed_ms} ms after approval')
+	}
+	report('GRAPHICAL SSH owner-only journal measured control expiry at ${elapsed_ms} ms')
+}
+
 fn graphical_pause(active string, uid u32) ! {
 	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
 	wait_sharing_record(journal, 'screen_share_video_paused', 1)!
@@ -551,7 +574,7 @@ fn graphical_reinvite(path string, active string, uid u32) ! {
 
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? {
+	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -589,6 +612,8 @@ fn graphical_share(uid u32) ! {
 			graphical_clipboard_send(active, uid)!
 		} $else $if graphical_ssh_control_takeback ? {
 			graphical_control_takeback(active, uid)!
+		} $else $if graphical_ssh_expire_control ? {
+			graphical_expire_control(active, uid)!
 		} $else $if graphical_ssh_file ? {
 			graphical_file(path, active, uid, false)!
 		} $else $if graphical_ssh_file_send ? {

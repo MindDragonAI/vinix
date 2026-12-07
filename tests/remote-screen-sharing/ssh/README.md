@@ -117,6 +117,22 @@ one revocation, and one stop attributed to the session switch. The test
 also verifies that the local Backspace key removes the second digit after
 the ignored remote input.
 
+### Control grant expiry
+
+Use `--expire-control` to wait for the real five-minute **Share with
+control (5 min)** deadline. The RFB viewer types a digit shortly after
+local approval, then adds another near the deadline while the local user
+leaves Calculator untouched. After the guest records expiry, the viewer's
+next key leaves the displayed number unchanged. Local Backspace removes
+the second digit, and both frames match the local desktop on the same RFB
+connection. Local lock closes the viewer while its pinned SSH forward
+stays connected.
+
+The guest checks the owner-only journal for one control grant, revocation,
+and expiry, measures the interval from grant to expiry, and verifies the
+final session-switch stop. The five-minute countdown starts after guest
+startup and local approval.
+
 ### One-shot viewer audio
 
 Use `--audio` to run the audio check with the runner's built-in RFB client.
