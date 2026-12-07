@@ -3150,13 +3150,19 @@ records the native workflows and the remaining acceptance gates.
   VirtIO disk write in macOS-hosted QEMU. On
   [installed x86-64 Vinix](tests/development/vm-installed-host.md#installed-sata-optical-replay),
   Alpine mounted the SATA ISO, detected the VirtIO disk and installed 28
-  live-root packages before the serial login deadline. The
+  live-root packages. The
+  [later SATA replay](tests/development/vm-installed-host.md#sata-login-replays-without-shell-tracing)
+  reached OpenRC's modloop mount and timed out at the 1,800-second login
+  deadline. The
   [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
   [direct-boot guest-agent replay](tests/development/vm-installed-host.md#direct-boot-guest-agent-replay)
   verified Alpine's four-command read-only policy, loopback interface and
   exact managed disk contents on both cold boots. The
+  [bounded serial replay](tests/development/vm-installed-host.md#bounded-serial-waits-in-the-installed-fixture)
+  enforced read and write readiness deadlines after connection and recorded
+  both complete shutdown commands. The
   [ARM64 guest integration check](tests/development/vm-installed-host.md#guest-integration-on-2-december-2026)
   verified the Alpine guest agent, a loopback-only forward and SSH that
   refused connections without a key and accepted the pinned key. The
