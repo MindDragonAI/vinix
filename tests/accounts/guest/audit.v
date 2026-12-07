@@ -202,6 +202,7 @@ fn scenario_audit(mut t Test) {
 	t.check(final.len == 3 && 'events.log.2' in final && 'events.log.3' !in final, 'after more records the directory holds ${final}')
 	qualify_audit_retention(mut t, db, alex, sam, log)
 	qualify_audit_commands(mut t, db, alex, sam, log)
+	qualify_audit_status_export(mut t, db, alex, sam, log)
 }
 
 fn qualify_audit_retention(mut t Test, db accountcore.Database, alex accountcore.User, sam accountcore.User,
@@ -383,6 +384,70 @@ struct AuditStatusJson {
 	pending            u64
 }
 
+struct AuditStatusExport {
+	version             int  @[required]
+	collector_running   bool @[required]
+	pending_in_kernel   u64  @[required]
+	pending_overwritten u64  @[required]
+}
+
+fn inspect_audit_status_export(result Ran) !AuditStatusExport {
+	rows := result.output.split_into_lines().filter(it.starts_with('{'))
+	if result.status != 0 || rows.len != 1 {
+		return error('audit status export failed: ${result.output}')
+	}
+	return json2.decode[AuditStatusExport](rows[0], strict: true)
+}
+
+fn qualify_audit_status_export(mut t Test, db accountcore.Database, alex accountcore.User, sam accountcore.User, log string) {
+	direct := ['/usr/sbin/vinix-security-events', '--export-status']
+	admin := [admin_program, 'services', 'export-audit-status']
+	help := run([admin_program, 'help', 'services'], '', db, sam)
+	t.check(help.status == 0 && '  services export-audit-status' in help.output.split_into_lines(),
+		'the shareable collection command appears in help')
+	for invocation in [direct, admin] {
+		denied := run(invocation, '', db, sam)
+		t.check(denied.status != 0 && !denied.output.contains('"pending_in_kernel"'),
+			'an ordinary account cannot export collection status through ${invocation[0]}')
+	}
+	bad_args := run([...admin, '--source', '/tmp/source'], '', none, none)
+	t.check(bad_args.status != 0 && !bad_args.output.contains('"pending_in_kernel"'),
+		'the administrator export refuses a source override')
+	t.check(probe(['audit-export-status'], db, sam).status == 0,
+		'the daemon denies an ordinary account requesting the export action')
+
+	// With the collector stopped, overflow the ring without updating the log.
+	original := [log, log + '.1', log + '.2'].map(read_text(it))
+	cursor := eventcore.cursor_from_log(original[2] + original[1] + original[0])
+	flood := run(['/usr/sbin/vinix-session', 'run', 'sam', '/sbin/init', 'probe', 'flood', '600'],
+		'', none, none)
+	snapshot := events_now(mut t)
+	if !t.check(flood.status == 0 && flood.output.contains('flooded 600') && cursor.boot == snapshot.boot
+		&& snapshot.total > cursor.last + snapshot.retained, 'the test created an uncollected gap') {
+		return
+	}
+	root := inspect_audit_status_export(run(direct, '', none, none)) or { t.check(false, err.msg()); return }
+	expected := AuditStatusExport{1, false, snapshot.retained, snapshot.total - cursor.last - snapshot.retained}
+	t.check(root == expected, 'the shareable counts matched the independent kernel and log readings: ${root}')
+	admitted := inspect_audit_status_export(run(admin, alex_password + '\n', db, alex)) or { t.check(false, err.msg()); return }
+	t.check(admitted.version == 1 && !admitted.collector_running && admitted.pending_in_kernel == expected.pending_in_kernel
+		&& admitted.pending_overwritten >= expected.pending_overwritten,
+		'the authorized command reported the same known gap plus any new authorization events')
+	t.check([log, log + '.1', log + '.2'].map(read_text(it)) == original,
+		'exporting status kept the original event logs intact')
+
+	os.chmod(log, 0o644) or { t.check(false, err.msg()); return }
+	defer { os.chmod(log, 0o600) or { t.check(false, err.msg()) } }
+	unsafe_export := run(direct, '', none, none)
+	t.check(unsafe_export.status != 0 && unsafe_export.output.trim_space() == 'vinix-security-events: cannot export collection status',
+		'an unsafe log returns only a fixed error: ${unsafe_export.output}')
+	audit := read_text('/var/log/vinix/auth.log')
+	t.check(audit.contains('uid=${alex.uid} run system-audit-export-status as alex: exit 0')
+		&& audit.contains('uid=${sam.uid} run system-audit-export-status: denied'),
+		'the authentication log attributes successful and denied export requests')
+	t.say('HWTEST AUDIT STATUS EXPORT PASS retained and overwritten pending counts, caller authorization, and private paths')
+}
+
 fn valid_audit_status_json(result Ran, boot string, running bool) bool {
 	// The guest captures the authorization notice and the JSON in the same stream.
 	rows := result.output.split_into_lines().filter(it.starts_with('{'))
@@ -430,6 +495,11 @@ fn qualify_live_collector(mut t Test, db accountcore.Database, alex accountcore.
 		'authenticated status reports a running collector')
 	json_active := run([admin_program, 'services', 'audit-status-json'], alex_password + '\n', db, alex)
 	t.check(valid_audit_status_json(json_active, boot, true), 'authenticated running collector JSON: ${json_active.output}')
+	shareable := inspect_audit_status_export(run([binary, '--export-status'], '', none, none)) or {
+		t.check(false, err.msg())
+		return
+	}
+	t.check(shareable.version == 1 && shareable.collector_running, 'the export reports a live collector')
 	moved := binary + '.moved-for-test'
 	os.rename(binary, moved) or {
 		t.check(false, 'could not move the running collector in the test image')

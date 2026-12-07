@@ -194,7 +194,10 @@ scrypt_ln = 10
 			},
 			scenario('seat', 'login sessions the kernel knows, and devices that follow who is at the machine'),
 			scenario('sessions', 'the session manager: a login screen, a session, switching to another and back, logging out'),
-			scenario('audit', 'the record of security decisions: attributed to logins, closed to accounts, kept on disk'),
+			hwhost.Scenario{
+				...scenario('audit', 'security decisions attributed to logins, kept on disk, and summarized for sharing')
+				required: ['HWTEST START audit', 'HWTEST AUDIT STATUS EXPORT PASS', 'HWTEST PASS audit']
+			},
 			scenario('keyring', 'the credential store: its whole life as an account, what others see of it, and a login that opens it'),
 		]
 	}

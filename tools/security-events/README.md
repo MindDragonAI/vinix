@@ -56,6 +56,7 @@ with the same authentication and audit rules as other `vinix-admin` actions.
 
     vinix-admin services audit-status
     vinix-admin services audit-status-json
+    vinix-admin services export-audit-status
     vinix-admin services audit-retention-json
     vinix-admin services audit-flush
     vinix-admin services audit-flush-json
@@ -84,6 +85,23 @@ The output contains aggregate counts and the boot identifier. Reading status
 does not create the log directory or append to the security event log.
 
 Root can also read this status with `vinix-security-events --status-json`.
+
+### Shareable collection status
+
+Run `vinix-admin services export-audit-status` to share the state of the
+collector and its backlog. The version 1 JSON object contains
+`collector_running`, `pending_in_kernel` and `pending_overwritten`.
+`pending_in_kernel` counts uncollected records still available to the next
+flush. `pending_overwritten` counts sequences beyond the saved watermark
+whose records have already left the ring. The next flush records those
+sequences as a gap. Earlier overwritten sequences already covered by the log
+contribute to neither count.
+
+The export omits the boot ID, sequence numbers, event contents and paths.
+It uses an audited administrator action and leaves the event log untouched.
+If the snapshot or private files cannot be verified, the command exits
+nonzero with a fixed diagnostic and empty standard output. Root can run
+`vinix-security-events --export-status` directly.
 
 ### JSON flush receipt
 

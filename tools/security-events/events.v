@@ -15,6 +15,7 @@
 //	vinix-security-events --once     one pass, for a test or a shutdown
 //	vinix-security-events --status   show the kernel and log watermarks
 //	vinix-security-events --status-json   show collector state and watermarks as JSON
+//	vinix-security-events --export-status   share collector state and pending counts
 //	vinix-security-events --retention-json   show configured retention and log sizes
 //	vinix-security-events --flush    collect once and print the watermarks
 //	vinix-security-events --flush-json   collect once and report the saved counts as JSON
@@ -72,6 +73,13 @@ struct CollectionStatus {
 	kernel_overwritten u64
 	log_through        u64
 	pending            u64
+}
+
+struct CollectionStatusExport {
+	version             int = 1
+	collector_running   bool
+	pending_in_kernel   u64
+	pending_overwritten u64
 }
 
 struct FlushReport {
@@ -409,6 +417,16 @@ fn collection_status(snapshot eventcore.Snapshot, cursor eventcore.Cursor, runni
 	}
 }
 
+fn (status CollectionStatus) export_status() CollectionStatusExport {
+	// Both ranges end at kernel_total. Their overlap is the shorter range.
+	retained := if status.pending < status.kernel_retained { status.pending } else { status.kernel_retained }
+	return CollectionStatusExport{
+		collector_running: status.collector_running
+		pending_in_kernel: retained
+		pending_overwritten: status.pending - retained
+	}
+}
+
 fn print_status(status CollectionStatus) {
 	println('vinix-security-events ${status.version}\nboot ${status.boot_id}\nkernel-total ${status.kernel_total}\nkernel-retained ${status.kernel_retained}\nkernel-overwritten ${status.kernel_overwritten}\nlog-through ${status.log_through}\npending ${status.pending}')
 }
@@ -423,8 +441,8 @@ fn main() {
 	for i < os.args.len {
 		option := os.args[i]
 		i++
-		if option in ['--once', '--status', '--status-json', '--retention-json', '--flush', '--flush-json'] {
-			if mode != '' { fail('choose one of --once, --status, --status-json, --retention-json, --flush or --flush-json') }
+		if option in ['--once', '--status', '--status-json', '--export-status', '--retention-json', '--flush', '--flush-json'] {
+			if mode != '' { fail('choose one of --once, --status, --status-json, --export-status, --retention-json, --flush or --flush-json') }
 			mode = option
 			continue
 		}
@@ -448,7 +466,8 @@ fn main() {
 		|| (mode == '--retention-json' && settings == settings_path)) {
 		fail('system audit requires root')
 	}
-	status_only := mode in ['--status', '--status-json']
+	export_status := mode == '--export-status'
+	status_only := mode in ['--status', '--status-json', '--export-status']
 	mut retention := eventcore.Retention{}
 	if !status_only {
 		retention = read_retention(settings, owned) or {
@@ -470,14 +489,17 @@ fn main() {
 	}
 	if mode != '' {
 		snapshot, cursor, counts := collector.sample(!status_only, mode == '--flush-json') or {
-			fail(err.msg())
+			fail(if export_status { 'cannot export collection status' } else { err.msg() })
 			return
 		}
 		if status_only {
-			running := collector.continuous_running() or { fail(err.msg()); return }
+			running := collector.continuous_running() or {
+				fail(if export_status { 'cannot export collection status' } else { err.msg() })
+				return
+			}
 			status := collection_status(snapshot, cursor, running)
-			if mode == '--status-json' {
-				line := json2.encode(status)
+			if mode != '--status' {
+				line := if export_status { json2.encode(status.export_status()) } else { json2.encode(status) }
 				defer { unsafe { line.free() } }
 				println(line)
 			} else {

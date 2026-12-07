@@ -10,7 +10,7 @@ session, use `ssh -t` when a command needs an interactive password prompt.
 | `services` | `list`, `status`, `status-json`, `status-detail-json`, `export-status`, `wait-json NAME STATE SECONDS`, `dependencies-json NAME`, `logs NAME LINES`, `logs-json NAME LINES`, `export-log-counts NAME LINES`, `start NAME`, `stop NAME`, `restart NAME`, `enable NAME`, `disable NAME` | Running desktop session for the calling UID. Changes require the ordinary account's own password |
 | `services` | `ssh-status`, `ssh-status-json`, `export-ssh-status`, `ssh-start`, `ssh-stop`, `ssh-reload`, `ssh-enable`, `ssh-disable` manage the packaged OpenSSH listener and boot startup | Administrator password or root through `vinix-authd` |
 | `services` | `ssh-check` validates the packaged OpenSSH configuration and host keys | Administrator password or root through `vinix-authd` |
-| `services` | `audit-status`, `audit-status-json` show the background collector's state and progress. `audit-retention-json` reports retention settings and verified log sizes. `audit-flush`, `audit-flush-json` save the current kernel security snapshot | Administrator password or root through `vinix-authd` |
+| `services` | `audit-status`, `audit-status-json` show the background collector's state and progress. `export-audit-status` shares recoverable and overwritten backlog counts. `audit-retention-json` reports retention settings and verified log sizes. `audit-flush`, `audit-flush-json` save the current kernel security snapshot | Administrator password or root through `vinix-authd` |
 | `users` | `list`, `list-json`, `list-json-after UID`, `check`, `add`, `remove`, `rename`, `password`, `lock`, `admin` | Administrator password or root through `vinix-authd` |
 | `storage` | `mounts`, `mounts-json`, `export-mounts-summary`, `mounts-capacity-json`, `export-mount-capacity-status`, `capacity-json PATH`, `capacity-interval-json PATH SECONDS`, `status DEVICE`, `status-json DEVICE`, `health DEVICE`, `health-json DEVICE`, and reviewed mapping creation, growth and removal | Mount and capacity views use the caller's namespace. Device reads follow the device permissions. Applying a reviewed change requires an administrator password or root |
 | `network` | `status` reads interface traffic counters. `interfaces` lists current links and addresses. `routes` groups published routes by output interface. `snapshot-json` gathers links, addresses, routes and counters in one report. `hostname NAME` changes and saves the hostname. `hosts` manages local mappings. `dns` shows the active resolver profile. The `hosts-*` and `dns-*` commands review and apply changes | Counter, interface, route, mapping and profile reads are public. Changes require an administrator password or root |
@@ -204,6 +204,12 @@ Use `vinix-admin services audit-status-json` for a versioned JSON result from
 the same read-only operation. It reports whether the collector holds its
 private lock and how many sequences remain beyond the log watermark in the
 current boot. [JSON fields](../tools/security-events/README.md#json-status)
+
+Use `vinix-admin services export-audit-status` for a shareable report of
+collector state and uncollected counts. It distinguishes records that the
+next flush can still collect from overwritten records that it will record as
+a gap. The export omits the boot ID, sequence numbers and private paths.
+[Shareable collection status](../tools/security-events/README.md#shareable-collection-status)
 
 Use `vinix-admin services audit-retention-json` to report the configured
 retention policy and the counts and byte totals of private audit logs.

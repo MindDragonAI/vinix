@@ -154,6 +154,7 @@ fn test_continuous_collector_reopens_settings_in_place() ! {
 	pid := process.pid
 	assert command(dir, '--status').output.contains('collector running\n')
 	assert command(dir, '--status-json').output.contains('"collector_running":true')
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":true,"pending_in_kernel":0,"pending_overwritten":0}\n'
 	check_duplicate_refused(binary, args)
 
 	// A restarted executable rereads configuration while keeping its PID.
@@ -223,6 +224,9 @@ fn test_status_and_concurrent_flush() ! {
 	json_status := command(dir, '--status-json')
 	assert json_status.exit_code == 0, json_status.output
 	assert json_status.output == '{"version":1,"boot_id":"${boot}","collector_running":false,"kernel_total":3,"kernel_retained":3,"kernel_overwritten":0,"log_through":0,"pending":3}\n'
+	shareable := command(dir, '--export-status')
+	assert shareable.exit_code == 0, shareable.output
+	assert shareable.output == '{"version":1,"collector_running":false,"pending_in_kernel":3,"pending_overwritten":0}\n'
 	assert !os.exists(os.join_path(dir, 'log'))
 
 	// Concurrent requests to a fresh directory must write only one copy.
@@ -247,6 +251,10 @@ fn test_status_and_concurrent_flush() ! {
 	assert command(dir, '--status').exit_code != 0
 	unsafe_status := command(dir, '--status-json')
 	assert unsafe_status.exit_code != 0 && !unsafe_status.output.contains('"version":')
+	unsafe_export := command(dir, '--export-status')
+	assert unsafe_export.exit_code != 0
+	assert unsafe_export.output == 'vinix-security-events: cannot export collection status\n'
+	require_no_stdout(dir, '--export-status')
 	assert command(dir, '--flush').exit_code != 0
 	require_no_stdout(dir, '--flush-json')
 	os.chmod(os.dir(log), 0o700)!
@@ -269,12 +277,18 @@ fn test_status_and_concurrent_flush() ! {
 	assert os.read_file(log + '.1')! == first
 	lines := os.read_file(log)!.split_into_lines()
 	assert lines.len == 2 && lines[0].contains(' seq=4 ') && lines[1].contains(' seq=5 ')
+	os.write_file(os.join_path(dir, 'source'), snapshot_text(10, 7).replace('dropped=0', 'dropped=3'))!
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":false,"pending_in_kernel":5,"pending_overwritten":0}\n'
+	os.write_file(os.join_path(dir, 'source'), snapshot_text(10, 3).replace('dropped=0', 'dropped=7'))!
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":false,"pending_in_kernel":3,"pending_overwritten":2}\n'
+	assert os.read_file(log)!.split_into_lines() == lines
 	next_boot := 'ffeeddccbbaa99887766554433221100'
 	os.write_file(os.join_path(dir, 'source'), snapshot_text(10, 5).replace('boot=${boot}',
 		'boot=${next_boot}').replace('dropped=0', 'dropped=5'))!
 	new_boot_status := command(dir, '--status-json')
 	assert new_boot_status.exit_code == 0, new_boot_status.output
 	assert new_boot_status.output == '{"version":1,"boot_id":"${next_boot}","collector_running":false,"kernel_total":10,"kernel_retained":5,"kernel_overwritten":5,"log_through":0,"pending":10}\n'
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":false,"pending_in_kernel":5,"pending_overwritten":5}\n'
 	assert os.read_file(log)!.split_into_lines() == lines
 	new_boot_flush := command(dir, '--flush-json')
 	assert new_boot_flush.exit_code == 0, new_boot_flush.output
@@ -284,6 +298,7 @@ fn test_status_and_concurrent_flush() ! {
 	assert saved[3].contains(' first=1 last=5 count=5 ') && saved[8].contains(' seq=10 ')
 	os.write_file(os.join_path(dir, 'source'), 'truncated')!
 	require_no_stdout(dir, '--flush-json')
+	require_no_stdout(dir, '--export-status')
 	assert os.read_file(log)!.split_into_lines() == saved
 }
 

@@ -125,6 +125,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['services', 'ssh-check', '/etc/ssh/custom.conf'], ['services', 'ssh-status-json', 'sshd'],
 		['services', 'export-ssh-status', 'sshd'],
 		['services', 'audit-status-json', '--directory'], ['services', 'audit-retention-json', '--directory'],
+		['services', 'export-audit-status', '--source'],
 		['services', 'audit-flush-json', '--source'], ['services', 'audit-flush-json', '--directory'],
 		['services', 'status-json', 'clock-sync'],
 		['services', 'export-status', 'clock-sync'], ['services', 'export-status', '--system'],
@@ -334,6 +335,10 @@ fn test_audit_json_commands_use_fixed_administrator_actions() ! {
 		assert command.argv([], true) == ['run', 'system-${verb}']
 		assert command.argv([], false) == ['run', 'system-${verb}']
 	}
+	export := find(['services', 'export-audit-status'])!
+	assert export.program == auth
+	assert export.argv([], true) == ['run', 'system-audit-export-status']
+	assert export.argv([], false) == ['run', 'system-audit-export-status']
 }
 
 fn test_process_inspection_runs_with_the_callers_credentials() ! {

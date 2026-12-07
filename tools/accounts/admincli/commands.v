@@ -42,6 +42,7 @@ pub const commands = [
 	Command{'services', 'ssh-disable', [], auth, ['run', 'system-ssh-disable'], false},
 	Command{'services', 'audit-status', [], auth, ['run', 'system-audit-status'], false},
 	Command{'services', 'audit-status-json', [], auth, ['run', 'system-audit-status-json'], false},
+	Command{'services', 'export-audit-status', [], auth, ['run', 'system-audit-export-status'], false},
 	Command{'services', 'audit-retention-json', [], auth, ['run', 'system-audit-retention-json'], false},
 	Command{'services', 'audit-flush', [], auth, ['run', 'system-audit-flush'], false},
 	Command{'services', 'audit-flush-json', [], auth, ['run', 'system-audit-flush-json'], false},
