@@ -3,6 +3,7 @@
 module main
 
 import desktop.activitygroupio
+import time
 
 const process_group_memory_syntax = 'process-group-memory-json PID'
 
@@ -29,6 +30,14 @@ struct ProcessGroupMemory {
 struct GroupMemoryLimit {
 	bytes     ?u64
 	unlimited bool
+}
+
+struct ProcessGroupMemorySample {
+	process_identity u64
+	device           u64
+	inode            u64
+	at_ns            u64
+	report           ProcessGroupMemory
 }
 
 fn group_memory_limit(value ?u64) ?GroupMemoryLimit {
@@ -79,16 +88,26 @@ fn process_group_memory_at(pid int, directory int, binding ProcessGroupBinding) 
 
 fn read_process_group_memory(args []string) !ProcessGroupMemory {
 	if args.len != 1 { return error('usage: vinix-diagnostics ${process_group_memory_syntax}') }
-	pid := positive_id(args[0])!
+	return capture_process_group_memory(positive_id(args[0])!)!.report
+}
+
+fn capture_process_group_memory(pid int) !ProcessGroupMemorySample {
 	process := capture_process_io(pid)!
 	binding := read_group_binding(pid, process.identity)!
 	defer { release_task_bytes(binding.path.str, u32(binding.path.len)) }
 	bound := find_bound_group_directory(binding)!
 	defer { C.close(bound.fd) }
 	memory := process_group_memory_at(pid, bound.fd, binding)
+	at_ns := time.sys_mono_now()
 	verify_group_target(pid, process.identity, binding, 'during group memory inspection') or {
 		release_task_bytes(memory.cgroup.str, u32(memory.cgroup.len))
 		return err
 	}
-	return memory
+	return ProcessGroupMemorySample{
+		process_identity: process.identity
+		device: binding.device
+		inode: binding.inode
+		at_ns: at_ns
+		report: memory
+	}
 }

@@ -53,6 +53,15 @@ fn read_process_resident(args []string) !ProcessResidentReport {
 	return capture_process_resident(positive_id(args[0])!)!.report
 }
 
+fn signed_byte_change(old u64, new u64) ?i64 {
+	growing := new >= old
+	magnitude := if growing { new - old } else { old - new }
+	limit := if growing { u64(max_i64) } else { u64(max_i64) + 1 }
+	if magnitude > limit { return none }
+	// Subtract one before casting so a decrease of 2^63 also fits in i64.
+	return if growing { i64(magnitude) } else { -i64(magnitude - 1) - 1 }
+}
+
 fn process_resident_delta(before ProcessResidentSample, after ProcessResidentSample) !ProcessResidentDelta {
 	if before.identity == 0 || before.identity != after.identity || before.report.pid != after.report.pid {
 		return error('process changed between resident memory samples')
@@ -62,12 +71,9 @@ fn process_resident_delta(before ProcessResidentSample, after ProcessResidentSam
 	}
 	old := before.report.resident_bytes
 	new := after.report.resident_bytes
-	growing := new >= old
-	magnitude := if growing { new - old } else { old - new }
-	limit := if growing { u64(max_i64) } else { u64(max_i64) + 1 }
-	if magnitude > limit { return error('process resident memory change exceeds the report range') }
-	// Subtract one before casting so a decrease of 2^63 also fits in i64.
-	change := if growing { i64(magnitude) } else { -i64(magnitude - 1) - 1 }
+	change := signed_byte_change(old, new) or {
+		return error('process resident memory change exceeds the report range')
+	}
 	return ProcessResidentDelta{
 		pid:                   after.report.pid
 		resident_bytes_before: old

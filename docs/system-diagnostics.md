@@ -1136,6 +1136,27 @@ The restored 126-entry replay archive is at
 `~/.local/state/vinix/section18-group-io-limits.N407r4/group-memory-worker-replay.tar.gz`
 with SHA-256 `45cc1facc42e1e02108b6677eb84163d184559bd02de14cfb42d1872e825eaa8`.
 
+### Measure a process group's memory over an interval
+
+```sh
+vinix-admin diagnostics process-group-memory-delta-json PID SECONDS
+vinix-diagnostics process-group-memory-delta-json PID SECONDS
+```
+
+Use a whole number from 1 to 10 seconds. The version 1 report includes the
+process ID, the caller-relative `cgroup` path, and the measured `elapsed_ms`.
+`current_bytes_delta`, `anonymous_bytes_delta`, `kernel_bytes_delta`, and
+`swap_bytes_delta` are signed changes. Negative values indicate that the
+group released charge. `memory_high_events`, `memory_max_events`,
+`swap_max_events`, `oom_events`, and `oom_kill_targets` are the event count
+increases for the interval. One OOM enforcement decision can select several
+targets. The kernel charges the event to the group whose limit triggered it.
+
+Each change requires verified readings at both endpoints. A verified zero
+is printed as zero. The report is withheld if either access check fails,
+if the samples identify different processes or groups, or if an event
+counter goes backwards. The report is private and stays outside the journal.
+
 ### Read a process group's topology and freeze state
 
 ```sh

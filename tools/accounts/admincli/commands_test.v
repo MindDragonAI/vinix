@@ -50,6 +50,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['diagnostics', 'process-group-json'], ['diagnostics', 'process-group-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-placement-json'], ['diagnostics', 'process-group-placement-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-memory-json'], ['diagnostics', 'process-group-memory-json', '1', '/tmp/cgroup'],
+		['diagnostics', 'process-group-memory-delta-json', '1'],
 		['diagnostics', 'process-group-topology-json'], ['diagnostics', 'process-group-topology-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-io-json'], ['diagnostics', 'process-group-io-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-io-delta-json', '1'], ['diagnostics', 'process-group-io-delta-json', '1', '1', '/tmp/cgroup'],
@@ -340,6 +341,7 @@ fn test_process_inspection_runs_with_the_callers_credentials() ! {
 	}
 	for verb in ['observe', 'observe-summary', 'process-io-delta-json', 'process-page-faults-delta-json',
 		'process-cpu-delta-json', 'process-resident-delta-json', 'process-group-io-delta-json',
+		'process-group-memory-delta-json',
 		'process-threads-cpu-delta-json', 'process-threads-page-faults-delta-json',
 		'thread-scheduling-json', 'thread-security-json', 'thread-page-faults-json'] {
 		observation := find(['diagnostics', verb, '42', '3'])!

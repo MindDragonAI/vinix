@@ -63,11 +63,24 @@ fn stop_group_worker(pid int) {
 }
 
 fn start_group_worker(path string) !int {
-	return spawn_group_worker(path, false)
+	return spawn_group_worker(path, false, 0)
 }
 
-fn run_group_worker(ready int) {
-	if !ordinary_group_credentials() || C.write(ready, c'R', 1) != 1 {
+fn run_group_worker(ready int, allocation usize) {
+	if !ordinary_group_credentials() {
+		C._exit(1)
+		return
+	}
+	if allocation > 0 {
+		region := C.mmap(unsafe { nil }, allocation, C.PROT_READ | C.PROT_WRITE,
+			C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0)
+		if isize(region) == -1 {
+			C._exit(1)
+			return
+		}
+		unsafe { C.memset(region, 0x53, allocation) }
+	}
+	if C.write(ready, c'R', 1) != 1 {
 		C._exit(1)
 		return
 	}
@@ -75,19 +88,20 @@ fn run_group_worker(ready int) {
 	for { C.pause() }
 }
 
-fn spawn_group_worker(path string, independent_memory bool) !int {
+fn spawn_group_worker(path string, independent_memory bool, allocation usize) !int {
 	mut pipe := [2]i32{}
 	if C.pipe(&pipe[0]) != 0 { return error('cannot open resource group worker synchronization') }
 	ready := pipe[1].str()
+	bytes := allocation.str()
 	pid := C.fork()
 	if pid == 0 {
 		C.close(pipe[0])
 		if independent_memory {
-			C.execl(c'/sbin/init', c'init', c'--group-worker', ready.str, unsafe { nil })
+			C.execl(c'/sbin/init', c'init', c'--group-worker', ready.str, bytes.str, unsafe { nil })
 			C._exit(127)
 			return 0
 		}
-		run_group_worker(pipe[1])
+		run_group_worker(pipe[1], allocation)
 		return 0
 	}
 	C.close(pipe[1])
@@ -186,9 +200,9 @@ fn test_process_group_guest() ! {
 	defer { C.umount2(group_mount_path.str, 0) }
 	// The kernel apportions fork-shared pages. Exec gives these workers their
 	// own mappings before the memory checks compare separately acquired samples.
-	target := spawn_group_worker(report_batch, true)!
+	target := spawn_group_worker(report_batch, true, 0)!
 	defer { stop_group_worker(target) }
-	nested := spawn_group_worker(report_batch + '/nested', true)!
+	nested := spawn_group_worker(report_batch + '/nested', true, 0)!
 	defer { stop_group_worker(nested) }
 	verify_group_report(run(program, ['process-group-json', target.str()]), target, '')!
 	check_group_placement(target, nested)!

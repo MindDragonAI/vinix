@@ -670,8 +670,8 @@ fn test_guest() ! {
 }
 
 fn main() {
-	if os.args.len == 3 && os.args[1] == '--group-worker' {
-		run_group_worker(os.args[2].int())
+	if os.args.len == 4 && os.args[1] == '--group-worker' {
+		run_group_worker(os.args[2].int(), usize(os.args[3].u64()))
 		return
 	}
 	scenario := os.read_file('/etc/hwtest-scenario') or { 'diagnostics' }
@@ -697,6 +697,7 @@ fn test_scenario(name string) ! {
 		'system-io-report-aarch64', 'system-io-report-x86-64' { test_system_io_report_guest()! }
 		'process-exit-report' { test_process_exit_report_guest()! }
 		'process-group-report' { test_process_group_guest()! }
+		'process-group-memory-interval' { test_process_group_memory_interval_guest()! }
 		'process-group-io-limits' { test_process_group_io_limits_guest()! }
 		'process-group-pressure' { test_process_group_pressure_guest()! }
 		'process-group-interval-aarch64', 'process-group-interval-x86-64' { test_process_group_interval_guest()! }
