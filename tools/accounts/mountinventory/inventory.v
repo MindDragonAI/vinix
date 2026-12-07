@@ -28,8 +28,33 @@ pub:
 	options      []string
 }
 
+pub struct MountSummary {
+pub:
+	version   int = 1
+	mounts    int
+	read_only int
+	writable  int
+}
+
 pub fn read() !Inventory {
 	return read_snapshot('/proc/self/mountinfo')
+}
+
+pub fn read_summary() !MountSummary {
+	inventory := read()!
+	return inventory.summary()
+}
+
+fn (inventory Inventory) summary() MountSummary {
+	mut read_only := 0
+	for mount in inventory.mounts {
+		if mount.read_only { read_only++ }
+	}
+	return MountSummary{
+		mounts:    inventory.mounts.len
+		read_only: read_only
+		writable:  inventory.mounts.len - read_only
+	}
 }
 
 fn read_snapshot(path string) !Inventory {

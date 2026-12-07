@@ -19,6 +19,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['users', 'list-json-after'], ['users', 'list-json-after', '1', '2'], ['services', 'list', 'service.enable'],
 		['storage', 'create', '/dev/vda'], ['network', 'hostname', 'a', 'b'],
 		['storage', 'mounts-json', '/proc/1/mountinfo'], ['storage', 'status-json'],
+		['storage', 'export-mounts-summary', '/proc/1/mountinfo'],
 		['storage', 'mounts-capacity-json', '/proc/1/mountinfo'],
 		['storage', 'capacity-json'], ['storage', 'capacity-json', '/tmp', 'extra'],
 		['storage', 'capacity-interval-json', '/tmp'], ['storage', 'capacity-interval-json', '/tmp', '1', 'extra'],
@@ -240,6 +241,10 @@ fn test_mount_inventory_runs_with_the_callers_credentials() ! {
 		assert mounts.argv([], false) == [name]
 		assert mounts.argv([], true) == [name]
 	}
+	counts := find(['storage', 'export-mounts-summary'])!
+	assert counts.program == '/usr/sbin/vinix-system' && !counts.approves
+	assert counts.argv([], false) == ['mounts-export-summary']
+	assert counts.argv([], true) == ['mounts-export-summary']
 }
 
 fn test_filesystem_capacity_uses_the_callers_path_and_credentials() ! {

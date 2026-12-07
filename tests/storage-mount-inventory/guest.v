@@ -54,6 +54,28 @@ fn snapshot() !mountinventory.Inventory {
 	return report
 }
 
+fn check_mount_summary(report mountinventory.Inventory) ! {
+	total := report.mounts.len
+	read_only := report.mounts.filter(it.read_only).len
+	expected := '{"version":1,"mounts":${total},"read_only":${read_only},"writable":${total - read_only}}\n'
+	result := run(admin, ['storage', 'export-mounts-summary'])
+	direct := run('/usr/sbin/vinix-system', ['mounts-export-summary'])
+	if result.exit_code != 0 || result.output != expected || direct != result {
+		return error('mount count export did not match the caller’s inventory or exposed mount details')
+	}
+}
+
+fn check_mount_summary_dispatch() ! {
+	extra := run(admin, ['storage', 'export-mounts-summary', '/proc/1/mountinfo'])
+	direct_extra := run('/usr/sbin/vinix-system', ['mounts-export-summary', '/proc/1/mountinfo'])
+	help := run(admin, ['help', 'storage'])
+	if extra.exit_code != 2 || direct_extra.exit_code != 1 || extra.output.contains('{')
+		|| direct_extra.output.contains('{') || help.exit_code != 0
+		|| !help.output.contains('storage export-mounts-summary') {
+		return error('mount count export accepted a path override or was missing from help')
+	}
+}
+
 fn capacity_report(result os.Result) !mountinventory.Capacity {
 	if result.exit_code != 0 { return error('filesystem capacity failed. ${result.output}') }
 	report := json2.decode[mountinventory.Capacity](result.output)!
@@ -247,6 +269,7 @@ fn ordinary_namespace() ! {
 	if C.unshare(C.CLONE_NEWNS) != 0 {
 		return error('could not copy the mount namespace: ${os.last_error()}')
 	}
+	baseline := snapshot()!
 	if C.mount(c'tmpfs', &char(source_path.str), c'tmpfs', 0, unsafe { nil }) != 0 {
 		return error('could not mount the source tmpfs: ${os.last_error()}')
 	}
@@ -286,6 +309,12 @@ fn ordinary_namespace() ! {
 	if text.exit_code != 0 || !text.output.contains(escaped_bind) || extra.exit_code != 2 {
 		return error('mount text or fixed argument dispatch failed')
 	}
+	if report.mounts.len != baseline.mounts.len + 5
+		|| report.mounts.filter(it.read_only).len != baseline.mounts.filter(it.read_only).len + 1 {
+		return error('fixture attachments did not add four writable mounts and one read-only mount')
+	}
+	check_mount_summary(report)!
+	check_mount_summary_dispatch()!
 	check_capacity()!
 	check_mount_capacities(report)!
 	check_capacity_interval()!
@@ -304,12 +333,14 @@ fn qualify() ! {
 		return error('could not create the covered mountpoint: ${os.last_error()}')
 	}
 	capacity_report(run(admin, ['storage', 'capacity-json', private_path]))!
+	baseline := snapshot()!
 	child := run('/sbin/init', ['--ordinary-namespace'])
 	if child.exit_code != 0 { return error(child.output.trim_space()) }
 	parent := snapshot()!
-	if parent.mounts.any(it.mount_point in [escaped_source, escaped_bind, private_path, covered_path]) {
+	if parent != baseline || parent.mounts.any(it.mount_point in [escaped_source, escaped_bind, private_path, covered_path]) {
 		return error('the parent saw mounts from the copied namespace')
 	}
+	check_mount_summary(parent)!
 }
 
 fn main() {
@@ -327,6 +358,7 @@ fn main() {
 	mut message := 'HWTEST CAPACITY PASS caller namespace, read-only bind, and restricted path\n' +
 		'HWTEST MOUNT CAPACITY PASS descriptor identity, covered and restricted mounts\n' +
 		'HWTEST CAPACITY INTERVAL PASS monitored allocation, caller scope, and replaced mount refusal\n' +
+		'HWTEST MOUNT SUMMARY PASS counts only for root and ordinary callers in distinct namespaces\n' +
 		'HWTEST PASS mounts-json uid=1000 private namespace and read-only bind\n'
 	qualify() or {
 		message = 'HWTEST FAIL mounts-json. ${err.msg()}\n'

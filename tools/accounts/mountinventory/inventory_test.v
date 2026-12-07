@@ -23,6 +23,17 @@ fn test_mount_snapshot_preserves_attachment_identity_and_kernel_escapes() ! {
 	assert !json2.encode(result).contains('private_detail')
 }
 
+fn test_mount_summary_reports_only_counts_and_keeps_attachments_distinct() ! {
+	for test in [
+		[root_row, '{"version":1,"mounts":1,"read_only":0,"writable":1}'],
+		[bind_row, '{"version":1,"mounts":1,"read_only":1,"writable":0}'],
+		[root_row + bind_row, '{"version":1,"mounts":2,"read_only":1,"writable":1}'],
+	] {
+		inventory := parse_snapshot(test[0])!
+		assert json2.encode(inventory.summary()) == test[1]
+	}
+}
+
 fn test_mount_tokens_preserve_non_utf8_bytes_and_control_bytes_as_octal() ! {
 	row := parse_snapshot(root_row.replace(' / / ', ' / /mnt/\xff\x1b\r '))!.mounts[0]
 	assert row.mount_point == r'/mnt/\377\033\015'
