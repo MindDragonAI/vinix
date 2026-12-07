@@ -29,6 +29,8 @@ fn build_input_paths(repository string, v string, compiler string, include_secur
 		source_inputs(repository + '/tools/security-events', 'security-events/', mut paths)!
 	}
 	source_inputs(repository + '/desktop/diagnosticlog', 'diagnosticlog/', mut paths)!
+	source_inputs(repository + '/desktop/releasenotice', 'releasenotice/', mut paths)!
+	source_inputs(repository + '/desktop/sessionruntime', 'sessionruntime/', mut paths)!
 	source_inputs(os.dir(os.real_path(v)) + '/vlib', 'vlib/', mut paths)!
 	source_inputs(os.dir(os.real_path(v)) + '/thirdparty', 'thirdparty/', mut paths)!
 	for name in os.ls(repository + '/tools/accounts/actions')! {

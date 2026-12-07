@@ -104,6 +104,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['network', 'export-hosts-summary', '/etc/hosts'],
 		['network', 'hosts-review-remove-json', 'example.test', '192.0.2.1'],
 		['updates', 'status-json', '--system'],
+		['updates', 'export-status', '--system'],
 		['network', 'ipv4-profile-json', 'eth1'], ['network', 'ipv4-profile-review-json'],
 		['network', 'ipv4-profile-review-json', 'one', 'two'],
 		['network', 'ipv4-profile-cancel'], ['network', 'ipv4-profile-cancel', 'one', 'two'],
@@ -137,6 +138,12 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 	for command in commands {
 		assert find([command.group, command.verb, ...command.parameters])! == command
 	}
+}
+
+fn test_update_status_export_routes_to_the_unprivileged_builtin() ! {
+	command := find(['updates', 'export-status'])!
+	assert command.program == ''
+	assert command.usage() == 'updates export-status'
 }
 
 fn test_service_logs_json_uses_the_callers_session() ! {

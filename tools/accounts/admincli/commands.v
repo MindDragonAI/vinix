@@ -140,6 +140,7 @@ pub const commands = [
 		'network-hosts-remove'], false},
 	Command{'updates', 'status', [], '', [], false},
 	Command{'updates', 'status-json', [], '', [], false},
+	Command{'updates', 'export-status', [], '', [], false},
 	Command{'updates', 'trial-receipt', ['CHALLENGE'], '', [], false},
 	Command{'updates', 'installed-receipt', ['CHALLENGE'], '', [], false},
 	Command{'updates', 'installed-ready', ['CHALLENGE'], '', [], false},

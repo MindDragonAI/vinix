@@ -29,6 +29,60 @@ pub fn claim_current_boot() !bool {
 	return claim(path, boot_id)
 }
 
+// Observe the caller's existing marker without creating a runtime or claiming
+// a notice.
+pub fn current_boot_claimed() !bool {
+	boot_id := diagnosticlog.current_boot_id()!
+	defer { unsafe { boot_id.free() } }
+	directory := sessionruntime.directory()
+	defer { unsafe { directory.free() } }
+	if !sessionruntime.existing_private_directory(directory) {
+		return error('release notice runtime directory is unavailable')
+	}
+	path := directory + '/release-notice'
+	defer { unsafe { path.free() } }
+	return read_claim(path, boot_id)
+}
+
+fn read_claim(path string, boot_id string) !bool {
+	fd := C.open(path.str, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | C.O_CLOEXEC)
+	if fd < 0 {
+		if C.errno == C.ENOENT { return false }
+		return error('cannot open the release notice marker')
+	}
+	defer { C.close(fd) }
+	verify_marker(fd)!
+	// Do not compete with the publisher's nonblocking lock. Its own claim
+	// conflates a held lock with another publisher already claiming the notice.
+	mut saved := [37]u8{}
+	used := read_marker(fd, mut saved)!
+	marker := unsafe { tos(&saved[0], used) }
+	if !diagnosticlog.valid_boot_id(marker) {
+		return error('release notice marker has no verified boot identifier')
+	}
+	return marker == boot_id
+}
+
+fn verify_marker(fd int) ! {
+	mut info := C.stat{}
+	if C.fstat(fd, unsafe { &info }) != 0 || info.st_uid != C.geteuid() || info.st_nlink != 1
+		|| u32(info.st_mode) & (u32(C.S_IFMT) | 0o7777) != u32(C.S_IFREG) | 0o600 {
+		return error('release notice marker has unsafe ownership or mode')
+	}
+}
+
+fn read_marker(fd int, mut saved [37]u8) !int {
+	mut used := 0
+	for used < saved.len {
+		count := C.read(fd, unsafe { &saved[used] }, uint(saved.len - used))
+		if count < 0 && C.errno == C.EINTR { continue }
+		if count < 0 { return error('cannot read the release notice marker') }
+		if count == 0 { break }
+		used += int(count)
+	}
+	return used
+}
+
 // claim returns true for the first publisher in this kernel boot. Keep
 // the private inode across desktop reloads so all publishers lock it.
 fn claim(path string, boot_id string) !bool {
@@ -38,24 +92,13 @@ fn claim(path string, boot_id string) !bool {
 	fd := C.open(path.str, C.O_RDWR | C.O_CREAT | C.O_NOFOLLOW | C.O_NONBLOCK | C.O_CLOEXEC, 0o600)
 	if fd < 0 { return error('cannot open the release notice marker') }
 	defer { C.close(fd) }
-	mut info := C.stat{}
-	if C.fstat(fd, unsafe { &info }) != 0 || info.st_uid != C.geteuid() || info.st_nlink != 1
-		|| u32(info.st_mode) & (u32(C.S_IFMT) | 0o7777) != u32(C.S_IFREG) | 0o600 {
-		return error('release notice marker has unsafe ownership or mode')
-	}
+	verify_marker(fd)!
 	if C.flock(fd, C.LOCK_EX | C.LOCK_NB) != 0 {
 		if C.errno in [C.EAGAIN, C.EWOULDBLOCK]! { return false }
 		return error('cannot lock the release notice marker')
 	}
 	mut saved := [37]u8{}
-	mut used := 0
-	for used < saved.len {
-		count := C.read(fd, unsafe { &saved[used] }, uint(saved.len - used))
-		if count < 0 && C.errno == C.EINTR { continue }
-		if count < 0 { return error('cannot read the release notice marker') }
-		if count == 0 { break }
-		used += int(count)
-	}
+	used := read_marker(fd, mut saved)!
 	if used == boot_id.len && unsafe { tos(&saved[0], used) } == boot_id { return false }
 	if C.ftruncate(fd, 0) != 0 || C.lseek(fd, 0, C.SEEK_SET) != 0 {
 		return error('cannot write the release notice marker')

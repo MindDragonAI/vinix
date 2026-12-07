@@ -27,6 +27,25 @@ pub:
 	comparison    ReleaseComparison
 }
 
+pub struct ReleaseStatusExport {
+pub:
+	version             int = 1
+	installed_known     bool
+	cached_latest_known bool
+	update_available    bool
+	notice_claimed      ?bool @[json_null]
+}
+
+pub fn (status ReleaseStatus) export_status(notice_claimed ?bool) ReleaseStatusExport {
+	available := status.comparison == .cached_newer
+	return ReleaseStatusExport{
+		installed_known:     status.installed != none
+		cached_latest_known: status.cached_latest != none
+		update_available:    available
+		notice_claimed:      if available { notice_claimed } else { none }
+	}
+}
+
 fn observed_release(input ?string) ?ObservedRelease {
 	tag := input?
 	parsed := releaseversion.parse(tag) or { return none }

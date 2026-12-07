@@ -236,6 +236,17 @@ for two releases in the same channel. It reports `different_channel` for
 stable and preview tags, or `unknown` when either tag is unavailable. The
 comparison uses the calendar date and the numeric same-day release number.
 
+Use `vinix-admin updates export-status` for a shareable version 1 JSON report.
+`installed_known` and `cached_latest_known` tell whether the caller can read
+valid tags. `update_available` is true when the cache names a newer release in
+the installed channel. When an update is available, `notice_claimed` reports
+whether the caller's private marker names the current boot. A missing marker
+in a verified runtime or a marker from an earlier boot reports false.
+The field is null if the runtime or marker cannot be verified, or if no
+update is available. The export omits release tags, channels, boot IDs,
+account identifiers, paths and filesystem errors. It never claims a notice
+or writes to the runtime or release cache.
+
 Review a downloaded signed release against the target architecture and installed
 tag before preparing installation media. [Signed system image review](system-update-review.md)
 
