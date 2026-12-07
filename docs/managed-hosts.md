@@ -146,3 +146,23 @@ The verified archive contains the source patch, kernel and tool hashes, build
 logs and both guest workspaces. It is
 `~/.local/state/vinix/section18-hosts-outcomes.wFG3Zg.tar.gz` with SHA-256
 `152c805291eea2c9feebb17974f703f2dbddf794e467723941a004164ac745f4`.
+
+### Managed hosts count export qualification
+
+Revision `1e461ee19` passed four native hostname and administrative CLI
+test files, including a rerun of the scoped changes. Two focused files
+also passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The packaged `managed-hosts` scenario passed on AArch64 QEMU HVF (7.7 s)
+and x86-64 QEMU TCG (45.2 s). Both guests verified the exact zero and
+mixed-family summaries for root and an ordinary account. They rejected wrong
+file modes, path overrides and malformed managed entries. The export
+preserved the hosts file and the authenticated apply outcomes. Both guests
+powered off through QMP. The exact staged executables are retained
+from the shared checkout, which also contained independent diagnostics
+routing edits.
+
+The archive restored all 337 entries, including eight checked executable
+hashes. It is at
+`~/.local/state/vinix/section18-hosts-summary.zNnOBX/hosts-summary.tar.gz`
+with SHA-256 `76747554380216a437e0629569cfa832b685b9854443b256172f5d8b50d0d48d`.
