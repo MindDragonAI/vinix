@@ -2996,6 +2996,11 @@ records the native workflows and the remaining acceptance gates.
   userland builds rebuilt four utilities, `init` and `vinix-package` on VJFS.
   The rebuilt package CLI packaged `lscpu`, and a cold boot verified the six
   built ELFs and package payload on each architecture.
+  The [combined ARM64 build](tests/development/installed-system.md#aarch64-combined-qualification-on-7-december-2026)
+  rebuilt all four deliverables on one installed disk as UID/GID 1000.
+  Cold readback verified the saved outputs, and the exact rebuilt kernel
+  booted from the EFI partition and ran the rebuilt compositor to its first
+  frame.
 - [ ] Qualify C/C++/V, Python, JavaScript/TypeScript, Rust, Go, Java and other
   reference toolchains, package managers, debuggers, IDEs and build systems.
   [Native x86-64 C and C++](tests/development/c-cpp.md#2-december-2026-qualification)
@@ -3006,7 +3011,7 @@ records the native workflows and the remaining acceptance gates.
   matching artifacts.
   The [offline Go module workflow](tests/development/go-module.md) resolved a
   local dependency, vetted and tested both modules, and produced matching
-  artifacts in two ordinary-account ARM64 workspaces.
+  artifacts in two ordinary-account workspaces per architecture.
   [Native CMake and Ninja](tests/development/cmake.md#2-december-2026-aarch64-qualification)
   built and ran the same C project in two fresh workspaces on ARM64 and
   [x86-64](tests/development/cmake.md#2-december-2026-x86-64-qualification),
@@ -3041,6 +3046,9 @@ records the native workflows and the remaining acceptance gates.
   [context-switch counter](tests/perf-task-clock/README.md#context-switch-qualification)
   tracked per-thread scheduler accounting during sleeps and retained its count
   across exec and exit on both architectures and on Linux. The
+  [CPU-migration counter](tests/perf-task-clock/README.md#cpu-migration-qualification)
+  counted forced moves between logical CPUs and preserved event state across
+  exec and thread exit on both architectures and on Linux. The
   [page-fault counters](tests/perf-task-clock/README.md#page-fault-qualification)
   tracked minor and major faults during anonymous and physical file mappings
   on both Vinix architectures and on Linux.
@@ -3073,6 +3081,10 @@ records the native workflows and the remaining acceptance gates.
   passed create, state, forced deletion, and run as UID/GID 1000 on both
   Vinix architectures. It verified one-ID user namespace maps, filesystem
   isolation and runtime state retirement with cgroup management disabled.
+  With an [administrator-provisioned overlay](tests/development/oci.md#administrator-provisioned-overlay-with-rootless-crun),
+  the same rootless workflow passed copy-up, whiteouts, and remount readback
+  on both architectures. The container bind retained `nodev`, `nosuid`,
+  and `noexec`.
 - [ ] Expand VM hosting beyond the small VT-x interface: practical memory sizes,
   multiple vCPUs, interrupts/devices, Intel/AMD and ARM virtualization backends.
   Native Intel now supports [queued maskable interrupts](docs/hypervisor.md#external-interrupts).
@@ -3107,6 +3119,9 @@ records the native workflows and the remaining acceptance gates.
   [installed x86-64 Vinix](tests/development/vm-installed-host.md#installed-sata-optical-replay),
   Alpine mounted the SATA ISO, detected the VirtIO disk and installed 28
   live-root packages before the serial login deadline. The
+  [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
+  started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
+  Vinix and verified a VirtIO disk write across two cold host boots. The
   [ARM64 guest integration check](tests/development/vm-installed-host.md#guest-integration-on-2-december-2026)
   verified the Alpine guest agent, a loopback-only forward and SSH that
   refused connections without a key and accepted the pinned key. The
@@ -3118,6 +3133,9 @@ records the native workflows and the remaining acceptance gates.
   descriptor with the native 9p driver on both architectures.
 - [ ] Qualify local databases, web/server workloads, SSH development and CI;
   provide automation/scheduled jobs with credentials and permissions under control.
+  The [native SQLite workflow](tests/development/README.md#native-development-workflow-checks)
+  verified commit, rollback, reopen and integrity as UID 1000 on ARM64 and
+  x86-64 with matching database artifacts.
   [Loopback HTTPS](tests/development/tls.md#2-december-2026-qualification)
   served the expected application response over TLS 1.2 and 1.3 as
   UID/GID 1000 on both architectures and rejected untrusted certificates
