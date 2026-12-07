@@ -218,6 +218,11 @@ and remove `quiet` from the kernel command line. Add `--debug-init`
 after `--early-console` to trace Alpine's boot-media discovery, including
 the `nlplug-findfs` device scan. [Alpine mkinitfs 3.12.0](https://github.com/alpinelinux/mkinitfs/blob/3.12.0/initramfs-init.in#L762-L774)
 
+Append `--sata-optical` after any diagnostics flags to present the ISO on
+the Q35 AHCI controller and load Alpine's AHCI driver at boot. The target
+disk remains VirtIO. The fixture follows new serial output while waiting for
+markers, including markers split across reads.
+
 Use `--readback STOPPED_STATE --x86-media` for a separate host readback
 after both media markers have been recorded and the Vinix host has shut
 down. Set `CC_X86_64`, `VINIX_DEBUGFS` or `VINIX_QEMU_IMG` when the
@@ -344,3 +349,18 @@ The 41-entry `native-discovery-SHA256SUMS` in the same state directory
 verified with SHA-256
 `22b86b355f849f951d71a07cbfeff6f6f90135978dcfa59d6dadae81b850b641`.
 It includes the stopped disk, nested transcript and the media comparison.
+
+#### Managed SATA optical control
+
+On 7 December 2026, the manager built from `1b3143227` with the SATA
+change in the retained patch booted Alpine Virt 3.22.2 with QEMU 11.1.3
+TCG on macOS. UEFI selected the SATA DVD-ROM and Linux mounted it
+read-only as `/dev/sr0`. The guest logged in on the serial console,
+wrote a marker to its VirtIO disk and powered down. Host `qemu-img check`
+passed and independent sector readback matched the expected marker.
+
+The 16-entry `host-SHA256SUMS` under
+`/Users/alex/.local/state/vinix/s17-sata.hxNTrM` verified with SHA-256
+`3f8a174599619d7d055b42c101af8deede06e69762d7e7a05140e7cb0748a3fe`.
+It covers the source patch, executable pins, staged media, serial
+transcript and marker readback.

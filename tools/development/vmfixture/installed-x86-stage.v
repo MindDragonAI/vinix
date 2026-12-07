@@ -7,7 +7,7 @@ import os
 import tools.development.devcore
 import tools.development.vmcore
 
-const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--early-console [--debug-init]]'
+const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--early-console [--debug-init]] [--sata-optical]'
 
 fn checked(args []string, log string) ! {
 	result := os.exec(args)
@@ -42,8 +42,11 @@ fn copy_runtime(packages string, source string, target string) ! {
 }
 
 fn stage(args []string) ! {
-	if args.len < 9 || args[9..] !in [[]string{}, ['--early-console'],
-		['--early-console', '--debug-init']] {
+	if args.len < 9 { return error(usage) }
+	sata_optical := args.len > 9 && args.last() == '--sata-optical'
+	end := args.len - int(sata_optical)
+	options := args[9..end]
+	if options !in [[]string{}, ['--early-console'], ['--early-console', '--debug-init']] {
 		return error(usage)
 	}
 	apks := devcore.Pin{os.real_path(args[0]), args[1]}
@@ -90,9 +93,10 @@ fn stage(args []string) ! {
 	}
 	// Native x86 installer media needs an explicit serial console under UEFI.
 	grub := state + '/grub.cfg'
-	kernel_log := if args.len >= 10 { 'earlycon=uart8250,io,0x3f8,115200n8' } else { 'quiet' }
-	discovery := if args.len == 11 { ' debug_init' } else { '' }
-	os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,virtio_scsi console=ttyS0,115200 ${kernel_log}${discovery}\n initrd /boot/initramfs-virt\n}\n')!
+	kernel_log := if options.len > 0 { 'earlycon=uart8250,io,0x3f8,115200n8' } else { 'quiet' }
+	discovery := if options.len == 2 { ' debug_init' } else { '' }
+	optical_driver := if sata_optical { 'ahci' } else { 'virtio_scsi' }
+	os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,${optical_driver} console=ttyS0,115200 ${kernel_log}${discovery}\n initrd /boot/initramfs-virt\n}\n')!
 	iso := '/opt/installer.iso'
 	checked(['xorriso', '-return_with', 'FAILURE', '32', '-indev', alpine.path, '-outdev', root + iso,
 		'-map', grub, '/boot/grub/grub.cfg', '-boot_image', 'any', 'replay'],
@@ -106,6 +110,7 @@ fn stage(args []string) ! {
 		qemu_img:       devcore.Pin{image_path, devcore.file_hash(root + image_path)!}
 		disk_size_mib:  64
 		installer_iso:  devcore.Pin{iso, devcore.file_hash(root + iso)!}
+		installer_bus:  if sata_optical { 'sata' } else { 'virtio-scsi' }
 		firmware_code:  devcore.Pin{'/opt/code.fd', code.sha256}
 		firmware_vars:  devcore.Pin{'/opt/vars.fd', vars.sha256}
 		jit:            true

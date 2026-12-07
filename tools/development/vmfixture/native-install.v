@@ -69,12 +69,36 @@ fn run(program string, arguments []string) ! {
 
 fn wait_serial(mut manager os.Process, mut serial unix.StreamConn, connected bool, marker string, timeout int) ! {
 	deadline := time.sys_mono_now() + u64(timeout) * u64(time.second)
-	mut buffer := []u8{len: 4096}
+	path := state + '/serial.log'
+	failure := '\nVINIX_NATIVE_FAILED'
+	overlap := if marker.len > failure.len { marker.len - 1 } else { failure.len - 1 }
+	mut offset := u64(0)
+	mut tail := ''
+	mut log_buffer := []u8{len: 4096}
+	mut socket_buffer := []u8{len: 4096}
+	mut failed := false
 	for time.sys_mono_now() < deadline {
-		log := os.read_file(state + '/serial.log') or { '' }
-		if log.contains(marker) { return }
-		if log.contains('\nVINIX_NATIVE_FAILED') || !manager.is_alive() { break }
-		if !connected || (serial.read(mut buffer) or { 0 }) == 0 { time.sleep(100 * time.millisecond) }
+		stat := os.stat(path) or {
+			if err.code() != C.ENOENT { return err }
+			os.Stat{}
+		}
+		size := stat.size
+		if offset < size {
+			mut log := os.open(path)!
+			defer { log.close() }
+			log.seek(i64(offset), .start)!
+			for offset < size {
+				count := log.read(mut log_buffer)!
+				offset += u64(count)
+				text := tail + log_buffer[..count].bytestr()
+				if text.contains(marker) { return }
+				if text.contains(failure) { failed = true }
+				// A marker can straddle consecutive reads.
+				tail = if text.len > overlap { text[text.len - overlap..] } else { text }
+			}
+		}
+		if failed || !manager.is_alive() { break }
+		if !connected || (serial.read(mut socket_buffer) or { 0 }) == 0 { time.sleep(100 * time.millisecond) }
 	}
 	eprintln(os.read_file(state + '/qemu.log') or { '' })
 	eprintln(os.read_file(state + '/serial.log') or { '' })

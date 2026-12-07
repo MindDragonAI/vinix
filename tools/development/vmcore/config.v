@@ -20,6 +20,7 @@ pub:
 	disk_size_mib int
 	disk_bus      string = 'virtio'
 	installer_iso devcore.Pin
+	installer_bus string = 'virtio-scsi'
 	firmware_code devcore.Pin
 	firmware_vars devcore.Pin
 	// TCG's executable mappings require an explicitly authorized JIT policy
@@ -71,6 +72,10 @@ fn validate_settings(config Config) ! {
 	}
 	if config.disk_bus != 'virtio' && (config.disk_bus != 'sata' || config.architecture != 'x86_64') {
 		return error('disk bus must be virtio or x86_64 SATA')
+	}
+	if config.installer_bus != 'virtio-scsi'
+		&& (config.installer_bus != 'sata' || config.architecture != 'x86_64') {
+		return error('installer bus must be virtio-scsi or x86_64 SATA')
 	}
 	if (config.installer_iso.path == '') != (config.installer_iso.sha256 == '') {
 		return error('configure an installer ISO with both a path and SHA-256')
@@ -170,9 +175,13 @@ fn boot_arguments_files(config Config, state string, install bool, vars string, 
 		'${disk_device},drive=disk' + if install { ',bootindex=1' } else { '' }]
 	if install {
 		result << ['-drive',
-			'if=none,id=installer,format=raw,media=cdrom,readonly=on,file=${state}/installer.iso',
-			'-device', 'virtio-scsi-pci,id=installer-scsi', '-device',
-			'scsi-cd,drive=installer,bus=installer-scsi.0,bootindex=0']
+			'if=none,id=installer,format=raw,media=cdrom,readonly=on,file=${state}/installer.iso']
+		if config.installer_bus == 'sata' {
+			result << ['-device', 'ide-cd,drive=installer,bus=ide.2,bootindex=0']
+		} else {
+			result << ['-device', 'virtio-scsi-pci,id=installer-scsi', '-device',
+				'scsi-cd,drive=installer,bus=installer-scsi.0,bootindex=0']
+		}
 	}
 	if config.serial_console {
 		result << ['-chardev',

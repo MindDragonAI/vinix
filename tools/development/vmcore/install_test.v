@@ -89,8 +89,16 @@ fn wait_for_install_vm(state string) ! {
 }
 
 fn test_install_provisions_blank_disk_and_does_not_change_normal_boot() {
-	qemu := os.find_abs_path_of_executable('qemu-system-aarch64') or {
-		println('SKIP: managed installation test requires qemu-system-aarch64')
+	check_install_boot('aarch64', 'virtio', 'virtio-scsi', 'edk2-arm-vars.fd')!
+}
+
+fn test_x86_sata_installer_and_disk_use_separate_ports() {
+	check_install_boot('x86_64', 'sata', 'sata', 'edk2-i386-vars.fd')!
+}
+
+fn check_install_boot(architecture string, disk_bus string, installer_bus string, vars_file string) ! {
+	qemu := os.find_abs_path_of_executable('qemu-system-${architecture}') or {
+		println('SKIP: managed installation test requires qemu-system-${architecture}')
 		return
 	}
 	image_tool := os.find_abs_path_of_executable('qemu-img')!
@@ -108,16 +116,18 @@ fn test_install_provisions_blank_disk_and_does_not_change_normal_boot() {
 	iso := root + '/boot media.iso'
 	os.write_file(iso, 'read-only test media'.repeat(2048))!
 	config := Config{
-		architecture:   'aarch64'
+		architecture:   architecture
 		memory_mib:     128
 		disk_size_mib:  128
+		disk_bus:       disk_bus
 		installer_iso:  installer_pin(iso)!
+		installer_bus:  installer_bus
 		serial_console: true
 		start_paused:   true
 		qemu:           installer_pin(qemu)!
 		qemu_img:       installer_pin(image_tool)!
-		firmware_code:  installer_pin(firmware + '/edk2-aarch64-code.fd')!
-		firmware_vars:  installer_pin(firmware + '/edk2-arm-vars.fd')!
+		firmware_code:  installer_pin(firmware + '/edk2-${architecture}-code.fd')!
+		firmware_vars:  installer_pin(firmware + '/' + vars_file)!
 	}
 	cli := installer_cli(root)!
 	state := root + '/vm'
@@ -180,5 +190,25 @@ fn test_install_provisions_blank_disk_and_does_not_change_normal_boot() {
 			assert symlink.status != 0 && symlink.stderr.contains('must be a regular file'), symlink.stderr
 			assert os.is_link(stored_iso)
 		}
+	}
+}
+
+fn test_installer_bus_defaults_to_virtio_scsi_and_restricts_sata_to_x86() ! {
+	state := '/tmp/vinix-vm'
+	legacy := json2.decode[Config]('{"architecture":"x86_64"}', strict: true)!
+	assert legacy.installer_bus == 'virtio-scsi'
+	assert boot_arguments(legacy, state, true)!.contains('scsi-cd,drive=installer,bus=installer-scsi.0,bootindex=0')
+	sata := Config{...legacy, installer_bus: 'sata'}
+	validate_settings(sata)!
+	sata_boot := boot_arguments(sata, state, true)!
+	assert sata_boot.contains('ide-cd,drive=installer,bus=ide.2,bootindex=0')
+	assert !sata_boot.contains('virtio-scsi-pci,id=installer-scsi')
+	assert !arguments(sata, state)!.any(it.contains('installer'))
+	for invalid in [Config{...sata, architecture: 'aarch64'}, Config{...sata, installer_bus: 'ide'}] {
+		validate_settings(invalid) or {
+			assert err.msg().contains('installer bus')
+			continue
+		}
+		assert false, 'unsupported installer bus was accepted'
 	}
 }

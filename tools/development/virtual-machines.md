@@ -157,9 +157,12 @@ the guest architecture. Enable the serial console for interactive access.
 `disk_size_mib` accepts 64 to 4,194,304 MiB. An existing raw disk pin can also
 be used with an installer ISO for recovery. `init` imports the ISO into the
 private state directory and verifies that copy. `start-install` verifies the
-copy again and presents it to the guest as a read-only virtio-SCSI CD-ROM with
-boot priority over the existing virtio disk. For a serial install, select media
-with both guest storage drivers and serial support in its bootloader and installer.
+copy again and presents it as a read-only CD-ROM with boot priority over the
+managed disk. The default `installer_bus` is `virtio-scsi`. For x86-64 installers
+that need AHCI, set `"installer_bus": "sata"`. The optical bus is independent of
+`disk_bus`, so the managed disk can use VirtIO or a separate SATA port.
+For a serial install, select media with the chosen guest storage drivers and
+serial support in its bootloader and installer.
 [QEMU device boot order](https://www.qemu.org/docs/master/system/bootindex.html)
 
 ```
