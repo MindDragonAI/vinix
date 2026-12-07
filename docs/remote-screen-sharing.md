@@ -946,6 +946,30 @@ passed complete byte and metadata checks against the source workspace.
 Its SHA-256 is
 `2e35c36f8b4bf184842d7df528153948d0981895196ac6c92ee917033580d177`.
 
+### Graphical OpenSSH compositor reload qualification
+
+Fixture revision `4402c7fba` passed with packaged OpenSSH 9.9p2 on AArch64
+QEMU HVF and x86-64 QEMU TCG using the pinned `2618a06c5` desktop. The
+approved viewer matched all 307,200 local pixels and queued a framebuffer
+request while video was paused. The guest fixture then sent SIGHUP to the
+ordinary compositor owned by the session manager.
+
+The original viewer received EOF with no response to its pending request.
+Its pinned SSH forward stayed connected and refused the retired invitation.
+Both guests observed a fresh first-frame marker with the same compositor
+PID, active-seat inode, and account. The owner-only journal contained the
+start, handshake, pause, stop and one `screen_share_stopped_session_end`
+record in that order. The records exposed no viewer or executable details.
+[Compositor reload fixture](../tests/remote-screen-sharing/ssh/README.md#compositor-reload-with-a-pending-framebuffer-request)
+
+The existing AArch64 graphical pending-consent regression also passed.
+All 38 native RFB cases passed with manual allocation and with
+AddressSanitizer and UndefinedBehaviorSanitizer. Restoration matched all
+117 archive entries and all four fixture executable checksums. The
+archive is at
+`~/.local/state/vinix/section18-graphical-reload.GxZLgC/compositor-reload.tar.gz`
+with SHA-256 `60e5319ac85d051da0faa52e68a21c1a09c38394704b9eab6f586f5baae4e0e2`.
+
 ### Remote control expiry qualification
 
 Revision `c7d579700` passed all 27 native transport cases with manual
