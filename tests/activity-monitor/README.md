@@ -1294,6 +1294,39 @@ with SHA-256 `29022f9d4cd8d6e8855f8eda6c48615c9edcad447915b994ff1bdff4d9ac121c`.
 The verified restoration matched all 3,159 typed entries and hard-link
 groups in the retained source patch, guest workspaces, logs, and package.
 
+### Paged anonymous charge qualification
+
+Revision `40d321669` passed the packaged `paged-anonymous` fixture on AArch64
+HVF and x86-64 TCG with the retained `14021c7db` kernels. The verified reader
+matched `memory.stat` in the leaf and its ancestor. Each reported zero after
+denied pageout, 262,144 bytes after successful pageout, and zero after unmap.
+A same-device bind over `memory.stat` withheld the breakdown while the
+independent total stayed readable. Both guests recorded a QMP guest shutdown.
+
+All four native reader files, 118 Activity Monitor integration cases, and
+16 heap and lifetime cases passed. The focused memory reader file also
+passed AddressSanitizer and UndefinedBehaviorSanitizer. The native Groups
+checks covered measured zero, absent or substituted fields, all six desktop
+languages, and a scroll viewport showing only the paged field. The Groups
+lifetime fixture retained zero bytes across 24 repeated refreshes and draws.
+
+The initial production hook hit V 0.5.3 `8f00b73`'s exhaustiveness check in
+the existing renderer for ui2's `opengl` element. The same publisher ran from
+a detached `40d321669` checkout with retained V 0.5.2 `8f7ab54` and the same
+ui2 revision. It published AArch64 version `218826762 18943072` with SHA-256
+`d5ad6c933a76c99fbd29c97023b1a705edb65805d448a25bfcde82012005c898`.
+The shared route returned the exact binary and version. An isolated live
+install verified the same bytes, ownership and mode, kept the packaged
+desktop checksum, and recorded a QMP guest shutdown.
+[Live installation fixture](live-sync/README.md)
+
+The durable archive restored all 80 typed entries, including the installed
+package, guest binaries and observer. It is at
+`~/.local/state/vinix/section18-activity-paged.NgDuP9/paged-anonymous-charge.tar.gz`
+with SHA-256 `f6e5b45a95b9a87c5a3bfb4d072b5a7bc142888cac776545f2fde80a492414a5`.
+Host storage interrupted the first archive write. The checked RAM copy was
+resumed on disk and the completed archive passed a fresh restoration.
+
 ### Group disk I/O qualification
 
 Revision `b727dd448` passed on AArch64 HVF and x86-64 TCG with the retained
