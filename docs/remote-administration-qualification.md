@@ -115,6 +115,13 @@ refuses to close leaves the share active and that an accepted close or
 handoff disconnects the viewer without recording an application path.
 [Approved desktop teardown qualification](remote-screen-sharing.md#approved-desktop-teardown-qualification)
 
+Both graphical OpenSSH guests reloaded the compositor while a viewer had a
+framebuffer request pending in a paused share. Reload closed the viewer,
+retired the endpoint and recorded one private session-end event. The
+original SSH forward stayed connected, and the same desktop seat presented
+a fresh first frame.
+[Graphical OpenSSH compositor reload qualification](remote-screen-sharing.md#graphical-openssh-compositor-reload-qualification)
+
 An approved remote-control grant expires after five minutes. The viewer's
 held input is released and the connection returns to view-only. Starting
 another grant requires a fresh invitation and local approval. Both guest
@@ -525,6 +532,12 @@ for the same verified live process. Both guest architectures matched the
 kernel counters for an ordinary worker and refused reports after exit,
 revoked access, and procfs substitution.
 [Process page-fault report qualification](system-diagnostics.md#process-page-fault-report-qualification)
+
+`vinix-admin diagnostics process-limits-json` reports the open-file,
+locked-memory and address-space limits of an inspectable process. It
+distinguishes a finite zero from an unlimited value and uses the caller's
+existing inspection permissions.
+[Process resource limits qualification](system-diagnostics.md#process-resource-limits-qualification)
 
 `vinix-diagnostics process-cpu-json` reports user and system CPU time for an
 authorized live process. `process-cpu-delta-json` reports increases during an
@@ -2120,6 +2133,12 @@ between two approved signed release caches. Native signed fixtures covered
 both architectures. The retained x86-64 signed previews matched all six
 independently extracted Limine files and rejected altered inputs or approvals.
 [Signed bootloader comparison qualification](system-update-review.md#signed-bootloader-comparison-qualification)
+
+`vinix-system-update export-bootloader-changes` verifies two approved
+signed releases and reports whether their bootloader receipts changed and
+how many tracked members changed. The retained x86-64 previews and signed
+AArch64 fixtures passed the count and approval checks.
+[Signed bootloader count export qualification](system-update-review.md#signed-bootloader-count-export-qualification)
 
 `vinix-system-update compare-native-desktop` compares the signed build
 receipt and shipped compositor, native services, and diagnostics boot link

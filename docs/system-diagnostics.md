@@ -741,6 +741,32 @@ rows. When no resource can be verified, access is denied, or the target
 exits or changes identity, the command returns an error with empty standard
 output.
 
+#### Process resource limits qualification
+
+Revision `29f45e6ab` passed 27 native diagnostics and administrative CLI
+test files. Three focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. The native checks distinguished finite zero
+from unlimited and verified that malformed or duplicate rows are omitted.
+
+The packaged `process-limits` fixture passed on AArch64 QEMU HVF and x86-64
+QEMU TCG. Both guests compared direct and administrative reports to
+`getrlimit` under root and UID 1000. They checked finite open-file and
+address-space limits, a zero locked-memory limit, and unlimited limits.
+Both guests refused foreign and nondumpable targets, an exited process,
+and a substituted procfs `limits` file. The existing `process-diagnostics`
+regression passed on both architectures. All four runs ended with QMP
+guest shutdown.
+
+The first fixture lowered the address-space limit in the verifying process.
+The final fixture applies it to a separate worker that checks the staged
+limits before waiting for the verifier. The diagnostics binaries matched
+by SHA-256 on each architecture across both builds.
+
+The evidence archive restored all 124 entries, including the logs from
+the first fixture and all six staged executable hashes. It is at
+`~/.local/state/vinix/section18-process-limits.pccDLR/process-limits.tar.gz`
+with SHA-256 `821756e18dc28ced957eaad856c12f276543846ec526838b56168940cb062913`.
+
 ### Read per-process page faults
 
 ```sh
