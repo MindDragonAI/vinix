@@ -258,14 +258,6 @@ fn syscall_linux_sched_rr_get_interval(_ voidptr, raw_pid int, interval_ptr u64)
 	return 0, 0
 }
 
-// No eBPF interpreter, verifier, attachment or device-cgroup enforcement is
-// implemented. Report the Linux absent-syscall error so callers can select an
-// explicit fallback or refuse to launch. A dummy descriptor must never make a
-// sandbox believe that its access policy was installed.
-fn syscall_linux_bpf(_ voidptr, _cmd int, _attr u64, _size u32) (u64, u64) {
-	return errno.err, errno.enosys
-}
-
 const mb_global = i32(1 << 0)
 const mb_global_expedited = i32(1 << 1)
 const mb_register_global_bit = u8(2)

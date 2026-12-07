@@ -67,7 +67,7 @@ pub fn initialise() {
 	for name in ['urandom', 'random']! {
 		mut rng := &URandom{}
 		rng.stat.blksize = 4096
-		rng.stat.rdev = resource.create_dev_id()
+		rng.stat.rdev = if name == 'random' { resource.linux_dev_random } else { resource.linux_dev_urandom }
 		rng.stat.mode = 0o666 | stat.ifchr
 		rng.can_mmap = true
 		fs.devtmpfs_add_device(rng, name)

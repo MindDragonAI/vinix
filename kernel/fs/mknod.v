@@ -328,7 +328,8 @@ pub fn syscall_mknodat(_ voidptr, dirfd int, _path charptr, mode u32, dev u64) (
 	// A device node needs the privilege to make one; a FIFO or a plain file
 	// does not, exactly as on Linux.
 	if (kind == stat.ifchr || kind == stat.ifblk)
-		&& (!proc.mac_trusted() || !proc.current_has_capability(proc.cap_mknod)) {
+		&& (!proc.mac_trusted() || !proc.current_has_capability(proc.cap_mknod)
+		|| !cgroup_device_mknod_permitted(kind, dev)) {
 		return errno.err, errno.eperm
 	}
 

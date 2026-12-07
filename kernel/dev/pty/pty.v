@@ -214,17 +214,17 @@ fn initialise_termios(mut settings termios.Termios) {
 	settings.c_cc[termios.vmin] = 1
 }
 
-fn initialise_stat(mut info stat.Stat, mode u32) {
+fn initialise_stat(mut info stat.Stat, mode u32, rdev u64) {
 	info.size = 0
 	info.blocks = 0
 	info.blksize = 512
-	info.rdev = resource.create_dev_id()
+	info.rdev = rdev
 	info.mode = mode | stat.ifchr
 }
 
 pub fn initialise() {
 	ptmx_res = &Ptmx{}
-	initialise_stat(mut ptmx_res.stat, 0o666)
+	initialise_stat(mut ptmx_res.stat, 0o666, resource.linux_dev_ptmx)
 	ptmx_res.status = file.pollout
 	fs.devtmpfs_add_device(ptmx_res, 'ptmx')
 	// A devpts filesystem carries its own ptmx, as on Linux. A container's
@@ -292,10 +292,10 @@ fn (mut this Ptmx) open(_flags int) ?&resource.Resource {
 		refcount: 1
 		pair: pair
 	}
-	initialise_stat(mut master.stat, 0o666)
+	initialise_stat(mut master.stat, 0o666, resource.linux_dev_ptmx)
 	// Only the account that opened ptmx should be able to open the slave by name.
 	process := proc.current_thread().process
-	initialise_stat(mut slave.stat, 0o600)
+	initialise_stat(mut slave.stat, 0o600, resource.linux_dev_pts_first + u64(id))
 	slave.stat.uid = process.fsuid
 	slave.stat.gid = process.fsgid
 	// Boxes of the endpoints themselves, so that the handles share their

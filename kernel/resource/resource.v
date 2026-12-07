@@ -254,14 +254,22 @@ __global (
 	dev_id_counter = u64(1)
 )
 
-// Linux reserves these numbers for the three fixed memory streams.
+// Fixed Linux numbers for devices commonly admitted by OCI policy.
 pub const linux_dev_null = u64(0x103)
 pub const linux_dev_zero = u64(0x105)
 pub const linux_dev_full = u64(0x107)
+pub const linux_dev_random = u64(0x108)
+pub const linux_dev_urandom = u64(0x109)
+pub const linux_dev_tty = u64(0x500)
+pub const linux_dev_console = u64(0x501)
+pub const linux_dev_ptmx = u64(0x502)
+pub const linux_dev_pts_first = u64(0x8800)
+pub const linux_dev_pts_end = linux_dev_pts_first + 256
 
 pub fn create_dev_id() u64 {
 	mut id := katomic.inc(mut &dev_id_counter)
-	for id == linux_dev_null || id == linux_dev_zero || id == linux_dev_full {
+	for (id in [linux_dev_null, linux_dev_zero, linux_dev_full, linux_dev_random, linux_dev_urandom,
+		linux_dev_tty, linux_dev_console, linux_dev_ptmx]! || (id >= linux_dev_pts_first && id < linux_dev_pts_end)) {
 		id = katomic.inc(mut &dev_id_counter)
 	}
 	return id

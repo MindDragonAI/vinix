@@ -221,4 +221,24 @@ part of the kernel lifetime work. File cache ownership, memory protection
 this change. Legacy files for those controls retain their existing readback
 behavior. A zero anonymous memory limit uses the existing one-byte sentinel.
 
+## Device access policy
+
+An administrator in the initial user namespace can load a Linux
+`BPF_PROG_TYPE_CGROUP_DEVICE` program and attach it to an open cgroup directory
+with `BPF_F_ALLOW_MULTI`. Programs on a group and its ancestors must all
+permit a device open or `mknod`. `O_PATH` can still obtain a path descriptor.
+Existing open descriptions keep their access. A device alias must pass both
+its advertised identity and the identity of the backing device.
+
+Each group accepts up to 64 programs. Attachment keeps a program alive when
+its original descriptor closes. Explicit detach and cgroup removal release
+that reference. Replacement changes the attachment atomically. A query can
+return the direct attachments or include inherited policy.
+
+The validator accepts the bounded forward-only instruction subset used by
+OCI device filters. The read-only context supplies the operation, device
+type and major/minor numbers. Maps, helpers, loops, arbitrary memory access,
+and JIT execution are outside this interface. An unsupported filter is
+rejected before attachment. [OCI lifecycle tests](../tests/development/oci.md)
+
 See [acceptance tests](../tests/resource-groups/README.md).

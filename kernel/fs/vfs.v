@@ -987,6 +987,10 @@ fn fd_create_from_node(mut node VFSNode, flags int, identity &lib.MountContext, 
  retain_open_origin(mut node_resource)?
  mut origin_transferred := false
  defer { if !origin_transferred { resource.release_resource(mut node_resource) } }
+	if !cgroup_device_open_permitted(mut node_resource, flags) {
+		errno.set(errno.eperm)
+		return none
+	}
 	// O_PATH names the node without opening it: no device or FIFO open runs,
 	// as Linux skips f_op->open. bubblewrap binds /dev/tty from an O_PATH
 	// descriptor in a process with no controlling terminal.

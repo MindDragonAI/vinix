@@ -35,6 +35,7 @@ import time
 import kbudget
 
 const cgroup_controllers = ['cpuset', 'cpu', 'io', 'memory', 'pids']
+const cgroup_hierarchy_max_depth = 64
 
 // The interface files every cgroup directory has. The generated ones are
 // answered from the tree; the rest read back what was last written, starting
@@ -118,6 +119,8 @@ pub mut:
 	parent  &CGroup  = unsafe { nil }
 	next_account &CGroup = unsafe { nil }
 	subtree []string
+	device_programs &CGroupDeviceAttachment = unsafe { nil }
+	device_program_count int
 	// What its limits are and what it has used; nil for the root, which has
 	// no limits.
 	account &proc.CGroupAccount = unsafe { nil }
@@ -225,7 +228,7 @@ fn create_cgroup_directory(parent &VFSNode, name string, parent_group &CGroup) &
 	cgroup_hierarchy_lock.acquire()
 	defer { cgroup_hierarchy_lock.release() }
 	depth := if parent_group == unsafe { nil } { 0 } else { parent_group.depth + 1 }
-	if depth > 64 || (parent_group != unsafe { nil } && parent_group.removed) {
+	if depth > cgroup_hierarchy_max_depth || (parent_group != unsafe { nil } && parent_group.removed) {
 		errno.set(errno.enospc)
 		return unsafe { nil }
 	}
@@ -1360,6 +1363,7 @@ pub fn cgroup_may_remove(node &VFSNode) ?bool {
 	}
 	mut removed := unsafe { group }
 	removed.removed = true
+	clear_cgroup_device_programs(mut removed)
 	mut ancestor := group.parent
 	for ancestor != unsafe { nil } { ancestor.descendants--; ancestor = ancestor.parent }
 	return true
