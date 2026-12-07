@@ -592,6 +592,24 @@ The archive restored all 92 typed entries. It is stored at
 `~/.local/state/vinix/section18-thread-cpu.tL1zRe/thread-cpu.tar.gz`
 with SHA-256 `ca1412625277d2b473adba12e0cce0dc7a731ef856580dd5d2bd6e3c9cd87f0b`.
 
+### Measure CPU time across a process's threads
+
+```sh
+vinix-admin diagnostics process-threads-cpu-delta-json PID SECONDS
+vinix-diagnostics process-threads-cpu-delta-json PID SECONDS
+```
+
+Measure one inspectable process's user and system CPU time by thread over
+1 to 10 seconds. The version 1 JSON report includes the `pid` and up to 128
+rows in `threads`, ordered by numeric `tid`. Each row includes `user_ns`,
+`system_ns`, and the actual `elapsed_ms` between that thread's samples.
+The CPU counters have 10 ms resolution. Zeroes indicate no measured work
+for that thread during the interval.
+
+The command keeps each thread identity pinned during sampling. A detected
+membership change, revoked access, incomplete sample, or counter rollback
+ends the measurement with an error and empty standard output.
+
 ### Read per-process resident memory
 
 ```sh

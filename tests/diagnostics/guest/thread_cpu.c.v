@@ -17,6 +17,19 @@ struct GuestThreadCpu {
 	elapsed_ms ?u64
 }
 
+struct GuestProcessThreadsCpu {
+	version int                  @[required]
+	pid     int                  @[required]
+	threads []GuestThreadCpuDelta @[required]
+}
+
+struct GuestThreadCpuDelta {
+	tid        int @[required]
+	user_ns    u64 @[required]
+	system_ns  u64 @[required]
+	elapsed_ms u64 @[required]
+}
+
 fn thread_cpu_worker(context voidptr) voidptr {
 	reader := unsafe { *(&Reader(context)) }
 	for {
@@ -46,8 +59,29 @@ fn decode_thread_cpu(result os.Result, pid int, tid int) !GuestThreadCpu {
 	return report
 }
 
+fn observed_cpu_threads(mut observer os.Process, pid int, tid int, minimum_ms u64) ![2]GuestThreadCpuDelta {
+	observer.wait()
+	output := observer.stdout_slurp()
+	if observer.code != 0 { return error('process thread CPU command failed: ${observer.stderr_slurp()}') }
+	report := json2.decode[GuestProcessThreadsCpu](output, strict: true)!
+	mut expected := [pid, tid]
+	expected.sort()
+	if report.version != 1 || report.pid != pid || report.threads.map(it.tid) != expected
+		|| report.threads.any(it.elapsed_ms < minimum_ms) {
+		return error('process thread CPU command reported an invalid inventory or interval: ${output}')
+	}
+	if report.threads[0].tid == pid { return [report.threads[0], report.threads[1]]! }
+	return [report.threads[1], report.threads[0]]!
+}
+
 fn require_thread_cpu_workload(pid int, tid int, gate int, ready int) ! {
 	before := kernel_thread_cpu(pid, tid)!
+	mut group := os.new_process(admin_program)
+	group.set_args(['diagnostics', 'process-threads-cpu-delta-json', pid.str(), '6'])
+	group.set_redirect_stdio()
+	group.run()
+	defer { close_observer(mut group) }
+	wait_for_diagnostics_sleep(mut group)!
 	mut sampler := start_observer(['thread-cpu-delta-json', pid.str(), tid.str(), '5'])
 	defer { close_observer(mut sampler) }
 	wait_for_diagnostics_sleep(mut sampler)!
@@ -62,6 +96,11 @@ fn require_thread_cpu_workload(pid int, tid int, gate int, ready int) ! {
 		|| view.user_ns != after[0] - before[0] || view.system_ns != after[1] - before[1] {
 		return error('thread CPU interval did not match the worker workload: ${view}')
 	}
+	rows := observed_cpu_threads(mut group, pid, tid, 5900)!
+	group_worker := rows[1]
+	if group_worker.user_ns != view.user_ns || group_worker.system_ns != view.system_ns {
+		return error('group CPU report did not match the busy worker: ${group_worker}')
+	}
 	args := ['thread-cpu-json', pid.str(), tid.str()]
 	direct := run(program, args)
 	alias := run(admin_program, ['diagnostics', ...args])
@@ -73,6 +112,9 @@ fn require_thread_cpu_workload(pid int, tid int, gate int, ready int) ! {
 
 fn require_idle_thread_cpu(pid int, tid int) ! {
 	before := kernel_thread_cpu(pid, pid)!
+	mut group := start_observer(['process-threads-cpu-delta-json', pid.str(), '4'])
+	defer { close_observer(mut group) }
+	wait_for_diagnostics_sleep(mut group)!
 	mut sampler := start_observer(['thread-cpu-delta-json', pid.str(), tid.str(), '3'])
 	defer { close_observer(mut sampler) }
 	wait_for_diagnostics_sleep(mut sampler)!
@@ -84,17 +126,28 @@ fn require_idle_thread_cpu(pid int, tid int) ! {
 	if before == after || (view.elapsed_ms or { u64(0) }) < 2900 || view.user_ns != 0 || view.system_ns != 0 {
 		return error('idle thread interval included CPU used by its sibling: ${view}')
 	}
+	rows := observed_cpu_threads(mut group, pid, tid, 3900)!
+	if rows[0].user_ns == 0 || rows[0].system_ns == 0 || rows[1].user_ns != 0 || rows[1].system_ns != 0 {
+		return error('group CPU report assigned activity to the wrong thread: ${rows}')
+	}
 }
 
 fn require_revoked_thread_cpu(pid int, tid int) ! {
+	mut group := start_observer(['process-threads-cpu-delta-json', pid.str(), '3'])
+	defer { close_observer(mut group) }
+	wait_for_diagnostics_sleep(mut group)!
 	mut sampler := start_observer(['thread-cpu-delta-json', pid.str(), tid.str(), '2'])
 	defer { close_observer(mut sampler) }
 	wait_for_diagnostics_sleep(mut sampler)!
 	if C.prctl(C.PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 { return error('could not revoke thread inspection') }
 	sampler.wait()
+	group.wait()
 	if C.prctl(C.PR_SET_DUMPABLE, 1, 0, 0, 0) != 0 { return error('could not restore thread inspection') }
 	if sampler.code != 1 || sampler.stdout_slurp() != '' || !sampler.stderr_slurp().contains('permission denied') {
 		return error('thread CPU interval printed a report after inspection was revoked')
+	}
+	if group.code != 1 || group.stdout_slurp() != '' || !group.stderr_slurp().contains('permission denied') {
+		return error('process thread CPU report was printed after inspection was revoked')
 	}
 }
 
@@ -102,6 +155,7 @@ fn thread_cpu_ordinary() ! {
 	if !ordinary_group_credentials() { return error('cannot switch to ordinary thread CPU observer') }
 	check_denied(admin_program, ['diagnostics', 'thread-cpu-json', '1', '1'])!
 	check_denied(admin_program, ['diagnostics', 'thread-cpu-delta-json', '1', '1', '1'])!
+	check_denied(admin_program, ['diagnostics', 'process-threads-cpu-delta-json', '1', '1'])!
 	mut gate := [2]i32{}
 	mut ready := [2]i32{}
 	if C.pipe(&gate[0]) != 0 || C.pipe(&ready[0]) != 0 {
@@ -121,6 +175,9 @@ fn thread_cpu_ordinary() ! {
 	require_thread_cpu_workload(pid, tid, gate[1], ready[0])!
 	require_idle_thread_cpu(pid, tid)!
 	require_revoked_thread_cpu(pid, tid)!
+	mut group := start_observer(['process-threads-cpu-delta-json', pid.str(), '3'])
+	defer { close_observer(mut group) }
+	wait_for_diagnostics_sleep(mut group)!
 	mut sampler := start_observer(['thread-cpu-delta-json', pid.str(), tid.str(), '2'])
 	defer { close_observer(mut sampler) }
 	wait_for_diagnostics_sleep(mut sampler)!
@@ -130,15 +187,21 @@ fn thread_cpu_ordinary() ! {
 	if sampler.code != 1 || sampler.stdout_slurp() != '' || sampler.stderr_slurp() == '' {
 		return error('thread CPU interval printed a report after its worker exited')
 	}
+	group.wait()
+	if group.code != 1 || group.stdout_slurp() != '' || group.stderr_slurp() == '' {
+		return error('process thread CPU report was printed after a worker exited')
+	}
 }
 
 fn test_thread_cpu_guest() ! {
 	help := run(admin_program, ['help', 'diagnostics'])
 	if !help.output.contains('diagnostics thread-cpu-json PID TID')
-		|| !help.output.contains('diagnostics thread-cpu-delta-json PID TID SECONDS') {
+		|| !help.output.contains('diagnostics thread-cpu-delta-json PID TID SECONDS')
+		|| !help.output.contains('diagnostics process-threads-cpu-delta-json PID SECONDS') {
 		return error('thread CPU reports missing from administrative help')
 	}
 	check_no_process_counter_report(['thread-cpu-delta-json', '1', '1', '11'])!
+	check_no_process_counter_report(['process-threads-cpu-delta-json', '1', '11'])!
 	child := C.fork()
 	if child == 0 {
 		thread_cpu_ordinary() or {
@@ -154,4 +217,5 @@ fn test_thread_cpu_guest() ! {
 		return error('ordinary thread CPU check failed')
 	}
 	report('HWTEST THREAD CPU PASS per-thread user and system times, sibling isolation and caller scope')
+	report('HWTEST PROCESS THREADS CPU PASS ordered thread intervals, sibling usage and incomplete-report refusal')
 }

@@ -165,11 +165,12 @@ fn main() {
 			timeout:  90
 		}, hwhost.Scenario{
 			name:     'thread-cpu'
-			about:    'user and kernel CPU time for a caller-inspectable non-leader thread'
+			about:    'user and kernel CPU time for verified threads and complete process thread groups'
 			arches:   ['aarch64', 'x86_64']
-			required: ['HWTEST START thread-cpu', 'HWTEST THREAD CPU PASS', 'HWTEST PASS thread-cpu']
+			required: ['HWTEST START thread-cpu', 'HWTEST THREAD CPU PASS',
+				'HWTEST PROCESS THREADS CPU PASS', 'HWTEST PASS thread-cpu']
 			ending:   .poweroff
-			timeout:  55
+			timeout:  95
 		}, hwhost.Scenario{
 			name:     'syscall-policy-crash'
 			about:    'retained syscall-site stack for a seccomp process kill, limited to the eligible account'
