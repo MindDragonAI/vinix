@@ -946,6 +946,35 @@ durable archive at
 Its SHA-256 is
 `7d8fb3038ac0ad61c110f0e16fa2d672134ce46221d69bfeb10731f451e95575`.
 
+### Graphical OpenSSH control expiry qualification
+
+Fixture revision `7dd0aff3c` passed on AArch64 QEMU HVF and x86-64 QEMU
+TCG. Both guests ran packaged OpenSSH 9.9p2 and the pinned `2618a06c5`
+compositor. The desktop owner chose **Share with control (5 min)** for
+Calculator. The original viewer typed `7` just after approval and `5`
+at 290.158 and 290.288 seconds after approval, respectively. No local
+input reached Calculator between approval and expiry.
+
+The owner-only journals recorded control expiry at 300.001 and 300.108
+seconds after the grant, respectively. The hosts observed expiry at
+300.083 and 300.242 seconds from the approval click. Both journals had
+exactly one control grant, revocation and expiry, followed at local lock
+by the stop attributed to the session switch.
+
+The original viewer's `9` after expiry left Calculator at `75`. Local
+Backspace restored `7`. Both post-expiry frames on the same viewer matched
+all 307,200 local pixels, including 114 changed pixels after Backspace.
+Local lock closed RFB with EOF and left the SSH forward connected. All 38
+native RFB cases also passed with manual allocation and again with
+AddressSanitizer and UndefinedBehaviorSanitizer.
+[Graphical control expiry fixture](../tests/remote-screen-sharing/ssh/README.md#control-grant-expiry)
+
+The restored proof matched all 93 entries and all three fixture executable
+checksums. The archive contains the frame captures, host and guest logs,
+source patch and pinned replay inputs. It is at
+`~/.local/state/vinix/section18-graphical-control-expiry.UFr14n/control-expiry.tar.gz`
+with SHA-256 `bcb6b5e07298887e1b088934ed31e11059cb2fb82c6331c7b7d56767ecb8ac52`.
+
 ### Timed viewing qualification
 
 Revision `76b913ea7` passed all 29 native transport cases with manual
