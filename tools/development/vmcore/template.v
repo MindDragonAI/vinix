@@ -17,6 +17,7 @@ struct TemplateLaunch {
 
 fn (launch TemplateLaunch) prepare(state string, config Config) !string {
 	if config.architecture != 'x86_64' { return error('OVMF template launch requires x86_64') }
+	if config.execution_snapshots { return error('OVMF template launch requires raw firmware variables') }
 	check_start_snapshot(state)!
 	check_working_vars(state + '/vars.fd', false)!
 	check_working_vars(state + '/vars.previous.fd', true)!

@@ -107,6 +107,7 @@ fn snapshot_with_sync(action string, path string, name string, sync SnapshotSync
 		return error('unknown snapshot action')
 	}
 	state, config := load(path)!
+	if config.execution_snapshots { return error('use live-snapshot commands with execution snapshot storage') }
 	devcore.verify(config.qemu_img)!
 	mut guard := lease(state)!
 	defer { guard.release() }

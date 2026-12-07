@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+module main
+
+import devcore
+import json2
+import os
+import qmpclient
+import sourcecommand
+import time
+import tools.development.vmfixture.serialtransport
+import vmcore
+
+struct Fixture {
+	work string
+	state string
+	cli string
+	image string
+}
+
+fn executable(name string) !string {
+	return os.real_path(os.find_abs_path_of_executable(name)!)
+}
+
+fn pin(path string) !devcore.Pin {
+	return devcore.Pin{path, devcore.file_hash(path)!}
+}
+
+fn (f Fixture) capture(argv []string) !sourcecommand.Output {
+	timeout := if argv[0] == f.cli && argv[1].starts_with('live-snapshot-') { 150.0 } else { 60.0 }
+	return sourcecommand.capture(argv, os.environ(), timeout, 1024 * 1024, unsafe { nil })
+}
+
+fn (f Fixture) checked(argv []string, name string) !string {
+	result := f.capture(argv) or { return error('${name}: ${err}') }
+	os.write_file(f.work + '/' + name + '.log', result.stdout + result.stderr)!
+	if result.status != 0 { return error('${name} failed: ${result.stderr}${result.stdout}') }
+	return result.stdout
+}
+
+fn (f Fixture) guest_inputs(architecture string, alpine devcore.Pin) !(devcore.Pin, devcore.Pin) {
+	family := if architecture == 'aarch64' { 'lts' } else { 'virt' }
+	kernel := f.work + '/linux-kernel'
+	input_initrd := f.work + '/input-initrd'
+	f.checked(['xorriso', '-osirrox', 'on', '-indev', alpine.path, '-extract',
+		'/boot/vmlinuz-${family}', kernel, '-extract', '/boot/initramfs-${family}', input_initrd],
+		'extract-alpine')!
+	devcore.verify(alpine)!
+	source := os.dir(@FILE) + '/guest.v'
+	c_source := f.work + '/guest.c'
+	root := f.work + '/guest'
+	os.mkdir_all(root + '/modules')!
+	os.mkdir_all(root + '/dev')!
+	cpu := if architecture == 'aarch64' { 'arm64' } else { 'amd64' }
+	f.checked([@VEXE, '-os', 'linux', '-arch', cpu, '-gc', 'none', '-d', 'no_backtrace',
+		'-d', 'no_segfault_handler', '-o', c_source, source], 'generate-guest')!
+	f.checked(['${architecture}-linux-musl-gcc', '-D_GNU_SOURCE', '-w', '-O1', '-static',
+		'-o', root + '/init', c_source, '-lm', '-lpthread'], 'link-guest')!
+	listing := f.checked(['bsdtar', '-tf', input_initrd], 'list-alpine-modules')!.split_into_lines()
+	module_names := if architecture == 'aarch64' {
+		['virtio', 'virtio_ring', 'virtio_mmio', 'virtio_blk']
+	} else {
+		['virtio_blk']
+	}
+	mut entries := []string{}
+	for name in module_names {
+		matches := listing.filter(it.ends_with('/${name}.ko'))
+		if matches.len != 1 { return error('expected one ${name} module in the Alpine initramfs') }
+		entries << matches[0]
+	}
+	f.checked(['bsdtar', '-xf', input_initrd, '-C', root + '/modules', '--strip-components', '6',
+		...entries], 'extract-drivers')!
+	for name in module_names {
+		if !os.is_file(root + '/modules/${name}.ko') { return error('missing extracted driver ${name}') }
+	}
+	initrd := f.work + '/linux-initrd'
+	f.checked(['bsdtar', '--format=newc', '--uid=0', '--gid=0', '-czf', initrd, '-C', root,
+		'init', 'modules', 'dev'], 'pack-initrd')!
+	return pin(kernel)!, pin(initrd)!
+}
+
+fn (f Fixture) start() !&os.Process {
+	layout := f.state + '/live-launch.json'
+	previous := os.read_file(layout) or { '' }
+	mut child := os.new_process(f.cli)
+	child.set_args(['start', f.state])
+	child.set_redirect_stdio()
+	child.run()
+	deadline := time.sys_mono_now() + u64(30 * time.second)
+	for child.is_alive() && time.sys_mono_now() < deadline {
+		current := os.read_file(layout) or { '' }
+		if current != '' && current != previous { return child }
+		time.sleep(25 * time.millisecond)
+	}
+	f.cleanup(mut child)
+	return error('managed execution VM did not start; see ${f.state}/qemu.log')
+}
+
+fn (f Fixture) cleanup(mut child os.Process) {
+	if child.is_alive() {
+		vmcore.control('stop', f.state) or {}
+		deadline := time.sys_mono_now() + u64(5 * time.second)
+		for child.is_alive() && time.sys_mono_now() < deadline { time.sleep(25 * time.millisecond) }
+		if child.is_alive() { child.signal_kill() }
+	}
+	child.wait()
+	child.close()
+}
+
+fn (f Fixture) await_console(message string, offset int) ! {
+	deadline := time.sys_mono_now() + u64(45 * time.second)
+	for time.sys_mono_now() < deadline {
+		log := os.read_file(f.state + '/serial.log') or { '' }
+		latest := if log.len >= offset { log[offset..] } else { '' }
+		if latest.contains(message) { return }
+		if latest.contains('EXECUTION-GUEST ERROR') { return error(latest) }
+		time.sleep(25 * time.millisecond)
+	}
+	return error('console did not report ${message}; see ${f.state}/serial.log')
+}
+
+fn (f Fixture) command(request string, response string) ! {
+	offset := int(os.file_size(f.state + '/serial.log'))
+	mut serial := serialtransport.connect(f.state + '/serial.sock')!
+	defer { serial.close() or {} }
+	serial.write_string(request + '\n')!
+	f.await_console(response, offset)!
+}
+
+fn (f Fixture) checkpoint(action string, name string) ! {
+	f.checked([f.cli, 'live-snapshot-${action}', f.state, name], 'checkpoint-${action}')!
+	if vmcore.control('status', f.state)!.as_map()['running']!.bool() {
+		return error('execution snapshot operation resumed the VM')
+	}
+}
+
+fn (f Fixture) cold_firmware_snapshot() ! {
+	vars := f.state + '/vars.qcow2'
+	baseline := f.work + '/saved-firmware.raw'
+	f.checked([f.image, 'convert', '-f', 'qcow2', '-l', 'snapshot.name=baseline', '-O', 'raw',
+		vars, baseline], 'extract-saved-firmware')!
+	offset := int(os.file_size(baseline)) - 512
+	mut file := os.open(baseline)!
+	defer { file.close() }
+	file.seek(offset, .start)!
+	mut sector := []u8{len: 512}
+	if file.read(mut sector)! != 512 { return error('cannot read saved firmware sector') }
+	pattern := sector[0] ^ 0xff
+	io := executable('qemu-io')!
+	f.checked([io, '-f', 'qcow2', '-c', 'write -P ${pattern} ${offset} 512', vars], 'change-firmware')!
+	f.checked([io, '-f', 'qcow2', '-c', 'read -P ${pattern} ${offset} 512', vars], 'verify-changed-firmware')!
+}
+
+fn (f Fixture) recover_save() ! {
+	launch := json2.decode[map[string]string](os.read_file(f.state + '/live-launch.json')!)!
+	pending := f.state + '/live-snapshot.pending.json'
+	receipt := f.state + '/snapshots/recovered.live.json'
+	// Leave the same journal and QMP job a manager could leave after sending
+	// snapshot-save and losing its connection before publication.
+	os.write_file(pending, json2.encode({
+		'action': json2.Any('live-snapshot-create')
+		'socket': json2.Any(launch['socket']!)
+		'snapshot': json2.Any({'name': json2.Any('recovered'), 'layout': json2.Any(launch['layout']!)})
+	}))!
+	mut monitor := qmpclient.connect_checked(f.state + '/qmp.sock',
+		time.sys_mono_now() + u64(10 * time.second), unsafe { nil })!
+	defer { monitor.close() }
+	monitor.request('snapshot-save', {
+		'job-id': json2.Any('vinix-execution-snapshot')
+		'tag': json2.Any('recovered')
+		'vmstate': json2.Any('vinix-disk')
+		'devices': json2.Any([json2.Any('vinix-disk'), json2.Any('vinix-vars')])
+	})!
+	monitor.close()
+	refused := f.capture([f.cli, 'resume', f.state])!
+	if refused.status == 0 || !refused.stderr.contains('incomplete execution snapshot') {
+		return error('resume was accepted before execution snapshot recovery: ${refused.stderr}')
+	}
+	f.checked([f.cli, 'live-snapshot-recover', f.state], 'recover-save')!
+	monitor = qmpclient.connect_checked(f.state + '/qmp.sock',
+		time.sys_mono_now() + u64(10 * time.second), unsafe { nil })!
+	if os.exists(pending) || !os.is_file(receipt)
+		|| monitor.request('query-jobs', {})!.as_array().len != 0 {
+		return error('recovery did not publish the saved pair and retire its job')
+	}
+	monitor.close()
+	f.checkpoint('delete', 'recovered')!
+}
+
+fn (f Fixture) replay() ! {
+	mut first := f.start()!
+	defer { f.cleanup(mut first) }
+	vmcore.control('resume', f.state)!
+	f.await_console('EXECUTION-GUEST READY', 0)!
+	f.command('first', 'EXECUTION-GUEST SAVED')!
+	f.checkpoint('create', 'baseline')!
+	mut refused := f.capture([f.cli, 'live-snapshot-create', f.state, 'baseline'])!
+	if refused.status == 0 || !refused.stderr.contains('already exists') {
+		return error('duplicate checkpoint was accepted: ${refused.stderr}')
+	}
+	refused = f.capture([f.cli, 'snapshot-create', f.state, 'offline'])!
+	if refused.status == 0 || !refused.stderr.contains('live-snapshot') {
+		return error('offline snapshot was accepted on execution storage: ${refused.stderr}')
+	}
+	vmcore.control('resume', f.state)!
+	f.command('second', 'EXECUTION-GUEST CHANGED')!
+	f.command('report', 'EXECUTION-GUEST REPORT changed-memory 34')!
+	f.checkpoint('restore', 'baseline')!
+	vmcore.control('resume', f.state)!
+	f.command('report', 'EXECUTION-GUEST REPORT saved-memory 17')!
+	os.cp(f.state + '/serial.log', f.work + '/live-console.log')!
+	vmcore.control('stop', f.state)!
+	first.wait()
+	if first.code != 0 { return error('first managed QEMU process failed') }
+	f.cold_firmware_snapshot()!
+
+	mut second := f.start()!
+	defer { f.cleanup(mut second) }
+	// A fresh -S process loads the checkpoint without running firmware first.
+	f.checkpoint('restore', 'baseline')!
+	vmcore.control('resume', f.state)!
+	f.command('report', 'EXECUTION-GUEST REPORT saved-memory 17')!
+	f.checkpoint('delete', 'baseline')!
+	f.recover_save()!
+	os.cp(f.state + '/serial.log', f.work + '/cold-console.log')!
+	vmcore.control('stop', f.state)!
+	second.wait()
+	if second.code != 0 { return error('second managed QEMU process failed') }
+	vars := f.state + '/vars.qcow2'
+	current := f.work + '/restored-firmware.raw'
+	f.checked([f.image, 'convert', '-f', 'qcow2', '-O', 'raw', vars, current], 'convert-restored-firmware')!
+	if devcore.file_hash(current)! != devcore.file_hash(f.work + '/saved-firmware.raw')! {
+		return error('restored firmware differs from its checkpoint')
+	}
+	for name in ['disk', 'vars'] {
+		f.checked([f.image, 'check', '-f', 'qcow2', f.state + '/${name}.qcow2'], 'check-${name}')!
+		info := f.checked([f.image, 'info', '--output=json', f.state + '/${name}.qcow2'], 'inspect-${name}')!
+		if info.contains('"baseline"') { return error('checkpoint remains in ${name}') }
+	}
+	if os.exists(f.state + '/snapshots/baseline.live.json') || os.exists(f.state + '/live-snapshot.pending.json') {
+		return error('execution snapshot state was not retired')
+	}
+}
+
+fn run() ! {
+	if os.args.len != 5 || os.args[1] !in ['aarch64', 'x86_64'] {
+		return error('usage: run.v aarch64|x86_64 ALPINE_ISO SHA256 FRESH_RUN_DIR')
+	}
+	architecture := os.args[1]
+	alpine := devcore.Pin{os.real_path(os.args[2]), os.args[3]}
+	devcore.verify(alpine)!
+	devcore.fresh_directory(os.args[4])!
+	work := os.real_path(os.args[4])
+	f := Fixture{work: work, state: work + '/vm', cli: work + '/vinix-vm', image: executable('qemu-img')!}
+	kernel, initrd := f.guest_inputs(architecture, alpine)!
+	repo := os.real_path(os.dir(@FILE) + '/../../..')
+	f.checked([@VEXE, '-enable-globals', '-gc', 'none', '-cc', 'cc', '-o', f.cli,
+		repo + '/tools/development/vm.v'], 'build-manager')!
+	qemu := executable('qemu-system-${architecture}')!
+	firmware := os.getenv_opt('VINIX_VM_TEST_FIRMWARE') or {
+		if os.is_dir('/opt/homebrew/share/qemu') { '/opt/homebrew/share/qemu' } else { '/usr/share/qemu' }
+	}
+	code := if architecture == 'aarch64' { 'aarch64' } else { 'x86_64' }
+	vars := if architecture == 'aarch64' { 'arm' } else { 'i386' }
+	console := if architecture == 'aarch64' { 'ttyAMA0' } else { 'ttyS0' }
+	config := vmcore.Config{
+		architecture: architecture
+		memory_mib: 256
+		cpus: 2
+		qemu: pin(qemu)!
+		qemu_img: pin(f.image)!
+		disk_size_mib: 64
+		linux_kernel: kernel
+		linux_initrd: initrd
+		linux_cmdline: 'rdinit=/init console=${console},115200n8 loglevel=2'
+		firmware_code: pin(firmware + '/edk2-${code}-code.fd')!
+		firmware_vars: pin(firmware + '/edk2-${vars}-vars.fd')!
+		serial_console: true
+		start_paused: true
+		execution_snapshots: true
+	}
+	os.write_file(work + '/config.json', json2.encode(config, prettify: true) + '\n')!
+	f.checked([f.cli, 'init', work + '/config.json', f.state], 'initialise')!
+	f.replay()!
+	println('EXECUTION SNAPSHOT PASS ${architecture}: live and cold RAM restore, guest disk restore, exact firmware rollback and QMP job recovery')
+}
+
+fn main() {
+	run() or {
+		eprintln(err)
+		exit(1)
+	}
+}

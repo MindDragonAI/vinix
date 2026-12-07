@@ -34,8 +34,8 @@ pub fn trial_slot(path string, fingerprint string, current_esp string, candidate
 	}
 	state, config := load(path)!
 	directory := os.lstat(state)!
-	if config.architecture != 'x86_64' || config.start_paused {
-		return error('a slot trial requires an unpaused x86_64 VM')
+	if config.architecture != 'x86_64' || config.start_paused || config.execution_snapshots {
+		return error('a slot trial requires an unpaused x86_64 VM with raw firmware variables')
 	}
 	if config.linux_kernel.path != '' {
 		return error('a slot trial requires booting its firmware-selected EFI partition')

@@ -28,6 +28,7 @@ struct StartContext {
 	state string
 	guest_agent bool
 	serial_console bool
+	execution_layout string
 mut:
 	agent_guard filelock.FileLock
 	ready bool
@@ -37,6 +38,9 @@ fn monitor_child(pid int, raw voidptr) ! {
 	mut context := unsafe { &StartContext(raw) }
 	mut monitor := await_vm_start(pid, context, 'qmp.sock', time.sys_mono_now() + u64(30 * time.second))!
 	monitor.close()
+	if context.execution_layout != '' {
+		record_live_launch(context.state, context.execution_layout)!
+	}
 	context.ready = true
 	// Start owns channel replacement until QEMU has initialized its endpoints.
 	// Release only this startup lease; run.lock still protects the live VM.
@@ -106,6 +110,7 @@ fn start_vm(path string, install bool, template ?TemplateLaunch) !int {
 	verify_vm_boot_pins(config, state)!
 	mut context := StartContext{state: state, guest_agent: config.guest_agent,
 		serial_console: config.serial_console,
+		execution_layout: if config.execution_snapshots && !install { vm_layout(config) } else { '' },
 		agent_guard: guest_lease(state)!}
 	// Also releases the lease after spawn failure, cancellation or an invalid
 	// startup channel. The monitor clears it on successful startup.
@@ -173,6 +178,9 @@ fn check_start_snapshot(state string) ! {
 	if os.exists(state + '/snapshot.pending.json') {
 		return error('incomplete snapshot operation; recover it before starting')
 	}
+	if os.exists(state + '/live-snapshot.pending.json') || os.is_link(state + '/live-snapshot.pending.json') {
+		return error('incomplete execution snapshot operation; recover it before starting')
+	}
 }
 
 fn owned_channel(path string, label string) ! {
@@ -207,7 +215,7 @@ fn ensure_channel_stopped(path string, label string) ! {
 }
 
 pub fn control(action string, path string) !json2.Any {
-	state, _ := load(path)!
+	state, config := load(path)!
 	command := match action {
 		'status' { 'query-status' }
 		'pause' { 'stop' }
@@ -217,6 +225,16 @@ pub fn control(action string, path string) !json2.Any {
 		'stop' { 'quit' }
 		else { return error('unknown VM action: ${action}') }
 	}
+	if config.execution_snapshots && action != 'status' {
+		mut guard := guest_lease(state)!
+		defer { guard.release() }
+		if action != 'stop' { check_start_snapshot(state)! }
+		return control_request(state, command)!
+	}
+	return control_request(state, command)!
+}
+
+fn control_request(state string, command string) !json2.Any {
 	mut monitor := qmpclient.connect_checked(state + '/qmp.sock',
 		time.sys_mono_now() + u64(5 * time.second), unsafe { nil })!
 	defer { monitor.close() }

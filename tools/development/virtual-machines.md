@@ -363,6 +363,43 @@ containing `guest-sync-delimited`, `guest-ping`, `guest-info`,
 queries depends on the guest's agent and platform. No guest-side permissions
 are granted by invoking these commands.
 
+## Execution snapshots
+
+Set `"execution_snapshots": true` before initializing a new managed VM.
+The manager provisions a qcow2 firmware-variable drive as well as the
+qcow2 guest disk. Use a regular `start` with networking and host shares
+disabled. QEMU saves the guest's RAM, device state, disk, and firmware
+variables together, using its named snapshot jobs.
+
+```sh
+./vinix-vm live-snapshot-create /home/developer/vm-state before-update
+./vinix-vm resume /home/developer/vm-state
+./vinix-vm live-snapshot-restore /home/developer/vm-state before-update
+./vinix-vm resume /home/developer/vm-state
+./vinix-vm live-snapshot-delete /home/developer/vm-state before-update
+```
+
+Each action leaves the VM paused. For restoration in a fresh QEMU process,
+configure `"start_paused": true` from the start, launch using the same
+configuration and pinned inputs, and restore before resuming. A receipt
+binds the name to both qcow2 snapshots and the launch configuration.
+
+The manager serializes the actions with startup, VM control and guest-agent
+queries. Its QMP connection and job completion share a 120-second deadline.
+It flushes both qcow2 files before publishing completion and dismissing the
+job. An interrupted command leaves the pending record and blocks resume
+and restart. Use `vinix-vm live-snapshot-recover STATE` while the original
+QEMU monitor is still running. Recovery reads the outstanding job result
+and completes publication. If QEMU has exited or a restore has reported a
+failure, preserve the journal and both images for inspection. Use `status`
+to inspect the paused VM or `stop` to quit it after the operation releases
+its lock. The pending record stays on disk after either command.
+
+The [execution snapshot qualification](../../tests/development/vm-live-snapshot/README.md)
+records the guest memory, disk and firmware checks.
+
+## Offline disk snapshots
+
 While the VM is stopped:
 
 ```

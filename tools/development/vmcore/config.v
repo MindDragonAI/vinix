@@ -36,6 +36,7 @@ pub:
 	guest_agent_timeout_seconds int = 5
 	serial_console   bool
 	start_paused     bool
+	execution_snapshots bool
 }
 
 pub fn validate(config Config) ! {
@@ -107,6 +108,9 @@ fn validate_settings(config Config) ! {
 		option_path(config.shared_directory)!
 		if !os.is_dir(config.shared_directory) { return error('shared directory is missing') }
 	}
+	if config.execution_snapshots && (config.network || config.shared_directory != '') {
+		return error('execution snapshots require a VM without networking or host shares')
+	}
 }
 
 fn option_path(path string) ! {
@@ -147,11 +151,14 @@ pub fn initialise(config_text string, destination string) ! {
 	defer { guard.release() }
 	// Each VM owns its disk and firmware variables. No writable state is
 	// shared with another VM or with the user's original image.
-	for name, pin in {
-		'code.fd': config.firmware_code
-		'vars.fd': config.firmware_vars
-	} {
-		copy_vm_input(pin, state + '/' + name, (os.stat(pin.path)!).mode & 0o7777)!
+	copy_vm_input(config.firmware_code, state + '/code.fd', (os.stat(config.firmware_code.path)!).mode & 0o7777)!
+	copy_vm_input(config.firmware_vars, state + '/vars.fd', (os.stat(config.firmware_vars.path)!).mode & 0o7777)!
+	if config.execution_snapshots {
+		status := devcore.run([config.qemu_img.path, 'convert', '-f', 'raw', '-O', 'qcow2',
+			state + '/vars.fd', state + '/vars.qcow2'], state, devcore.environment(0), 60,
+			state + '/import-vars.log')!
+		if status != 0 { return error('firmware provisioning failed; see import-vars.log') }
+		os.rm(state + '/vars.fd')!
 	}
 	if config.installer_iso.path != '' {
 		copy_vm_input(config.installer_iso, state + '/installer.iso', 0o400)!
@@ -181,7 +188,8 @@ pub fn arguments(config Config, state string) ![]string {
 }
 
 fn boot_arguments(config Config, state string, install bool) ![]string {
-	return boot_arguments_files(config, state, install, state + '/vars.fd', state + '/serial.log')!
+	vars := if config.execution_snapshots { 'vars.qcow2' } else { 'vars.fd' }
+	return boot_arguments_files(config, state, install, state + '/' + vars, state + '/serial.log')!
 }
 
 fn boot_arguments_files(config Config, state string, install bool, vars string, serial_log string) ![]string {
@@ -193,14 +201,20 @@ fn boot_arguments_files(config Config, state string, install bool, vars string, 
 	} else {
 		'virtio-blk-pci'
 	}
+	vars_options := if config.execution_snapshots {
+		'format=qcow2,node-name=vinix-vars'
+	} else {
+		'format=raw'
+	}
+	disk_node := if config.execution_snapshots { ',node-name=vinix-disk' } else { '' }
 	mut result := [config.qemu.path, '-name', 'vinix-managed', '-accel', config.accelerator, '-machine',
 		if config.architecture == 'aarch64' { 'virt,gic-version=3' } else { 'q35,smm=off' }, '-cpu',
 		if config.accelerator == 'tcg' { 'max' } else { 'host' }, '-m', config.memory_mib.str(),
 		'-smp', config.cpus.str(), '-display', 'none', '-monitor', 'none', '-qmp',
 		'unix:${state}/qmp.sock,server=on,wait=off', '-no-reboot',
 		'-drive', 'if=pflash,format=raw,unit=0,readonly=on,file=${state}/code.fd', '-drive',
-		'if=pflash,format=raw,unit=1,file=${vars}', '-drive',
-		'if=none,id=disk,format=qcow2,file=${state}/disk.qcow2', '-device',
+		'if=pflash,${vars_options},unit=1,file=${vars}', '-drive',
+		'if=none,id=disk,format=qcow2,file=${state}/disk.qcow2${disk_node}', '-device',
 		'${disk_device},drive=disk' + if install { ',bootindex=1' } else { '' }]
 	if install {
 		result << ['-drive',

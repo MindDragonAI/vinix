@@ -113,6 +113,7 @@ pub fn snapshot_recover(path string) ! {
 
 fn snapshot_recover_with_sync(path string, sync SnapshotSync) ! {
 	state, config := load(path)!
+	if config.execution_snapshots { return error('use live-snapshot-recover with execution snapshot storage') }
 	devcore.verify(config.qemu_img)!
 	mut guard := lease(state)!
 	defer { guard.release() }
