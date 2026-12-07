@@ -73,6 +73,7 @@ const queue_name = '/vinix-oci-ipc'
 const overlay_layers = '/oci/layers'
 const overlay_check = overlay_layers + '/check'
 const overlay_flags = uint(C.MS_NODEV | C.MS_NOSUID | C.MS_NOEXEC)
+const runtime_name = $if oci_runc ? { 'runc' } $else { 'crun' }
 
 fn wait_child(pid int) ! {
 	mut status := i32(0)
@@ -510,17 +511,20 @@ fn verify_namespace() ! {
 	println('OCI PROBE PASS pid=1 hostname=${name} host_file=absent root=EROFS')
 }
 
-fn crun(root string, arguments []string) !os.Result {
-	manager := $if oci_pids ?|| oci_memory ?|| oci_cpu ? { 'cgroupfs' } $else { 'disabled' }
-	argv := ['/usr/bin/crun', '--debug', '--root', root,
-		'--cgroup-manager=' + manager, ...arguments]
+fn runtime_command(root string, arguments []string) !os.Result {
+	mut argv := ['/usr/bin/' + runtime_name, '--debug', '--root', root]
+	$if !oci_runc ? {
+		manager := $if oci_pids ?|| oci_memory ?|| oci_cpu ? { 'cgroupfs' } $else { 'disabled' }
+		argv << '--cgroup-manager=' + manager
+	}
+	argv << arguments
 	println('OCI COMMAND ${argv.join(' ')}')
 	mut process := os.new_process(argv[0])
 	defer { process.close() }
 	process.set_args(argv[1..])
 	process.set_redirect_stdio()
 	process.run()
-	if process.pid <= 0 { return error('crun launch failed: ${process.err}') }
+	if process.pid <= 0 { return error('${runtime_name} launch failed: ${process.err}') }
 	mut output := ''
 	// The created container keeps its descriptors open after the CLI exits.
 	// Drain available bytes while watching the CLI PID for completion.
@@ -607,17 +611,17 @@ fn container_lifecycle() ! {
 	$if oci_rootless ? && oci_storage ? { verify_rootless_storage_admission()! }
 	$if oci_seccomp ? { verify_seccomp_policy(false)! }
 	root := '/oci/state'
-	version := crun(root, ['--version'])!
-	if version.exit_code != 0 { return error('crun version failed') }
+	version := runtime_command(root, ['--version'])!
+	if version.exit_code != 0 { return error('${runtime_name} version failed') }
 	$if oci_rootless ? { println('OCI ROOTLESS VERSION PASS') }
-	if crun(root, ['create', '--bundle', '/oci/bundle', 'vinix-create'])!.exit_code != 0 {
-		return error('crun create failed')
+	if runtime_command(root, ['create', '--bundle', '/oci/bundle', 'vinix-create'])!.exit_code != 0 {
+		return error('${runtime_name} create failed')
 	}
-	state := crun(root, ['state', 'vinix-create'])!
-	if state.exit_code != 0 { return error('crun state did not report the created container') }
+	state := runtime_command(root, ['state', 'vinix-create'])!
+	if state.exit_code != 0 { return error('${runtime_name} state did not report the created container') }
 	created := json2.decode[State](state.output)!
 	if created.status != 'created' {
-		return error('crun create did not publish created state')
+		return error('${runtime_name} create did not publish created state')
 	}
 	$if oci_pids ? {
 		if created.pid <= 0 || os.read_file(limit_group + '/pids.max')!.trim_space() != '2'
@@ -642,9 +646,9 @@ fn container_lifecycle() ! {
 		}
 		println('OCI CPU CREATED PASS cpu.max=${cpu_quota.join(' ')} member=container')
 	}
-	if crun(root, ['delete', '--force', 'vinix-create'])!.exit_code != 0
+	if runtime_command(root, ['delete', '--force', 'vinix-create'])!.exit_code != 0
 		|| os.exists(root + '/vinix-create') {
-		return error('crun delete did not retire created state')
+		return error('${runtime_name} delete did not retire created state')
 	}
 	$if oci_pids ? {
 		if os.exists(limit_group) { return error('crun left its PID cgroup after delete') }
@@ -660,12 +664,12 @@ fn container_lifecycle() ! {
 			return error('unstarted container changed its writable layer')
 		}
 	}
-	result := crun(root, ['run', '--bundle', '/oci/bundle', 'vinix-run'])!
+	result := runtime_command(root, ['run', '--bundle', '/oci/bundle', 'vinix-run'])!
 	if result.exit_code != 0 || !result.output.contains('OCI PROBE PASS') {
-		return error('crun run did not pass the isolation probe')
+		return error('${runtime_name} run did not pass the isolation probe')
 	}
-	if crun(root, ['state', 'vinix-run'])!.exit_code == 0 || os.exists(root + '/vinix-run') {
-		return error('crun run left container state')
+	if runtime_command(root, ['state', 'vinix-run'])!.exit_code == 0 || os.exists(root + '/vinix-run') {
+		return error('${runtime_name} run left container state')
 	}
 	$if oci_pids ? {
 		if os.exists(limit_group) { return error('crun left its PID cgroup after run') }
@@ -711,8 +715,8 @@ fn main() {
 			if fd > 2 { C.close(fd) }
 		}
 	}
-	println('HWTEST START oci-crun')
+	println('HWTEST START oci-${runtime_name}')
 	launch() or { println('OCI LIFECYCLE FAIL ${err}') }
-	println('HWTEST END oci-crun')
+	println('HWTEST END oci-${runtime_name}')
 	for { time.sleep(time.second) }
 }

@@ -1,4 +1,4 @@
-# Native crun OCI lifecycle
+# Native OCI lifecycle
 
 Prepare a root-relative overlay from signed Alpine packages for `crun`, musl,
 libcap, json-c and libseccomp. Preserve the runtime's library files and aliases.
@@ -16,6 +16,36 @@ for the probe. Set `VINIX_OCI_ARCH=x86_64` and supply the matching kernel and
 overlay to use `x86_64-linux-musl-gcc`. `OCI_AARCH64_CC` and `OCI_X86_64_CC`
 select compatible cross-compilers. The kernel setup follows the
 [hardware test prerequisites](../hardware-platform/README.md).
+
+## Stock runc baseline
+
+Set `VINIX_OCI_RUNTIME=runc` and supply a root-relative overlay with the
+signed `runc` executable, musl and libseccomp to run the same baseline
+bundle through stock runc. This profile runs as guest root with runc's
+default cgroup manager. The bundle retains its read-only root, private
+mount, PID, UTS, IPC and network namespaces and restricted `/proc` mount.
+
+On 7 December 2026, Alpine `runc` 1.2.2-r5 reported its version on AArch64
+Vinix under QEMU HVF. `create` reached the `/proc` mount and failed when
+`openat2` on `/proc/thread-self/fd/` returned `EOPNOTSUPP`. This reproduces
+the [authenticated Docker runtime's procfs blocker](../../docs/alpine-userland-provenance.md#authenticated-docker-runtime-qualification)
+with the standalone OCI CLI. The retained kernel contains the sealed-memfd
+exec change. Its source base was `71bb5839865c7995aeccd23bb4be92307f13e05e`
+with the retained CPU migration patch.
+
+Ubuntu Linux `6.8.0-147-generic` under AArch64 HVF ran the same executable,
+probe and bundle. `create`, `state`, forced deletion and `run` passed. The
+probe observed PID 1, its private hostname, an absent outer-guest file and
+`EROFS` on root writes. The default crun profile also passed on x86-64 Vinix.
+The runner refused an unknown runtime and unsupported runc profile
+combinations before creating state.
+
+Native boot and Linux disk readback matched the authenticated Alpine
+runtime files and the fixture binaries and configuration. The 29-entry
+`SHA256SUMS` under `/Users/alex/.local/state/vinix/section17-runc-baseline.omGAjg`
+verified with SHA-256
+`dfdbc8c39c7e3a5a5bc67787e208905091e9cf4e97def4d153d9b0f5faa48a89`.
+Restored image digests are in `media-uncompressed.sha256`.
 
 ## 2 December 2026 AArch64 qualification
 

@@ -18,7 +18,9 @@ fn enabled(name string) !bool {
 }
 
 fn run() ! {
-	if os.args.len != 4 { return error('usage: run.v KERNEL CRUN_OVERLAY FRESH_STATE') }
+	if os.args.len != 4 { return error('usage: run.v KERNEL OCI_RUNTIME_OVERLAY FRESH_STATE') }
+	runtime_name := os.getenv_opt('VINIX_OCI_RUNTIME') or { 'crun' }
+	if runtime_name !in ['crun', 'runc'] { return error('VINIX_OCI_RUNTIME must be crun or runc') }
 	arch := os.getenv_opt('VINIX_OCI_ARCH') or { 'aarch64' }
 	if arch !in ['aarch64', 'x86_64'] { return error('VINIX_OCI_ARCH must be aarch64 or x86_64') }
 	rootless := enabled('VINIX_OCI_ROOTLESS')!
@@ -28,6 +30,9 @@ fn run() ! {
 	namespaces := enabled('VINIX_OCI_NAMESPACES')!
 	storage := enabled('VINIX_OCI_STORAGE')!
 	seccomp := enabled('VINIX_OCI_SECCOMP')!
+	if runtime_name == 'runc' && (rootless || pids || memory || cpu || namespaces || storage || seccomp) {
+		return error('VINIX_OCI_RUNTIME=runc requires the baseline rootful bundle')
+	}
 	if seccomp && (!rootless || storage) {
 		return error('VINIX_OCI_SECCOMP requires the rootless fixture without storage')
 	}
@@ -40,10 +45,10 @@ fn run() ! {
 	}
 	kernel := os.real_path(os.args[1])
 	overlay := os.real_path(os.args[2])
-	if !os.is_file(kernel) || !os.is_file(overlay + '/usr/bin/crun')
+	if !os.is_file(kernel) || !os.is_file(overlay + '/usr/bin/' + runtime_name)
 		|| !os.is_file(overlay + '/lib/ld-musl-${arch}.so.1') || os.exists(overlay + '/oci')
 		|| os.is_link(overlay + '/oci') {
-		return error('expected a ${arch} kernel and a prepared crun runtime overlay')
+		return error('expected a ${arch} kernel and a prepared ${runtime_name} runtime overlay')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -62,6 +67,7 @@ fn run() ! {
 	if namespaces { compile << ['-d', 'oci_namespaces'] }
 	if storage { compile << ['-d', 'oci_storage'] }
 	if seccomp { compile << ['-d', 'oci_seccomp'] }
+	if runtime_name == 'runc' { compile << ['-d', 'oci_runc'] }
 	compile << ['-o', generated, source + '/guest.v']
 	checked(compile, state + '/generate.log')!
 	compiler := os.getenv_opt('OCI_${arch.to_upper()}_CC') or { '${arch}-linux-musl-gcc' }
@@ -106,7 +112,8 @@ fn run() ! {
 	os.cp(source + '/' + config, bundle + '/config.json')!
 	os.cp(init, bundle + '/rootfs/probe')!
 	os.chmod(bundle + '/rootfs/probe', 0o755)!
-	mut required := ['HWTEST START oci-crun', 'OCI PROBE PASS', 'OCI LIFECYCLE PASS', 'HWTEST END oci-crun']
+	mut required := ['HWTEST START oci-${runtime_name}', 'OCI PROBE PASS', 'OCI LIFECYCLE PASS',
+		'HWTEST END oci-${runtime_name}']
 	if pids { required << ['OCI PIDS CREATED PASS', 'OCI PIDS PASS', 'OCI PIDS CLEANUP PASS'] }
 	if memory { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY PASS', 'OCI MEMORY CLEANUP PASS'] }
 	if cpu { required << ['OCI CPU CREATED PASS', 'OCI CPU PASS', 'OCI CPU CLEANUP PASS'] }
@@ -131,8 +138,8 @@ fn run() ! {
 			'OCI ROOTLESS VERSION PASS', 'OCI ROOTLESS MAPS PASS']
 	}
 	outcome := hwhost.run_scenario(host, hwhost.Scenario{
-		name: 'oci-crun'
-		about: 'offline crun lifecycle and container isolation'
+		name: 'oci-${runtime_name}'
+		about: 'offline ${runtime_name} lifecycle and container isolation'
 		arches: [arch]
 		qemu: ['-nic', 'none']
 		required: required
