@@ -3020,6 +3020,10 @@ records the native workflows and the remaining acceptance gates.
   built and ran the same C project in two fresh workspaces on ARM64 and
   [x86-64](tests/development/cmake.md#2-december-2026-x86-64-qualification),
   with matching executables and readbacks on each architecture.
+  [Native GNU Make and pkg-config](tests/development/make-pkgconfig.md#8-december-2026-qualification)
+  built a dynamically linked zlib project from signed inputs. Both
+  architectures reproduced the objects, executable and runtime result
+  in two offline UID/GID 1000 workspaces.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
@@ -3034,6 +3038,11 @@ records the native workflows and the remaining acceptance gates.
   architectures.
 - [ ] Complete tracing/debugging interfaces, core dumps, symbols, profiling,
   process stack sampling and hang/crash reports without bypassing authorization.
+  [Opt-in child tracing](tests/ptrace/README.md#8-december-2026-native-qualification)
+  lets an ordinary parent observe exec and `SIGSTOP` stops, read the
+  child's general-purpose registers, continue it or detach. Both architectures
+  verified the ELF entry address, refused access after dumpability was revoked
+  and released the child when its tracer exited.
   Both native architectures passed authorized
   [blocked-syscall snapshots](tests/process-inspection/README.md#blocked-syscall-snapshots)
   and [blocked user-stack samples](tests/process-inspection/README.md#blocked-user-stack-samples)
@@ -3121,6 +3130,9 @@ records the native workflows and the remaining acceptance gates.
   the same rootless workflow passed copy-up, whiteouts, and remount readback
   on both architectures. The container bind retained `nodev`, `nosuid`,
   and `noexec`.
+  [Rootless overlays on private tmpfs](tests/overlay-rename/rootless.md#8-december-2026-qualification)
+  passed direct mounting, copy-up, whiteout readback, locked mount flags
+  and namespace isolation on both architectures.
   The [rootless seccomp profile](tests/development/oci.md#rootless-seccomp-and-capability-policy)
   verified `no_new_privs`, empty capability sets and a syscall denial
   after fork and exec on both architectures and on Linux.
@@ -3154,6 +3166,12 @@ records the native workflows and the remaining acceptance gates.
   as UID/GID 1000. The [paired snapshot test](tools/development/virtual-machines.md#paired-disk-and-firmware-on-7-december-2026)
   matched the restored firmware and the exact saved disk sector on both
   architectures.
+  [Managed execution snapshots](tools/development/virtual-machines.md#execution-snapshots)
+  preserve guest CPU state, RAM, disk and writable firmware. The [Alpine
+  fixture](tests/development/vm-live-snapshot/README.md#8-december-2026-qualification)
+  restored memory and disk in the original and a fresh paused QEMU process,
+  matched the saved firmware bytes, and recovered after a QMP client
+  disconnect on both guest architectures under macOS TCG.
   The [VM manager's installer workflow](tools/development/virtual-machines.md#install-from-an-iso)
   booted Alpine installers on both architectures in host QEMU and installed
   and rebooted the AArch64 guest from its provisioned disk. An ordinary account
