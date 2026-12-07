@@ -3023,9 +3023,11 @@ records the native workflows and the remaining acceptance gates.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
-  A [native V module project](tests/development/v-module.md#7-december-2026-aarch64-qualification)
-  used `v test` in two fresh ARM64 workspaces as UID/GID 1000, then built
-  matching application binaries and read back the expected output.
+  A native V module project used `v test` in two fresh UID/GID 1000 workspaces
+  on [ARM64](tests/development/v-module.md#7-december-2026-aarch64-qualification)
+  and [x86-64](tests/development/v-module.md#7-december-2026-x86-64-qualification),
+  then built matching application binaries and checked their output on
+  each architecture.
 - [ ] Complete tracing/debugging interfaces, core dumps, symbols, profiling,
   process stack sampling and hang/crash reports without bypassing authorization.
   Both native architectures passed authorized
@@ -3038,6 +3040,11 @@ records the native workflows and the remaining acceptance gates.
   [Retained crash symbolization](docs/user-stack-symbolization.md#retained-crash-qualification)
   matched the crash to the saved process accounting ID and resolved the
   faulting instruction to source on ARM64 and x86-64.
+  [Private ELF register cores](tests/dumpability/README.md#7-december-2026-native-qualification)
+  record synchronous hardware faults for dumpable tasks with a nonzero
+  `RLIMIT_CORE`. GNU GDB recovered the faulting function and saved registers
+  on both architectures. Both wait APIs reported a core after successful
+  output.
   [Blocked-stack profiles](docs/user-stack-symbolization.md#profile-the-captured-stacks)
   count repeated stacks and leaf and inclusive locations from those captures.
   [Private stack captures](docs/user-stack-symbolization.md#stack-capture-qualification)
@@ -3119,7 +3126,10 @@ records the native workflows and the remaining acceptance gates.
   guest tools, snapshots, networking, shared folders and VM lifecycle management.
   [Offline snapshot recovery](tools/development/virtual-machines.md#offline-snapshot-flush-qualification)
   flushes the journal, disk and firmware in transaction order. Installed
-  ARM64 Vinix passed create, restore, cold readback and delete as UID/GID 1000.
+  ARM64 and x86-64 Vinix passed create, restore, cold readback and delete
+  as UID/GID 1000. The [paired snapshot test](tools/development/virtual-machines.md#paired-disk-and-firmware-on-7-december-2026)
+  matched the restored firmware and the exact saved disk sector on both
+  architectures.
   The [VM manager's installer workflow](tools/development/virtual-machines.md#install-from-an-iso)
   booted Alpine installers on both architectures in host QEMU and installed
   and rebooted the AArch64 guest from its provisioned disk. An ordinary account
@@ -3156,11 +3166,15 @@ records the native workflows and the remaining acceptance gates.
   [Vinix guest share check](tools/development/virtual-machines.md#vinix-guest-share-check)
   verified read-only enforcement and in-place host edits through a retained
   descriptor with the native 9p driver on both architectures.
-- [ ] Qualify local databases, web/server workloads, SSH development and CI;
+- [x] Qualify local databases, web/server workloads, SSH development and CI;
   provide automation/scheduled jobs with credentials and permissions under control.
   The [native SQLite workflow](tests/development/README.md#native-development-workflow-checks)
   verified commit, rollback, reopen and integrity as UID 1000 on ARM64 and
   x86-64 with matching database artifacts.
+  [Native PostgreSQL](tests/development/postgresql.md#7-december-2026-qualification)
+  verified commit and rollback, peer and SCRAM authentication, and clean
+  database reopen on ARM64 and x86-64. Read-only filesystem checks and
+  stopped-disk readback matched the guest results.
   [Loopback HTTPS](tests/development/tls.md#2-december-2026-qualification)
   served the expected application response over TLS 1.2 and 1.3 as
   UID/GID 1000 on both architectures and rejected untrusted certificates
