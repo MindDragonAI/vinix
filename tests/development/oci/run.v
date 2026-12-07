@@ -26,10 +26,14 @@ fn run() ! {
 	memory := enabled('VINIX_OCI_MEMORY')!
 	cpu := enabled('VINIX_OCI_CPU')!
 	namespaces := enabled('VINIX_OCI_NAMESPACES')!
+	storage := enabled('VINIX_OCI_STORAGE')!
 	if rootless && pids { return error('VINIX_OCI_PIDS requires the rootful fixture') }
 	if memory && (rootless || pids) { return error('VINIX_OCI_MEMORY cannot be combined with VINIX_OCI_ROOTLESS or VINIX_OCI_PIDS') }
 	if cpu && (rootless || pids || memory) { return error('VINIX_OCI_CPU cannot be combined with another OCI profile') }
 	if namespaces && (rootless || pids || memory || cpu) { return error('VINIX_OCI_NAMESPACES cannot be combined with another OCI profile') }
+	if storage && (rootless || pids || memory || cpu || namespaces) {
+		return error('VINIX_OCI_STORAGE cannot be combined with another OCI profile')
+	}
 	kernel := os.real_path(os.args[1])
 	overlay := os.real_path(os.args[2])
 	if !os.is_file(kernel) || !os.is_file(overlay + '/usr/bin/crun')
@@ -52,6 +56,7 @@ fn run() ! {
 	if memory { compile << ['-d', 'oci_memory'] }
 	if cpu { compile << ['-d', 'oci_cpu'] }
 	if namespaces { compile << ['-d', 'oci_namespaces'] }
+	if storage { compile << ['-d', 'oci_storage'] }
 	compile << ['-o', generated, source + '/guest.v']
 	checked(compile, state + '/generate.log')!
 	compiler := os.getenv_opt('OCI_${arch.to_upper()}_CC') or { '${arch}-linux-musl-gcc' }
@@ -68,6 +73,14 @@ fn run() ! {
 		os.mkdir_all(directory)!
 	}
 	if memory || cpu { os.mkdir_all(bundle + '/rootfs/sys/fs/cgroup')! }
+	if storage {
+		os.mkdir_all(bundle + '/rootfs/data')!
+		for directory in ['lower', 'upper', 'work', 'check'] {
+			os.mkdir_all(stage + '/oci/layers/' + directory)!
+		}
+		os.write_file(stage + '/oci/layers/lower/base', 'original')!
+		os.write_file(stage + '/oci/layers/lower/removed', 'lower-only')!
+	}
 	config := if rootless {
 		'rootless-config.json'
 	} else if pids {
@@ -76,6 +89,8 @@ fn run() ! {
 		'memory-config.json'
 	} else if cpu {
 		'cpu-config.json'
+	} else if storage {
+		'storage-config.json'
 	} else {
 		'config.json'
 	}
@@ -87,6 +102,7 @@ fn run() ! {
 	if memory { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY PASS', 'OCI MEMORY CLEANUP PASS'] }
 	if cpu { required << ['OCI CPU CREATED PASS', 'OCI CPU PASS', 'OCI CPU CLEANUP PASS'] }
 	if namespaces { required << ['OCI NETWORK NAMESPACE PASS', 'OCI IPC NAMESPACE PASS', 'OCI NAMESPACES OUTER PASS'] }
+	if storage { required << ['OCI STORAGE PROBE PASS', 'OCI STORAGE READBACK PASS'] }
 	if rootless {
 		etc := stage + '/etc'
 		os.mkdir_all(etc)!
@@ -95,7 +111,8 @@ fn run() ! {
 		}
 		os.write_file(etc + '/passwd', 'root:x:0:0:root:/root:/bin/false\ndeveloper:x:1000:1000:Developer:/oci:/bin/false\n')!
 		os.write_file(etc + '/group', 'root:x:0:\ndeveloper:x:1000:\n')!
-		required << ['OCI ROOTLESS HOST uid=1000 euid=1000 gid=1000 egid=1000', 'OCI ROOTLESS MAPS PASS']
+		required << ['OCI MEMORY DEVICES PASS', 'OCI ROOTLESS HOST uid=1000 euid=1000 gid=1000 egid=1000',
+			'OCI ROOTLESS VERSION PASS', 'OCI ROOTLESS MAPS PASS']
 	}
 	outcome := hwhost.run_scenario(host, hwhost.Scenario{
 		name: 'oci-crun'

@@ -24,6 +24,10 @@ fn may_signal_now(caller &proc.Process, target &proc.Process, signal int) bool {
 	// namespace read with exit/unshare so no namespace borrow escapes.
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	return may_signal_locked(caller, target, signal)
+}
+
+fn may_signal_locked(caller &proc.Process, target &proc.Process, signal int) bool {
 	if !proc.mac_peer_allowed(caller, target) { return false }
 	// Capabilities acquired in a user namespace cannot signal its host.
 	same_namespace := proc.user_namespace_id(caller) == proc.user_namespace_id(target)
@@ -32,7 +36,10 @@ fn may_signal_now(caller &proc.Process, target &proc.Process, signal int) bool {
 		return true
 	}
 	if signal == sigcont && caller.sid == target.sid { return true }
-	return same_namespace && (caller.uid == target.uid || caller.uid == target.suid
+	// Rootless managers in the owning namespace need to inspect and stop
+	// their container processes. Only matching global credentials qualify.
+	return (same_namespace || (!target.exiting && proc.owns_child_user_namespace(caller, target.ns.user)))
+		&& (caller.uid == target.uid || caller.uid == target.suid
 		|| caller.euid == target.uid || caller.euid == target.suid)
 }
 

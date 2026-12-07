@@ -14,10 +14,12 @@ import time
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 fn C.mount(&char, &char, &char, usize, voidptr) int
+fn C.umount(&char) int
 fn C.sethostname(&char, usize) int
 fn C.gethostname(&char, usize) int
 fn C.getpid() int
@@ -64,6 +66,7 @@ const socket_name = 'vinix-oci-net'
 const socket_address_size = u32(sizeof(u16)) + 1 + u32(socket_name.len)
 const queue_payload_size = 32
 const queue_name = '/vinix-oci-ipc'
+const overlay_layers = '/oci/layers'
 
 fn wait_child(pid int) ! {
 	mut status := i32(0)
@@ -306,6 +309,54 @@ fn run_with_namespace_controls() ! {
 	println('OCI NAMESPACES OUTER PASS abstract_socket=retained queue=unchanged')
 }
 
+fn verify_overlay_contents(path string, base string) ! {
+	if os.read_file(path + '/base')! != base {
+		return error('overlay base contents mismatch at ${path}')
+	}
+}
+
+fn verify_overlay_probe() ! {
+	verify_overlay_contents('/data', 'original')!
+	if os.read_file('/data/removed')! != 'lower-only' {
+		return error('overlay lower file is absent or incorrect before removal')
+	}
+	os.write_file('/data/base', 'changed')!
+	os.rm('/data/removed')!
+	os.write_file('/data/created', 'container-only')!
+	verify_overlay_contents('/data', 'changed')!
+	if os.exists('/data/removed') {
+		return error('overlay lower file is visible after removal')
+	}
+	println('OCI STORAGE PROBE PASS copy_up=changed removal=hidden new_file=created')
+}
+
+fn verify_overlay_readback() ! {
+	lower := overlay_layers + '/lower'
+	upper := overlay_layers + '/upper'
+	verify_overlay_contents(lower, 'original')!
+	if os.read_file(lower + '/removed')! != 'lower-only' || os.exists(lower + '/created') {
+		return error('container changed the overlay lower layer')
+	}
+	verify_overlay_contents(upper, 'changed')!
+	if os.read_file(upper + '/created')! != 'container-only' {
+		return error('new overlay file did not persist in the upper layer')
+	}
+	check := overlay_layers + '/check'
+	options := 'lowerdir=${lower},upperdir=${upper},workdir=${overlay_layers}/work'
+	if unsafe { C.mount(c'overlay', check.str, c'overlay', C.MS_NODEV | C.MS_NOSUID | C.MS_NOEXEC,
+		voidptr(options.str)) } != 0 {
+		return error('overlay readback mount failed: errno ${C.errno}')
+	}
+	verify_overlay_contents(check, 'changed')!
+	if os.exists(check + '/removed') || os.read_file(check + '/created')! != 'container-only' {
+		return error('remounted overlay did not preserve removal and creation')
+	}
+	if C.umount(check.str) != 0 {
+		return error('overlay readback unmount failed: errno ${C.errno}')
+	}
+	println('OCI STORAGE READBACK PASS lower=unchanged upper=retained whiteout=retained')
+}
+
 fn verify_namespace() ! {
 	mut hostname := [64]char{}
 	if unsafe { C.gethostname(&hostname[0], hostname.len) } != 0 {
@@ -337,6 +388,7 @@ fn verify_namespace() ! {
 	$if oci_memory ? { verify_memory_limit()! }
 	$if oci_cpu ? { verify_cpu_limit()! }
 	$if oci_namespaces ? { verify_namespaces()! }
+	$if oci_storage ? { verify_overlay_probe()! }
 	println('OCI PROBE PASS pid=1 hostname=${name} host_file=absent root=EROFS')
 }
 
@@ -389,6 +441,16 @@ fn become_developer() ! {
 	println('OCI ROOTLESS HOST uid=1000 euid=1000 gid=1000 egid=1000')
 }
 
+fn verify_memory_devices() ! {
+	for index, name in ['null', 'zero', 'full'] {
+		device := os.stat('/dev/' + name)!
+		if device.mode & u32(C.S_IFMT) != u32(C.S_IFCHR) || device.rdev != u64(0x103 + 2 * index) {
+			return error('/dev/${name} has the wrong device type or number')
+		}
+	}
+	println('OCI MEMORY DEVICES PASS null=1:3 zero=1:5 full=1:7')
+}
+
 fn launch() ! {
 	if !os.exists('/proc/self/status') && unsafe { C.mount(c'proc', c'/proc', c'proc', 0, nil) } != 0 {
 		return error('guest procfs mount returned errno ${C.errno}')
@@ -401,6 +463,7 @@ fn launch() ! {
 		return error('guest cgroup2 mount returned errno ${C.errno}')
 	}
 	println('OCI HOST cgroup2 mounted')
+	$if oci_rootless ? { verify_memory_devices()! }
 	$if oci_memory ? {
 		os.write_file('/sys/fs/cgroup/cgroup.subtree_control', '+memory')!
 	}
@@ -423,14 +486,10 @@ fn container_lifecycle() ! {
 	$if oci_rootless ? { become_developer()! }
 	root := '/oci/state'
 	version := crun(root, ['--version'])!
-	$if !oci_rootless ? {
-		if version.exit_code != 0 { return error('crun version failed') }
-	}
+	if version.exit_code != 0 { return error('crun version failed') }
+	$if oci_rootless ? { println('OCI ROOTLESS VERSION PASS') }
 	if crun(root, ['create', '--bundle', '/oci/bundle', 'vinix-create'])!.exit_code != 0 {
 		return error('crun create failed')
-	}
-	$if oci_rootless ? {
-		if version.exit_code != 0 { return error('crun version failed') }
 	}
 	state := crun(root, ['state', 'vinix-create'])!
 	if state.exit_code != 0 { return error('crun state did not report the created container') }
@@ -474,6 +533,11 @@ fn container_lifecycle() ! {
 	$if oci_cpu ? {
 		if os.exists(limit_group) { return error('crun left its CPU cgroup after delete') }
 	}
+	$if oci_storage ? {
+		if os.ls(overlay_layers + '/upper')!.len != 0 {
+			return error('unstarted container changed its writable layer')
+		}
+	}
 	result := crun(root, ['run', '--bundle', '/oci/bundle', 'vinix-run'])!
 	if result.exit_code != 0 || !result.output.contains('OCI PROBE PASS') {
 		return error('crun run did not pass the isolation probe')
@@ -493,6 +557,7 @@ fn container_lifecycle() ! {
 		if os.exists(limit_group) { return error('crun left its CPU cgroup after run') }
 		println('OCI CPU CLEANUP PASS delete=absent run=absent')
 	}
+	$if oci_storage ? { verify_overlay_readback()! }
 	println('OCI LIFECYCLE PASS create state delete run')
 }
 

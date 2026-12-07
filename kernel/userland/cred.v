@@ -194,10 +194,13 @@ pub fn syscall_setregid(_ voidptr, rgid u32, egid u32) (u64, u64) {
 
 // setresuid(2). Syscall 147, which the table used to point at setregid — a
 // three-argument call landing in a two-argument handler.
-pub fn syscall_setresuid(_ voidptr, ruid u32, euid u32, suid u32) (u64, u64) {
+pub fn syscall_setresuid(_ voidptr, real u32, effective u32, saved u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	ruid := translate_setres_id(process, real, false) or { return errno.err, errno.einval }
+	euid := translate_setres_id(process, effective, false) or { return errno.err, errno.einval }
+	suid := translate_setres_id(process, saved, false) or { return errno.err, errno.einval }
 	// A call that would change nothing, the filesystem uid included, is a no-op
 	// that leaves a setfsuid() value alone, as on Linux.
 	if (unchanged(ruid) || ruid == process.uid)
@@ -233,10 +236,13 @@ pub fn syscall_setresuid(_ voidptr, ruid u32, euid u32, suid u32) (u64, u64) {
 	return 0, 0
 }
 
-pub fn syscall_setresgid(_ voidptr, rgid u32, egid u32, sgid u32) (u64, u64) {
+pub fn syscall_setresgid(_ voidptr, real u32, effective u32, saved u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	rgid := translate_setres_id(process, real, true) or { return errno.err, errno.einval }
+	egid := translate_setres_id(process, effective, true) or { return errno.err, errno.einval }
+	sgid := translate_setres_id(process, saved, true) or { return errno.err, errno.einval }
 	// Likewise for the gids and setfsgid().
 	if (unchanged(rgid) || rgid == process.gid)
 		&& (unchanged(egid) || (egid == process.egid && egid == process.fsgid))
@@ -273,6 +279,13 @@ pub fn syscall_setresgid(_ voidptr, rgid u32, egid u32, sgid u32) (u64, u64) {
 
 	proc.follow_effective_gid(mut process)
 	return 0, 0
+}
+
+// Authorization and credential storage use global IDs. The -1 sentinel has
+// no mapping and must survive intact so these calls can leave fields alone.
+fn translate_setres_id(process &proc.Process, id u32, group bool) ?u32 {
+	if unchanged(id) { return id }
+	return proc.global_id(process.ns.user, id, group)
 }
 
 pub fn syscall_getresuid(_ voidptr, ruid u64, euid u64, suid u64) (u64, u64) {

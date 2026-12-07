@@ -254,8 +254,17 @@ __global (
 	dev_id_counter = u64(1)
 )
 
+// Linux reserves these numbers for the three fixed memory streams.
+pub const linux_dev_null = u64(0x103)
+pub const linux_dev_zero = u64(0x105)
+pub const linux_dev_full = u64(0x107)
+
 pub fn create_dev_id() u64 {
-	return katomic.inc(mut &dev_id_counter)
+	mut id := katomic.inc(mut &dev_id_counter)
+	for id == linux_dev_null || id == linux_dev_zero || id == linux_dev_full {
+		id = katomic.inc(mut &dev_id_counter)
+	}
+	return id
 }
 
 pub fn default_ioctl(handle voidptr, request u64, _ voidptr) ?int {

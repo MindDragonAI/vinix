@@ -83,6 +83,30 @@ controls. `SHA256SUMS` passed in full with manifest SHA-256
 The restored passing ISO SHA-256 was
 `a676685c18878ace228d6ae839c41d35a504e338a4f6609acc62846e937ac1d5`.
 
+## Overlay storage qualification
+
+Set `VINIX_OCI_STORAGE=1` to run the [storage bundle](oci/storage-config.json)
+through the same signed crun runtime. Crun mounts a writable overlay at
+`/data` in a container whose root remains read-only. The probe modifies a
+lower-layer file, removes another lower-layer file and creates a new file.
+The controller verifies that create followed by delete leaves the upper layer
+empty. After a run, it verifies the original lower-layer data and mounts the
+same layers again to verify the copied and new files and the retained whiteout.
+
+On 7 December 2026 the storage fixture passed on AArch64 Vinix under HVF,
+x86-64 Vinix under TCG and Ubuntu Linux `6.8.0-147-generic` under AArch64 HVF.
+The Vinix kernels were built from `1b3143227`. The Linux run used the same
+AArch64 probe and configuration on ext4, with the matching Ubuntu overlay
+module loaded. Media readback matched the Vinix boot kernels, runtime ELFs,
+configuration and probes. Linux ext4 readback matched the same configuration
+and AArch64 probe. Both native kernels with the rootless changes also passed
+the storage profile. These checks cover remount persistence in the test guest.
+
+The logs, images and inputs are retained in
+`/Users/alex/.local/state/vinix/section17-oci-current.y5qi8k`.
+The verified `proof/overlay-sha256.txt` manifest has SHA-256
+`a24eefee26ea4345ecce5edc669c92011f5cff27034ae3df6ec504a8eb7befdd`.
+
 ## AArch64 rootless attempt
 
 Set `VINIX_OCI_ROOTLESS=1` to select the [rootless bundle](oci/rootless-config.json)
@@ -115,6 +139,48 @@ retains signed packages, both boot inputs, fixture sources and transcripts.
 Image readback matched the signed `crun`, probe, init and OCI configuration
 on both guests. `SHA256SUMS` passed in full with manifest SHA-256
 `83994002e3fe89a318349cd9d6d0c53f66abe511df39a7dd7bbd384c019cee66`.
+
+### 7 December 2026 rootless replay
+
+Current kernels with the sealed executable memfd support ran signed crun
+`--version` as UID/GID 1000 on both architectures. Initial `create` replays
+timed out while the runtime waited for its namespace bootstrap child. An
+authorized diagnostic in the disposable AArch64 guest observed that child
+waiting on its synchronization socket with empty UID and GID maps.
+
+The parent user-namespace owner can now configure the child namespace with
+the existing single-self-ID limits and setgroups denial. `setresuid` and
+`setresgid` translate namespaced IDs before applying their credential checks.
+The memory stream devices report their Linux numbers so the signed runtime can
+verify `/dev/null` after pivoting. Ordinary users with matching credentials
+can query and signal processes in their directly owned user namespaces through
+`kill` and pidfds, subject to the existing mandatory access check.
+
+The signed runtime passed `--version`, `create`, `state`, `delete --force`
+and `run` on AArch64 Vinix under HVF and x86-64 Vinix under TCG. Both tests
+started as UID/GID 1000 and observed `0 1000 1` in both container maps, PID 1,
+the container hostname, an isolated root that rejected writes with `EROFS`,
+and automatic state retirement. Ubuntu Linux `6.8.0-147-generic` passed with
+the same AArch64 runtime, probe ELF and configuration on ext4. Media readback
+verified the runtime, configuration and probe on all three boots and the
+tested kernel ELF on both Vinix boots.
+
+The [user namespace fixture](../linux-compat/usernsfixture/core.v) verifies
+the parent’s own UID and GID maps, refusal of another host ID, permanent
+setgroups denial, immutable maps, credential translation and live child
+signal checks through `kill` and pidfds. All 12 checks passed on both Vinix
+architectures and on AArch64 Linux with the same native probe ELF.
+Both Vinix architectures also passed the `sigqueue` and `pidfdwait` fixtures.
+
+The source base was `1b3143227`. The exact kernel patch, build logs, serial
+transcripts and boot inputs are retained in
+`/Users/alex/.local/state/vinix/section17-oci-current.y5qi8k`.
+The verified `proof/rootless-sha256.txt` manifest has SHA-256
+`84e5f395bf6bdfb4836784c0ce6c48dbb262e7ea2995ffc86e4cebc0154103e1`.
+The verified `proof/native-regressions-sha256.txt` manifest has SHA-256
+`67855bc0661fdfcd9715ba891f264a4d154f4ab4ffb1993509e021bca93a3ad8`.
+Delegated cgroups, subordinate ID ranges, rootless networking and rootless
+overlay storage remain outside this qualification.
 
 ## Cgroup v2 PID limit qualification
 

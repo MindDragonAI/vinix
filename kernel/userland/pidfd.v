@@ -22,17 +22,6 @@ pub fn syscall_pidfd_open(_ voidptr, pid i32, flags u32) (u64, u64) {
 	return u64(fd), 0
 }
 
-fn may_signal_pidfd(caller &proc.Process, target &proc.Process, signal int) bool {
-	if !proc.mac_peer_allowed(caller, target) { return false }
-	user_ns := proc.user_namespace_id(caller)
-	target_ns := proc.user_namespace_id(target)
-	if user_ns == target_ns && (caller.uid == target.uid || caller.uid == target.suid
-		|| caller.euid == target.uid || caller.euid == target.suid) { return true }
-	if signal == sigcont && caller.sid == target.sid { return true }
-	return proc.has_capability(caller, proc.cap_kill)
-		&& (user_ns == u64(4026531837) || user_ns == target_ns)
-}
-
 pub fn syscall_pidfd_send_signal(_ voidptr, fdnum i32, signal i32, info u64, flags u32) (u64, u64) {
 	if flags != 0 || signal < 0 || signal > 64 { return errno.err, errno.einval }
 	mut fd := file.fd_from_fdnum(unsafe { nil }, int(fdnum)) or { return errno.err, errno.ebadf }
@@ -75,7 +64,7 @@ pub fn syscall_pidfd_send_signal(_ voidptr, fdnum i32, signal i32, info u64, fla
 	}
 	if info_error != 0 { return errno.err, info_error }
 	if target == unsafe { nil } { return errno.err, errno.esrch }
-	if !may_signal_pidfd(caller, target, int(signal)) { return errno.err, errno.eperm }
+	if !may_signal_locked(caller, target, int(signal)) { return errno.err, errno.eperm }
 	if info == 0 { source = sender_source(proc.si_user, target) }
 	if signal != 0 && info != 0 && queue_full(katomic.load(&target.shared_pending_signals), int(signal)) {
 		return errno.err, errno.eagain

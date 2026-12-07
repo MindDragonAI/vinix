@@ -478,6 +478,11 @@ pub fn user_namespace_of(process &Process) u64 {
 	return process.ns.user.id
 }
 
+pub fn owns_child_user_namespace(process &Process, user &Namespace) bool {
+	return !is_initial_namespace(user) && user_namespace_of(process) == user.parent_user
+		&& process.euid == user.user_owner_uid
+}
+
 pub fn current_has_capability(cap int) bool {
 	return has_capability(current_thread().process, cap)
 }
@@ -666,9 +671,9 @@ pub fn setgroups_text(pid int) string {
 	return 'allow\n'
 }
 
-// The user namespace of `pid` that the caller may configure, holding
-// `cap` there and living in it or its parent (Linux's rules for the id map
-// files). Called with the table lock held.
+// The user namespace of `pid` that the caller may configure. Its owner in
+// the direct parent has the required authority for ID maps and setgroups.
+// Called with the table lock held.
 fn configurable_user_namespace(pid int, cap int) ?&Namespace {
 	writer := current_thread().process
 	target := process_at(pid)
@@ -679,7 +684,11 @@ fn configurable_user_namespace(pid int, cap int) ?&Namespace {
 	mut user := target.ns.user
 	writer_ns := user_namespace_of(writer)
 	if is_initial_namespace(user) || (writer_ns != user.id && writer_ns != user.parent_user)
-		|| !has_namespace_capability(writer, cap, user.id) {
+		|| !mac_peer_allowed(writer, target) {
+		errno.set(errno.eperm)
+		return none
+	}
+	if !owns_child_user_namespace(writer, user) && !has_namespace_capability(writer, cap, user.id) {
 		errno.set(errno.eperm)
 		return none
 	}

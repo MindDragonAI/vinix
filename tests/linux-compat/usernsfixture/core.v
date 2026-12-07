@@ -54,10 +54,12 @@ fn C.pipe(&i32) i32
 fn C.syscall(isize, ...) isize
 fn C.__errno_location() &i32
 fn C.printf(&char, ...) i32
+fn C.snprintf(&char, usize, &char, ...) i32
 fn C.puts(&char) i32
 fn C.fflush(voidptr) i32
 fn C.pause() i32
 fn C.fork() i32
+fn C.kill(i32, i32) i32
 fn C.waitpid(i32, &i32, i32) i32
 fn C._exit(i32)
 fn C.open(&char, i32, ...) i32
@@ -470,6 +472,71 @@ fn unprivileged(reference bool) i32 {
 	}
 }
 
+fn parent_maps_user_namespace() i32 {
+	unsafe {
+		mut s := State{}
+		drop_to_user()
+		check(mut s, c'mapping parent has ordinary credentials', C.geteuid() == 1000
+			&& C.getgid() == 1000 && !capability_effective_has(7), 0)
+		check(mut s, c'mapping parent proc entries are visible', C.prctl(C.PR_SET_DUMPABLE, 1, 0, 0, 0) == 0, 0)
+		mut channel := [2]i32{}
+		if C.pipe(&channel[0]) != 0 { return 1 }
+		child := i32(C.syscall(isize(C.SYS_clone), u64(0x10000000) | u64(C.SIGCHLD), nil, nil, nil, nil))
+		if child == 0 {
+			C.close(channel[1])
+			mut byte := u8(0)
+			ready := C.read(channel[0], &byte, 1) == 0
+			C.close(channel[0])
+			if !ready || C.getuid() != 0 || C.getgid() != 0 { C._exit(1) }
+			if C.syscall(isize(C.SYS_setresuid), 0, 0, 0) != 0
+				|| C.syscall(isize(C.SYS_setresgid), 0, 0, 0) != 0 { C._exit(2) }
+			if failure(i64(C.syscall(isize(C.SYS_setresuid), -1, 1, 0))) != -C.EINVAL
+				|| failure(i64(C.syscall(isize(C.SYS_setresgid), 0, 1, -1))) != -C.EINVAL { C._exit(3) }
+			C._exit(if C.getuid() == 0 && C.getgid() == 0 { 0 } else { 4 })
+		}
+		C.close(channel[0])
+		if child < 0 {
+			C.close(channel[1])
+			return 1
+		}
+		mut uid := [64]char{}
+		mut gid := [64]char{}
+		mut groups := [64]char{}
+		C.snprintf(&uid[0], uid.len, c'/proc/%d/uid_map', child)
+		C.snprintf(&gid[0], gid.len, c'/proc/%d/gid_map', child)
+		C.snprintf(&groups[0], groups.len, c'/proc/%d/setgroups', child)
+		foreign := write_file(&uid[0], c'0 1001 1')
+		check(mut s, c'parent cannot map a different host UID', foreign == -C.EPERM, foreign)
+		before_deny := write_file(&gid[0], c'0 1000 1')
+		check(mut s, c'parent GID map needs setgroups deny', before_deny == -C.EPERM, before_deny)
+		deny := write_file(&groups[0], c'deny')
+		check(mut s, c'parent can deny setgroups in its child user namespace', deny == 4, deny)
+		gid_mapped := write_file(&gid[0], c'0 1000 1')
+		check(mut s, c'parent can map its own GID', gid_mapped == 8, gid_mapped)
+		uid_mapped := write_file(&uid[0], c'0 1000 1')
+		check(mut s, c'parent can map its own UID', uid_mapped == 8, uid_mapped)
+		visible := failure(i64(C.kill(child, 0)))
+		check(mut s, c'owner can query its live child with kill', visible == 0, visible)
+		pidfd := i32(C.syscall(isize(C.SYS_pidfd_open), child, 0))
+		by_fd := if pidfd < 0 { -i64(errno_value()) } else {
+			failure(i64(C.syscall(isize(C.SYS_pidfd_send_signal), pidfd, 0, nil, 0)))
+		}
+		if pidfd >= 0 { C.close(pidfd) }
+		check(mut s, c'owner can query its live child through a pidfd', by_fd == 0, by_fd)
+		rewrite := write_file(&uid[0], c'1 1000 1')
+		check(mut s, c'parent cannot rewrite its child UID map', rewrite == -C.EPERM, rewrite)
+		allow := write_file(&groups[0], c'allow')
+		check(mut s, c'parent cannot restore setgroups', allow == -C.EPERM, allow)
+		C.close(channel[1])
+		mut status := i32(-1)
+		check(mut s, c'child can set mapped UID/GID and rejects unmapped IDs', C.waitpid(child, &status, 0) == child
+			&& status == 0, i64(status))
+		C.printf(c'LINUX USERNS PARENT MAPS: checks=%d failures=%d\n', s.checks, s.failures)
+		C.fflush(nil)
+		return if s.failures == 0 { 0 } else { 1 }
+	}
+}
+
 // A chrooted process could pivot out of its jail with namespace capabilities.
 fn chrooted() i32 {
 	unsafe {
@@ -575,6 +642,7 @@ fn run_child(mut s State, label &char, which int, reference bool) {
 				1 { chrooted() }
 				2 { masked_proc() }
 				4 { own_fs_mount_namespace() }
+				5 { parent_maps_user_namespace() }
 				else { boot_root() }
 			})
 		}
@@ -632,6 +700,7 @@ pub fn run(argc i32, argv &&char) i32 {
 		run_child(mut s, c'unprivileged child', 0, reference)
 		run_child(mut s, c'chrooted child', 1, reference)
 		run_child(mut s, c'own-fs user and mount namespaces', 4, reference)
+		run_child(mut s, c'parent user namespace ID maps', 5, reference)
 		C.close(listener)
 		if !reference {
 			retention(mut s)
