@@ -127,9 +127,13 @@ fn (f Fixture) command(request string, response string) ! {
 	f.await_console(response, offset)!
 }
 
+fn (f Fixture) control(action string, phase string) !json2.Any {
+	return vmcore.control(action, f.state) or { error('${phase}: ${action}: ${err}') }
+}
+
 fn (f Fixture) checkpoint(action string, name string) ! {
 	f.checked([f.cli, 'live-snapshot-${action}', f.state, name], 'checkpoint-${action}')!
-	if vmcore.control('status', f.state)!.as_map()['running']!.bool() {
+	if f.control('status', '${action} ${name}')!.as_map()['running']!.bool() {
 		return error('execution snapshot operation resumed the VM')
 	}
 }
@@ -146,9 +150,20 @@ fn (f Fixture) cold_firmware_snapshot() ! {
 	mut sector := []u8{len: 512}
 	if file.read(mut sector)! != 512 { return error('cannot read saved firmware sector') }
 	pattern := sector[0] ^ 0xff
-	io := executable('qemu-io')!
-	f.checked([io, '-f', 'qcow2', '-c', 'write -P ${pattern} ${offset} 512', vars], 'change-firmware')!
-	f.checked([io, '-f', 'qcow2', '-c', 'read -P ${pattern} ${offset} 512', vars], 'verify-changed-firmware')!
+	if io := executable('qemu-io') {
+		f.checked([io, '-f', 'qcow2', '-c', 'write -P ${pattern} ${offset} 512', vars], 'change-firmware')!
+		f.checked([io, '-f', 'qcow2', '-c', 'read -P ${pattern} ${offset} 512', vars], 'verify-changed-firmware')!
+	} else {
+		// The signed native QEMU tools bundle supplies qemu-img.
+		f.checked([f.image, 'bench', '-q', '-w', '-c', '1', '-d', '1', '-f', 'qcow2',
+			'-o', offset.str(), '-s', '512', '--pattern=${pattern}', '--flush-interval=1', vars], 'change-firmware')!
+		sector_path := f.work + '/changed-sector.raw'
+		block := offset / 512
+		f.checked([f.image, 'dd', '-f', 'qcow2', 'if=${vars}', 'of=${sector_path}', 'bs=512',
+			'skip=${block}', 'count=${block + 1}'], 'verify-changed-firmware')!
+		data := os.read_bytes(sector_path)!
+		if data.len != 512 || !data.all(it == pattern) { return error('firmware sector did not change') }
+	}
 }
 
 fn (f Fixture) recover_save() ! {
@@ -190,7 +205,7 @@ fn (f Fixture) recover_save() ! {
 fn (f Fixture) replay() ! {
 	mut first := f.start()!
 	defer { f.cleanup(mut first) }
-	vmcore.control('resume', f.state)!
+	f.control('resume', 'first boot')!
 	f.await_console('EXECUTION-GUEST READY', 0)!
 	f.command('first', 'EXECUTION-GUEST SAVED')!
 	f.checkpoint('create', 'baseline')!
@@ -202,14 +217,14 @@ fn (f Fixture) replay() ! {
 	if refused.status == 0 || !refused.stderr.contains('live-snapshot') {
 		return error('offline snapshot was accepted on execution storage: ${refused.stderr}')
 	}
-	vmcore.control('resume', f.state)!
+	f.control('resume', 'change checkpoint values')!
 	f.command('second', 'EXECUTION-GUEST CHANGED')!
 	f.command('report', 'EXECUTION-GUEST REPORT changed-memory 34')!
 	f.checkpoint('restore', 'baseline')!
-	vmcore.control('resume', f.state)!
+	f.control('resume', 'live rollback')!
 	f.command('report', 'EXECUTION-GUEST REPORT saved-memory 17')!
 	os.cp(f.state + '/serial.log', f.work + '/live-console.log')!
-	vmcore.control('stop', f.state)!
+	f.control('stop', 'live rollback')!
 	first.wait()
 	if first.code != 0 { return error('first managed QEMU process failed') }
 	f.cold_firmware_snapshot()!
@@ -218,12 +233,12 @@ fn (f Fixture) replay() ! {
 	defer { f.cleanup(mut second) }
 	// A fresh -S process loads the checkpoint without running firmware first.
 	f.checkpoint('restore', 'baseline')!
-	vmcore.control('resume', f.state)!
+	f.control('resume', 'cold rollback')!
 	f.command('report', 'EXECUTION-GUEST REPORT saved-memory 17')!
 	f.checkpoint('delete', 'baseline')!
 	f.recover_save()!
 	os.cp(f.state + '/serial.log', f.work + '/cold-console.log')!
-	vmcore.control('stop', f.state)!
+	f.control('stop', 'cold rollback')!
 	second.wait()
 	if second.code != 0 { return error('second managed QEMU process failed') }
 	vars := f.state + '/vars.qcow2'
@@ -243,6 +258,22 @@ fn (f Fixture) replay() ! {
 }
 
 fn run() ! {
+	if os.args.len == 4 && os.args[1] == '--stage-arm64' {
+		stage_arm(os.real_path(os.args[2]), os.real_path(os.args[3]))!
+		return
+	}
+	if os.args.len == 4 && os.args[1] == '--prepared' {
+		text := os.read_file(os.args[2])!
+		config := json2.decode[vmcore.Config](text, strict: true)!
+		devcore.fresh_directory(os.args[3])!
+		work := os.real_path(os.args[3])
+		fixture := Fixture{work: work, state: work + '/vm', cli: '/usr/bin/vinix-vm',
+			image: config.qemu_img.path}
+		fixture.checked([fixture.cli, 'init', os.args[2], fixture.state], 'initialise')!
+		fixture.replay()!
+		println('EXECUTION SNAPSHOT PASS ${config.architecture}: live and cold RAM restore, guest disk restore, exact firmware rollback and QMP job recovery')
+		return
+	}
 	if os.args.len != 5 || os.args[1] !in ['aarch64', 'x86_64'] {
 		return error('usage: run.v aarch64|x86_64 ALPINE_ISO SHA256 FRESH_RUN_DIR')
 	}
@@ -283,6 +314,34 @@ fn run() ! {
 	f.checked([f.cli, 'init', work + '/config.json', f.state], 'initialise')!
 	f.replay()!
 	println('EXECUTION SNAPSHOT PASS ${architecture}: live and cold RAM restore, guest disk restore, exact firmware rollback and QMP job recovery')
+}
+
+fn stage_arm(root string, host_run string) ! {
+	pinned := json2.decode[vmcore.Config](os.read_file(root + '/opt/vm.json')!, strict: true)!
+	if pinned.architecture != 'aarch64' || pinned.qemu.path != '/opt/qemu/qemu-system-aarch64' {
+		return error('stage requires the qualified signed AArch64 QEMU root')
+	}
+	for input in [pinned.qemu, pinned.qemu_img, pinned.firmware_code, pinned.firmware_vars] {
+		devcore.verify(devcore.Pin{root + input.path, input.sha256})!
+	}
+	mut boot := []devcore.Pin{}
+	for name in ['linux-kernel', 'linux-initrd'] {
+		path := '/opt/execution-${name}'
+		os.cp(host_run + '/' + name, root + path)!
+		boot << devcore.Pin{path, devcore.file_hash(root + path)!}
+	}
+	config := vmcore.Config{
+		...pinned
+		memory_mib: 256
+		cpus: 2
+		jit: true
+		linux_kernel: boot[0]
+		linux_initrd: boot[1]
+		linux_cmdline: 'rdinit=/init console=ttyAMA0,115200n8 loglevel=2'
+		start_paused: true
+		execution_snapshots: true
+	}
+	os.write_file(root + '/opt/execution.json', json2.encode(config, prettify: true) + '\n')!
 }
 
 fn main() {

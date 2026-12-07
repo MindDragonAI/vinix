@@ -37,3 +37,55 @@ The fixture used Alpine Standard 3.22.2 for AArch64 and Alpine Virt 3.22.2
 for x86-64. The source base was `a8e24eebc`. The 52-entry manifest under
 `~/.local/state/vinix/section17-live-snapshot.rcC7AA` verified with SHA-256
 `49666a8b2ad8d6231620e294d2d4e4e648063c1b6450311362ccca54c8a56402`.
+
+## Running on installed ARM64 Vinix
+
+Use the qualified [installed-host inputs](../vm-installed-host.md), a fresh
+staging directory and the completed ARM64 run from the host fixture. Extract
+`/boot/initramfs.tar.gz` from the native nested fixture ISO and unpack it
+into `NATIVE_ROOT`. The stage command checks the signed QEMU binary, image
+utility and firmware against the pins in that root before copying the ARM64
+Linux kernel and initramfs from `ARM_RUN`.
+
+```sh
+/tmp/vinix-live-snapshot --stage-arm64 "$NATIVE_ROOT" "$ARM_RUN"
+```
+
+Cross-link `run.v` and `native.v` as static Linux AArch64 executables. Build
+the current `vinix-vm` as described in the installed-host replay instructions.
+Use `-enable-globals -gc none` and the module path
+`@vlib|@vmodules|.|tools|tools/development|tests/kernel-gaps` for both V
+sources. Install the resulting `run.v` binary as
+`$NATIVE_ROOT/usr/bin/vinix-execution-test`, the `native.v` binary as
+`$NATIVE_ROOT/sbin/init` and the manager as `$NATIVE_ROOT/usr/bin/vinix-vm`.
+Pack the root as a root-owned `ustar` gzip archive and replace the base
+installer's `/boot/initramfs.tar.gz` with `xorriso -boot_image any replay`.
+Run the [partition installer gate](../../iso-partition-install/README.md)
+with the staged ISO and `--development` on a disposable sparse disk.
+
+The native driver requires an installed VJFS root. It verifies the pinned
+QEMU binary before approving its read-only JIT mount and drops to UID/GID
+1000 for the execution snapshot workload. The partition installer gate
+boots the Vinix disk again and reads the saved verdict from VJFS.
+
+### Installed ARM64 results on 8 December 2026
+
+Two runs with signed QEMU 9.1.2 TCG on the installed Vinix root completed
+snapshot creation, restored the snapshot and confirmed that QEMU was
+paused. The nested Alpine guest reported `changed-memory 34` before the
+restore. Independent readback from the stopped second run found all 512
+sector bytes restored to `17`, a healthy qcow2 and 123,883,006 bytes of
+saved execution state. Both post-restore `resume` exchanges reached the
+five-second QMP deadline. Both later managed `quit` commands exited
+cleanly. Guest RAM readback and cold restore remain open on this host.
+
+A third run tested a longer resume deadline. It reached the existing
+120-second deadline during snapshot creation of the 256 MiB guest and
+left the pending journal. The manager retains the five-second lifecycle
+deadline. The AArch64 macOS control also passed the full fixture with
+only `qemu-img` for firmware mutation and readback.
+
+The installed runs used the manager from `76d545676` and the separately
+archived test patches. The 86-entry manifest under
+`~/.local/state/vinix/section17-native-live-snapshot.eFgjOp` verified with
+SHA-256 `f9acc69c521133f0195d21496029b261388374ceed1fe3a209879ef72e5e5212`.
