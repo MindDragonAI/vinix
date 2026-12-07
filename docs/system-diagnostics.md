@@ -722,6 +722,25 @@ entries. The archive is at
 Its SHA-256 is
 `3e2d0b4671df394bf03777c0df38e2007cee8543a5321bbae1f9fc956afb22d9`.
 
+### Read a process's resource limits
+
+```sh
+vinix-admin diagnostics process-limits-json PID
+vinix-diagnostics process-limits-json PID
+```
+
+The version 1 JSON report includes `pid` and the verified `open_files`,
+`locked_memory_bytes`, and `address_space_bytes` limits. Each resource has
+`soft` and `hard` entries. A finite limit has a numeric `value` and
+`unlimited: false`. A limit without a ceiling has `unlimited: true` and
+omits `value`. A zero limit is reported as `value: 0`.
+
+The command uses the caller's process-inspection permissions and verifies
+the same live process around the procfs read. It omits unavailable resource
+rows. When no resource can be verified, access is denied, or the target
+exits or changes identity, the command returns an error with empty standard
+output.
+
 ### Read per-process page faults
 
 ```sh

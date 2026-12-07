@@ -182,6 +182,7 @@ pub const commands = [
 	Command{'diagnostics', 'process-resident-json', ['PID'], '/usr/bin/vinix-diagnostics', ['process-resident-json'], false},
 	Command{'diagnostics', 'process-resident-delta-json', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics',
 		['process-resident-delta-json'], false},
+	Command{'diagnostics', 'process-limits-json', ['PID'], '/usr/bin/vinix-diagnostics', ['process-limits-json'], false},
 	Command{'diagnostics', 'process-page-faults-json', ['PID'], '/usr/bin/vinix-diagnostics', [
 		'process-page-faults-json'], false},
 	Command{'diagnostics', 'process-page-faults-delta-json', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics', [

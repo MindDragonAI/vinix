@@ -35,6 +35,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['diagnostics', 'thread-cpu-delta-json', '1', '2'], ['diagnostics', 'thread-cpu-delta-json', '1', '2', '3', '--system'],
 		['diagnostics', 'process-threads-cpu-delta-json', '1'], ['diagnostics', 'process-threads-cpu-delta-json', '1', '2', '--system'],
 		['diagnostics', 'process-resident-json'], ['diagnostics', 'process-resident-json', '1', '2'],
+		['diagnostics', 'process-limits-json'], ['diagnostics', 'process-limits-json', '1', '/tmp/limits'],
 		['diagnostics', 'process-resident-delta-json', '1'], ['diagnostics', 'process-resident-delta-json', '1', '2', '--system'],
 		['diagnostics', 'process-page-faults-json'], ['diagnostics', 'process-page-faults-json', '1', '2'],
 		['diagnostics', 'process-page-faults-delta-json', '1'], ['diagnostics', 'process-page-faults-delta-json', '1', '2', '--system'],
@@ -305,7 +306,7 @@ fn test_audit_json_commands_use_fixed_administrator_actions() ! {
 
 fn test_process_inspection_runs_with_the_callers_credentials() ! {
 	for verb in ['inspect', 'stack', 'process-io-json', 'process-page-faults-json', 'process-cpu-json',
-		'process-resident-json', 'process-group-placement-json', 'process-group-memory-json',
+		'process-resident-json', 'process-limits-json', 'process-group-placement-json', 'process-group-memory-json',
 		'process-group-topology-json', 'process-group-io-json', 'process-group-io-limits-json'] {
 		command := find(['diagnostics', verb, '42'])!
 		assert command.program == '/usr/bin/vinix-diagnostics'

@@ -164,6 +164,13 @@ fn main() {
 			ending:   .poweroff
 			timeout:  90
 		}, hwhost.Scenario{
+			name:     'process-limits'
+			about:    'caller-scoped process resource limits checked against getrlimit'
+			arches:   ['aarch64', 'x86_64']
+			required: ['HWTEST START process-limits', 'HWTEST PROCESS LIMITS PASS', 'HWTEST PASS process-limits']
+			ending:   .poweroff
+			timeout:  70
+		}, hwhost.Scenario{
 			name:     'thread-cpu'
 			about:    'CPU time and scheduling state for verified threads and process thread groups'
 			arches:   ['aarch64', 'x86_64']
