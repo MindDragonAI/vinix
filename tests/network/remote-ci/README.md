@@ -76,7 +76,11 @@ Zstandard archives in `arm64-tcg-budget-compressed`. The x86-64 workspace
 stores `initramfs.tar` in `amd64-tcg-budget-compressed`. Verify each set with
 its `SHA256SUMS.compressed-images`, then decompress the files into their
 original paths in a scratch copy of the workspace. Check the restored files
-against `SHA256SUMS.raw-images` before validating the complete inventories.
+against `SHA256SUMS.raw-images`. For each architecture, extract the restored
+`initramfs.tar` into an empty `rootfs` directory with `bsdtar -xpf` to
+reconstruct the staging tree. The extracted trees matched the original file
+contents, modes and symlinks. Validate the complete workspace inventories
+with both the files and the trees restored.
 
 | Workspace | Inventory SHA-256 |
 | --- | --- |
