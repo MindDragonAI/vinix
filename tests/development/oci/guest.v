@@ -13,8 +13,10 @@ import time
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -30,6 +32,8 @@ fn C.getuid() u32
 fn C.geteuid() u32
 fn C.getgid() int
 fn C.getegid() int
+fn C.prctl(int, ...) int
+fn C.syscall(i64, ...) i64
 fn C.chown(&char, int, int) int
 fn C.WIFSIGNALED(int) int
 fn C.WTERMSIG(int) int
@@ -425,6 +429,51 @@ fn verify_rootless_storage_admission() ! {
 	println('OCI ROOTLESS STORAGE OUTER PASS lower=EROFS mount=EPERM')
 }
 
+fn verify_seccomp_policy(restricted bool) ! {
+	expected_nnp, expected_mode := if restricted { 1, 2 } else { 0, 0 }
+	nnp := unsafe { C.prctl(C.PR_GET_NO_NEW_PRIVS, u64(0), u64(0), u64(0), u64(0)) }
+	mode := unsafe { C.prctl(C.PR_GET_SECCOMP, u64(0), u64(0), u64(0), u64(0)) }
+	if nnp != expected_nnp || mode != expected_mode {
+		return error('unexpected process policy: no_new_privs=${nnp} seccomp=${mode} restricted=${restricted}')
+	}
+	// The libc getppid wrapper assumes success. Use syscall to observe errno.
+	parent := unsafe { C.syscall(C.SYS_getppid) }
+	if (restricted && (parent != -1 || C.errno != C.EACCES)) || (!restricted && parent < 0) {
+		return error('getppid did not match the seccomp policy: result=${parent} errno=${C.errno}')
+	}
+	mut expected := {
+		'NoNewPrivs':      expected_nnp.str()
+		'Seccomp':         expected_mode.str()
+		'Seccomp_filters': if restricted { '1' } else { '0' }
+	}
+	if restricted {
+		for field in ['CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb'] {
+			expected[field] = '0000000000000000'
+		}
+	}
+	mut actual := map[string]string{}
+	for line in os.read_lines('/proc/self/status')! {
+		field, value := line.split_once(':') or { continue }
+		if field in expected { actual[field] = value.trim_space() }
+	}
+	if actual != expected { return error('procfs process policy mismatch: ${actual}') }
+}
+
+fn verify_seccomp_container() ! {
+	verify_seccomp_policy(true)!
+	println('OCI ROOTLESS SECCOMP PROBE PASS no_new_privs=1 mode=filter filters=1 capabilities=empty getppid=EACCES')
+	child := C.fork()
+	if child < 0 { return error('could not fork the seccomp probe') }
+	if child == 0 {
+		os.execvp('/probe', ['seccomp-child']) or {
+			eprintln('OCI PROBE FAIL seccomp child exec: ${err}')
+			C._exit(1)
+		}
+		C._exit(1)
+	}
+	wait_child(child)!
+}
+
 fn verify_namespace() ! {
 	mut hostname := [64]char{}
 	if unsafe { C.gethostname(&hostname[0], hostname.len) } != 0 {
@@ -457,6 +506,7 @@ fn verify_namespace() ! {
 	$if oci_cpu ? { verify_cpu_limit()! }
 	$if oci_namespaces ? { verify_namespaces()! }
 	$if oci_storage ? { verify_overlay_probe()! }
+	$if oci_seccomp ? { verify_seccomp_container()! }
 	println('OCI PROBE PASS pid=1 hostname=${name} host_file=absent root=EROFS')
 }
 
@@ -555,6 +605,7 @@ fn launch() ! {
 fn container_lifecycle() ! {
 	$if oci_rootless ? { become_developer()! }
 	$if oci_rootless ? && oci_storage ? { verify_rootless_storage_admission()! }
+	$if oci_seccomp ? { verify_seccomp_policy(false)! }
 	root := '/oci/state'
 	version := crun(root, ['--version'])!
 	if version.exit_code != 0 { return error('crun version failed') }
@@ -629,10 +680,25 @@ fn container_lifecycle() ! {
 		println('OCI CPU CLEANUP PASS delete=absent run=absent')
 	}
 	$if oci_storage ? && !oci_rootless ? { verify_overlay_readback()! }
+	$if oci_seccomp ? {
+		verify_seccomp_policy(false)!
+		println('OCI ROOTLESS SECCOMP OUTER PASS no_new_privs=0 mode=disabled getppid=allowed before_and_after=checked')
+	}
 	println('OCI LIFECYCLE PASS create state delete run')
 }
 
 fn main() {
+	$if oci_seccomp ? {
+		if os.args.len == 2 && os.args[1] == 'seccomp-child' {
+			if C.getpid() <= 1 {
+				eprintln('OCI PROBE FAIL seccomp child did not have its own PID')
+				exit(1)
+			}
+			verify_seccomp_policy(true) or { eprintln('OCI PROBE FAIL ${err}'); exit(1) }
+			println('OCI ROOTLESS SECCOMP EXEC PASS no_new_privs=1 mode=filter filters=1 capabilities=empty getppid=EACCES')
+			return
+		}
+	}
 	if os.args.len == 2 && os.args[1] == 'probe' {
 		verify_namespace() or { eprintln('OCI PROBE FAIL ${err}'); exit(1) }
 		return

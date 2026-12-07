@@ -27,6 +27,10 @@ fn run() ! {
 	cpu := enabled('VINIX_OCI_CPU')!
 	namespaces := enabled('VINIX_OCI_NAMESPACES')!
 	storage := enabled('VINIX_OCI_STORAGE')!
+	seccomp := enabled('VINIX_OCI_SECCOMP')!
+	if seccomp && (!rootless || storage) {
+		return error('VINIX_OCI_SECCOMP requires the rootless fixture without storage')
+	}
 	if rootless && pids { return error('VINIX_OCI_PIDS requires the rootful fixture') }
 	if memory && (rootless || pids) { return error('VINIX_OCI_MEMORY cannot be combined with VINIX_OCI_ROOTLESS or VINIX_OCI_PIDS') }
 	if cpu && (rootless || pids || memory) { return error('VINIX_OCI_CPU cannot be combined with another OCI profile') }
@@ -57,6 +61,7 @@ fn run() ! {
 	if cpu { compile << ['-d', 'oci_cpu'] }
 	if namespaces { compile << ['-d', 'oci_namespaces'] }
 	if storage { compile << ['-d', 'oci_storage'] }
+	if seccomp { compile << ['-d', 'oci_seccomp'] }
 	compile << ['-o', generated, source + '/guest.v']
 	checked(compile, state + '/generate.log')!
 	compiler := os.getenv_opt('OCI_${arch.to_upper()}_CC') or { '${arch}-linux-musl-gcc' }
@@ -81,7 +86,9 @@ fn run() ! {
 		os.write_file(stage + '/oci/layers/lower/base', 'original')!
 		os.write_file(stage + '/oci/layers/lower/removed', 'lower-only')!
 	}
-	config := if rootless && storage {
+	config := if seccomp {
+		'rootless-seccomp-config.json'
+	} else if rootless && storage {
 		'rootless-storage-config.json'
 	} else if rootless {
 		'rootless-config.json'
@@ -107,6 +114,10 @@ fn run() ! {
 	if storage { required << ['OCI STORAGE PROBE PASS', 'OCI STORAGE READBACK PASS'] }
 	if rootless && storage {
 		required << ['OCI ROOTLESS STORAGE OUTER PASS', 'OCI ROOTLESS STORAGE BIND PASS']
+	}
+	if seccomp {
+		required << ['OCI ROOTLESS SECCOMP PROBE PASS', 'OCI ROOTLESS SECCOMP EXEC PASS',
+			'OCI ROOTLESS SECCOMP OUTER PASS']
 	}
 	if rootless {
 		etc := stage + '/etc'

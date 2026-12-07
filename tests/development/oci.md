@@ -212,6 +212,35 @@ bundle, runtime and probe. The replays and readbacks are retained under
 `SHA256SUMS` manifest has SHA-256
 `025ca2859625ff8e6f50a5933224b7714e0381281705b916679eaf5d7523c160`.
 
+### Rootless seccomp and capability policy
+
+Set `VINIX_OCI_ROOTLESS=1` and `VINIX_OCI_SECCOMP=1` to select the
+[policy bundle](oci/rootless-seccomp-config.json). It requests `noNewPrivileges`,
+five empty capability sets and a test filter that returns `EACCES` for the
+raw `getppid` syscall. The probe checks the syscall result, kernel policy
+queries and `/proc/self/status` at container entry and again in a child
+after exec. The outer UID/GID 1000 process makes the same policy queries
+before and after the lifecycle and confirms `getppid` still succeeds there.
+
+On 7 December 2026, the signed Alpine `crun` 1.31 bundle passed on AArch64
+Vinix under HVF, x86-64 Vinix under TCG and Ubuntu Linux `6.8.0-147-generic`
+under AArch64 HVF. The Linux control omitted only the seccomp rule set.
+The container retained `no_new_privs=1`, reported seccomp mode zero and
+failed the probe as expected. The existing AArch64 rootless storage profile
+and all 14 host harness tests also passed. On the initial AArch64 Vinix run,
+kernel and guest text interleaved within the UID-map marker. An unchanged
+replay passed every required marker.
+
+The run used fixture source base `2de4f569cf7c1be1293d6379eb2d22f4f36bb7e8`
+and the kernels and signed runtime inputs pinned in the previous rootless
+qualification. Readback matched the native kernels and the fixture binary,
+runtime and configuration on both Vinix boot images. The Linux disk matched
+the exact AArch64 probe, signed runtime and bundle. The 52-entry manifest is
+retained under `/Users/alex/.local/state/vinix/section17-oci-seccomp.DITRwO`.
+`SHA256SUMS` verified with SHA-256
+`99e31d4ba94685bd32ce88a77b28ebfc06e95ea49d5e49e3a36b7ca45f94caba`.
+Decoding the compressed images matched `media-uncompressed.sha256`.
+
 ## Cgroup v2 PID limit qualification
 
 Set `VINIX_OCI_PIDS=1` on the command above to select the rootful
