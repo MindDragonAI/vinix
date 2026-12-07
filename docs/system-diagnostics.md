@@ -948,6 +948,27 @@ descriptor across the interval and rechecks the group around sampling.
 A detected membership change, lost access, an invalid read, or a counter
 rollback causes an error with empty standard output.
 
+#### Process thread page-fault interval qualification
+
+Revision `75b7a1c7f` passed 29 native diagnostics and administrative CLI
+test files. Three focused files also passed AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+The packaged `thread-page-faults` fixture passed on AArch64 QEMU HVF and
+x86-64 QEMU TCG. In both guests the grouped worker row matched the
+single-thread report and the independent procfs counters. The grouped
+report attributed anonymous faults to the working leader while preserving
+zeroes for its idle sibling, and sorted threads by numeric ID. Both guests
+refused reports for a foreign process, a substituted thread stat file,
+revoked access, and a worker that exited during sampling.
+
+The existing `thread-cpu` and `process-diagnostics` scenarios passed on
+both architectures. All six runs ended with QMP guest shutdown. The
+archive restored all 105 entries, including the six staged guest executables.
+It is at
+`~/.local/state/vinix/section18-all-thread-faults.zMu7y8/all-thread-page-faults.tar.gz`
+with SHA-256 `900e958bc7d7e0e7575c4ac63ee0bf1ee99f36f0d628f421a8a6f6016514523a`.
+
 ### Read per-process I/O counters
 
 `vinix-diagnostics process-io-json PID` and `vinix-admin diagnostics

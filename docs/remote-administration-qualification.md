@@ -167,6 +167,11 @@ viewer connects. Both guest transports checked the last millisecond of
 each stage and the socket closure at consent expiry.
 [Invitation countdown qualification](remote-screen-sharing.md#invitation-countdown-qualification)
 
+Both graphical OpenSSH guests verified that an unused invitation expires
+after 120 seconds while two pinned forwards stay connected. A replacement
+viewer received a frame only after a new invitation and local approval.
+[Graphical OpenSSH unused invitation expiry qualification](remote-screen-sharing.md#graphical-openssh-unused-invitation-expiry-qualification)
+
 The local sharing panel can pause and resume video during a view-only share.
 While paused, the viewer keeps the last completed frame and any timed share
 keeps its original deadline. Separate transfer approvals remain active.
@@ -558,6 +563,12 @@ counters for a selected thread. `thread-page-faults-delta-json` measures
 the increases over a bounded interval while holding the same protected
 thread identity.
 [Thread page-fault qualification](system-diagnostics.md#thread-page-fault-qualification)
+
+`vinix-admin diagnostics process-threads-page-faults-delta-json` reports
+minor and major fault increases for every verified thread in an inspectable
+process. It preserves separate counts for each sibling and withholds the
+report when the thread inventory or inspection access can no longer be verified.
+[Process thread page-fault interval qualification](system-diagnostics.md#process-thread-page-fault-interval-qualification)
 
 `vinix-admin diagnostics process-limits-json` reports the open-file,
 locked-memory and address-space limits of an inspectable process. It
@@ -1437,6 +1448,13 @@ guest architectures checked each state through stop and reboot, exact JSON
 over a pinned OpenSSH login, and refusal for an ordinary account or unsafe
 profile.
 [SSH status JSON qualification](../tests/network/managed-ssh/README.md#ssh-status-json-qualification)
+
+`vinix-admin services export-ssh-status` reports whether the managed OpenSSH
+listener is running and whether a boot profile is present. The export uses
+a fixed audited administrator action and carries only those two fields and
+the version. Both guest architectures verified ordinary-account denial and
+the exact export over a pinned OpenSSH login after reboot.
+[Managed OpenSSH status export qualification](administration.md#managed-openssh-status-export-qualification)
 
 At `d28746c95`, the standard account stager built and installed static
 `vinix-admin`, `vinix-system` and `vinix-security-events` for AArch64 and
