@@ -51,6 +51,9 @@ Linux kernel and initramfs from `ARM_RUN`.
 /tmp/vinix-live-snapshot --stage-arm64 "$NATIVE_ROOT" "$ARM_RUN"
 ```
 
+The staged guest defaults to 256 MiB of RAM and two vCPUs. Append `128 1`
+to stage the smaller timing probe.
+
 Cross-link `run.v` and `native.v` as static Linux AArch64 executables. Build
 the current `vinix-vm` as described in the installed-host replay instructions.
 Use `-enable-globals -gc none` and the module path
@@ -65,8 +68,11 @@ with the staged ISO and `--development` on a disposable sparse disk.
 
 The native driver requires an installed VJFS root. It verifies the pinned
 QEMU binary before approving its read-only JIT mount and drops to UID/GID
-1000 for the execution snapshot workload. The partition installer gate
-boots the Vinix disk again and reads the saved verdict from VJFS.
+1000 for the execution snapshot workload. The fixture records snapshot
+completion and monitor timings in `operations.log`. If a resume exchange
+fails, the fixture queries the VM's status before reporting the failure.
+The partition installer gate boots the Vinix disk again and reads the saved
+verdict from VJFS.
 
 ### Installed ARM64 results on 8 December 2026
 
@@ -89,3 +95,27 @@ The installed runs used the manager from `76d545676` and the separately
 archived test patches. The 86-entry manifest under
 `~/.local/state/vinix/section17-native-live-snapshot.eFgjOp` verified with
 SHA-256 `f9acc69c521133f0195d21496029b261388374ceed1fe3a209879ef72e5e5212`.
+
+### Installed ARM64 timing probes on 8 December 2026
+
+The 128 MiB, one-vCPU probe with the standard deadlines reached Linux and
+wrote the saved disk marker. The 120-second create deadline expired. Stopped
+VJFS readback showed an incomplete save journal and no published checkpoint.
+The 64 MiB, one-vCPU probe reached the console startup deadline after the
+pinned EDK2 firmware asserted a 128 MiB minimum.
+
+A separate 128 MiB replay used fixture-only budgets of 300 seconds for
+snapshot operations and 30 seconds for resume. Signed QEMU 9.1.2 saved the
+checkpoint in 198.749 seconds. Live resume took 5.083 seconds and resume in
+the fresh QEMU process took 2.628 seconds. After the guest reported
+`changed-memory 34`, both restores reported `saved-memory 17`. The later
+interrupted-save check reached its first QMP exchange deadline and left its
+synthetic `recovered` journal. The managed QEMU quit exited successfully.
+Independent stopped-image readback matched the firmware bytes and all 512
+bytes of the disk marker. The full installed-host gate remains open in
+both profiles.
+
+The probes used source `f71f49435` and the archived fixture patches. The
+106-entry manifest in `~/.local/state/vinix/section17-native-snapshot-timing.TWb2UW`
+verified with SHA-256
+`fbb9d3449f970593b9a29bafc634113846d357d1d0086e80e6b2250fbbb16a98`.

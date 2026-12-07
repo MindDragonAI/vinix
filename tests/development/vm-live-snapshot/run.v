@@ -18,6 +18,9 @@ struct Fixture {
 	image string
 }
 
+const default_memory_mib = 256
+const default_vcpus = 2
+
 fn executable(name string) !string {
 	return os.real_path(os.find_abs_path_of_executable(name)!)
 }
@@ -128,11 +131,35 @@ fn (f Fixture) command(request string, response string) ! {
 }
 
 fn (f Fixture) control(action string, phase string) !json2.Any {
-	return vmcore.control(action, f.state) or { error('${phase}: ${action}: ${err}') }
+	started := time.sys_mono_now()
+	result := vmcore.control(action, f.state) or {
+		failure := err.msg()
+		f.record_operation('${phase}: ${action}', started, failure) or {}
+		if action == 'resume' {
+			// A failed reply can leave the VM running. Observe the resulting
+			// state without sending a second mutation.
+			observed := vmcore.control('status', f.state) or {
+				return error('${phase}: ${action}: ${failure}; status unavailable: ${err}')
+			}
+			return error('${phase}: ${action}: ${failure}; QEMU state ${observed}')
+		}
+		return error('${phase}: ${action}: ${failure}')
+	}
+	f.record_operation('${phase}: ${action}', started, result.str())!
+	return result
+}
+
+fn (f Fixture) record_operation(label string, started u64, outcome string) ! {
+	mut record := os.open_append(f.work + '/operations.log')!
+	defer { record.close() }
+	elapsed_ms := (time.sys_mono_now() - started) / u64(time.millisecond)
+	record.writeln('${label}: ${elapsed_ms} ms ${outcome}')!
 }
 
 fn (f Fixture) checkpoint(action string, name string) ! {
+	started := time.sys_mono_now()
 	f.checked([f.cli, 'live-snapshot-${action}', f.state, name], 'checkpoint-${action}')!
+	f.record_operation('${action} ${name}', started, 'completed')!
 	if f.control('status', '${action} ${name}')!.as_map()['running']!.bool() {
 		return error('execution snapshot operation resumed the VM')
 	}
@@ -258,8 +285,17 @@ fn (f Fixture) replay() ! {
 }
 
 fn run() ! {
-	if os.args.len == 4 && os.args[1] == '--stage-arm64' {
-		stage_arm(os.real_path(os.args[2]), os.real_path(os.args[3]))!
+	if os.args.len > 1 && os.args[1] == '--stage-arm64' {
+		if os.args.len !in [4, 6] {
+			return error('usage: --stage-arm64 NATIVE_ROOT HOST_RUN [MEMORY_MIB VCPUS]')
+		}
+		memory := if os.args.len == 6 { os.args[4].int() } else { default_memory_mib }
+		cpus := if os.args.len == 6 { os.args[5].int() } else { default_vcpus }
+		if os.args.len == 6 && (os.args[4] != memory.str() || os.args[5] != cpus.str()
+			|| memory < 64 || memory > 65536 || cpus < 1 || cpus > 64) {
+			return error('expected 64 to 65536 MiB of RAM and 1 to 64 vCPUs as whole numbers')
+		}
+		stage_arm(os.real_path(os.args[2]), os.real_path(os.args[3]), memory, cpus)!
 		return
 	}
 	if os.args.len == 4 && os.args[1] == '--prepared' {
@@ -296,8 +332,8 @@ fn run() ! {
 	console := if architecture == 'aarch64' { 'ttyAMA0' } else { 'ttyS0' }
 	config := vmcore.Config{
 		architecture: architecture
-		memory_mib: 256
-		cpus: 2
+		memory_mib: default_memory_mib
+		cpus: default_vcpus
 		qemu: pin(qemu)!
 		qemu_img: pin(f.image)!
 		disk_size_mib: 64
@@ -316,7 +352,7 @@ fn run() ! {
 	println('EXECUTION SNAPSHOT PASS ${architecture}: live and cold RAM restore, guest disk restore, exact firmware rollback and QMP job recovery')
 }
 
-fn stage_arm(root string, host_run string) ! {
+fn stage_arm(root string, host_run string, memory int, cpus int) ! {
 	pinned := json2.decode[vmcore.Config](os.read_file(root + '/opt/vm.json')!, strict: true)!
 	if pinned.architecture != 'aarch64' || pinned.qemu.path != '/opt/qemu/qemu-system-aarch64' {
 		return error('stage requires the qualified signed AArch64 QEMU root')
@@ -332,8 +368,8 @@ fn stage_arm(root string, host_run string) ! {
 	}
 	config := vmcore.Config{
 		...pinned
-		memory_mib: 256
-		cpus: 2
+		memory_mib: memory
+		cpus: cpus
 		jit: true
 		linux_kernel: boot[0]
 		linux_initrd: boot[1]
