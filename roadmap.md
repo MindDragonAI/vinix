@@ -3085,6 +3085,9 @@ records the native workflows and the remaining acceptance gates.
   the same rootless workflow passed copy-up, whiteouts, and remount readback
   on both architectures. The container bind retained `nodev`, `nosuid`,
   and `noexec`.
+  The [rootless seccomp profile](tests/development/oci.md#rootless-seccomp-and-capability-policy)
+  verified `no_new_privs`, empty capability sets and a syscall denial
+  after fork and exec on both architectures and on Linux.
 - [ ] Expand VM hosting beyond the small VT-x interface: practical memory sizes,
   multiple vCPUs, interrupts/devices, Intel/AMD and ARM virtualization backends.
   Native Intel now supports [queued maskable interrupts](docs/hypervisor.md#external-interrupts).
