@@ -120,7 +120,7 @@ fn start_vm(path string, install bool, template ?TemplateLaunch) !int {
 	check_start_snapshot(state)!
 	if install {
 		if config.installer_iso.path == '' { return error('VM has no configured installer ISO') }
-		verify_installer(devcore.Pin{state + '/installer.iso', config.installer_iso.sha256})!
+		verify_boot_file(devcore.Pin{state + '/installer.iso', config.installer_iso.sha256})!
 	}
 	remove_stale_channels(state)!
 	argv := boot_arguments(config, state, install)!
@@ -144,6 +144,12 @@ fn start_vm(path string, install bool, template ?TemplateLaunch) !int {
 fn verify_vm_boot_pins(config Config, state string) ! {
 	devcore.verify(config.qemu)!
 	devcore.verify(devcore.Pin{state + '/code.fd', config.firmware_code.sha256})!
+	if config.linux_kernel.path != '' {
+		verify_boot_file(devcore.Pin{state + '/linux-kernel', config.linux_kernel.sha256})!
+	}
+	if config.linux_initrd.path != '' {
+		verify_boot_file(devcore.Pin{state + '/linux-initrd', config.linux_initrd.sha256})!
+	}
 }
 
 fn vm_environment(config Config) map[string]string {

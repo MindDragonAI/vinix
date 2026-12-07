@@ -8,10 +8,17 @@ import tools.development.devcore
 import tools.development.vmfixture.guestsetup
 
 const usage = 'Usage: installed-host BASE_INSTALLER_ISO BASE_SHA256 NESTED_FIXTURE_ISO NESTED_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE [--guest-integration APK_REPO REPO_SHA256 SSH_ROOT SSH_ROOT_SHA256]\n       installed-host --readback STOPPED_STATE [--guest-integration]'
-const x86_usage = '       installed-host --x86-media [--extended-login] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE --x86-media'
+const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct]'
 const modules = ['initramfs.tar.gz', 'nested-install-overlay.tar.gz', 'nested-install-openssl.tar.gz']
 const nested_logs = ['VM_DISK_INSTALLED', 'VM_DISK_BOOTED', 'VM_DISK_PERSISTED']
 const x86_logs = ['VM_X86_MEDIA_BOOTED', 'VM_X86_MEDIA_PERSISTED']
+const direct_logs = ['VM_X86_DIRECT_BOOTED', 'VM_X86_DIRECT_PERSISTED']
+
+enum GuestBoot {
+	arm64
+	x86_media
+	x86_direct
+}
 
 fn run(args []string, log string) ! {
 	result := os.exec(args)
@@ -54,8 +61,9 @@ fn prepare_integration(root string, state string, apk_repo devcore.Pin, ssh_root
 	os.write_file(root + '/opt/vm-known-hosts', '[127.0.0.1]:${guestsetup.installed_port} ${public_key}\n')!
 }
 
-fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, manager devcore.Pin, qmp string, integration []devcore.Pin, x86 bool, extended_login bool) ! {
+fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, manager devcore.Pin, qmp string, integration []devcore.Pin, boot GuestBoot, extended_login bool) ! {
 	for pin in [base, nested, manager, ...integration] { devcore.verify(pin)! }
+	x86 := boot != .arm64
 	v := executable('v', 'VEXE')!
 	arch := if x86 { 'amd64' } else { 'arm64' }
 	cc := if x86 { executable('x86_64-linux-musl-gcc', 'CC_X86_64')! }
@@ -78,7 +86,8 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	}
 	inputs := if x86 { ['/opt/qemu/qemu-system-x86_64', '/opt/code.fd', '/opt/vars.fd'] }
 		else { ['/opt/qemu/qemu-system-aarch64', '/opt/packages/aarch64/APKINDEX.tar.gz', '/usr/bin/vinix-vm'] }
-	for path in ['/opt/installer.iso', '/opt/vm.json', '/usr/bin/qemu-img', ...inputs] {
+	boot_inputs := if boot == .x86_direct { ['/opt/linux-kernel', '/opt/linux-initrd'] } else { ['/opt/installer.iso'] }
+	for path in ['/opt/vm.json', '/usr/bin/qemu-img', ...boot_inputs, ...inputs] {
 		if !os.is_file(root + path) { return error('nested fixture inputs are missing ${path}') }
 	}
 	staged_manager := root + '/usr/bin/vinix-vm'
@@ -94,6 +103,7 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 		'-d', 'installed_host']
 	if integration.len != 0 { generate << ['-d', 'vm_guest_integration'] }
 	if extended_login { generate << ['-d', 'vm_x86_extended_login'] }
+	if boot == .x86_direct { generate << ['-d', 'vm_x86_direct'] }
 	run([...generate, '-o', generated, init_source], state + '/generate-init.log')!
 	runtime := os.dir(os.real_path(v)) + '/vlib/os/execute_capture_nix.c'
 	if !os.is_file(runtime) { return error('could not find the V process runtime source') }
@@ -153,7 +163,7 @@ fn view_installed_partition(state string) !string {
 	return partition
 }
 
-fn export(state string, integration bool, x86 bool) ! {
+fn export(state string, integration bool, boot GuestBoot) ! {
 	paths := state + '/evidence'
 	for character in ['"', '\\', '\n', '\r'] {
 		if paths.contains(character) { return error('unsupported path for debugfs: ${paths}') }
@@ -163,7 +173,11 @@ fn export(state string, integration bool, x86 bool) ! {
 	defer { os.rm(partition) or {} }
 	debugfs := executable('debugfs', 'VINIX_DEBUGFS')!
 	mut digests := map[string]string{}
-	logs := if x86 { x86_logs } else { nested_logs }
+	logs := match boot {
+		.arm64 { nested_logs }
+		.x86_media { x86_logs }
+		.x86_direct { direct_logs }
+	}
 	mut files := [...logs.map(it + '.log'), 'disk.qcow2']
 	if integration {
 		files << ['VM_GUEST_INTEGRATION.log', 'ssh-readback.txt', 'ssh-no-key.log', 'loopback-listener.txt']
@@ -180,11 +194,15 @@ fn export(state string, integration bool, x86 bool) ! {
 		if !log.split_into_lines().any(it.trim_space() == 'VINIX_NATIVE_' + marker) {
 			return error('missing persisted serial marker ${marker}')
 		}
-		if x86 && !log.split_into_lines().any(it.starts_with('/dev/sr0 ') && it.contains(' iso9660 ro')) {
+		if boot == .x86_media && !log.split_into_lines().any(it.starts_with('/dev/sr0 ') && it.contains(' iso9660 ro')) {
 			return error('inner guest did not report its read-only media in ${marker}')
 		}
-		if !x86 && index != 0 && !log.contains('/dev/vda2 / ext4 rw') {
+		if boot == .arm64 && index != 0 && !log.contains('/dev/vda2 / ext4 rw') {
 			return error('inner guest did not report its installed root in ${marker}')
+		}
+		if boot == .x86_direct && !log.split_into_lines().any(it.starts_with('NATIVE VM LINUX DIRECT: ')
+			&& it.trim_right('\r').ends_with(', 64 MiB VirtIO disk')) {
+			return error('inner guest did not report its Alpine kernel and VirtIO disk in ${marker}')
 		}
 	}
 	if integration {
@@ -199,22 +217,22 @@ fn export(state string, integration bool, x86 bool) ! {
 			return error('missing persisted Alpine guest integration evidence')
 		}
 	}
-	for boot in ['disk-build', 'disk-verify'] {
-		log := os.read_file(state + '/vm/' + boot + '.log')!
+	for phase in ['disk-build', 'disk-verify'] {
+		log := os.read_file(state + '/vm/' + phase + '.log')!
 		if !log.contains('NATIVE VM INSTALLED HOST: UID/GID 1000, device ')
 			|| !log.contains('NATIVE VM POLICY: unapproved JIT exec refused for UID/GID 1000') {
-			return error('missing ordinary account or JIT policy evidence in ${boot}')
+			return error('missing ordinary account or JIT policy evidence in ${phase}')
 		}
 	}
 	image_tool := executable('qemu-img', 'VINIX_QEMU_IMG')!
 	run([image_tool, 'check', '-f', 'qcow2', paths + '/disk.qcow2'], paths + '/qcow2-check.log')!
-	if x86 {
+	if boot != .arm64 {
 		sector := paths + '/marker-sector.bin'
 		// qemu-img counts input blocks before applying the skip.
 		run([image_tool, 'dd', '-f', 'qcow2', 'if=' + paths + '/disk.qcow2', 'of=' + sector,
 			'bs=512', 'skip=1', 'count=2'], paths + '/qcow2-read-sector.log')!
 		bytes := os.read_bytes(sector)!
-		marker := 'vinix-x86-media'.bytes()
+		marker := if boot == .x86_direct { 'vinix-x86-direct'.bytes() } else { 'vinix-x86-media'.bytes() }
 		if bytes.len != 512 || bytes[..marker.len] != marker || !bytes[marker.len..].all(it == 0) {
 			return error('read back an incorrect persisted x86 disk marker')
 		}
@@ -225,17 +243,23 @@ fn export(state string, integration bool, x86 bool) ! {
 
 fn qualify(arguments []string) ! {
 	mut args := arguments.clone()
-	x86 := args.len > 0 && args[0] == '--x86-media'
+	boot := if args.len > 0 && args[0] == '--x86-direct' { GuestBoot.x86_direct }
+		else if args.len > 0 && args[0] == '--x86-media' { GuestBoot.x86_media }
+		else { GuestBoot.arm64 }
+	x86 := boot != .arm64
 	if x86 { args = args[1..] }
-	extended_login := x86 && args.len > 0 && args[0] == '--extended-login'
+	extended_login := boot == .x86_media && args.len > 0 && args[0] == '--extended-login'
 	if extended_login { args = args[1..] }
 	if args.len in [2, 3] && args[0] == '--readback' {
-		if x86 || args.len == 3 && args[2] !in ['--guest-integration', '--x86-media'] {
+		if x86 || args.len == 3 && args[2] !in ['--guest-integration', '--x86-media', '--x86-direct'] {
 			return error(usage + '\n' + x86_usage)
 		}
 		state := os.abs_path(args[1])
 		devcore.private_directory(state)!
-		export(state, args.len == 3 && args[2] == '--guest-integration', args.len == 3 && args[2] == '--x86-media')!
+		readback := if args.len == 3 && args[2] == '--x86-direct' { GuestBoot.x86_direct }
+			else if args.len == 3 && args[2] == '--x86-media' { GuestBoot.x86_media }
+			else { GuestBoot.arm64 }
+		export(state, args.len == 3 && args[2] == '--guest-integration', readback)!
 		println('Read back the stopped installed Vinix disk and verified persisted nested VM evidence.')
 		return
 	}
@@ -252,8 +276,12 @@ fn qualify(arguments []string) ! {
 	repo := os.dir(os.dir(os.dir(os.dir(@FILE))))
 	prepare(repo, state, devcore.Pin{os.real_path(args[0]), args[1]},
 		devcore.Pin{os.real_path(args[2]), args[3]}, devcore.Pin{os.real_path(args[4]), args[5]},
-		os.real_path(args[6]), integration, x86, extended_login)!
-	export(state, integration.len != 0, x86)!
+		os.real_path(args[6]), integration, boot, extended_login)!
+	export(state, integration.len != 0, boot)!
+	if boot == .x86_direct {
+		println('Installed x86-64 Vinix booted the Alpine kernel as UID/GID 1000 and preserved the managed disk data across a cold boot.')
+		return
+	}
 	if x86 {
 		println('Installed x86-64 Vinix hosted Alpine media as UID/GID 1000 and preserved the managed disk data across a cold boot.')
 		return

@@ -37,6 +37,9 @@ pub fn trial_slot(path string, fingerprint string, current_esp string, candidate
 	if config.architecture != 'x86_64' || config.start_paused {
 		return error('a slot trial requires an unpaused x86_64 VM')
 	}
+	if config.linux_kernel.path != '' {
+		return error('a slot trial requires booting its firmware-selected EFI partition')
+	}
 	verify_vm_boot_pins(config, state)!
 	mut startup := StartContext{state: state, guest_agent: config.guest_agent, serial_console: config.serial_console,
 		agent_guard: guest_lease(state)!}

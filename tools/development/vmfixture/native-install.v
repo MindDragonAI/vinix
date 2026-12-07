@@ -105,6 +105,15 @@ fn wait_serial(mut manager os.Process, mut serial unix.StreamConn, connected boo
 	return error('serial marker unavailable: ${marker}')
 }
 
+fn wait_guest_poweroff(mut manager os.Process, marker string) ! {
+	shutdown_timeout := $if installed_host ? { 90 } $else { 45 }
+	deadline := time.sys_mono_now() + u64(shutdown_timeout) * u64(time.second)
+	for manager.is_alive() && time.sys_mono_now() < deadline {
+		time.sleep(100 * time.millisecond)
+	}
+	if manager.is_alive() { return error('guest did not power off after ${marker}') }
+}
+
 fn guest_session(action string, command string, marker string, timeout int, poweroff bool, check ?fn () !) ! {
 	mut manager := launch(cli, [action, state])
 	defer {
@@ -139,18 +148,30 @@ fn guest_session(action string, command string, marker string, timeout int, powe
 		if poweroff { serial.write_string('sync && poweroff\r')! }
 	}
 	if poweroff {
-		shutdown_timeout := $if installed_host ? { 90 } $else { 45 }
-		deadline := time.sys_mono_now() + u64(shutdown_timeout) * u64(time.second)
-		for manager.is_alive() && time.sys_mono_now() < deadline {
-			time.sleep(100 * time.millisecond)
-		}
-		if manager.is_alive() { return error('guest did not power off after ${marker}') }
+		wait_guest_poweroff(mut manager, marker)!
 	} else {
 		run(cli, ['stop', state])!
 	}
 	manager.wait()
 	if manager.code != 0 { return error('VM manager failed to exit after ${marker}') }
 	println(os.read_file(state + '/serial.log')!.all_after_last('Welcome to Alpine Linux'))
+	os.rename(state + '/serial.log', state + '/${marker}.log')!
+}
+
+fn direct_guest_session(verify bool) ! {
+	marker := if verify { 'VM_X86_DIRECT_PERSISTED' } else { 'VM_X86_DIRECT_BOOTED' }
+	mut manager := launch(cli, ['start', state])
+	defer {
+		if manager.is_alive() { run(cli, ['stop', state]) or { manager.signal_term() } }
+		manager.wait()
+		manager.close()
+	}
+	mut serial := unix.StreamConn{}
+	wait_serial(mut manager, mut serial, false, 'VINIX_NATIVE_${marker}', 1200)!
+	wait_guest_poweroff(mut manager, marker)!
+	manager.wait()
+	if manager.code != 0 { return error('VM manager failed to exit after ${marker}') }
+	println('NATIVE VM DIRECT PASS: ${marker}')
 	os.rename(state + '/serial.log', state + '/${marker}.log')!
 }
 
@@ -322,17 +343,21 @@ fn installed_workflow(device u64, verify bool) ! {
 	}
 	println('NATIVE VM INSTALLED HOST: UID/GID 1000, device ${device}')
 	$if amd64 {
-		if verify {
-			guest_session('start-install', x86_media_check +
-				' && test "$(dd if=/dev/vda bs=1 skip=512 count=${x86_disk_marker.len} 2>/dev/null)" = ${x86_disk_marker}',
-				'VM_X86_MEDIA_PERSISTED', 60, true, none)!
-		} else {
-			os.setenv('VINIX_ALLOW_WX', '1', true)
-			run(qemu, ['--version'])!
-			os.unsetenv('VINIX_ALLOW_WX')
-			guest_session('start-install', x86_media_check +
-				' && printf %s ${x86_disk_marker} | dd of=/dev/vda bs=512 seek=1 count=1 conv=sync 2>/dev/null && sync',
-				'VM_X86_MEDIA_BOOTED', 60, true, none)!
+		$if vm_x86_direct ? {
+			direct_guest_session(verify)!
+		} $else {
+			if verify {
+				guest_session('start-install', x86_media_check +
+					' && test "$(dd if=/dev/vda bs=1 skip=512 count=${x86_disk_marker.len} 2>/dev/null)" = ${x86_disk_marker}',
+					'VM_X86_MEDIA_PERSISTED', 60, true, none)!
+			} else {
+				os.setenv('VINIX_ALLOW_WX', '1', true)
+				run(qemu, ['--version'])!
+				os.unsetenv('VINIX_ALLOW_WX')
+				guest_session('start-install', x86_media_check +
+					' && printf %s ${x86_disk_marker} | dd of=/dev/vda bs=512 seek=1 count=1 conv=sync 2>/dev/null && sync',
+					'VM_X86_MEDIA_BOOTED', 60, true, none)!
+			}
 		}
 		check_disk()!
 		return
@@ -367,8 +392,8 @@ fn run_from_installed_disk() !string {
 	println('${installed_prefix} MOUNT ${roots[0]}')
 	device := (os.stat('/')!).dev
 	arch_inputs := $if amd64 { ['/opt/code.fd', '/opt/vars.fd'] } $else { ['/opt/packages/aarch64/APKINDEX.tar.gz'] }
-	for path in ['/sbin/init', qemu, cli, '/usr/bin/qemu-img', '/opt/vm.json', '/opt/installer.iso',
-		...arch_inputs] {
+	boot_inputs := $if vm_x86_direct ? { ['/opt/linux-kernel', '/opt/linux-initrd'] } $else { ['/opt/installer.iso'] }
+	for path in ['/sbin/init', qemu, cli, '/usr/bin/qemu-img', '/opt/vm.json', ...boot_inputs, ...arch_inputs] {
 		info := os.stat(path)!
 		if info.dev != device || info.uid != 0 || info.gid != 0 || info.mode & 0o022 != 0 {
 			return error('unexpected installed input device, owner, or mode: ${path}')

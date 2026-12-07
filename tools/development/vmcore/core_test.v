@@ -44,6 +44,65 @@ fn test_vm_disk_bus_defaults_to_virtio_and_supports_x86_sata() ! {
 	assert false, 'AArch64 VM accepted a Q35 SATA device'
 }
 
+fn test_direct_linux_boot_keeps_pinned_private_inputs() ! {
+	root := '/tmp/vinix-vm-linux-pin-${os.getpid()}'
+	devcore.fresh_directory(root)!
+	defer { os.rmdir_all(root) or {} }
+	for name in ['kernel', 'initrd', 'code', 'vars'] {
+		os.write_file(root + '/' + name, name)!
+	}
+	tool := root + '/qemu'
+	os.write_file(tool, '#!/bin/sh\nexit 0\n')!
+	os.chmod(tool, 0o700)!
+	config := Config{
+		architecture: 'x86_64'
+		qemu: pin(tool)!
+		qemu_img: pin(tool)!
+		disk_size_mib: 64
+		firmware_code: pin(root + '/code')!
+		firmware_vars: pin(root + '/vars')!
+		linux_kernel: pin(root + '/kernel')!
+		linux_initrd: pin(root + '/initrd')!
+		linux_cmdline: 'console=ttyS0 test=with spaces'
+	}
+	state := root + '/vm'
+	initialise(json2.encode(config), state)!
+	assert os.read_file(state + '/linux-kernel')! == 'kernel'
+	assert os.read_file(state + '/linux-initrd')! == 'initrd'
+	assert os.stat(state + '/linux-kernel')!.mode & 0o777 == 0o400
+	assert os.stat(state + '/linux-initrd')!.mode & 0o777 == 0o400
+	args := arguments(config, state)!
+	assert args[args.index('-kernel') + 1] == state + '/linux-kernel'
+	assert args[args.index('-initrd') + 1] == state + '/linux-initrd'
+	assert args[args.index('-append') + 1] == config.linux_cmdline
+	verify_vm_boot_pins(config, state)!
+	os.chmod(state + '/linux-kernel', 0o600)!
+	os.write_file(state + '/linux-kernel', 'changed kernel')!
+	if _ := verify_vm_boot_pins(config, state) {
+		return error('accepted changed installed kernel bytes')
+	}
+	os.write_file(state + '/linux-kernel', 'kernel')!
+	os.rm(state + '/linux-initrd')!
+	os.symlink(root + '/initrd', state + '/linux-initrd')!
+	if _ := verify_vm_boot_pins(config, state) {
+		return error('accepted a substituted symlink to the same initramfs bytes')
+	}
+}
+
+fn test_direct_linux_boot_refuses_incomplete_and_ambiguous_configurations() ! {
+	legacy := json2.decode[Config]('{"architecture":"x86_64"}', strict: true)!
+	assert !arguments(legacy, '/tmp/vinix-vm')!.contains('-kernel')
+	kernel := devcore.Pin{'/tmp/linux', 'a'.repeat(64)}
+	for config in [Config{...legacy, linux_kernel: devcore.Pin{path: '/tmp/linux'}},
+		Config{...legacy, linux_initrd: kernel}, Config{...legacy, linux_cmdline: 'console=ttyS0'},
+		Config{...legacy, linux_kernel: kernel, linux_cmdline: 'console=ttyS0\n'},
+		Config{...legacy, linux_kernel: kernel, installer_iso: devcore.Pin{'/tmp/install.iso', kernel.sha256}}] {
+		if _ := validate_settings(config) {
+			return error('accepted an invalid Linux boot configuration')
+		}
+	}
+}
+
 fn test_trial_directory_pin_rejects_a_replacement() ! {
 	root := '/tmp/vinix-vm-trial-pin-${os.getpid()}'
 	devcore.fresh_directory(root)!

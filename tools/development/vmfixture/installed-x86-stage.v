@@ -7,7 +7,8 @@ import os
 import tools.development.devcore
 import tools.development.vmcore
 
-const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--early-console [--debug-init]] [--sata-optical]'
+const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | [--early-console [--debug-init]] [--sata-optical]]'
+const probe_cmdline = 'console=ttyS0,115200 earlycon=uart8250,io,0x3f8,115200n8 nokaslr rdinit=/init panic=1'
 
 fn checked(args []string, log string) ! {
 	result := os.exec(args)
@@ -41,12 +42,44 @@ fn copy_runtime(packages string, source string, target string) ! {
 	os.chmod(target, int(os.stat(file)!.mode & 0o755))!
 }
 
+fn stage_direct_probe(alpine string, root string, state string) ![]devcore.Pin {
+	kernel := root + '/opt/linux-kernel'
+	initrd := root + '/opt/linux-initrd'
+	original := state + '/alpine-initrd'
+	checked(['xorriso', '-osirrox', 'on', '-indev', alpine, '-extract', '/boot/vmlinuz-virt', kernel,
+		'-extract', '/boot/initramfs-virt', original], state + '/linux-extract.log')!
+	index := state + '/linux-initrd-index.log'
+	checked(['bsdtar', '-tf', original], index)!
+	modules := os.read_lines(index)!.filter(it.starts_with('lib/modules/')
+		&& it.ends_with('/kernel/drivers/block/virtio_blk.ko') && '..' !in it.split('/'))
+	if modules.len != 1 { return error('expected one Alpine VirtIO block module') }
+	guest := state + '/linux-probe'
+	os.mkdir(guest)!
+	checked(['bsdtar', '--no-same-owner', '-xpf', original, '-C', guest, modules[0]],
+		state + '/linux-module-extract.log')!
+	os.rename(guest + '/' + modules[0], guest + '/virtio_blk.ko')!
+	for path in ['dev', 'sys'] { os.mkdir(guest + '/' + path)! }
+	v := os.find_abs_path_of_executable(os.getenv_opt('VEXE') or { 'v' })!
+	cc := os.find_abs_path_of_executable(os.getenv_opt('CC_X86_64') or { 'x86_64-linux-musl-gcc' })!
+	source := os.dir(@FILE) + '/linux-disk-probe.v'
+	generated := state + '/linux-init.c'
+	checked([v, '-os', 'linux', '-arch', 'amd64', '-nocache', '-gc', 'none', '-d',
+		'no_segfault_handler', '-o', generated, source], state + '/linux-init-generate.log')!
+	checked([cc, '-static', '-O2', '-D_GNU_SOURCE', generated, '-o', guest + '/init', '-lm',
+		'-lpthread'], state + '/linux-init-link.log')!
+	checked(['bsdtar', '--format=newc', '--uid=0', '--gid=0', '-cf', initrd, '-C', guest,
+		'dev', 'sys', 'init', 'virtio_blk.ko'], state + '/linux-initrd-build.log')!
+	return [source, v, cc, original, guest + '/virtio_blk.ko', guest + '/init', kernel,
+		initrd].map(devcore.Pin{it, devcore.file_hash(it)!})
+}
+
 fn stage(args []string) ! {
 	if args.len < 9 { return error(usage) }
 	sata_optical := args.len > 9 && args.last() == '--sata-optical'
 	end := args.len - int(sata_optical)
 	options := args[9..end]
-	if options !in [[]string{}, ['--early-console'], ['--early-console', '--debug-init']] {
+	direct := options == ['--direct-probe'] && !sata_optical
+	if !direct && options !in [[]string{}, ['--early-console'], ['--early-console', '--debug-init']] {
 		return error(usage)
 	}
 	apks := devcore.Pin{os.real_path(args[0]), args[1]}
@@ -91,17 +124,22 @@ fn stage(args []string) ! {
 		os.cp(pin.path, root + name)!
 		os.chmod(root + name, 0o644)!
 	}
-	// Native x86 installer media needs an explicit serial console under UEFI.
-	grub := state + '/grub.cfg'
-	kernel_log := if options.len > 0 { 'earlycon=uart8250,io,0x3f8,115200n8' } else { 'quiet' }
-	discovery := if options.len == 2 { ' debug_init' } else { '' }
-	optical_driver := if sata_optical { 'ahci' } else { 'virtio_scsi' }
-	os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,${optical_driver} console=ttyS0,115200 ${kernel_log}${discovery}\n initrd /boot/initramfs-virt\n}\n')!
 	iso := '/opt/installer.iso'
-	checked(['xorriso', '-return_with', 'FAILURE', '32', '-indev', alpine.path, '-outdev', root + iso,
-		'-map', grub, '/boot/grub/grub.cfg', '-boot_image', 'any', 'replay'],
-		state + '/media.log')!
-	os.chmod(root + iso, 0o644)!
+	mut inputs := [apks, alpine, code, vars]
+	if direct {
+		inputs << stage_direct_probe(alpine.path, root, state)!
+	} else {
+		// Native x86 installer media needs an explicit serial console under UEFI.
+		grub := state + '/grub.cfg'
+		kernel_log := if options.len > 0 { 'earlycon=uart8250,io,0x3f8,115200n8' } else { 'quiet' }
+		discovery := if options.len == 2 { ' debug_init' } else { '' }
+		optical_driver := if sata_optical { 'ahci' } else { 'virtio_scsi' }
+		os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,${optical_driver} console=ttyS0,115200 ${kernel_log}${discovery}\n initrd /boot/initramfs-virt\n}\n')!
+		checked(['xorriso', '-return_with', 'FAILURE', '32', '-indev', alpine.path, '-outdev',
+			root + iso, '-map', grub, '/boot/grub/grub.cfg', '-boot_image', 'any', 'replay'],
+			state + '/media.log')!
+		os.chmod(root + iso, 0o644)!
+	}
 	config := vmcore.Config{
 		architecture:   'x86_64'
 		memory_mib:     384
@@ -109,15 +147,18 @@ fn stage(args []string) ! {
 		qemu:           devcore.Pin{qemu_path, devcore.file_hash(root + qemu_path)!}
 		qemu_img:       devcore.Pin{image_path, devcore.file_hash(root + image_path)!}
 		disk_size_mib:  64
-		installer_iso:  devcore.Pin{iso, devcore.file_hash(root + iso)!}
+		installer_iso:  if direct { devcore.Pin{} } else { devcore.Pin{iso, devcore.file_hash(root + iso)!} }
 		installer_bus:  if sata_optical { 'sata' } else { 'virtio-scsi' }
+		linux_kernel:   if direct { devcore.Pin{'/opt/linux-kernel', devcore.file_hash(root + '/opt/linux-kernel')!} } else { devcore.Pin{} }
+		linux_initrd:   if direct { devcore.Pin{'/opt/linux-initrd', devcore.file_hash(root + '/opt/linux-initrd')!} } else { devcore.Pin{} }
+		linux_cmdline:  if direct { probe_cmdline } else { '' }
 		firmware_code:  devcore.Pin{'/opt/code.fd', code.sha256}
 		firmware_vars:  devcore.Pin{'/opt/vars.fd', vars.sha256}
 		jit:            true
-		serial_console: true
+		serial_console: !direct
 	}
 	os.write_file(root + '/opt/vm.json', json2.encode(config, prettify: true) + '\n')!
-	os.write_file(state + '/inputs.json', json2.encode([apks, alpine, code, vars], prettify: true) + '\n')!
+	os.write_file(state + '/inputs.json', json2.encode(inputs, prettify: true) + '\n')!
 	println(devcore.tree_hash(root)!)
 }
 

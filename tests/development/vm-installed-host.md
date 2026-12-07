@@ -386,3 +386,84 @@ in the retained patch. The 27-entry `native-SHA256SUMS` in the same state
 directory verified with SHA-256
 `d065c4449b6058d1bc6eba19132a7ce740418a722400bd8ed297f696109adcb8`.
 It includes the stopped disk and exact transcripts and readbacks.
+
+## x86-64 direct Linux persistence
+
+Use the inputs from the x86-64 installed VM media check and pass
+`--direct-probe` to `installed-x86-stage.v`. It extracts the pinned Alpine
+kernel and its matching VirtIO block driver from the ISO. The stager builds
+a small initramfs containing the driver and
+[`linux-disk-probe.v`](../../tools/development/vmfixture/linux-disk-probe.v).
+The fixture uses 384 MiB of guest memory.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.' run \
+  tools/development/vmfixture/installed-host.v --x86-direct \
+  BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 \
+  NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE
+```
+
+The fixture tests the existing JIT authorization and starts the guest
+through `vinix-vm start` as UID/GID 1000 on each disk-only Vinix boot.
+The Alpine kernel runs the probe as its init process. The probe loads
+the VirtIO block driver, checks the exact 64 MiB capacity and writes a
+padded 512-byte marker at sector 1 on the first boot. On the second boot
+it reads the whole sector and reports the persisted marker. Each guest
+powers off before Vinix checks the qcow2.
+
+The controller independently reads both serial logs and the qcow2 from
+the stopped VJFS partition and checks the exact sector bytes. To repeat
+this host-side check, pass `--readback STOPPED_STATE --x86-direct`.
+Use a private state directory containing `vm/target.img`,
+`vm/disk-build.log`, and `vm/disk-verify.log` with room for a new
+`evidence/` directory and a scratch partition.
+
+### Managed host control
+
+On 7 December 2026, `vinix-vm` built from `33f8f8600` with the retained
+direct-boot patch started this probe twice under macOS QEMU 11.1.3 TCG.
+The Alpine 6.12.51-0-virt kernel started `/init` at 2.541 seconds on
+the first boot and 2.345 seconds on the second. The first serial log
+recorded the write and the second recorded the persisted sector. Both
+guests powered down cleanly. Host `qemu-img check` passed and an
+independent read matched all 512 expected bytes at sector 1.
+
+The 17-entry `host-SHA256SUMS` under
+`/Users/alex/.local/state/vinix/sec17-direct.moYMJW` verified with SHA-256
+`fa94aa18b59600c5ca7198ee3235870a079aaa00ce0a032e20abcc29b78b4c36`.
+It covers the source patch, staged kernel and initramfs, serial logs,
+qcow2, and marker bytes.
+
+### Installed x86-64 replay
+
+The installer refused the occupied partition and then installed the
+fixture on the disposable VJFS disk. On its first disk-only boot,
+Vinix denied an unapproved JIT execution and provisioned the managed
+disk as UID/GID 1000 in 18 seconds. Under native QEMU 9.1.2 TCG,
+Alpine ran `/init` at kernel time 263.900 seconds. The probe wrote the
+marker and powered down at kernel time 316.991 seconds. Native
+`qemu-img check` passed. Independent VJFS readback found a clean
+qcow2 and matched all 512 expected bytes at sector 1 after the write.
+
+The 22-entry `first-native-SHA256SUMS` in the same state directory
+verified with SHA-256
+`cc188e44ac514399a0cd0874aa99bf17b17c09fb1497c9912e77bf3dd5281ec2`.
+It covers the source and build pins, installed inputs, first serial
+transcript, checked qcow2, and marker bytes.
+
+The second disk-only Vinix boot repeated the JIT authorization check and
+started the same qcow2 as UID/GID 1000. Alpine ran `/init` at kernel time
+211.251 seconds, reported the persisted marker and powered down at
+247.011 seconds. Native and host `qemu-img check` passed. Independent
+VJFS readback recovered both serial logs, and the qcow2 and all 512
+sector bytes matched the first boot. A separate `--readback` invocation
+on a copy of the stopped disk reproduced the same evidence digests.
+
+The 32-entry `native-SHA256SUMS` in the same state directory verified
+with SHA-256
+`a52a65f2b26b0fae923aabadd930cc7cd41084f28e6be75e04dbc3668fa59159`.
+It includes the stopped VJFS disk, both boot command lines and logs,
+the exported qcow2, and the exact marker sector.
+
+The direct fixture qualifies an Alpine kernel and VirtIO disk persistence.
+The full x86-64 Alpine live-media login remains open.

@@ -21,6 +21,9 @@ pub:
 	disk_bus      string = 'virtio'
 	installer_iso devcore.Pin
 	installer_bus string = 'virtio-scsi'
+	linux_kernel  devcore.Pin
+	linux_initrd  devcore.Pin
+	linux_cmdline string
 	firmware_code devcore.Pin
 	firmware_vars devcore.Pin
 	// TCG's executable mappings require an explicitly authorized JIT policy
@@ -48,16 +51,18 @@ pub fn validate(config Config) ! {
 		devcore.verify(pin)!
 		option_path(pin.path)!
 	}
-	if config.installer_iso.path != '' { verify_installer(config.installer_iso)! }
+	for pin in [config.installer_iso, config.linux_kernel, config.linux_initrd] {
+		if pin.path != '' { verify_boot_file(pin)! }
+	}
 	if !os.is_executable(config.qemu.path) || !os.is_executable(config.qemu_img.path) {
 		return error('QEMU and qemu-img must be executable')
 	}
 }
 
-fn verify_installer(pin devcore.Pin) ! {
+fn verify_boot_file(pin devcore.Pin) ! {
 	option_path(pin.path)!
 	if os.lstat(pin.path)!.get_filetype() != .regular {
-		return error('installer ISO must be a regular file: ${pin.path}')
+		return error('VM boot input must be a regular file: ${pin.path}')
 	}
 	devcore.verify(pin)!
 }
@@ -79,6 +84,20 @@ fn validate_settings(config Config) ! {
 	}
 	if (config.installer_iso.path == '') != (config.installer_iso.sha256 == '') {
 		return error('configure an installer ISO with both a path and SHA-256')
+	}
+	for pin in [config.linux_kernel, config.linux_initrd] {
+		if (pin.path == '') != (pin.sha256 == '') {
+			return error('configure each Linux boot file with both a path and SHA-256')
+		}
+	}
+	if config.linux_kernel.path == '' && (config.linux_initrd.path != '' || config.linux_cmdline != '') {
+		return error('Linux initramfs and command line require a kernel')
+	}
+	if config.linux_kernel.path != '' && config.installer_iso.path != '' {
+		return error('configure one boot method using an installer ISO or a Linux kernel')
+	}
+	if config.linux_cmdline.contains('\x00') || config.linux_cmdline.contains('\n') {
+		return error('Linux command line must contain no NUL or newline')
 	}
 	if config.shared_directory != '' {
 		option_path(config.shared_directory)!
@@ -133,6 +152,12 @@ pub fn initialise(config_text string, destination string) ! {
 	if config.installer_iso.path != '' {
 		copy_vm_input(config.installer_iso, state + '/installer.iso', 0o400)!
 	}
+	if config.linux_kernel.path != '' {
+		copy_vm_input(config.linux_kernel, state + '/linux-kernel', 0o400)!
+	}
+	if config.linux_initrd.path != '' {
+		copy_vm_input(config.linux_initrd, state + '/linux-initrd', 0o400)!
+	}
 	disk := state + '/disk.qcow2'
 	command := if config.disk_size_mib == 0 {
 		[config.qemu_img.path, 'convert', '-f', 'raw', '-O', 'qcow2', config.disk.path, disk]
@@ -182,6 +207,11 @@ fn boot_arguments_files(config Config, state string, install bool, vars string, 
 			result << ['-device', 'virtio-scsi-pci,id=installer-scsi', '-device',
 				'scsi-cd,drive=installer,bus=installer-scsi.0,bootindex=0']
 		}
+	}
+	if config.linux_kernel.path != '' {
+		result << ['-kernel', state + '/linux-kernel']
+		if config.linux_initrd.path != '' { result << ['-initrd', state + '/linux-initrd'] }
+		if config.linux_cmdline != '' { result << ['-append', config.linux_cmdline] }
 	}
 	if config.serial_console {
 		result << ['-chardev',

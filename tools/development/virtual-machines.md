@@ -142,6 +142,26 @@ run QEMU. `jit: true` requests Vinix's existing `VINIX_ALLOW_WX` execution mode;
 the kernel still requires an administrator-authorized executable mount. The
 manager never modifies mount policy, identities, capabilities or device access.
 
+## Boot a pinned Linux kernel
+
+Configure a Linux kernel and an optional initramfs with absolute paths and
+SHA-256 digests. Use a kernel built for the VM's architecture and device
+configuration. The usual firmware and managed disk inputs still apply.
+
+```json
+  "linux_kernel": {"path": "/home/developer/vmlinuz", "sha256": "KERNEL_HASH"},
+  "linux_initrd": {"path": "/home/developer/initramfs", "sha256": "INITRAMFS_HASH"},
+  "linux_cmdline": "console=ttyS0,115200 root=/dev/vda2 ro"
+```
+
+Choose either direct Linux boot or an installer ISO in each VM's
+configuration. `init` copies the pinned files into the private state
+directory with read-only permissions, and `start` verifies those copies
+before giving them to QEMU. The command line is one literal argument.
+EFI slot trials require booting the firmware-selected EFI partition.
+
+[Installed x86-64 direct boot check](../../tests/development/vm-installed-host.md#x86-64-direct-linux-persistence)
+
 ## Install from an ISO
 
 For a fresh guest, replace `disk` in the configuration with the desired sparse
