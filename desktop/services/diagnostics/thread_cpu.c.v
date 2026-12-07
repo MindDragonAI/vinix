@@ -2,32 +2,17 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import desktop.activityproc
 import time
 
 const thread_cpu_syntax = 'thread-cpu-json PID TID'
 const thread_cpu_delta_syntax = 'thread-cpu-delta-json PID TID SECONDS'
 
 fn read_thread_cpu_sample(target TaskTarget, syscall_fd int, status_fd int, stat_fd int) !ProcessCpuSample {
-	identity := verify_thread_stat_task(target, syscall_fd, status_fd)!
-	mut stat := [1024]u8{}
-	defer { clear_task_bytes(&stat[0], uint(stat.len)) }
-	count := C.diagnostics_pread(stat_fd, &stat[0], stat.len, 0)
-	if count < 0 { return task_read_error('thread CPU counters', C.errno) }
-	at_ns := time.sys_mono_now()
-	if verify_thread_stat_task(target, syscall_fd, status_fd)! != identity {
-		return error('thread changed during CPU inspection')
-	}
-	if count == 0 || count >= stat.len || stat[count - 1] != `\n` {
-		return error('thread CPU counters are incomplete')
-	}
-	accounting := activityproc.parse_process_accounting(unsafe { tos(&stat[0], count) }, target.tid) or {
-		return error('invalid thread CPU counters')
-	}
-	times := accounting.cpu_times or { return error('thread CPU time counters are unavailable') }
+	snapshot := capture_thread_stat(target, syscall_fd, status_fd, stat_fd, 'CPU')!
+	times := snapshot.accounting.cpu_times or { return error('thread CPU time counters are unavailable') }
 	return ProcessCpuSample{
-		identity: identity
-		at_ns:    at_ns
+		identity: snapshot.identity
+		at_ns:    snapshot.at_ns
 		report:   ProcessCpuReport{
 			pid:       target.pid
 			tid:       target.tid

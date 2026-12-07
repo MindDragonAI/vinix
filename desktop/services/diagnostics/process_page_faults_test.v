@@ -40,3 +40,21 @@ fn test_page_fault_delta_refuses_changed_identity_decreasing_counts_and_bad_cloc
 		}
 	}
 }
+
+fn test_page_fault_intervals_keep_the_thread_id_and_refuse_sibling_samples() ! {
+	before := ProcessPageFaultSample{
+		identity: 8
+		at_ns:    u64(time.second)
+		report:   ProcessPageFaultReport{pid: 42, tid: 46, minor_faults: 4, major_faults: 1}
+	}
+	after := ProcessPageFaultSample{...before, at_ns: before.at_ns + u64(time.second)}
+	assert json2.encode(process_page_fault_delta(before, after)!) == '{"version":1,"pid":42,"tid":46,"minor_faults":0,"major_faults":0,"elapsed_ms":1000}'
+	for wrong_thread in [?int(42), none] {
+		if _ := process_page_fault_delta(before, ProcessPageFaultSample{
+			...after
+			report: ProcessPageFaultReport{...after.report, tid: wrong_thread}
+		}) {
+			assert false, 'accepted counters without the original thread ID'
+		}
+	}
+}

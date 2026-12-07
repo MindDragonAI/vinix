@@ -186,6 +186,14 @@ fn main() {
 			ending:   .poweroff
 			timeout:  95
 		}, hwhost.Scenario{
+			name:     'thread-page-faults'
+			about:    'minor and major faults for verified threads during independent sibling workloads'
+			arches:   ['aarch64', 'x86_64']
+			required: ['HWTEST START thread-page-faults', 'HWTEST THREAD PAGE FAULTS PASS',
+				'HWTEST PASS thread-page-faults']
+			ending:   .poweroff
+			timeout:  100
+		}, hwhost.Scenario{
 			name:     'thread-security'
 			about:    'caller-scoped no-new-privileges and seccomp state for distinct live threads'
 			arches:   ['aarch64', 'x86_64']

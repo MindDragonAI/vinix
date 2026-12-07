@@ -889,6 +889,24 @@ The native logs, guest build and boot workspaces, and kernel pins are in
 The archive matched the original and restored workspaces. Its SHA-256 is
 `b008aaa2690ca86db5dd1e9f6e98e60a0244a47ea44ee0243927756710d55827`.
 
+### Read page faults for one thread
+
+```sh
+vinix-admin diagnostics thread-page-faults-json PID TID
+vinix-admin diagnostics thread-page-faults-delta-json PID TID SECONDS
+```
+
+Both commands are also available through `vinix-diagnostics`. The version 1
+report contains `pid`, `tid`, `minor_faults`, and `major_faults` for the selected
+thread. Use the process ID for both identifiers to inspect its leader. The
+interval report measures the increase over a requested 1 to 10 seconds and
+includes the actual monotonic `elapsed_ms`. Measured zeroes appear as `0`.
+
+Both commands use the caller's thread-inspection permissions. The interval
+holds the thread's protected identity across both reads. An invalid process
+and thread pair, revoked access, a substituted procfs entry, thread exit,
+or a counter rollback causes an error with empty standard output.
+
 ### Read per-process I/O counters
 
 `vinix-diagnostics process-io-json PID` and `vinix-admin diagnostics

@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import desktop.activityproc
+import time
+
 struct ThreadInspection {
 	target     TaskTarget
 	directory  string
@@ -64,4 +67,23 @@ fn verify_thread_stat_task(target TaskTarget, syscall_fd int, status_fd int) !u6
 		return error('live thread identity is unavailable')
 	}
 	return status.accounting_id
+}
+
+fn capture_thread_stat(target TaskTarget, syscall_fd int, status_fd int, stat_fd int, resource string) !CapturedTaskStat {
+	identity := verify_thread_stat_task(target, syscall_fd, status_fd)!
+	mut stat := [1024]u8{}
+	defer { clear_task_bytes(&stat[0], uint(stat.len)) }
+	count := C.diagnostics_pread(stat_fd, &stat[0], stat.len, 0)
+	if count < 0 { return task_read_error('thread ${resource} counters', C.errno) }
+	at_ns := time.sys_mono_now()
+	if verify_thread_stat_task(target, syscall_fd, status_fd)! != identity {
+		return error('thread changed during ${resource} inspection')
+	}
+	if count == 0 || count >= stat.len || stat[count - 1] != `\n` {
+		return error('thread ${resource} counters are incomplete')
+	}
+	accounting := activityproc.parse_process_accounting(unsafe { tos(&stat[0], count) }, target.tid) or {
+		return error('invalid thread ${resource} counters')
+	}
+	return CapturedTaskStat{identity: identity, at_ns: at_ns, accounting: accounting}
 }

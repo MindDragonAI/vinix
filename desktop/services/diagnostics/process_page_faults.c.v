@@ -10,6 +10,7 @@ const process_page_faults_delta_syntax = 'process-page-faults-delta-json PID SEC
 struct ProcessPageFaultReport {
 	version      int = 1
 	pid          int
+	tid          ?int
 	minor_faults u64
 	major_faults u64
 	elapsed_ms   ?u64
@@ -21,17 +22,21 @@ struct ProcessPageFaultSample {
 	report   ProcessPageFaultReport
 }
 
-fn capture_process_page_faults(pid int) !ProcessPageFaultSample {
-	snapshot := capture_process_stat(pid, 'page-fault')!
+fn page_fault_sample(snapshot CapturedTaskStat, pid int, tid ?int) ProcessPageFaultSample {
 	return ProcessPageFaultSample{
 		identity: snapshot.identity
 		at_ns:    snapshot.at_ns
 		report:   ProcessPageFaultReport{
 			pid:          pid
+			tid:          tid
 			minor_faults: snapshot.accounting.page_faults.minor
 			major_faults: snapshot.accounting.page_faults.major
 		}
 	}
+}
+
+fn capture_process_page_faults(pid int) !ProcessPageFaultSample {
+	return page_fault_sample(capture_process_stat(pid, 'page-fault')!, pid, none)
 }
 
 fn read_process_page_faults(args []string) !ProcessPageFaultReport {
@@ -43,6 +48,7 @@ fn process_page_fault_delta(before ProcessPageFaultSample, after ProcessPageFaul
 	if before.identity == 0 || before.identity != after.identity || before.report.pid != after.report.pid {
 		return error('process changed between page-fault samples')
 	}
+	if before.report.tid != after.report.tid { return error('thread changed between page-fault samples') }
 	if after.at_ns <= before.at_ns || after.at_ns - before.at_ns < u64(time.millisecond) {
 		return error('process page-fault sampling clock did not advance')
 	}
@@ -51,6 +57,7 @@ fn process_page_fault_delta(before ProcessPageFaultSample, after ProcessPageFaul
 	}
 	return ProcessPageFaultReport{
 		pid:          after.report.pid
+		tid:          after.report.tid
 		minor_faults: after.report.minor_faults - before.report.minor_faults
 		major_faults: after.report.major_faults - before.report.major_faults
 		elapsed_ms:   (after.at_ns - before.at_ns) / u64(time.millisecond)

@@ -195,6 +195,10 @@ pub const commands = [
 		'process-page-faults-json'], false},
 	Command{'diagnostics', 'process-page-faults-delta-json', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics', [
 		'process-page-faults-delta-json'], false},
+	Command{'diagnostics', 'thread-page-faults-json', ['PID', 'TID'], '/usr/bin/vinix-diagnostics',
+		['thread-page-faults-json'], false},
+	Command{'diagnostics', 'thread-page-faults-delta-json', ['PID', 'TID', 'SECONDS'], '/usr/bin/vinix-diagnostics',
+		['thread-page-faults-delta-json'], false},
 	Command{'diagnostics', 'process-io-json', ['PID'], '/usr/bin/vinix-diagnostics', ['process-io-json'], false},
 	Command{'diagnostics', 'process-group-json', ['PID'], '/usr/bin/vinix-diagnostics', ['process-group-json'], false},
 	Command{'diagnostics', 'process-group-placement-json', ['PID'], '/usr/bin/vinix-diagnostics',

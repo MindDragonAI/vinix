@@ -5,7 +5,7 @@ module main
 import desktop.activityproc
 import time
 
-struct CapturedProcessStat {
+struct CapturedTaskStat {
 	identity   u64
 	at_ns      u64
 	accounting activityproc.ProcessAccounting
@@ -58,7 +58,7 @@ fn (inspection ProcessInspection) verify(resource string) ! {
 	if inspection.identity != after { return error('process changed during ${resource} inspection') }
 }
 
-fn capture_process_stat(pid int, resource string) !CapturedProcessStat {
+fn capture_process_stat(pid int, resource string) !CapturedTaskStat {
 	inspection := open_process_inspection(pid, resource)!
 	defer { inspection.close() }
 	stat_fd := open_inspection_entry(inspection.proc_fd, inspection.directory, 'stat')!
@@ -72,5 +72,5 @@ fn capture_process_stat(pid int, resource string) !CapturedProcessStat {
 	accounting := activityproc.parse_process_accounting(unsafe { tos(&stat[0], count) }, pid) or {
 		return error('invalid process ${resource} counters')
 	}
-	return CapturedProcessStat{identity: inspection.identity, at_ns: at_ns, accounting: accounting}
+	return CapturedTaskStat{identity: inspection.identity, at_ns: at_ns, accounting: accounting}
 }

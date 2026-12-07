@@ -43,6 +43,8 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['diagnostics', 'process-resident-delta-json', '1'], ['diagnostics', 'process-resident-delta-json', '1', '2', '--system'],
 		['diagnostics', 'process-page-faults-json'], ['diagnostics', 'process-page-faults-json', '1', '2'],
 		['diagnostics', 'process-page-faults-delta-json', '1'], ['diagnostics', 'process-page-faults-delta-json', '1', '2', '--system'],
+		['diagnostics', 'thread-page-faults-json', '1'], ['diagnostics', 'thread-page-faults-json', '1', '2', '--system'],
+		['diagnostics', 'thread-page-faults-delta-json', '1', '2'], ['diagnostics', 'thread-page-faults-delta-json', '1', '2', '3', '--system'],
 		['diagnostics', 'process-io-json'], ['diagnostics', 'process-io-json', '1', '2'],
 		['diagnostics', 'process-group-json'], ['diagnostics', 'process-group-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-placement-json'], ['diagnostics', 'process-group-placement-json', '1', '/tmp/cgroup'],
@@ -329,12 +331,16 @@ fn test_process_inspection_runs_with_the_callers_credentials() ! {
 	}
 	for verb in ['observe', 'observe-summary', 'process-io-delta-json', 'process-page-faults-delta-json',
 		'process-cpu-delta-json', 'process-resident-delta-json', 'process-group-io-delta-json',
-		'process-threads-cpu-delta-json', 'thread-scheduling-json', 'thread-security-json'] {
+		'process-threads-cpu-delta-json', 'thread-scheduling-json', 'thread-security-json', 'thread-page-faults-json'] {
 		observation := find(['diagnostics', verb, '42', '3'])!
 		assert observation.program == '/usr/bin/vinix-diagnostics'
 		assert observation.argv(['42', '3'], false) == [verb, '42', '3']
 		assert observation.argv(['42', '3'], true) == [verb, '42', '3']
 	}
+	thread_faults := find(['diagnostics', 'thread-page-faults-delta-json', '42', '43', '3'])!
+	assert thread_faults.program == '/usr/bin/vinix-diagnostics'
+	assert thread_faults.argv(['42', '43', '3'], false) == ['thread-page-faults-delta-json', '42', '43', '3']
+	assert thread_faults.argv(['42', '43', '3'], true) == ['thread-page-faults-delta-json', '42', '43', '3']
 	for verb in ['failures', 'export-failures', 'crashes', 'export-crashes'] {
 		command := find(['diagnostics', verb])!
 		assert command.program == '/usr/bin/vinix-diagnostics'
