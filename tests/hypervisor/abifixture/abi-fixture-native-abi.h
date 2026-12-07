@@ -14,4 +14,12 @@ _Static_assert(sizeof(struct vinix_hv_entry) == 24, "entry ABI changed");
 _Static_assert(sizeof(struct vinix_hv_exit) == 24, "exit ABI changed");
 _Static_assert(offsetof(struct vinix_hv_exit, qualification) == 8,
                "exit qualification is misaligned");
+_Static_assert(sizeof(struct vinix_hv_exit_details) == 48, "detailed exit ABI changed");
+_Static_assert(offsetof(struct vinix_hv_exit_details, exit) == 0, "exit prefix moved");
+_Static_assert(offsetof(struct vinix_hv_exit_details, raw_reason) == 24, "raw reason is misaligned");
+_Static_assert(offsetof(struct vinix_hv_exit_details, address_flags) == 28, "address flags are misaligned");
+_Static_assert(offsetof(struct vinix_hv_exit_details, guest_physical_address) == 32,
+               "physical address is misaligned");
+_Static_assert(offsetof(struct vinix_hv_exit_details, guest_linear_address) == 40,
+               "linear address is misaligned");
 #endif

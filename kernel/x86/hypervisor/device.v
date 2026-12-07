@@ -28,8 +28,10 @@ pub const ioctl_get_capabilities = u64(0x48560008)
 pub const ioctl_queue_interrupt = u64(0x48560009)
 pub const ioctl_create_vm_vcpus = u64(0x4856000a)
 pub const ioctl_vcpu = u64(0x4856000b)
+pub const ioctl_run_details = u64(0x4856000c)
 pub const cap_external_interrupt = 1
 pub const cap_multi_vcpu = 2
+pub const cap_exit_details = 4
 
 struct CreateRequest {
 mut:
@@ -65,6 +67,14 @@ mut:
 	qualification      u64
 	interruption_info  u32
 	reserved           u32
+}
+
+struct RunDetails {
+	exit                   RunResult
+	raw_reason             u32
+	address_flags          u32
+	guest_physical_address u64
+	guest_linear_address   u64
 }
 
 struct HypervisorDevice {
@@ -212,10 +222,10 @@ fn copy_out[T](argp voidptr, value &T) bool {
 
 fn capabilities() int {
 	$if hv_memory_fixture ? {
-		// The fixture tests the queue ioctl while RUN remains disabled.
-		return cap_multi_vcpu | cap_external_interrupt
+		// The fixture checks the queue and detailed exit ABIs with guest entry disabled.
+		return cap_multi_vcpu | cap_external_interrupt | cap_exit_details
 	}
-	return cap_multi_vcpu | if boot_irq_window { cap_external_interrupt } else { 0 }
+	return cap_multi_vcpu | cap_exit_details | if boot_irq_window { cap_external_interrupt } else { 0 }
 }
 
 fn (mut session HypervisorSession) create_vm(memory_size u64, cpu_count u32) ?int {
@@ -338,8 +348,13 @@ fn (vm &Vm) vcpu_ioctl(index u32, request u64, argp voidptr) ?int {
 			}
 			return 0
 		}
-		ioctl_run {
-			exit := vcpu.run(vm.eptp()) or {
+		ioctl_run, ioctl_run_details {
+			details := request == ioctl_run_details
+			if details && argp == unsafe { nil } {
+				errno.set(errno.efault)
+				return none
+			}
+			exit := vcpu.run(vm.eptp(), details) or {
 				errno.set(errno.eio)
 				return none
 			}
@@ -349,7 +364,19 @@ fn (vm &Vm) vcpu_ioctl(index u32, request u64, argp voidptr) ?int {
 				qualification:      exit.qualification
 				interruption_info:  exit.interruption_info
 			}
-			if !copy_out(argp, &result) {
+			copied := if details {
+				output := RunDetails{
+					exit:                   result
+					raw_reason:             exit.raw_reason
+					address_flags:          exit.addresses.flags
+					guest_physical_address: exit.addresses.physical
+					guest_linear_address:   exit.addresses.linear
+				}
+				copy_out(argp, &output)
+			} else {
+				copy_out(argp, &result)
+			}
+			if !copied {
 				errno.set(errno.efault)
 				return none
 			}
@@ -470,7 +497,7 @@ fn smoke_test() bool {
 		|| !vcpu.set_entry(0x1000, 0x8000, 2, vm.memory_size()) {
 		return false
 	}
-	first := vcpu.run(vm.eptp()) or { return false }
+	first := vcpu.run(vm.eptp(), false) or { return false }
 	registers := vcpu.get_registers()
 	if first.reason != 30 || first.instruction_length != 1
 		|| u16(first.qualification >> 16) != 0xe9 || u8(registers.rax) != 0x56 {
@@ -479,7 +506,7 @@ fn smoke_test() bool {
 	if !vcpu.advance_rip(first.instruction_length) {
 		return false
 	}
-	second := vcpu.run(vm.eptp()) or { return false }
+	second := vcpu.run(vm.eptp(), false) or { return false }
 	return second.reason == 12
 }
 

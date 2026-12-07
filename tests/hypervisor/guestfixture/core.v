@@ -15,6 +15,13 @@ struct C.vinix_hv_vcpu { vcpu u32 request u64 argument u64 }
 struct C.vinix_hv_registers { rax u64 rdx u64 }
 struct C.vinix_hv_entry { rip u64 rsp u64 rflags u64 }
 struct C.vinix_hv_exit { reason u32 instruction_length u32 qualification u64 }
+struct C.vinix_hv_exit_details {
+	exit                   C.vinix_hv_exit
+	raw_reason             u32
+	address_flags          u32
+	guest_physical_address u64
+	guest_linear_address   u64
+}
 fn C.open(&char, i32, ...) i32
 fn C.ioctl(i32, usize, ...) i32
 fn C.pwrite(i32, voidptr, usize, isize) isize
@@ -163,6 +170,62 @@ fn exercise_two_vcpus() {
 	}
 }
 
+fn detail_ioctl(fd i32, vcpu u32, request u64, argument voidptr) i32 {
+	if vcpu == 0 { return C.ioctl(fd, usize(request), argument) }
+	return indexed(fd, vcpu, request, argument)
+}
+
+fn check_exit_details(condition bool, line i32) {
+	check(condition, line)
+}
+
+fn run_detailed_to_guest_exit(fd i32, vcpu u32, mut details C.vinix_hv_exit_details, line i32) {
+	for _ in 0 .. 100 {
+		check_exit_details(detail_ioctl(fd, vcpu, C.VINIX_HV_RUN_DETAILS, details) == 0, line)
+		check_exit_details(details.raw_reason & 0xffff == details.exit.reason
+			&& details.raw_reason & C.VINIX_HV_EXIT_ENTRY_FAILURE == 0, line)
+		if details.exit.reason != C.VINIX_HV_EXIT_EXTERNAL_INTERRUPT { return }
+	}
+	check_exit_details(false, line)
+}
+
+fn exercise_exit_details() {
+	unsafe {
+		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
+		mut create := C.vinix_hv_create_vcpus{memory_size: 0x2000, vcpu_count: 2}
+		check_exit_details(fd >= 0 && C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == 0, 281)
+		// mov al, [0x2345]; out 0xe9, al; hlt
+		program := [u8(0xa0), 0x45, 0x23, 0xe6, 0xe9, 0xf4]!
+		check_exit_details(C.pwrite(fd, &program[0], program.len, 0x1000) == program.len, 284)
+		for vcpu in u32(0) .. 2 {
+			mut entry := C.vinix_hv_entry{rip: 0x1000, rsp: 0x1ff0, rflags: 2}
+			check_exit_details(detail_ioctl(fd, vcpu, C.VINIX_HV_SET_ENTRY, &entry) == 0, 287)
+			mut details := C.vinix_hv_exit_details{}
+			run_detailed_to_guest_exit(fd, vcpu, mut details, 289)
+			check_exit_details(details.exit.reason == C.VINIX_HV_EXIT_EPT_VIOLATION && details.exit.qualification & 7 == 1, 290)
+			check_exit_details(details.address_flags == (C.VINIX_HV_EXIT_ADDRESS_PHYSICAL | C.VINIX_HV_EXIT_ADDRESS_LINEAR)
+				&& details.guest_physical_address == 0x2345 && details.guest_linear_address == 0x2345, 292)
+			// Supply a byte for the device read and advance the decoded instruction.
+			mut registers := C.vinix_hv_registers{}
+			check_exit_details(detail_ioctl(fd, vcpu, C.VINIX_HV_GET_REGISTERS, &registers) == 0, 295)
+			registers.rax = (registers.rax & ~u64(0xff)) | 0x5a
+			check_exit_details(detail_ioctl(fd, vcpu, C.VINIX_HV_SET_REGISTERS, &registers) == 0, 297)
+			mut mov_length := u32(3)
+			check_exit_details(detail_ioctl(fd, vcpu, C.VINIX_HV_ADVANCE_RIP, &mov_length) == 0, 299)
+			run_detailed_to_guest_exit(fd, vcpu, mut details, 300)
+			check_exit_details(details.exit.reason == C.VINIX_HV_EXIT_IO && u16(details.exit.qualification >> 16) == 0xe9, 301)
+			check_exit_details(details.address_flags == 0 && details.guest_physical_address == 0 && details.guest_linear_address == 0, 302)
+			check_exit_details(detail_ioctl(fd, vcpu, C.VINIX_HV_GET_REGISTERS, &registers) == 0 && u8(registers.rax) == 0x5a, 303)
+			check_exit_details(detail_ioctl(fd, vcpu, C.VINIX_HV_ADVANCE_RIP, &details.exit.instruction_length) == 0, 304)
+			run_detailed_to_guest_exit(fd, vcpu, mut details, 305)
+			check_exit_details(details.exit.reason == C.VINIX_HV_EXIT_HLT && details.address_flags == 0
+				&& details.guest_physical_address == 0 && details.guest_linear_address == 0, 306)
+		}
+		check_exit_details(C.close(fd) == 0, 309)
+		C.puts(c'HYPERVISOR EXIT DETAILS EXECUTION PASS: direct and indexed MMIO read emulation')
+	}
+}
+
 @[export: 'main']
 pub fn run() i32 {
 	unsafe {
@@ -174,6 +237,7 @@ pub fn run() i32 {
 		} else {
 			mut interrupt_capable := false
 			mut multi_vcpu_capable := false
+			mut exit_details_capable := false
 			for iteration := u32(0); iteration < 5; iteration++ {
 				if iteration != 0 { fd = C.open(c'/dev/hypervisor', C.O_RDWR) }
 				check(fd >= 0 && C.ioctl(fd, usize(C.VINIX_HV_GET_API_VERSION), nil) == C.VINIX_HV_API_VERSION, 29)
@@ -203,6 +267,7 @@ pub fn run() i32 {
 					capabilities := C.ioctl(fd, usize(C.VINIX_HV_GET_CAPABILITIES), nil)
 					interrupt_capable = capabilities >= 0 && capabilities & C.VINIX_HV_CAP_EXTERNAL_INTERRUPT != 0
 					multi_vcpu_capable = capabilities >= 0 && capabilities & C.VINIX_HV_CAP_MULTI_VCPU != 0
+					exit_details_capable = capabilities >= 0 && capabilities & C.VINIX_HV_CAP_EXIT_DETAILS != 0
 				}
 				check(C.close(fd) == 0, 52)
 			}
@@ -212,6 +277,9 @@ pub fn run() i32 {
 			}
 			if multi_vcpu_capable {
 				exercise_two_vcpus()
+			}
+			if exit_details_capable {
+				exercise_exit_details()
 			}
 		}
 		fd = C.open(c'/proc/meminfo', C.O_RDONLY)

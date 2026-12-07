@@ -43,6 +43,14 @@ struct C.vinix_hv_exit {
 	reason u32
 }
 
+struct C.vinix_hv_exit_details {
+	exit                   C.vinix_hv_exit
+	raw_reason             u32
+	address_flags          u32
+	guest_physical_address u64
+	guest_linear_address   u64
+}
+
 fn C.open(&char, i32, ...) i32
 fn C.ioctl(i32, usize, ...) i32
 fn C.pwrite(i32, voidptr, usize, isize) isize
@@ -52,6 +60,7 @@ fn C.sscanf(&char, &char, ...) i32
 fn C.usleep(u32) i32
 fn C.close(i32) i32
 fn C.dup(i32) i32
+fn C.memcmp(voidptr, voidptr, usize) i32
 fn C.mmap(voidptr, usize, i32, i32, i32, isize) voidptr
 fn C.munmap(voidptr, usize) i32
 fn C.setvbuf(&C.FILE, &char, i32, usize) i32
@@ -196,6 +205,35 @@ fn exercise_vcpu_isolation() {
 	}
 }
 
+fn exercise_exit_details_abi() {
+	unsafe {
+		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
+		check(fd >= 0, 300)
+		caps := C.ioctl(fd, usize(C.VINIX_HV_GET_CAPABILITIES), nil)
+		check(caps >= 0 && caps & C.VINIX_HV_CAP_EXIT_DETAILS != 0, 302)
+		expected := C.vinix_hv_exit_details{
+			exit:                   C.vinix_hv_exit{reason: 0x10203040}
+			raw_reason:             0x12345678
+			address_flags:          0x87654321
+			guest_physical_address: 0x1122334455667788
+			guest_linear_address:   0x8877665544332211
+		}
+		mut details := expected
+		check(C.ioctl(fd, usize(C.VINIX_HV_RUN_DETAILS), &details) == -1 && *C.__errno_location() == C.ENODEV, 310)
+		check(indexed(fd, 0, C.VINIX_HV_RUN_DETAILS, &details) == -1 && *C.__errno_location() == C.ENODEV, 311)
+		mut create := C.vinix_hv_create_vcpus{memory_size: 8192, vcpu_count: 2}
+		check(C.ioctl(fd, usize(C.VINIX_HV_CREATE_VM_VCPUS), &create) == 0, 313)
+		check(C.ioctl(fd, usize(C.VINIX_HV_RUN_DETAILS), nil) == -1 && *C.__errno_location() == C.EFAULT, 314)
+		check(indexed(fd, 1, C.VINIX_HV_RUN_DETAILS, nil) == -1 && *C.__errno_location() == C.EFAULT, 315)
+		check(indexed(fd, 2, C.VINIX_HV_RUN_DETAILS, &details) == -1 && *C.__errno_location() == C.EINVAL, 316)
+		check(C.ioctl(fd, usize(C.VINIX_HV_RUN_DETAILS), &details) == -1 && *C.__errno_location() == C.EIO, 317)
+		check(indexed(fd, 1, C.VINIX_HV_RUN_DETAILS, &details) == -1 && *C.__errno_location() == C.EIO, 318)
+		check(C.memcmp(&details, &expected, sizeof(C.vinix_hv_exit_details)) == 0, 319)
+		check(C.close(fd) == 0, 320)
+		C.puts(c'HYPERVISOR EXIT DETAILS API PASS: direct and indexed validation, refused entry leaves output intact')
+	}
+}
+
 fn exercise(iteration int) {
 	unsafe {
 		fd := C.open(c'/dev/hypervisor', C.O_RDWR)
@@ -292,6 +330,7 @@ pub fn run() i32 {
 		C.setvbuf(C.stdout, nil, C._IONBF, 0)
 		exercise_interrupt_queue()
 		exercise_vcpu_isolation()
+		exercise_exit_details_abi()
 		exercise_large_memory()
 		// Warm nodes, mappings and deferred queues, then wait beyond the five
 		// second resource retirement grace before each live-allocation sample.

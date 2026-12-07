@@ -7,6 +7,7 @@ import katomic
 import klock
 import memory
 import x86.cpu
+import x86.vmxexit
 import x86.vmxinterrupt
 import x86.cpu.local as cpulocal
 // Aliased: `gdt` names a descriptor below.
@@ -208,6 +209,8 @@ pub:
 	qualification      u64
 	instruction_length u32
 	interruption_info  u32
+	raw_reason         u32
+	addresses          vmxexit.Addresses
 }
 
 const max_vcpus = 8
@@ -730,7 +733,7 @@ fn (vcpu &Vcpu) prepare_interrupt() ?vmxinterrupt.Entry {
 
 // run enters the guest until the next VM exit. The VMCS is cleared after each
 // run so a later call may safely execute on another scheduler CPU.
-fn (mut vcpu Vcpu) run(eptp u64) ?VmExit {
+fn (mut vcpu Vcpu) run(eptp u64, details bool) ?VmExit {
 	$if hv_memory_fixture ? {
 		return none
 	}
@@ -789,16 +792,28 @@ fn (mut vcpu Vcpu) run(eptp u64) ?VmExit {
 		C.vinix_vmx_clear(vcpu.vmcs)
 		return none
 	}
-	if injection.information != 0 && reason & (u64(1) << 31) == 0 {
+	if injection.information != 0 && reason & vmxexit.entry_failure == 0 {
 		vectoring := vmread(vmcs_idt_vectoring_info) or {
 			C.vinix_vmx_clear(vcpu.vmcs)
 			return none
 		}
 		vcpu.interrupt.complete(injection, reason, u32(vectoring))
 	}
-	qualification := vmread(vmcs_exit_qualification) or { u64(0) }
+	qualification := vmread(vmcs_exit_qualification) or {
+		if details {
+			C.vinix_vmx_clear(vcpu.vmcs)
+			return none
+		}
+		u64(0)
+	}
 	instruction_length := vmread(vmcs_exit_instruction_length) or { u64(0) }
 	interruption_info := vmread(vmcs_exit_interruption_info) or { u64(0) }
+	addresses := if details {
+		vmxexit.read_addresses(u32(reason), qualification, vmread) or {
+			C.vinix_vmx_clear(vcpu.vmcs)
+			return none
+		}
+	} else { vmxexit.Addresses{} }
 	if C.vinix_vmx_clear(vcpu.vmcs) != 0 {
 		return none
 	}
@@ -807,6 +822,8 @@ fn (mut vcpu Vcpu) run(eptp u64) ?VmExit {
 		qualification:      qualification
 		instruction_length: u32(instruction_length)
 		interruption_info:  u32(interruption_info)
+		raw_reason:         u32(reason)
+		addresses:          addresses
 	}
 }
 

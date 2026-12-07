@@ -38,6 +38,14 @@ shared EPT. The first writes a byte into guest RAM and halts. The second
 reads that byte, emits it on port `0xe9`, and halts. It checks the separate
 entry and register state and the legacy commands for vCPU 0.
 
+Use `--require-exit-details` on an x86 KVM host with nested VT-x to require
+the detailed exit execution marker. The hardware fixture emulates an
+unmapped byte read on direct vCPU 0 and indexed vCPU 1. It checks the EPT
+reason, qualification and both guest addresses, supplies a byte to each
+guest, and checks that the following I/O and HLT exits clear both addresses.
+`v -cc cc test kernel/x86/vmxexit` exercises the VMCS field selection and
+read failure paths with synthetic exits.
+
 The maintained guest fixture is `guestfixture/core.v`. Its 15 assertions and
 failure line numbers remain those of the original independent C fixture.
 `tests/hypervisor/host-test --state-dir /new/isolated/directory`
@@ -75,7 +83,9 @@ size limits, independent register banks and pending interrupt slots,
 shared mappings after final close and fork, concurrent CREATE_VM, ordinary-user
 denial and rejection of private and out-of-bounds mappings. Its test-only
 interrupt capability qualifies discovery, invalid requests, pending-slot
-protection and retention after failed RUN. It warms the workload and waits
+protection and retention after failed RUN. The detailed exit ABI checks
+capability discovery, direct and indexed errors, and preservation of the
+output buffer when guest entry is refused. It warms the workload and waits
 eight seconds past deferred retirement before comparing live slab counts.
 The controller owns a 5 GiB QEMU TCG guest and retains the ISO, fixture, serial
 transcript and SHA-256 receipt in the new state directory. It copies the input
@@ -146,3 +156,18 @@ Decoding their compressed copies reproduced the tested ISO hashes. The
 are in `~/.local/state/vinix/section17-vcpus.TpP9lZ`. `SHA256SUMS` verified
 with SHA-256
 `1e580f462792196c00dd325f4783405860cdc1e8651fd462860af4cd0bc20fce`.
+
+## Detailed EPT exit qualification, 2026-12-07
+
+The production and memory-fixture x86-64 kernels used `9dcbb2088` plus
+the detailed exit patch, V `8f00b73` and QEMU 11.1.3. The VMCS field
+model, public wire layout and 19-case legacy sanitizer comparison passed.
+The 5 GiB TCG fixture passed direct and indexed ioctl validation with guest
+entry disabled. The production TCG boot passed the absent-device check.
+The hardware-required runner selected KVM, which the host QEMU build
+lacks. The device-read execution marker needs a host exposing nested VT-x.
+
+The pinned kernels, exact ISOs, source patch, transcripts and receipts are
+in `~/.local/state/vinix/section17-vmx-exit.sdg9F9/vmx-exit-details.tar.zst`.
+Restoring the archive verified all 185 file hashes. The archive SHA-256 is
+`ce40e8a99b7a42c206ea018ddc3e1806e6451207e6d76761530e65d7bd53c3b2`.

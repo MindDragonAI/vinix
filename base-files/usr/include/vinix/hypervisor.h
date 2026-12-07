@@ -18,16 +18,23 @@
 #define VINIX_HV_QUEUE_INTERRUPT  0x48560009UL
 #define VINIX_HV_CREATE_VM_VCPUS  0x4856000aUL
 #define VINIX_HV_VCPU             0x4856000bUL
+#define VINIX_HV_RUN_DETAILS      0x4856000cUL
 
 /* Bits returned directly by VINIX_HV_GET_CAPABILITIES. */
 #define VINIX_HV_CAP_EXTERNAL_INTERRUPT (1U << 0)
 #define VINIX_HV_CAP_MULTI_VCPU          (1U << 1)
+#define VINIX_HV_CAP_EXIT_DETAILS       (1U << 2)
 
 #define VINIX_HV_EXIT_EXTERNAL_INTERRUPT 1
 #define VINIX_HV_EXIT_INTERRUPT_WINDOW    7
 #define VINIX_HV_EXIT_HLT               12
 #define VINIX_HV_EXIT_CPUID             10
 #define VINIX_HV_EXIT_IO                30
+#define VINIX_HV_EXIT_EPT_VIOLATION     48
+#define VINIX_HV_EXIT_EPT_MISCONFIGURATION 49
+#define VINIX_HV_EXIT_ENTRY_FAILURE     (1U << 31)
+#define VINIX_HV_EXIT_ADDRESS_PHYSICAL  (1U << 0)
+#define VINIX_HV_EXIT_ADDRESS_LINEAR    (1U << 1)
 #define VINIX_HV_MAX_GUEST_MEMORY (4ULL * 1024 * 1024 * 1024)
 #define VINIX_HV_MAX_VCPUS          8U
 
@@ -79,6 +86,14 @@ struct vinix_hv_exit {
     uint64_t qualification;
     uint32_t interruption_info;
     uint32_t reserved;
+};
+
+struct vinix_hv_exit_details {
+    struct vinix_hv_exit exit;
+    uint32_t raw_reason; /* Full Intel VM-exit reason including flag bits. */
+    uint32_t address_flags; /* VINIX_HV_EXIT_ADDRESS_*; absent fields are zero. */
+    uint64_t guest_physical_address;
+    uint64_t guest_linear_address;
 };
 
 #endif

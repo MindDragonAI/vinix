@@ -31,8 +31,8 @@ Include `<vinix/hypervisor.h>`, open `/dev/hypervisor` once per VM, then:
 4. Set the initial RIP, RSP, and RFLAGS with `VINIX_HV_SET_ENTRY`.
 5. Set general registers if needed with `VINIX_HV_SET_REGISTERS`.
 6. Call `VINIX_HV_RUN` and emulate the returned `struct vinix_hv_exit`.
-7. For an emulated instruction, pass its reported length to
-   `VINIX_HV_ADVANCE_RIP` before running again.
+7. For an emulated instruction, pass its length to `VINIX_HV_ADVANCE_RIP`
+   before running again. Decode the length when the exit does not supply it.
 
 Guest memory supports unaligned reads/writes across physical-page boundaries.
 Only shared mappings within the rounded RAM size are accepted; private mappings
@@ -46,6 +46,27 @@ large RAM tree is not freed under the caller's pagemap lock. VMCS ownership is
 cleared after every exit, so a vCPU may resume on a different scheduler CPU.
 The backend requires INVEPT support and flushes EPT translations before each
 entry, including migration and reuse of an old EPT root's physical page.
+
+### Detailed EPT exits
+
+Check for `VINIX_HV_CAP_EXIT_DETAILS` in `VINIX_HV_GET_CAPABILITIES`, then
+pass a writable `struct vinix_hv_exit_details` to `VINIX_HV_RUN_DETAILS`.
+The same command can go through `VINIX_HV_VCPU` with the index and payload
+address. The `exit` member contains the API v1 exit fields. The
+`raw_reason` member includes the Intel reason flags, including
+`VINIX_HV_EXIT_ENTRY_FAILURE` when set.
+
+For EPT violations and misconfigurations, `VINIX_HV_EXIT_ADDRESS_PHYSICAL`
+marks the guest physical address. An EPT violation also returns a guest
+linear address when the exit qualification marks it valid. In that case
+`VINIX_HV_EXIT_ADDRESS_LINEAR` is set. Inspect the flags because an address
+of zero can be valid. Fields with clear flags contain zero. An EPT violation
+can arise from a paging-structure access, so inspect the exit qualification
+before treating the access as device MMIO. Decode any instruction you emulate
+and advance RIP by its decoded length. [Intel SDM Volume 3C, §28.2.3](https://cdrdv2-public.intel.com/789585/326019-sdm-vol-3c.pdf#page=102)
+
+Run the emulated device-read fixture on an x86 KVM host exposing nested VT-x
+with `tests/hypervisor/run-vm --arch x86_64 --require-exit-details`.
 
 ### Multiple vCPUs
 
