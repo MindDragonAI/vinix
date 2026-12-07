@@ -909,6 +909,24 @@ is omitted if either `io.stat` sample is unavailable or unverified. A
 disappeared device, a counter rollback, or a detected change in the target's
 identity, group or inspection access exits with empty standard output.
 
+#### Process group disk I/O interval qualification
+
+Revision `b619cdfc0` passed 30 native test files and four focused
+AddressSanitizer and UndefinedBehaviorSanitizer checks. The native fixtures
+checked multiple devices, exact 64-bit counter differences, empty and
+unverified snapshots, and refusal when a counter rolled back or a device
+disappeared.
+
+AArch64 HVF and x86-64 TCG measured 4096 completed bytes in each direction
+on the newly recorded device after a descendant performed I/O and exited.
+Both guests verified measured idle zeroes, omission after substituting the
+second endpoint, and refusal after moving the target to a different group.
+The aggregate interval and per-device I/O limit checks also passed.
+
+The fresh restoration verified all 92 typed entries in
+`~/.local/state/vinix/section18-group-io-delta.ITv0PB/group-io-delta.tar.gz`.
+Archive SHA-256 `974298a0103b81820e6aeaca9d6ae760bf992a3df7a9573aa8a2670063b12f23`.
+
 ### Read a process group's per-device I/O limits
 
 ```sh

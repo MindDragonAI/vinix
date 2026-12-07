@@ -596,6 +596,13 @@ Both guest architectures matched the kernel counters, checked same-user
 access and foreign-process refusal, and omitted a substituted control.
 [Process group disk I/O qualification](system-diagnostics.md#process-group-disk-io-qualification)
 
+`vinix-admin diagnostics process-group-io-delta-json PID SECONDS` measures
+completed bytes and operations for each device over a bounded interval.
+Both guests attributed new device activity to an exited descendant and
+reported measured idle zeroes. A target move withheld the report, and a
+substituted endpoint left out device counters.
+[Process group disk I/O interval qualification](system-diagnostics.md#process-group-disk-io-interval-qualification)
+
 `vinix-admin diagnostics process-group-io-limits-json PID` reports the
 local disk bandwidth and operation-rate limits for each verified device.
 Both guests checked per-device values, a verified empty child control,
@@ -663,6 +670,12 @@ and its process memory mappings in one private receipt. Both guest
 architectures matched the direct capture and offline profile and withheld
 output when mappings changed or access was revoked.
 [Administrative stack capture qualification](user-stack-symbolization.md#administrative-stack-capture-qualification)
+
+Both guest architectures captured and symbolized a non-leader thread's
+distinct blocked stack. The admin command rejected a live thread ID paired
+with the wrong process and withheld output after access was revoked or after
+the selected thread exited while its process stayed alive.
+[Non-leader thread capture qualification](user-stack-symbolization.md#non-leader-thread-capture-qualification)
 
 Production session brokers on both guest architectures reported two
 scheduled backoffs and an exhausted restart budget after three actual
@@ -1419,6 +1432,13 @@ DHCP JSON review commands return ordered profiles and the fingerprint used
 by the existing authorized apply commands. Both guest architectures
 verified permissions and applied both profile types using JSON fingerprints.
 [Managed DNS JSON qualification](managed-dns.md#json-status-and-review-qualification)
+
+`vinix-admin network export-dns-status` reports the active resolver mode
+and nameserver count. If the published DHCP source can also be verified,
+the report includes its count and whether it shares the active resolver
+file. Both guests confirmed the counts and checked that addresses and paths
+stay out of the report.
+[Resolver count export qualification](managed-dns.md#resolver-count-export-qualification)
 
 Authorized static and DHCP resolver applies record their outcomes in the
 private system journal. The fixed events omit addresses and request data.
