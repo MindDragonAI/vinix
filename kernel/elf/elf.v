@@ -17,6 +17,7 @@ pub mut:
 
 pub const et_dyn = 0x03
 pub const et_exec = 0x02
+pub const et_core = 0x04
 
 pub const at_entry = 9
 pub const at_phdr = 3
@@ -36,6 +37,7 @@ pub const at_hwcap2 = 26
 pub const pt_load = 0x00000001
 pub const pt_dynamic = 0x00000002
 pub const pt_interp = 0x00000003
+pub const pt_note = 0x00000004
 pub const pt_phdr = 0x00000006
 
 const dt_null = i64(0)

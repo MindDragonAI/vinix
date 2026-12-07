@@ -25,6 +25,8 @@ struct FaultFrame {
 	pc u64
 	sp u64
 	fp u64
+	registers voidptr
+	code i32
 }
 
 // exit(2): terminate the calling thread only. The process goes away with its
@@ -114,7 +116,7 @@ pub fn exit_with_fatal_signal(signal u8) {
 // either from an exception or from seccomp rejecting a system call fatally.
 @[noreturn]
 pub fn exit_with_user_fault(signal u8, pc u64, sp u64, fp u64) {
-	exit_signal(signal, FaultFrame{pc, sp, fp})
+	exit_signal(signal, FaultFrame{pc: pc, sp: sp, fp: fp})
 }
 
 @[noreturn]
@@ -220,6 +222,9 @@ fn exit_process(mut current_process proc.Process, mut current_thread proc.Thread
 	} else {
 		proc.CrashStack{}
 	}
+	wait_status := if dump_fault_registers(current_process, current_thread, fault, u8(status & 0x7f)) {
+		status | wait_core_dumped
+	} else { status }
 	// clear_child_tid can be musl's shared thread-list lock. Claim the process
 	// and retire siblings before releasing it: a creator killed at clone return
 	// has not yet linked its new child, which must never unlink itself in libc.
@@ -357,14 +362,14 @@ fn exit_process(mut current_process proc.Process, mut current_thread proc.Thread
 	// Publishing exit state permits an unrelated waiting CPU to reap us.
 	// Retain the Process until its final event and parent notification finish.
 	publish_ref := proc.pin_process_at(current_process.pid)
-	proc.record_activity_exit(current_process, status, unsafe { &crash_stack })
-	katomic.store(mut &current_process.status, status)
+	proc.record_activity_exit(current_process, wait_status, unsafe { &crash_stack })
+	katomic.store(mut &current_process.status, wait_status)
 	current_process.job_lock.acquire()
 	current_process.wait_exit_ready = true
 	current_process.wait_stop_epoch = 0
 	current_process.wait_continue_epoch = 0
 	current_process.job_lock.release()
-	proc.publish_pidfd_exit(mut current_process, status)
+	proc.publish_pidfd_exit(mut current_process, wait_status)
 	// Wakes a parent blocked in wait4()/waitid()...
 	event.trigger(mut &current_process.event, false)
 	// ...and tells one that is not waiting yet, which is how a daemon reaps.
@@ -380,8 +385,8 @@ fn encode_exit_status(status int) int {
 	return (status & 0xff) << 8
 }
 
-// ...and a death by signal with the signal number in bits 0..6, which is what
-// WIFSIGNALED/WTERMSIG read. Bit 7 stays clear: there is no core dump.
+// A death by signal has the signal number in bits 0..6. The teardown owner
+// sets bit 7 only after successfully writing an eligible core.
 fn encode_fatal_signal(signal u8) int {
 	return int(signal) & 0x7f
 }

@@ -457,7 +457,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 	if handler == sig_dfl {
 		if !has_default_ignore_action(which) && which != sigcont {
 			if which == int(fault_signal) {
-				exit_with_user_fault(u8(which), context.pc, context.sp, context.x29)
+				exit_with_hardware_fault(u8(which), context, fault_code)
 			}
 			exit_with_fatal_signal(u8(which))
 		}

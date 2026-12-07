@@ -66,6 +66,7 @@ const p_pidfd = 3
 const cld_exited = 1
 
 const cld_killed = 2
+const cld_dumped = 3
 
 // Robust futex list, as laid out by glibc/musl.
 const robust_list_head_size = u64(24)
@@ -825,7 +826,7 @@ pub fn syscall_waitid(_ voidptr, idtype_word u64, id_word u64, infop u64, option
 		info.si_code = 6 // CLD_CONTINUED
 		info.si_status = i32(sigcont)
 	} else if status & 0x7f != 0 {
-		info.si_code = i32(cld_killed)
+		info.si_code = if status & wait_core_dumped != 0 { i32(cld_dumped) } else { i32(cld_killed) }
 		info.si_status = i32(status & 0x7f)
 	}
 

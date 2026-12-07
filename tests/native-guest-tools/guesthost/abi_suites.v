@@ -48,6 +48,9 @@ fn abi_spec(family string) !AbiSpec {
 			AbiSpec{ family: 'dumpability', module_name: 'dumpfixture', features: [
 				'DUMPABILITY PASS: same uid cannot inspect nondumpable peer',
 				'DUMPABILITY PASS: same uid can inspect enabled peer',
+				'DUMPABILITY PASS: native private ELF with fault registers and core wait status',
+				'DUMPABILITY PASS: non-dumpable, asynchronous and over-limit exits leave no ELF',
+				'DUMPABILITY PASS: unavailable destination and existing link leave no ELF',
 			], pass: 'DUMPABILITY GUEST: PASS', failures: ['DUMPABILITY FAIL', 'FATAL EXCEPTION',
 				'KERNEL PANIC'] }
 		}

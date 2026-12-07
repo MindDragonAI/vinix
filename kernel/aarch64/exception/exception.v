@@ -367,7 +367,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill)) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -376,7 +376,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigfpe)) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigfpe))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigfpe), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -389,7 +389,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigtrap)) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigtrap))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigtrap), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -409,7 +409,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigbus)) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigbus))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigbus), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -423,7 +423,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill)) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -440,14 +440,14 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if userland.dispatch_sync_fault(gpr_state, far, esr, u8(userland.sigsegv), 0) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigsegv))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigsegv), 0)
 				return
 			}
 			if fault != .resolved {
 				signal := if fault == .beyond_eof { u8(userland.sigbus) } else { u8(userland.sigsegv) }
 				// BUS_ADRERR and SEGV_ACCERR both have code 2.
 				if userland.dispatch_sync_fault(gpr_state, far, esr, signal, 2) { return }
-				terminate_faulting_process(ec, esr, far, gpr_state, signal)
+				terminate_faulting_process(ec, esr, far, gpr_state, signal, 2)
 			}
 		}
 		0x21, 0x25 { // Instruction or Data Abort from the same EL: the kernel
@@ -533,7 +533,7 @@ fn emulate_id_register_read(esr u64, gpr_state &cpulocal.GPRState) bool {
 // would let any crashing application take the system down with it, and a
 // multi-process browser crashes a renderer as a matter of course.
 @[noreturn]
-fn terminate_faulting_process(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState, signal u8) {
+fn terminate_faulting_process(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState, signal u8, code i32) {
 	mut current_thread := proc.current_thread()
 	mut name := c'?'
 	mut pid := -1
@@ -545,7 +545,7 @@ fn terminate_faulting_process(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRS
 	// reported, not a kernel bug being debugged.
 	C.printf(c'\n\e[31mfault\e[m: %s[%d] killed by signal %d (ec=0x%llx esr=0x%llx far=0x%llx pc=0x%llx)\n',
 		name, pid, int(signal), ec, esr, far, gpr_state.pc)
-	userland.exit_with_user_fault(signal, gpr_state.pc, gpr_state.sp, gpr_state.x29)
+	userland.exit_with_hardware_fault(signal, gpr_state, code)
 }
 
 fn dump_reg(name &u8, val u64) {

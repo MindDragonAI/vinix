@@ -196,6 +196,8 @@ pub fn default_rlimits() [rlimit_nlimits]RLimit {
 		cur: 8 * 1024 * 1024
 		max: rlim_infinity
 	}
+	// Persistent register dumps require an explicit soft limit.
+	limits[rlimit_core].cur = 0
 	limits[rlimit_nproc] = RLimit{
 		cur: max_pid - 1
 		max: max_pid - 1

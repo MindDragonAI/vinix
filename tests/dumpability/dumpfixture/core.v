@@ -93,6 +93,7 @@ pub fn run(argc i32, argv &&char) i32 {
 		if child == 0 { C._exit(if C.prctl(C.PR_GET_DUMPABLE) == 0 { 0 } else { 1 }) }
 		mut status := i32(0)
 		check(child > 0 && C.waitpid(child, &status, 0) == child && C.WIFEXITED(status) && C.WEXITSTATUS(status) == 0, c'fork inherits state')
+		check(prepare_core_directory(), c'private ordinary-account crash directory')
 		child = C.fork()
 		if child == 0 {
 			mut args := [3]&char{}
@@ -148,6 +149,7 @@ pub fn run(argc i32, argv &&char) i32 {
 		C.close(to_child[1])
 		C.close(from_child[0])
 		check(C.waitpid(child, &status, 0) == child && C.WIFEXITED(status) && C.WEXITSTATUS(status) == 0, c'peer exits normally')
+		check_core_output()
 		C.puts(if failures != 0 { &char(c'DUMPABILITY GUEST: FAIL') } else { &char(c'DUMPABILITY GUEST: PASS') })
 		for { C.pause() }
 		return 0

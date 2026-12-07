@@ -718,12 +718,18 @@ pub fn unlink(parent &VFSNode, name string, remove_dir bool) ? {
 fn unlink_on_mount(parent &VFSNode, name string, remove_dir bool, identity &lib.MountContext, explicit_identity bool) ? {
 	vfs_lock.acquire()
 	defer { vfs_lock.release() }
+	unlink_on_mount_locked(parent, name, remove_dir, identity, explicit_identity, unsafe { nil })?
+}
+
+fn unlink_on_mount_locked(parent &VFSNode, name string, remove_dir bool, identity &lib.MountContext,
+	explicit_identity bool, expected &VFSNode) ? {
 	// Internal callers infer a route under the lock. Syscall callers retain
 	// the directory and attachment captured together before the walk.
 	if !explicit_identity && !starting_mount(parent, identity) { return none }
 	// Nothing here keeps the final component, so it stays a view into `name`.
 	mut parent_of_tgt, mut node, basename := walk_path_on_mount(parent, name, 0, true, identity)
 	if node == unsafe { nil } || parent_of_tgt == unsafe { nil } { return none }
+	if expected != unsafe { nil } && voidptr(node) != voidptr(expected) { return none }
 	if managed_volume_node(node) { errno.set(errno.ebusy); return none }
 	if !policy_check_name(parent_of_tgt, basename, proc.policy_create) { return none }
 	if read_only_on_mount(node, identity) || read_only_on_mount(parent_of_tgt, identity)

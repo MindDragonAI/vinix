@@ -111,7 +111,7 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 	}
 	if handler == linux_sig_dfl || sigaction.sa_flags & linux_sa_restorer == 0 {
 		if hardware_fault && which == info_signum {
-			exit_with_user_fault(u8(which), context.rip, context.rsp, context.rbp)
+			exit_with_hardware_fault(u8(which), context, i32(info_code))
 		}
 		exit_with_fatal_signal(u8(which))
 	}
