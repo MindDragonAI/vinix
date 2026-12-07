@@ -218,6 +218,35 @@ Limine receipt, or invalid member inventory exits nonzero with empty stdout.
 Older releases without the Limine field can still be reviewed and staged.
 [Limine bootloader provenance](release-management.md#limine-bootloader-source-and-licenses)
 
+### Signed bootloader comparison qualification
+
+Revision `4e7fc770c3b5850836edfd1f034050d34403e64e` reverified the retained
+x86-64 previews `iso-preview-2026-12-01` and `iso-preview-2026-12-02`.
+Forward, reverse and self-comparisons matched the Limine receipt and all six
+files independently extracted from each ISO. Both releases had the same
+tracked bootloader files. A wrong approval and same-length changes to the
+ISO or signed inventory each failed with empty stdout. All eleven original
+inputs matched their retained pins before and after the replay.
+
+Nine native test files passed. Six also passed under AddressSanitizer and
+UndefinedBehaviorSanitizer. The native signed x86-64 fixture distinguished
+a BIOS CD change confined to the final ISO measurement from a notice change
+in both measurements. The signed AArch64 fixture distinguished a
+Vinix-built EFI loader from an external loader. Native checks also covered
+missing provenance, a wrong receipt digest, and mismatched architectures.
+
+Replay with the retained `section18-compare-images.WmgJrY` workspace.
+
+```sh
+v -cc clang -path '@vlib|@vmodules|.|tools/accounts|build-support' run \
+    tests/system-update-review compare-bootloader "$vinix_system_update" \
+    "$retained_comparison" "$new_state"
+```
+
+The restored replay archive matched its complete typed inventory. It is at
+`~/.local/state/vinix/section18-bootloader-comparison.kjIkLi.tar.gz`,
+SHA-256 `7d161f749007ffad28a892a38f34d4439d88aa67a94dad70c64ace1f17ab4feb`.
+
 ## Compare two approved package selections
 
 Use the saved reviews, separately approved fingerprints, and private staged

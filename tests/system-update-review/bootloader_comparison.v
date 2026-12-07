@@ -16,7 +16,7 @@ struct ReplayedBootloaderComparison {
 	format          int
 	before          ReplayedBootloaderSide
 	after           ReplayedBootloaderSide
-	receipt_changed bool @[required]
+	receipt_changed bool        @[required]
 	changes         []json2.Any @[required]
 }
 
@@ -34,8 +34,8 @@ fn bootloader_from_retained_iso(iso string, work string) !limineprovenance.Layer
 
 fn verify_bootloader_comparison(state string, label string, update string, signers string,
 	before []string, after []string, previous limineprovenance.Layer, current limineprovenance.Layer) ! {
-	result := record_image_export(state, label, [update, 'compare-bootloader', signers,
-		...before, ...after])!
+	result := record_image_export(state, label, [update, 'compare-bootloader', signers, ...before,
+		...after])!
 	if result.status != 0 || result.stderr != '' {
 		return error('${label} bootloader comparison failed: ${result.stderr}')
 	}
