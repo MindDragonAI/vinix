@@ -556,7 +556,7 @@ fn graphical_expire_view(path string, active string, uid u32) ! {
 	report('GRAPHICAL SSH owner-only journal recorded expiry at ${elapsed_ms} ms')
 }
 
-fn graphical_reinvite(path string, active string, uid u32, pending bool) ! {
+fn graphical_reinvite(path string, active string, uid u32, pending bool, check_expiry bool) ! {
 	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
 	mut expected := []string{}
 	if pending {
@@ -573,7 +573,14 @@ fn graphical_reinvite(path string, active string, uid u32, pending bool) ! {
 	}
 	report(if pending { 'GRAPHICAL SSH pending consent has no share journal entry' }
 		else { 'GRAPHICAL SSH first viewer disconnected with the desktop seat active' })
-	wait_path(path, true, sessionipc.monotonic_millis() + 20000)!
+	reinvite_timeout := if check_expiry { 50_000 } else { 20_000 }
+	wait_path(path, true, sessionipc.monotonic_millis() + reinvite_timeout)!
+	if check_expiry {
+		if os.exists(journal) && sharing_records(journal)!.len != 0 {
+			return error('screen sharing was journaled while the pending consent expired')
+		}
+		report('GRAPHICAL SSH expired consent produced no share journal entry')
+	}
 	report('GRAPHICAL SSH replacement invitation ready')
 	wait_path(path, false, sessionipc.monotonic_millis() + 15000)!
 	report('GRAPHICAL SSH replacement viewer waiting for local consent')
@@ -699,9 +706,10 @@ fn graphical_share(uid u32) ! {
 		} $else $if graphical_ssh_file_send ? {
 			graphical_file_send(path, active, uid)!
 		} $else $if graphical_ssh_reinvite ? {
-			graphical_reinvite(path, active, uid, false)!
+			graphical_reinvite(path, active, uid, false, false)!
 		} $else $if graphical_ssh_reinvite_pending ? {
-			graphical_reinvite(path, active, uid, true)!
+			check_expiry := $if graphical_ssh_reinvite_expired ? { true } $else { false }
+			graphical_reinvite(path, active, uid, true, check_expiry)!
 		} $else $if graphical_ssh_reload ? {
 			graphical_reload(path, active, ready, manager.pid, uid)!
 			if !manager.is_alive() { return error('session manager exited during compositor reload') }

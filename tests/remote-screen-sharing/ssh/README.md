@@ -129,6 +129,20 @@ a pixel-matched frame. Lock ends the replacement connection with EOF while
 both SSH forwards stay connected. The private journal records only the
 approved replacement's start, handshake and stop at lock.
 
+### Let pending local consent expire
+
+Use `--reinvite-expired` with the same packaged OpenSSH inputs. The first
+viewer opens the consent panel and waits silently. At the production
+30-second deadline, it receives EOF with zero RFB bytes and the panel
+dismisses. Both pinned SSH forwards refuse the retired endpoint. A click
+at the old approval position leaves the panel closed, and the owner-only
+journal contains no share events before the replacement connects.
+
+A fresh invitation and separate local approval let the replacement receive
+a pixel-matched frame. It waits without unrequested frames before locking.
+Both SSH forwards stay connected through viewer EOF at lock. The private
+journal records only the approved replacement's start, handshake and stop.
+
 ### Compositor reload with a pending framebuffer request
 
 Use `--reload` with the same packaged OpenSSH inputs. The local user

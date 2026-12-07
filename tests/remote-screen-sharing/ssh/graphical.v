@@ -44,6 +44,7 @@ enum ViewerCheck {
 	reinvite
 	reinvite_pending
 	reinvite_denied
+	reinvite_expired
 	reload
 	stop_paused
 	pause
@@ -1562,17 +1563,29 @@ fn wait_graphical_consent_panel(mut monitor qmpclient.Monitor, state string, pic
 }
 
 fn finish_pending_reinvite(mut monitor qmpclient.Monitor, mut child os.Process, state string,
-	port u16, deny bool) ! {
+	port u16, check ViewerCheck) !string {
+	connected := time.sys_mono_now()
 	mut viewer := net.dial_tcp('127.0.0.1:${port}')!
 	defer { viewer.close() or {} }
 	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
 	wait_graphical_consent_panel(mut monitor, state, 'reinvite-pending-consent', true)!
 	expect_quiet(mut viewer, 300 * time.millisecond, 'pending viewer received RFB data before consent')!
-	if deny {
+	if check == .reinvite_denied {
 		// Deny is the fourth button below the pending viewer's identity.
 		click(mut monitor, 792, 702)!
 		require_graphical_viewer_eof(mut viewer, 'local Deny')!
+		return 'The local Deny click closed the waiting viewer with EOF and zero RFB bytes\n'
 	}
+	if check == .reinvite_expired {
+		wait_quiet_until(mut viewer, connected + 28 * time.second)!
+		require_graphical_viewer_eof(mut viewer, 'local consent deadline')!
+		elapsed_ms := (time.sys_mono_now() - connected) / time.millisecond
+		if elapsed_ms < 29_750 || elapsed_ms > 35_000 {
+			return error('viewer EOF arrived ${elapsed_ms} ms after opening the pending connection')
+		}
+		return 'The pending viewer received no RFB bytes and got EOF ${elapsed_ms} ms after opening the connection\n'
+	}
+	return 'First viewer received zero RFB bytes and closed before approval\n'
 }
 
 fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state string,
@@ -1586,16 +1599,13 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 	defer { tunnel.stop() }
 	mut evidence := ''
 	pending := check != .reinvite
-	denied := check == .reinvite_denied
 	if pending {
-		finish_pending_reinvite(mut monitor, mut child, state, first_port, denied)!
+		evidence = finish_pending_reinvite(mut monitor, mut child, state, first_port, check)!
 		wait_graphical_consent_panel(mut monitor, state, 'reinvite-pending-dismissed', false)!
 		click(mut monitor, 792, 594)!
 		wait_graphical_consent_panel(mut monitor, state, 'reinvite-pending-after-stale-click', false)!
 		wait_marker(mut child, state, 'GRAPHICAL SSH pending consent has no share journal entry')!
 		refused_graphical_viewer(state, first_port, remote_socket, '${state}/host-ssh.log', 'stale consent click')!
-		evidence = if denied { 'The local Deny click closed the waiting viewer with EOF and zero RFB bytes\n' }
-			else { 'First viewer received zero RFB bytes and closed before approval\n' }
 		evidence += 'The local consent panel dismissed and a click at its former approval position left it closed\nThe first pinned SSH forward refused the stale endpoint\n'
 	} else {
 		before, after := first_reinvite_viewer(mut monitor, mut child, state, first_port, second_port,
@@ -1605,6 +1615,9 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 	}
 	refused_graphical_viewer(state, second_port, remote_socket, second_log, 'after the first viewer closed')!
 	invite_graphical_viewer(mut monitor, state, 'reinvite-local-invitation')!
+	if check == .reinvite_expired {
+		wait_marker(mut child, state, 'GRAPHICAL SSH expired consent produced no share journal entry')!
+	}
 	wait_marker(mut child, state, 'GRAPHICAL SSH replacement invitation ready')!
 	mut second := net.dial_tcp('127.0.0.1:${second_port}')!
 	defer { second.close() or {} }
@@ -1615,7 +1628,7 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 	if pending && replacement != 640 * 480 {
 		return error('replacement frame matched only ${replacement} pixels')
 	}
-	if denied {
+	if check in [.reinvite_denied, .reinvite_expired]! {
 		expect_quiet(mut second, 500 * time.millisecond,
 			'replacement received an unrequested frame before lock')!
 	}
@@ -1757,7 +1770,7 @@ fn external_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state st
 	mut tunnel := start_ssh_forward(state, ssh_port, 'viewer', 'share-owner', '127.0.0.1:${port}:${remote_socket}',
 		'Local forwarding listening on 127.0.0.1 port ${port}', '${state}/host-ssh.log')!
 	defer { tunnel.stop() }
-	if check in [.reinvite, .reinvite_pending, .reinvite_denied]! {
+	if check in [.reinvite, .reinvite_pending, .reinvite_denied, .reinvite_expired]! {
 		drive_reinvited_viewer(mut monitor, mut child, state, ssh_port, port, remote_socket, check)!
 		if tunnel.poll() { return error('first SSH connection stopped during the lock check') }
 		path := state + '/host-viewer-check.log'
@@ -1820,7 +1833,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reinvite-denied | --reload | --stop-paused | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reinvite-denied | --reinvite-expired | --reload | --stop-paused | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1838,6 +1851,7 @@ fn run() ! {
 		'--reinvite' { ViewerCheck.reinvite }
 		'--reinvite-pending' { ViewerCheck.reinvite_pending }
 		'--reinvite-denied' { ViewerCheck.reinvite_denied }
+		'--reinvite-expired' { ViewerCheck.reinvite_expired }
 		'--reload' { ViewerCheck.reload }
 		'--stop-paused' { ViewerCheck.stop_paused }
 		'--pause' { ViewerCheck.pause }
@@ -1906,7 +1920,10 @@ fn run() ! {
 	if check == .file { guest_flags << ['-d', 'graphical_ssh_file'] }
 	if check == .file_send { guest_flags << ['-d', 'graphical_ssh_file_send'] }
 	if check == .reinvite { guest_flags << ['-d', 'graphical_ssh_reinvite'] }
-	if check in [.reinvite_pending, .reinvite_denied]! { guest_flags << ['-d', 'graphical_ssh_reinvite_pending'] }
+	if check in [.reinvite_pending, .reinvite_denied, .reinvite_expired]! {
+		guest_flags << ['-d', 'graphical_ssh_reinvite_pending']
+	}
+	if check == .reinvite_expired { guest_flags << ['-d', 'graphical_ssh_reinvite_expired'] }
 	if check == .reload { guest_flags << ['-d', 'graphical_ssh_reload'] }
 	if check == .stop_paused { guest_flags << ['-d', 'graphical_ssh_stop_paused'] }
 	if check == .pause { guest_flags << ['-d', 'graphical_ssh_pause'] }
