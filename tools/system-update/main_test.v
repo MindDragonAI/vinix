@@ -4,6 +4,7 @@ module main
 
 import crypto.sha256
 import json2
+import limineprovenance
 import os
 import tools.packages.pkgcore
 import tools.releasesignature
@@ -13,7 +14,8 @@ const update_test_tag = 'iso-2026-12-01-10'
 const update_test_commit = '0123456789abcdef0123456789abcdef01234567'
 const comparison_root = ImageMember{path: '/', type: 'directory', mode: 0o755, uid: 0, gid: 0}
 
-fn stage_comparison_fixture(request Request, key string, packages ?pkgcore.IsoPackageReceipt) !ApprovedImage {
+fn stage_comparison_fixture(request Request, key string, packages ?pkgcore.IsoPackageReceipt,
+	limine ?limineprovenance.Layer) !ApprovedImage {
 	os.mkdir(request.directory, mode: 0o700)!
 	suffix := target_suffix(request.architecture)!
 	iso := 'vinix-${suffix}.iso'
@@ -32,7 +34,8 @@ fn stage_comparison_fixture(request Request, key string, packages ?pkgcore.IsoPa
 		receipt_asset = fixture_asset(request.directory, receipt)!
 		assets << receipt
 	}
-	// Only the image member extension varies from the base review schema.
+	mut extra := '"members":' + json2.encode([comparison_root]) + ','
+	if layer := limine { extra += '"limine":' + json2.encode(layer) + ',' }
 	os.write_file(os.join_path(request.directory, manifest), json2.encode(Inventory{
 		format:       1
 		tag:          request.expected_tag
@@ -44,7 +47,7 @@ fn stage_comparison_fixture(request Request, key string, packages ?pkgcore.IsoPa
 			installed_release:      request.expected_tag
 			signed_package_receipt: receipt_asset
 		}
-	}).replace('"image":{', '"image":{"members":' + json2.encode([comparison_root]) + ','))!
+	}).replace('"image":{', '"image":{' + extra))!
 	fixture_sign(request, key, assets)!
 	plan := review(request)!
 	cache := request.directory + '-staged'
@@ -70,13 +73,13 @@ fn test_image_comparison_reverifies_both_staged_images_and_saved_reviews() ! {
 	signers := os.join_path(work, 'allowed-signers')
 	os.write_file(signers, '${repository} namespaces="${releasesignature.signature_namespace}" ${os.read_file(key + '.pub')!}')!
 	request := Request{os.join_path(work, 'before'), signers, 'aarch64', 'iso-preview-2026-11-30', 'iso-preview-2026-12-01', update_test_commit}
-	before := stage_comparison_fixture(request, key, pkgcore.IsoPackageReceipt{})!
+	before := stage_comparison_fixture(request, key, pkgcore.IsoPackageReceipt{}, none)!
 	after := stage_comparison_fixture(Request{
 		...request
 		directory:     os.join_path(work, 'after')
 		installed_tag: request.expected_tag
 		expected_tag:  'iso-preview-2026-12-02'
-	}, key, pkgcore.IsoPackageReceipt{})!
+	}, key, pkgcore.IsoPackageReceipt{}, none)!
 	assert compare_images(signers, before, after)!.changes.len == 0
 	image_comparison_refused(signers, before, ApprovedImage{ ...after, fingerprint: before.fingerprint }, 'after image: system update review fingerprint differs')!
 	text := os.read_file(after.review_path)!
@@ -106,14 +109,14 @@ fn test_package_comparison_reverifies_signed_receipts_from_both_approved_caches(
 	os.write_file(signers, '${repository} namespaces="${releasesignature.signature_namespace}" ${os.read_file(key + '.pub')!}')!
 	request := Request{os.join_path(work, 'before'), signers, 'x86_64', 'iso-preview-2026-11-30', 'iso-preview-2026-12-01', update_test_commit}
 	selection := pkgcore.IsoPackageReceipt{configuration_sha256: 'a'.repeat(64)}
-	before := stage_comparison_fixture(request, key, selection)!
+	before := stage_comparison_fixture(request, key, selection, none)!
 	next := Request{...request, directory: os.join_path(work, 'after'),
 		installed_tag: request.expected_tag, expected_tag: 'iso-preview-2026-12-02'}
 	after := stage_comparison_fixture(next, key, pkgcore.IsoPackageReceipt{
 		...selection
 		deployment_sha256: 'b'.repeat(64)
 		applications: ['org.vinix.editor']
-	})!
+	}, none)!
 	report := compare_packages(signers, before, after)!
 	assert report.before.fingerprint == before.fingerprint
 	assert report.after.fingerprint == after.fingerprint
@@ -126,7 +129,7 @@ fn test_package_comparison_reverifies_signed_receipts_from_both_approved_caches(
 	export_args := ['export-package-changes', signers, before.cache, before.review_path,
 		before.fingerprint, after.cache, after.review_path, after.fingerprint]
 	run(export_args)!
-	no_receipt := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'no-receipt')}, key, none)!
+	no_receipt := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'no-receipt')}, key, none, none)!
 	package_comparison_refused(signers, no_receipt, after, 'before image: no signed package receipt')!
 	package_comparison_refused(signers, before, no_receipt, 'after image: no signed package receipt')!
 	package_comparison_refused(signers, before, ApprovedImage{...after, fingerprint: before.fingerprint}, 'after image: system update review fingerprint differs')!
@@ -135,6 +138,111 @@ fn test_package_comparison_reverifies_signed_receipts_from_both_approved_caches(
 	os.write_file(receipt_path, text.replace('org.vinix.editor', 'org.vinix.viewer'))!
 	package_comparison_refused(signers, before, after, 'vinix-packages-amd64.json differs from the signed checksums')!
 	if _ := run(export_args) { return error('export accepted an altered signed receipt') }
+}
+
+const bios_cd = '/boot/limine-bios-cd.bin'
+const third_party_notices = '/boot/limine-third-party.md'
+
+fn bootloader_fixture_layer(architecture string, changed bool) !limineprovenance.Layer {
+	paths := limineprovenance.member_paths(architecture)!
+	mut measured := []limineprovenance.Artifact{}
+	mut shipped := []limineprovenance.Artifact{}
+	for path in paths {
+		digest := if changed && path == third_party_notices { 'b'.repeat(64) } else { 'a'.repeat(64) }
+		measured << limineprovenance.Artifact{path: path, bytes: 128, sha256: digest}
+		mut final_digest := digest
+		if path == bios_cd {
+			final_digest = if changed { 'c'.repeat(64) } else { 'd'.repeat(64) }
+		}
+		shipped << limineprovenance.Artifact{path: path, bytes: 128, sha256: final_digest}
+	}
+	version := '12.9.3'
+	archive_origin := 'https://github.com/limine-bootloader/limine/releases/download/v${version}'
+	binary_sha := 'e'.repeat(64)
+	source_sha := if changed { 'f'.repeat(64) } else { '0'.repeat(64) }
+	efi_origin := if architecture == 'x86_64' {
+		'upstream-binary'
+	} else if changed {
+		'external-loader'
+	} else {
+		'vinix-source-build'
+	}
+	patch_sha := if efi_origin == 'vinix-source-build' { '1'.repeat(64) } else { '' }
+	receipt := json2.decode[limineprovenance.Receipt]('{
+		"format":1,"architecture":"${architecture}","version":"${version}","license":"BSD-2-Clause",
+		"binary_archive":{"url":"${archive_origin}/limine-binary.tar.gz","sha256":"${binary_sha}"},
+		"upstream_sources":{"url":"${archive_origin}/limine-${version}.tar.gz","sha256":"${source_sha}"},
+		"efi_origin":"${efi_origin}","vinix_efi_patch_sha256":"${patch_sha}","members":${json2.encode(measured)}
+	}')!
+	return limineprovenance.Layer{
+		receipt_sha256: sha256.hexhash(json2.encode(receipt) + '\n')
+		receipt:        receipt
+		iso_members:    shipped
+	}
+}
+
+fn bootloader_comparison_refused(signers string, before ApprovedImage, after ApprovedImage,
+	reason string) ! {
+	compare_bootloader(signers, before, after) or {
+		assert err.msg().contains(reason), err.msg()
+		return
+	}
+	return error('accepted invalid bootloader comparison input')
+}
+
+fn test_bootloader_comparison_reverifies_approved_signed_iso_layers() ! {
+	work := sourcecommand.temporary('vinix-compare-bootloader')!
+	defer { os.rmdir_all(work) or {} }
+	key := os.join_path(work, 'key')
+	run_fixture_tool(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key])!
+	signers := os.join_path(work, 'allowed-signers')
+	os.write_file(signers, '${repository} namespaces="${releasesignature.signature_namespace}" ${os.read_file(key + '.pub')!}')!
+	request := Request{os.join_path(work, 'before'), signers, 'x86_64', 'iso-preview-2026-11-30', 'iso-preview-2026-12-01', update_test_commit}
+	previous := bootloader_fixture_layer('x86_64', false)!
+	before := stage_comparison_fixture(request, key, none, previous)!
+	next := Request{...request, directory: os.join_path(work, 'after'),
+		installed_tag: request.expected_tag, expected_tag: 'iso-preview-2026-12-02'}
+	current := bootloader_fixture_layer('x86_64', true)!
+	after := stage_comparison_fixture(next, key, none, current)!
+	report := compare_bootloader(signers, before, after)!
+	assert report.format == 1
+	assert report.before.review.fingerprint == before.fingerprint
+	assert report.after.review.fingerprint == after.fingerprint
+	assert report.before.limine == previous && report.after.limine == current
+	assert report.receipt_changed
+	assert report.changes == [BootloaderMemberChange{bios_cd, false, true},
+		BootloaderMemberChange{third_party_notices, true, true}]
+	assert compare_bootloader(signers, after, before)!.changes == report.changes
+	unchanged := compare_bootloader(signers, after, after)!
+	assert !unchanged.receipt_changed && unchanged.changes.len == 0
+	run(['compare-bootloader', signers, before.cache, before.review_path, before.fingerprint,
+		after.cache, after.review_path, after.fingerprint])!
+
+	legacy := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'legacy')},
+		key, none, none)!
+	bootloader_comparison_refused(signers, before, legacy, 'after image: no Limine provenance')!
+	arm_request := Request{...request, directory: os.join_path(work, 'arm'), architecture: 'aarch64'}
+	arm := stage_comparison_fixture(arm_request, key, none, bootloader_fixture_layer('aarch64', false)!)!
+	bootloader_comparison_refused(signers, before, arm, 'must share the architecture')!
+	arm_after := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'arm-after'),
+		architecture: 'aarch64'}, key, none, bootloader_fixture_layer('aarch64', true)!)!
+	arm_report := compare_bootloader(signers, arm, arm_after)!
+	assert arm_report.before.limine.receipt.efi_origin == 'vinix-source-build'
+	assert arm_report.before.limine.receipt.vinix_efi_patch_sha256 == '1'.repeat(64)
+	assert arm_report.after.limine.receipt.efi_origin == 'external-loader'
+	assert arm_report.after.limine.receipt.vinix_efi_patch_sha256 == ''
+	assert arm_report.receipt_changed
+	assert arm_report.changes == [BootloaderMemberChange{third_party_notices, true, true}]
+	invalid := limineprovenance.Layer{...current, receipt_sha256: '1'.repeat(64)}
+	wrong_receipt := stage_comparison_fixture(Request{...next, directory: os.join_path(work, 'wrong-receipt')},
+		key, none, invalid)!
+	bootloader_comparison_refused(signers, wrong_receipt, after, 'before image: Limine provenance receipt differs')!
+	bootloader_comparison_refused(signers, before, ApprovedImage{...after, fingerprint: before.fingerprint},
+		'after image: system update review fingerprint differs')!
+	manifest := os.join_path(after.cache, 'vinix-image-amd64.json')
+	contents := os.read_file(manifest)!
+	os.write_file(manifest, contents.replace('upstream-binary', 'external-loader'))!
+	bootloader_comparison_refused(signers, before, after, 'after image: vinix-image-amd64.json differs')!
 }
 
 fn run_fixture_tool(argv []string) ! {

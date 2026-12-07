@@ -11,7 +11,7 @@ Build the tool from a trusted checkout with V. The verifier invokes the
 workstation's `ssh-keygen`.
 
 ```sh
-v -cc cc -path '@vlib|@vmodules|.|tools/accounts' \
+v -cc cc -path '@vlib|@vmodules|.|tools/accounts|build-support' \
     -o /tmp/vinix-system-update tools/system-update
 ```
 
@@ -185,6 +185,38 @@ The evidence archive is
 `70300329c846627576ddd5e90a28d3997c6f00a7c155507e6b72f1461af1513a`.
 Its verified inventory covers the signed assets, saved approvals, executable
 and reports, and was checked against the complete retained workspace.
+
+## Compare the bootloader on two approved ISOs
+
+Use the same two private caches, saved reviews, and approved fingerprints.
+The caches must target the same architecture and release channel under the
+same allowed signers.
+
+```sh
+/tmp/vinix-system-update compare-bootloader "$allowed_signers" \
+    "$before_cache" "$before_review" "$before_fingerprint" \
+    "$after_cache" "$after_review" "$after_fingerprint"
+```
+
+The workstation rechecks both approvals and signed inventories and hashes
+both complete ISOs. The report contains each image's verified review and
+signed Limine provenance, including the source and binary archive pins,
+the EFI loader origin, the shipped license and notices, and the exact
+hashes of the recorded ISO files. `receipt_changed` at the top level reports
+a changed provenance receipt, including a change to an upstream source pin
+when all shipped files stay the same.
+
+Each row in `changes` identifies a changed file path. `receipt_changed`
+and `iso_changed` on the row indicate which respective measurements changed.
+On x86-64 the receipt measures the BIOS CD file with its El Torito boot
+information table zeroed. A layout change can change the final ISO file's
+hash while leaving the receipt measurement unchanged. An empty list means
+the tracked bootloader files have identical measurements.
+
+The command needs local files only. A failed verification, unavailable
+Limine receipt, or invalid member inventory exits nonzero with empty stdout.
+Older releases without the Limine field can still be reviewed and staged.
+[Limine bootloader provenance](release-management.md#limine-bootloader-source-and-licenses)
 
 ## Compare two approved package selections
 
@@ -662,7 +694,7 @@ starts, a concurrent destination claim, and corruption. The original release
 signature suite exercises the shared verifier with the existing CLI.
 
 ```sh
-v -cc cc -path '@vlib|@vmodules|.|tools/accounts' test \
+v -cc cc -path '@vlib|@vmodules|.|tools/accounts|build-support' test \
     tools/system-update build-support/isoboot/releasesignature
 ```
 

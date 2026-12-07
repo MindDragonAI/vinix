@@ -40,7 +40,7 @@ log into an unprivileged local OpenSSH daemon with an ephemeral key.
 [Alternate slot fixture](../iso-alternate-install/README.md#supervised-live-desktop-trial)
 
 ```sh
-v -prod -cc clang -path '@vlib|@vmodules|.|tools/accounts' \
+v -prod -cc clang -path '@vlib|@vmodules|.|tools/accounts|build-support' \
     -o /tmp/vinix-system-update tools/system-update
 v -prod -cc clang -path '@vlib|@vmodules|.|tests/hardware-platform' \
     -o /tmp/vinix-installed-health-ssh tests/installed-health-ssh/run.v

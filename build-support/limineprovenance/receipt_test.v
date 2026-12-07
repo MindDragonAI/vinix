@@ -125,6 +125,16 @@ fn test_receipt_binds_files_and_accepts_only_boot_info_table_change() {
 	os.write_file_array(bios_cd, image)!
 	patched := match_image(content, 'x86_64', root)!
 	assert patched.iso_members[1].sha256 != baseline.iso_members[1].sha256
+	patched.validate('x86_64') or { assert false, err.msg() }
+	if _ := patched.validate('aarch64') {
+		assert false, 'accepted Limine layer for a different architecture'
+	}
+	mut invalid_members := patched.iso_members.clone()
+	invalid_members[0] = Artifact{...invalid_members[0], sha256: 'f'.repeat(64)}
+	invalid := Layer{...patched, iso_members: invalid_members}
+	if _ := invalid.validate('x86_64') {
+		assert false, 'accepted different recorded and final bytes for the EFI loader'
+	}
 	image[64] ^= 0xff
 	os.write_file_array(bios_cd, image)!
 	if _ := match_image(content, 'x86_64', root) {

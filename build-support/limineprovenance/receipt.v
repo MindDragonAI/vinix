@@ -157,6 +157,25 @@ pub fn parse(content string, architecture string) !Receipt {
 	return receipt
 }
 
+// Validate the receipt and its final ISO measurements in an authenticated inventory.
+pub fn (layer Layer) validate(architecture string) ! {
+	layer.receipt.validate(architecture)!
+	content := json2.encode(layer.receipt) + '\n'
+	if layer.receipt_sha256 != sha256.hexhash(content) {
+		return error('Limine provenance receipt differs from its digest')
+	}
+	if layer.iso_members.len != layer.receipt.members.len {
+		return error('invalid Limine ISO member list')
+	}
+	for index, expected in layer.receipt.members {
+		actual := layer.iso_members[index]
+		if actual.path != expected.path || actual.bytes != expected.bytes || !valid_digest(actual.sha256)
+			|| (expected.path != optical_bios_path && actual.sha256 != expected.sha256) {
+			return error('invalid Limine ISO member: ${expected.path}')
+		}
+	}
+}
+
 // The caller supplies the directory of individually extracted ISO files.
 // No paths read from the receipt are used until its fixed member list is validated.
 pub fn match_image(content string, architecture string, directory string) !Layer {
