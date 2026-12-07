@@ -8,6 +8,7 @@ import os
 import serialcore as _
 import time
 import tools.development.vmfixture.guestsetup
+import tools.development.vmfixture.serialtransport
 
 #include <errno.h>
 #include <grp.h>
@@ -134,10 +135,8 @@ fn guest_session(action string, command string, marker string, timeout int, powe
 	mut serial := unix.StreamConn{}
 	wait_serial(mut manager, mut serial, false, 'localhost login:', login_timeout)!
 	println('NATIVE VM SERIAL LOGIN: ${action}')
-	serial = unix.connect_stream(state + '/serial.sock')!
+	serial = serialtransport.connect(state + '/serial.sock')!
 	defer { serial.close() or {} }
-	serial.set_read_timeout(100 * time.millisecond)
-	serial.set_write_timeout(5 * time.second)
 	serial.write_string('root\r')!
 	wait_serial(mut manager, mut serial, true, 'localhost:~#', interaction_timeout)!
 	finish := if poweroff && check == none { ' && sync && poweroff' } else { '' }
@@ -174,10 +173,8 @@ fn direct_guest_session(verify bool) ! {
 	$if vm_x86_direct_agent ? {
 		wait_serial(mut manager, mut serial, false, guestsetup.direct_agent_ready, 1200)!
 		verify_direct_agent(marker)!
-		serial = unix.connect_stream(state + '/serial.sock')!
+		serial = serialtransport.connect(state + '/serial.sock')!
 		serial_connected = true
-		serial.set_read_timeout(100 * time.millisecond)
-		serial.set_write_timeout(5 * time.second)
 		serial.write_string(guestsetup.direct_poweroff)!
 	}
 	wait_serial(mut manager, mut serial, serial_connected, 'VINIX_NATIVE_${marker}', 1200)!

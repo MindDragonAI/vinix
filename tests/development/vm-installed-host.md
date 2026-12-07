@@ -566,3 +566,28 @@ independent readback, decode the archived disk to `STOPPED_STATE/vm/target.img`
 and verify its SHA-256 against `native/raw-disk.sha256`. Copy `disk-build.log`
 and `disk-verify.log` from `native/outer/` into `STOPPED_STATE/vm/` and run
 `installed-host --readback STOPPED_STATE --x86-direct-agent`.
+
+### Bounded serial waits in the installed fixture
+
+After connecting to its private Unix serial socket, the installed fixture
+switches the connection to nonblocking mode. It uses 100 ms when waiting
+for read readiness and five seconds for write readiness. An outer marker
+deadline governs repeated reads.
+The host regression delays the peer's first reply by 450 ms. The fixed
+client times out on its first read and receives the complete reply on its
+next read. The blocking control receives the delayed reply during its
+first read and fails the timeout assertion.
+
+Two cold boots of installed x86-64 Vinix passed the direct-agent fixture
+with the new connection settings. UID/GID 1000 launched native QEMU 9.1.2
+on Vinix. Alpine's packaged agent reported only loopback and returned all
+six read-only query replies. Both serial logs recorded the complete
+`poweroff` line, and both guests shut down cleanly. An independent readback
+of the stopped VJFS disk reproduced the exported hashes and marker sector.
+
+The 69-entry `SHA256SUMS` under
+`/Users/alex/.local/state/vinix/section17-sata-login.1kcjbR/serial-transport`
+verified with SHA-256
+`16c206ed57b41b78dbfb2d7022609a786f0b42042c98059477e5ad0a9dd2e75b`.
+It covers the timeout controls, ARM64 cross-link, source and input pins,
+both native boots, independent readback and exact stopped disk archive.

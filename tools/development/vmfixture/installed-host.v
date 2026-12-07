@@ -146,7 +146,8 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	runner := state + '/partition-runner'
 	run([v, '-cc', 'cc', '-o', runner, runner_source], state + '/build-runner.log')!
 	mut pins := [base, nested, manager, ...integration]
-	for path in [@FILE, init_source, runner_source, v, cc, runtime, qmp, init, staged_manager, archive, fixture,
+	serial_source := repo + '/tools/development/vmfixture/serialtransport/connection.v'
+	for path in [@FILE, init_source, runner_source, serial_source, v, cc, runtime, qmp, init, staged_manager, archive, fixture,
 		...extras] {
 		pins << devcore.Pin{path, devcore.file_hash(path)!}
 	}
