@@ -31,6 +31,7 @@ enum ViewerCheck {
 	none_
 	audio
 	audio_failure
+	cancel_transfers
 	clipboard
 	clipboard_send
 	control_takeback
@@ -857,6 +858,69 @@ fn wait_clipboard_search(mut monitor qmpclient.Monitor, state string, name strin
 	return error('local Start search did not show the expected pixels at ${name}')
 }
 
+fn drive_cancel_transfers(mut monitor qmpclient.Monitor, mut child os.Process, mut viewer net.TcpConn,
+	state string, port u16, remote_socket string) !string {
+	upload := remote_socket + '-upload'
+	audio := remote_socket + '-audio'
+	file_forward := state + '/bulk-file.sock'
+	audio_forward := state + '/bulk-audio.sock'
+	file_log := state + '/bulk-file-ssh.log'
+	audio_log := state + '/bulk-audio-ssh.log'
+	mut file_tunnel := start_ssh_forward(state, port, 'viewer', 'share-owner', '${file_forward}:${upload}',
+		'Local forwarding listening on path ${file_forward}', file_log)!
+	defer { file_tunnel.stop() }
+	mut audio_tunnel := start_ssh_forward(state, port, 'viewer', 'share-owner', '${audio_forward}:${audio}',
+		'Local forwarding listening on path ${audio_forward}', audio_log)!
+	defer { audio_tunnel.stop() }
+	file_payload := state + '/bulk-late-file.bin'
+	audio_payload := state + '/bulk-late-audio.pcm'
+	os.write_file(file_payload, 'bulk-cancel file fixture\x00')!
+	write_audio_clip(audio_payload, audio_frames, audio_frames, denied_level, denied_level)!
+	negotiate_clipboard(mut viewer)!
+	viewer.write(clipboard_packet(6, 0x08000001, []))!
+	click(mut monitor, 792, 752)!
+	shot(mut monitor, state, 'bulk-initial-panel')!
+	click(mut monitor, 792, 458)!
+	viewer.set_read_deadline(time.now().add(5 * time.second))
+	expect_rfb(mut viewer, clipboard_packet(3, 0x02000001, []))!
+	wait_marker(mut child, state, 'GRAPHICAL SSH bulk clipboard receive approved')!
+	// A pending transfer adds a bulk-cancel row under the upload controls.
+	click(mut monitor, 792, 558)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH bulk file receive approved')!
+	click(mut monitor, 792, 594)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH bulk upload and audio endpoints live together')!
+	request_desktop_picture(mut viewer)!
+	before := read_desktop_picture(mut viewer, state + '/bulk-rfb-before.ppm')!
+	local_before := shot(mut monitor, state, 'bulk-local-before')!
+	count_matching_pixels(before, local_before)!
+	click(mut monitor, 792, 666)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH bulk cancellation retired both endpoints')!
+	cancelled := shot(mut monitor, state, 'bulk-cancelled-panel')!
+	transfer_refused(state, 'bulk-file-after-cancel', 'file', file_payload, file_forward, upload,
+		file_log, 'No such file or directory')!
+	transfer_refused(state, 'bulk-audio-after-cancel', 'audio', audio_payload, audio_forward, audio,
+		audio_log, 'No such file or directory')!
+	provide_clipboard_text(mut viewer, 'revokedbulkclipmark')!
+	expect_quiet(mut viewer, 400 * time.millisecond, 'RFB replied to a clipboard provide after bulk cancellation')!
+	late := shot(mut monitor, state, 'bulk-panel-after-late-text')!
+	if picture_region_changes(cancelled, late, 650, 350, 285, 360)! != 0 {
+		return error('late clipboard text reopened the bulk-cancelled receive')
+	}
+	request_desktop_picture(mut viewer)!
+	after := read_desktop_picture(mut viewer, state + '/bulk-rfb-after.ppm')!
+	local_after := shot(mut monitor, state, 'bulk-local-after')!
+	count_matching_pixels(after, local_after)!
+	changed := count_updated_pixels(before, local_before, after, local_after)
+	if changed < 256 { return error('only ${changed} cancelled panel pixels reached the original viewer') }
+	click(mut monitor, 792, 752)!
+	matches := capture_matching_desktop(mut monitor, mut viewer, state, 'bulk-panel-closed')!
+	if matches != after.width * after.height || file_tunnel.poll() || audio_tunnel.poll() {
+		return error('the original viewer or transfer forwards did not stay live after cancellation')
+	}
+	key(mut monitor, ['meta_l', 'l'])!
+	return 'One local click retired the granted file and audio endpoints while leaving the original SSH forwards connected\nA late clipboard provide left the panel unchanged\n${changed} changed panel pixels reached the same viewer, followed by ${matches} exact pixels after panel close\n'
+}
+
 fn drive_clipboard(mut monitor qmpclient.Monitor, mut child os.Process, mut viewer net.TcpConn, state string) !string {
 	text := 'vinixclipmark'
 	request_desktop_picture(mut viewer)!
@@ -1440,7 +1504,7 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
 	approve_y := match check {
 		.control_takeback { 666 }
-		.limit_view, .expire_view, .audio_failure, .clipboard, .clipboard_send, .file_send, .pause_audio, .pause_clipboard, .pause_file { 594 }
+		.limit_view, .expire_view, .audio_failure, .cancel_transfers, .clipboard, .clipboard_send, .file_send, .pause_audio, .pause_clipboard, .pause_file { 594 }
 		else { 630 }
 	}
 	approve_graphical_viewer(mut monitor, mut viewer, state, '03-local-consent', approve_y)!
@@ -1462,6 +1526,8 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 		evidence = drive_limited_view(mut monitor, mut child, mut viewer, state)!
 	} else if check == .audio_failure {
 		evidence = drive_audio_failure(mut monitor, mut child, mut viewer, state, ssh_port, remote_socket)!
+	} else if check == .cancel_transfers {
+		evidence = drive_cancel_transfers(mut monitor, mut child, mut viewer, state, ssh_port, remote_socket)!
 	} else if check == .clipboard {
 		evidence = drive_clipboard(mut monitor, mut child, mut viewer, state)!
 	} else if check == .clipboard_send {
@@ -1485,7 +1551,7 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	}
 	mut byte := []u8{len: 1}
 	// Give the stream-local SSH channel time to propagate EOF on both guests.
-	eof_timeout := if check in [.file_send, .pause_audio, .pause_clipboard, .pause_file]! { 10 * time.second } else { 3 * time.second }
+	eof_timeout := if check in [.cancel_transfers, .file_send, .pause_audio, .pause_clipboard, .pause_file]! { 10 * time.second } else { 3 * time.second }
 	viewer.set_read_deadline(time.now().add(eof_timeout))
 	if _ := viewer.read(mut byte) {
 		return error('viewer received RFB data after local lock')
@@ -1553,7 +1619,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --clipboard | --clipboard-send | --control-takeback | --file | --file-send | --reinvite | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --file | --file-send | --reinvite | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1561,6 +1627,7 @@ fn run() ! {
 	check := match if args.len == 6 { args[5] } else { '' } {
 		'--audio' { ViewerCheck.audio }
 		'--audio-failure' { ViewerCheck.audio_failure }
+		'--cancel-transfers' { ViewerCheck.cancel_transfers }
 		'--clipboard' { ViewerCheck.clipboard }
 		'--clipboard-send' { ViewerCheck.clipboard_send }
 		'--control-takeback' { ViewerCheck.control_takeback }
@@ -1640,6 +1707,7 @@ fn run() ! {
 	if check == .limit_view { guest_flags << ['-d', 'graphical_ssh_limit_view'] }
 	if check == .expire_view { guest_flags << ['-d', 'graphical_ssh_expire_view'] }
 	if check == .audio_failure { guest_flags << ['-d', 'graphical_ssh_audio_failure'] }
+	if check == .cancel_transfers { guest_flags << ['-d', 'graphical_ssh_cancel_transfers'] }
 	if check == .clipboard { guest_flags << ['-d', 'graphical_ssh_clipboard'] }
 	if check == .clipboard_send { guest_flags << ['-d', 'graphical_ssh_clipboard_send'] }
 	if check == .control_takeback { guest_flags << ['-d', 'graphical_ssh_control_takeback'] }

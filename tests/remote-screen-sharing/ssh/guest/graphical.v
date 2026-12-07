@@ -280,6 +280,39 @@ fn check_sharing_records(journal string, uid u32, expected []string) ![]i64 {
 	return uptimes
 }
 
+fn graphical_cancel_transfers(path string, active string, uid u32) ! {
+	home := '/home/${owner}'
+	journal := home + '/.vinix-diagnostics/events.jsonl'
+	upload := path + '-upload'
+	audio := path + '-audio'
+	entries := visible_file_entries(home)!
+	if os.exists(upload) || os.exists(audio) {
+		return error('bulk cancellation fixture began with open endpoints')
+	}
+	wait_sharing_record(journal, 'screen_share_clipboard_receive_approved', 1)!
+	report('GRAPHICAL SSH bulk clipboard receive approved')
+	wait_sharing_record(journal, 'screen_share_file_receive_approved', 1)!
+	wait_path(upload, true, sessionipc.monotonic_millis() + 5_000)!
+	report('GRAPHICAL SSH bulk file receive approved')
+	wait_sharing_record(journal, 'screen_share_audio_receive_approved', 1)!
+	wait_path(audio, true, sessionipc.monotonic_millis() + 5_000)!
+	if !os.exists(upload) { return error('the file approval ended before the audio approval') }
+	report('GRAPHICAL SSH bulk upload and audio endpoints live together')
+	wait_sharing_record(journal, 'screen_share_transfers_cancelled', 1)!
+	if os.exists(upload) || os.exists(audio) || os.read_file(active)!.trim_space() != uid.str() {
+		return error('bulk cancellation retained an endpoint or lost the active desktop')
+	}
+	report('GRAPHICAL SSH bulk cancellation retired both endpoints')
+	check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
+		'screen_share_clipboard_receive_approved', 'screen_share_file_receive_approved',
+		'screen_share_audio_receive_approved', 'screen_share_transfers_cancelled', 'screen_share_stopped',
+		'screen_share_stopped_session_switch'])!
+	if visible_file_entries(home)! != entries || os.exists(upload) || os.exists(audio) {
+		return error('a late transfer changed the owner files or reopened an endpoint')
+	}
+	report('GRAPHICAL SSH owner-only journal contains one bulk cancellation and no transfer completions')
+}
+
 fn graphical_clipboard(active string, uid u32) ! {
 	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
 	wait_sharing_record(journal, 'screen_share_clipboard_receive_approved', 1)!
@@ -518,7 +551,7 @@ fn graphical_reinvite(path string, active string, uid u32) ! {
 
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? {
+	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -548,6 +581,8 @@ fn graphical_share(uid u32) ! {
 			graphical_audio(path, active, uid)!
 		} $else $if graphical_ssh_audio_failure ? {
 			graphical_audio_failure(path, active, uid)!
+		} $else $if graphical_ssh_cancel_transfers ? {
+			graphical_cancel_transfers(path, active, uid)!
 		} $else $if graphical_ssh_clipboard ? {
 			graphical_clipboard(active, uid)!
 		} $else $if graphical_ssh_clipboard_send ? {

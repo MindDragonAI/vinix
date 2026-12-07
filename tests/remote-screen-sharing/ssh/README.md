@@ -171,6 +171,21 @@ display pixel for pixel. Local lock closes the viewer while its SSH tunnel
 stays alive. The owner-only journal records one audio consent and playback
 completion between pause and resume, then the stop at lock.
 
+### Cancel all pending transfers
+
+Use `--cancel-transfers` with the graphical runner. The ordinary desktop
+account requests text through Extended Clipboard and separately opens file
+and audio upload endpoints. The guest verifies both endpoints are open
+together while the clipboard reply is still pending.
+
+One local click on **Cancel all transfers** retires both upload endpoints.
+The original OpenSSH forwards reject late file and audio uploads, and a late
+clipboard reply leaves the sharing panel unchanged. The same RFB viewer
+receives the updated panel and then a pixel-matched frame after the panel
+closes. Local lock closes the viewer while its SSH forward stays connected.
+The owner-only journal records the three grants, one bulk cancellation,
+and the stop at lock.
+
 ### One-shot incoming clipboard
 
 Use `--clipboard` with a desktop that supports Extended Clipboard. The
