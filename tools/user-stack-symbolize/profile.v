@@ -32,6 +32,8 @@ struct StackProfile {
 	tid                int
 	observation_sha256 string
 	maps_sha256        string
+	boot_id            ?string
+	accounting_id      ?string
 	total_samples      int
 mut:
 	sampled     int
@@ -70,6 +72,8 @@ fn stack_profile(report ObservationReport) !StackProfile {
 		tid:                report.tid
 		observation_sha256: report.observation_sha256
 		maps_sha256:        report.maps_sha256
+		boot_id:            report.boot_id
+		accounting_id:      report.accounting_id
 		total_samples:      report.samples.len
 	}
 	mut locations := map[string]int{}

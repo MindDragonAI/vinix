@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import encoding.base64
 import json2
 
 fn test_maps_keeps_path_spaces_and_refuses_ambiguous_identity() ! {
@@ -125,5 +126,27 @@ fn test_observation_rejects_missing_stacks_inconsistent_tasks_and_times() {
 		assert changed != second
 		parse_observation('{"version":1,"samples":[${first},${changed}]}') or { continue }
 		assert false, 'accepted malformed observation sample ${changed}'
+	}
+}
+
+fn test_capture_requires_boot_process_and_canonical_maps() ! {
+	maps := '1000-2000 r-xp 00000000 00:0f 33 /program\n'
+	capture := CapturedObservation{
+		version: 1
+		boot_id: '00112233-4455-4677-8899-aabbccddeeff'
+		accounting_id: '9007199254740993'
+		maps_base64: base64.encode_str(maps)
+		observation: Observation{1, [observation_sample(0, 'running', []), observation_sample(1000, 'sampled', ['0x1000'])]}
+	}
+	decoded, bytes := parse_captured_observation(json2.encode(capture))!
+	assert decoded.boot_id == capture.boot_id && decoded.accounting_id == capture.accounting_id
+	assert decoded.observation.samples == capture.observation.samples && bytes.bytestr() == maps
+	for invalid in [CapturedObservation{...capture, boot_id: 'unknown'},
+		CapturedObservation{...capture, accounting_id: '0'},
+		CapturedObservation{...capture, maps_base64: 'H==='},
+		CapturedObservation{...capture, maps_base64: 'YWJ?'}] {
+		if _, _ := parse_captured_observation(json2.encode(invalid)) {
+			return error('accepted a malformed stack capture')
+		}
 	}
 }

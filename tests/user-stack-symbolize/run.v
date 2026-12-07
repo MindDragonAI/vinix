@@ -3,6 +3,7 @@
 module main
 
 import crypto.sha256
+import encoding.base64
 import encoding.hex
 import hwhost
 import json2
@@ -50,6 +51,8 @@ struct ObservationResolution {
 	tid                int
 	observation_sha256 string
 	maps_sha256        string
+	boot_id            string
+	accounting_id      string
 	samples            []ResolvedSample
 }
 
@@ -70,12 +73,21 @@ struct ProfileResolution {
 	tid                int
 	observation_sha256 string
 	maps_sha256        string
+	boot_id            string
+	accounting_id      string
 	total_samples      int
 	sampled            int
 	running            int
 	unavailable        int
 	stacks             []ProfileGroup
 	locations          []ProfileLocationCount
+}
+
+struct Capture {
+	version       int
+	boot_id       string
+	accounting_id string
+	maps_base64   string
 }
 
 fn command(executable string, args []string, log string) !os.Result {
@@ -150,7 +162,7 @@ fn run() ! {
 		name:      'user-stack-symbolize'
 		about:     'offline symbolization of blocked and faulting PIE stacks captured in Vinix'
 		arches:    [arch]
-		required:  ['HWTEST START user-stack-symbolize', 'HWTEST PASS user-stack-symbolize']
+		required:  ['HWTEST START user-stack-symbolize', 'HWTEST UID/GID 1000', 'HWTEST PASS user-stack-symbolize']
 		forbidden: ['HWTEST FAIL user-stack-symbolize']
 		ending:    .running
 	}, hwhost.Run{ kernel: kernel, guest: actor, extras: stage, state: state + '/boot', timeout: 60 })
@@ -191,7 +203,9 @@ fn run() ! {
 		return error('source line report failed. See ${state}/symbolized-source.json')
 	}
 	location := with_source.frames[0].source or { return error('blocked fixture source missing') }
-	if os.base(location.file) != 'guest.c.v' || location.line < 15 || location.line > 44 {
+	fixture_source := os.read_file(os.dir(@FILE) + '/guest.c.v')!.split_into_lines()
+	if os.base(location.file) != 'guest.c.v' || location.line <= 0 || location.line > fixture_source.len
+		|| !fixture_source[location.line - 1].contains('asm volatile') {
 		return error('blocked fixture source is outside its function: ${location.file}:${location.line}')
 	}
 	mut observed_inputs := ['--observation', '--source-lines', state + '/observation.json',
@@ -229,6 +243,8 @@ fn run() ! {
 		return error('stack profile did not preserve the observed leaf')
 	}
 	check_crash(symbolizer, state, arch, resolved.pid, crash_id.bytestr(), crashes_pin, inputs[2..])!
+	check_capture(symbolizer, state, serial, maps, crash_id.bytestr(), resolved_observation, grouped,
+		inputs[4..])!
 	observed_inputs[3] = '0'.repeat(64)
 	bad_observation := command(symbolizer, observed_inputs, state + '/rejected-observation.log')!
 	if bad_observation.exit_code != 1 || !bad_observation.output.contains('observation evidence does not match its SHA-256')
@@ -248,7 +264,51 @@ fn run() ! {
 			return error('accepted a mismatched ${label} evidence digest')
 		}
 	}
-	println('PASS native ${arch} blocked and faulting PIE stacks, observation, profile, DWARF ${dwarf_version} and digest mismatches')
+	println('PASS native ${arch} UID/GID 1000 blocked and faulting PIE stacks, verified capture, permission and maps refusals, profile, DWARF ${dwarf_version} and digest mismatches')
+}
+
+fn check_capture(symbolizer string, state string, serial string, maps []u8, accounting_id string,
+	standalone ObservationResolution, profile ProfileResolution, artifacts []string) ! {
+	capture_bytes := payload(serial, 'CAPTURE')!
+	path := state + '/stack-capture.json'
+	os.write_file_array(path, capture_bytes)!
+	pin := sha256.sum(capture_bytes).hex()
+	os.write_file(state + '/capture-SHA256SUMS', '${pin}  stack-capture.json\n')!
+	capture := json2.decode[Capture](capture_bytes.bytestr())!
+	if capture.version != 1 || capture.boot_id != payload(serial, 'BOOT_ID')!.bytestr()
+		|| capture.accounting_id != accounting_id
+		|| base64.decode(capture.maps_base64) != maps {
+		return error('stack capture has incorrect boot, process or maps identity')
+	}
+	args := ['--captured-maps', '--source-lines', path, pin, ...artifacts]
+	observed := command(symbolizer, ['--observation', ...args], state + '/symbolized-capture.json')!
+	resolved := json2.decode[ObservationResolution](observed.output)!
+	if observed.exit_code != 0 || resolved.version != 1 || resolved.pid != standalone.pid
+		|| resolved.tid != standalone.tid || resolved.maps_sha256 != standalone.maps_sha256
+		|| resolved.observation_sha256 != pin || resolved.boot_id != capture.boot_id
+		|| resolved.accounting_id != accounting_id || resolved.samples.len != standalone.samples.len {
+		return error('symbolized stack capture did not preserve the captured identities')
+	}
+	for i, sample in resolved.samples {
+		if sample.status != standalone.samples[i].status || sample.frames != standalone.samples[i].frames {
+			return error('symbolized stack capture changed the stack samples')
+		}
+	}
+	profiled := command(symbolizer, ['--profile', ...args], state + '/captured-profile.json')!
+	resolved_profile := json2.decode[ProfileResolution](profiled.output)!
+	if profiled.exit_code != 0 || resolved_profile.boot_id != capture.boot_id
+		|| resolved_profile.accounting_id != accounting_id || resolved_profile.maps_sha256 != profile.maps_sha256
+		|| resolved_profile.observation_sha256 != pin || resolved_profile.stacks != profile.stacks
+		|| resolved_profile.locations != profile.locations {
+		return error('captured stack profile changed the identity or locations')
+	}
+	mut changed := args.clone()
+	changed[3] = '0'.repeat(64)
+	bad := command(symbolizer, ['--profile', ...changed], state + '/rejected-capture.log')!
+	if bad.exit_code != 1 || !bad.output.contains('stack capture evidence does not match its SHA-256')
+		|| bad.output.contains('"stacks"') {
+		return error('accepted a mismatched stack capture digest')
+	}
 }
 
 fn check_crash(symbolizer string, state string, arch string, pid int, accounting_id string, crashes_pin string, inputs []string) ! {

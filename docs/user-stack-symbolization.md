@@ -1,10 +1,59 @@
 # Symbolize a user stack offline
 
-`vinix-stack-symbolize` combines a private `vinix-diagnostics stack`,
-`vinix-diagnostics observe --stack`, or `vinix-diagnostics crashes` report
-with the corresponding `/proc/PID/maps` file and exact ELF objects. Run it on
-a trusted macOS or Linux workstation with the V compiler. It reads evidence
-files and writes a private JSON report to standard output. [Collect a stack sample](system-diagnostics.md#sample-a-user-stack)
+`vinix-stack-symbolize` resolves instruction addresses from a private stack,
+observation, crash or stack capture report using the corresponding maps and
+exact ELF objects. Run it on a trusted macOS or Linux workstation with the V
+compiler. It reads evidence files and writes a private JSON report to standard
+output. [Collect a stack sample](system-diagnostics.md#sample-a-user-stack)
+
+## Capture a task and its mappings together
+
+Run `capture-stack` in Vinix with credentials that can inspect the task. It
+takes an initial stack and syscall sample and repeats the sample once per
+second for 1 to 30 seconds. Add `--thread TID` after the process ID to select
+one thread. The command records the boot ID, process accounting ID and up to
+2 MiB of `/proc/PID/maps` in the same private JSON report. It checks the
+mappings after each sample and refuses to print a report if a check detects
+changed maps, a replaced task or revoked access. Mapping changes that reverse
+between reads can go undetected. Preserve the ELF bytes for the mapped
+executables and libraries at capture time.
+
+```sh
+umask 077
+vinix-diagnostics capture-stack "$pid" 5 > stack-capture.json
+sha256sum stack-capture.json application.elf
+```
+
+On the workstation, give the symbolizer the capture and ELF digests and the
+path as it appears inside Vinix. `--captured-maps` uses the maps in the capture.
+Use `--observation` to see every sample or `--profile` for counts of repeated
+stacks and locations. Both reports carry the boot and accounting IDs and the
+SHA-256 digests of the complete capture and decoded maps.
+
+```sh
+/tmp/vinix-stack-symbolize --profile --captured-maps --source-lines \
+  stack-capture.json "$CAPTURE_SHA256" /opt/work/application \
+  application.elf "$ELF_SHA256" > stack-profile.json
+```
+
+### Stack capture qualification
+
+On 7 December 2026, ordinary UID/GID 1000 fixtures passed under AArch64 HVF
+and x86-64 TCG in QEMU 11.1.3. The collector's embedded maps matched the
+independently read maps byte for byte. The boot and accounting IDs matched
+the guest values, and the offline reports matched the separately captured
+stack and source locations. Changing the target mappings or clearing its
+dumpability during capture refused the report with empty standard output.
+The symbolizer refused a mismatched capture digest. Four host symbolizer
+test files passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+The source base was `1b3143227cc5f161e1e2bb286bb3aa1e1b7157c2` plus the
+archived capture patch. The QEMU runs reused the architecture-matched
+kernels from the retained crash qualification. The patch, kernel pins,
+tool versions, guest and host logs, and SHA-256 manifest are in
+`~/.local/state/vinix/section17-stack-capture.cWM5Ax`. All 84 checksums verified.
+The manifest SHA-256 is
+`d940600a3cd6e3834be18aef3983f0621730984a98ed5218507d0b5a682c2343`.
 
 ## Collect and verify the input
 

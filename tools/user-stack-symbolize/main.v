@@ -113,6 +113,10 @@ fn parse_stack(data string) !Stack {
 fn symbolize_frames(args []string, frame_text []string, source_lines bool) ![]Frame {
 	map_bytes := pinned_bytes(args[0], args[1], maps_limit, 'maps')!
 	mappings := parse_maps(map_bytes.bytestr())!
+	return symbolize_mapped_frames(args[2..], mappings, frame_text, source_lines)
+}
+
+fn symbolize_mapped_frames(args []string, mappings []Mapping, frame_text []string, source_lines bool) ![]Frame {
 	mut frames := []Frame{cap: frame_text.len}
 	mut addresses := []u64{cap: frame_text.len}
 	mut indexes := []int{cap: frame_text.len}
@@ -131,7 +135,7 @@ fn symbolize_frames(args []string, frame_text []string, source_lines bool) ![]Fr
 		}
 	}
 	mut used := map[string]bool{}
-	for at := 2; at < args.len; at += 3 {
+	for at := 0; at < args.len; at += 3 {
 		mapped := args[at]
 		if mapped in used { return error('duplicate mapped object') }
 		used[mapped] = true
@@ -192,11 +196,13 @@ enum ResolutionMode {
 
 fn usage() {
 	eprintln('usage: vinix-stack-symbolize [--source-lines] [--observation | --profile | --crash ACCOUNTING_ID] REPORT_JSON REPORT_SHA256 MAPS MAPS_SHA256 MAPPED_PATH ELF ELF_SHA256 [MAPPED_PATH ELF ELF_SHA256 ...]')
+	eprintln('       vinix-stack-symbolize [--source-lines] (--observation | --profile) --captured-maps CAPTURE_JSON CAPTURE_SHA256 MAPPED_PATH ELF ELF_SHA256 [MAPPED_PATH ELF ELF_SHA256 ...]')
 	exit(2)
 }
 
 fn main() {
 	mut source_lines := false
+	mut captured_maps := false
 	mut mode := ResolutionMode.stack
 	mut accounting_id := ''
 	mut first := 1
@@ -205,6 +211,10 @@ fn main() {
 			'--source-lines' {
 				if source_lines { usage() }
 				source_lines = true
+			}
+			'--captured-maps' {
+				if captured_maps { usage() }
+				captured_maps = true
 			}
 			'--observation', '--profile' {
 				if mode != .stack { usage() }
@@ -221,21 +231,23 @@ fn main() {
 		first++
 	}
 	args := os.args[first..]
-	if args.len < 7 || (args.len - 4) % 3 != 0 || args.len > 4 + 3 * stack_limit {
+	if captured_maps && mode !in [.observation, .profile] { usage() }
+	prefix_len := if captured_maps { 2 } else { 4 }
+	if args.len < prefix_len + 3 || (args.len - prefix_len) % 3 != 0 || args.len > prefix_len + 3 * stack_limit {
 		usage()
 	}
-	output := resolution_json(args, source_lines, mode, accounting_id) or {
+	output := resolution_json(args, source_lines, mode, accounting_id, captured_maps) or {
 		eprintln('vinix-stack-symbolize: ${err.msg()}')
 		exit(1)
 	}
 	println(output)
 }
 
-fn resolution_json(args []string, source_lines bool, mode ResolutionMode, accounting_id string) !string {
+fn resolution_json(args []string, source_lines bool, mode ResolutionMode, accounting_id string, captured_maps bool) !string {
 	match mode {
 		.stack { return json2.encode(symbolize(args, source_lines)!) }
-		.observation { return json2.encode(symbolize_observation(args, source_lines)!) }
-		.profile { return json2.encode(stack_profile(symbolize_observation(args, source_lines)!)!) }
+		.observation { return json2.encode(symbolize_observation(args, source_lines, captured_maps)!) }
+		.profile { return json2.encode(stack_profile(symbolize_observation(args, source_lines, captured_maps)!)!) }
 		.crash { return json2.encode(symbolize_crash(args, source_lines, accounting_id)!) }
 	}
 }

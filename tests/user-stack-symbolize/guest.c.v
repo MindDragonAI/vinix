@@ -6,7 +6,11 @@ import os
 import time
 
 #include <fcntl.h>
+#include <grp.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -15,6 +19,10 @@ fn C.pipe(&i32) int
 fn C.pause() int
 fn C._exit(int)
 fn C.waitpid(int, &int, int) int
+fn C.setgroups(u32, voidptr) int
+fn C.setgid(u32) int
+fn C.setuid(u32) int
+fn C.prctl(int, ...int) int
 
 @[noinline]
 fn stack_fixture_block(fd int) {
@@ -72,15 +80,72 @@ fn sample(pid int) !string {
 		after := os.read_file(maps_path)!
 		if before == after && after.contains('/sbin/init') && output.contains('"sampled"') {
 			observation := capture(['observe', pid.str(), '1', '--stack'])!
+			stack_capture := capture(['capture-stack', pid.str(), '--thread', pid.str(), '1'])!
 			if os.read_file(maps_path)! != after { return error('fixture mappings changed during observation') }
 			emit('STACK', output)
 			emit('MAPS', after)
 			emit('OBSERVATION', observation)
+			emit('CAPTURE', stack_capture)
+			emit('BOOT_ID', os.read_file('/proc/sys/kernel/random/boot_id')!.trim_space())
 			return after
 		}
 		time.sleep(40 * time.millisecond)
 	}
 	return error('no stable blocked stack in the PIE fixture')
+}
+
+fn refused_capture(change_maps bool) ! {
+	mut gate := [2]i32{}
+	if C.pipe(&gate[0]) != 0 { return error('could not make capture test pipe') }
+	pid := C.fork()
+	if pid == 0 {
+		C.close(gate[1])
+		stack_fixture_block(gate[0])
+		if change_maps {
+			ptr := unsafe { C.mmap(nil, 64 * 1024 * 1024, C.PROT_READ, C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0) }
+			if ptr == voidptr(C.MAP_FAILED) { C._exit(4) }
+		} else if C.prctl(C.PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
+			C._exit(5)
+		}
+		stack_fixture_block(gate[0])
+		C._exit(0)
+	}
+	C.close(gate[0])
+	defer { C.close(gate[1]) }
+	if pid < 0 { return error('could not fork capture test child') }
+	mut collector := os.new_process('/usr/bin/vinix-diagnostics')
+	defer { collector.close() }
+	collector.set_args(['capture-stack', pid.str(), '3'])
+	collector.set_redirect_stdio()
+	collector.run()
+	if collector.pid <= 0 { return error('could not launch stack capture') }
+	nanosleep := int(C.SYS_nanosleep)
+	clock_nanosleep := int(C.SYS_clock_nanosleep)
+	mut sleeping := false
+	for _ in 0 .. 100 {
+		syscall := os.read_file('/proc/${collector.pid}/syscall') or { '' }
+		if syscall.starts_with('${nanosleep} ') || syscall.starts_with('${clock_nanosleep} ') {
+			sleeping = true
+			break
+		}
+		time.sleep(20 * time.millisecond)
+	}
+	byte := u8(1)
+	if !sleeping || C.write(gate[1], &byte, 1) != 1 {
+		return error('stack capture did not reach its sampling interval')
+	}
+	output := collector.stdout_slurp()
+	diagnostic := collector.stderr_slurp()
+	collector.wait()
+	mut status := 0
+	if C.write(gate[1], &byte, 1) != 1 || C.waitpid(pid, &status, 0) != pid || status != 0 {
+		return error('capture test child did not complete its change')
+	}
+	expected := if change_maps { 'task maps changed during stack capture' } else { 'permission denied for task inspection' }
+	if collector.code != 1 || output.len != 0 || !diagnostic.contains(expected) {
+		return error('expected stack capture refusal for ${expected}, got ${diagnostic.trim_space()}')
+	}
+	emit('CAPTURE_REFUSED', expected)
 }
 
 @[noinline]
@@ -125,6 +190,8 @@ fn exercise() ! {
 	if pid < 0 { return error('could not fork blocked fixture child') }
 	maps := sample(pid)!
 	capture_crash(pid, pipe[1], maps)!
+	refused_capture(true)!
+	refused_capture(false)!
 }
 
 fn main() {
@@ -138,6 +205,13 @@ fn main() {
 	}
 	println('HWTEST START user-stack-symbolize')
 	flush_stdout()
+	if unsafe { C.setgroups(0, nil) } != 0 || C.setgid(1000) != 0 || C.setuid(1000) != 0
+		|| C.getuid() != 1000 || C.getgid() != 1000 || C.prctl(C.PR_SET_DUMPABLE, 1, 0, 0, 0) != 0 {
+		println('HWTEST FAIL user-stack-symbolize: could not switch to UID/GID 1000')
+		flush_stdout()
+		C._exit(1)
+	}
+	println('HWTEST UID/GID 1000')
 	exercise() or {
 		println('HWTEST FAIL user-stack-symbolize: ${err.msg()}')
 		flush_stdout()

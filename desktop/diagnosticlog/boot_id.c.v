@@ -26,6 +26,10 @@ pub fn current_boot_id() !string {
 	fd := C.open(c'/proc/sys/kernel/random/boot_id', C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK | C.O_CLOEXEC, 0)
 	if fd < 0 { return error('kernel boot identifier is unavailable') }
 	defer { C.close(fd) }
+	return read_boot_id(fd)
+}
+
+pub fn read_boot_id(fd int) !string {
 	mut bytes := [boot_id_length + 2]u8{}
 	mut used := 0
 	for used < bytes.len {
