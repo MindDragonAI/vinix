@@ -4,6 +4,7 @@ module userland
 
 import elf
 import fs
+import memory
 import proc
 
 struct CoreNoteHeader {
@@ -33,18 +34,35 @@ struct CoreStatus {
 	pad1           u32
 }
 
+// The Linux siginfo_t wire layout for synchronous faults on LP64.
+struct CoreSignalInfo {
+	signal  i32
+	error   i32
+	code    i32
+	pad     u32
+	address u64
+	unused  [104]u8
+}
+
 const core_machine = $if arm64 { u16(elf.arch_aarch64) } $else { u16(elf.arch_x86_64) }
 const core_note_offset = sizeof(elf.Header) + sizeof(elf.ProgramHdr)
 const core_desc_offset = core_note_offset + sizeof(CoreNoteHeader)
-const core_file_size = core_desc_offset + sizeof(CoreStatus)
+const core_register_file_size = core_desc_offset + sizeof(CoreStatus)
+const core_signal_desc_offset = core_register_file_size + sizeof(CoreNoteHeader)
+const core_full_file_size = core_signal_desc_offset + sizeof(CoreSignalInfo)
+const core_note_name = [u8(`C`), `O`, `R`, `E`, 0, 0, 0, 0]!
 const wait_core_dumped = 0x80
 
 fn dump_fault_registers(process &proc.Process, task &proc.Thread, fault FaultFrame, signal u8) bool {
 	if fault.registers == unsafe { nil } || proc.dumpability(process) != 1
-		|| !proc.limit_allows(process, proc.rlimit_core, core_file_size)
-		|| !proc.limit_allows(process, proc.rlimit_fsize, core_file_size) {
+		|| !proc.limit_allows(process, proc.rlimit_core, core_register_file_size)
+		|| !proc.limit_allows(process, proc.rlimit_fsize, core_register_file_size) {
 		return false
 	}
+	// Keep the register-only core when the caller's limits allow that size.
+	include_signal := proc.limit_allows(process, proc.rlimit_core, core_full_file_size)
+		&& proc.limit_allows(process, proc.rlimit_fsize, core_full_file_size)
+	file_size := if include_signal { core_full_file_size } else { core_register_file_size }
 	mut header := unsafe { &elf.Header(C.vinix_stack_alloc(sizeof(elf.Header))) }
 	unsafe {
 		*header = elf.Header{
@@ -62,7 +80,7 @@ fn dump_fault_registers(process &proc.Process, task &proc.Thread, fault FaultFra
 	segment := elf.ProgramHdr{
 		p_type:   elf.pt_note
 		p_offset: core_note_offset
-		p_filesz: core_file_size - core_note_offset
+		p_filesz: file_size - core_note_offset
 		p_align:  4
 	}
 	mut note := unsafe { &CoreNoteHeader(C.vinix_stack_alloc(sizeof(CoreNoteHeader))) }
@@ -71,7 +89,7 @@ fn dump_fault_registers(process &proc.Process, task &proc.Thread, fault FaultFra
 			name_size: 5
 			desc_size: sizeof(CoreStatus)
 			note_type: 1 // NT_PRSTATUS
-			name:      [u8(`C`), `O`, `R`, `E`, 0, 0, 0, 0]!
+			name:      core_note_name
 		}
 	}
 	ppid, _ := syscall_getppid(unsafe { nil })
@@ -88,13 +106,30 @@ fn dump_fault_registers(process &proc.Process, task &proc.Thread, fault FaultFra
 			registers:      fault_registers(fault.registers)
 		}
 	}
-	// The payload contains only this task's general-purpose register note.
-	image := unsafe { C.vinix_stack_alloc(core_file_size) }
+	image := unsafe { C.vinix_stack_alloc(core_full_file_size) }
 	unsafe {
 		C.memcpy(image, header, sizeof(elf.Header))
 		C.memcpy(voidptr(u64(image) + sizeof(elf.Header)), &segment, sizeof(elf.ProgramHdr))
 		C.memcpy(voidptr(u64(image) + core_note_offset), note, sizeof(CoreNoteHeader))
 		C.memcpy(voidptr(u64(image) + core_desc_offset), status, sizeof(CoreStatus))
 	}
-	return fs.write_userspace_core(image, core_file_size)
+	if include_signal {
+		mut info := unsafe { &CoreSignalInfo(C.vinix_stack_alloc(sizeof(CoreSignalInfo))) }
+		unsafe {
+			*note = CoreNoteHeader{
+				name_size: 5
+				desc_size: sizeof(CoreSignalInfo)
+				note_type: 0x53494749 // NT_SIGINFO
+				name:      core_note_name
+			}
+			*info = CoreSignalInfo{
+				signal:  i32(signal)
+				code:    fault.code
+				address: if fault.address < memory.user_address_limit() { fault.address } else { u64(0) }
+			}
+			C.memcpy(voidptr(u64(image) + core_register_file_size), note, sizeof(CoreNoteHeader))
+			C.memcpy(voidptr(u64(image) + core_signal_desc_offset), info, sizeof(CoreSignalInfo))
+		}
+	}
+	return fs.write_userspace_core(image, file_size)
 }

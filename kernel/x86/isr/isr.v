@@ -250,7 +250,7 @@ fn exception_handler_at(num u32, mut gpr_state cpulocal.GPRState, cr2 u64, fault
 		// dispatch_a_signal() switches away when it delivered the exception. A
 		// fault nothing handles -- no handler, or the signal blocked -- cannot
 		// be retried: the process dies of the signal, as on arm64 and Linux.
-		userland.exit_with_hardware_fault(signal, gpr_state, i32(fault_code))
+		userland.exit_with_hardware_fault(signal, gpr_state, i32(fault_code), fault_addr)
 	} else {
 		if fix_segment_reload(num, mut gpr_state) {
 			return

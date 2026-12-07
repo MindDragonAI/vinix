@@ -431,7 +431,7 @@ pub fn prepare_syscall_restart(context &cpulocal.GPRState) {
 // user mode depends on both: translated memory accesses deliberately fault in
 // the host and its SIGSEGV handler turns that host context into a guest fault.
 fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
-	fault_address u64, fault_esr u64, fault_code i32) {
+	fault_address u64, esr u64, fault_code i32) {
 	synchronous := fault_signal != 0
 	job_boundary()
 	mut t := unsafe { proc.current_thread() }
@@ -457,12 +457,15 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 	if handler == sig_dfl {
 		if !has_default_ignore_action(which) && which != sigcont {
 			if which == int(fault_signal) {
-				exit_with_hardware_fault(u8(which), context, fault_code)
+				exit_with_hardware_fault(u8(which), context, fault_code, fault_address, esr)
 			}
 			exit_with_fatal_signal(u8(which))
 		}
 		return
 	}
+
+	ec := (esr >> 26) & 0x3f
+	fault_esr := if ec == 0x20 || ec == 0x24 { esr } else { u64(0) }
 
 	// A handler that did not ask for SA_RESTART sees the syscall fail with
 	// EINTR instead of running again behind its back.
@@ -680,7 +683,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 // Unlike sendsig(), this must not enqueue the thread which is already running.
 // The return value tells the exception path whether a usable handler replaced
 // the faulting PC; otherwise the normal fatal handling still applies.
-pub fn dispatch_sync_signal(context &cpulocal.GPRState, signal u8) bool {
+pub fn dispatch_sync_signal(context &cpulocal.GPRState, signal u8, esr u64) bool {
 	if signal == 0 || signal > 64 {
 		return false
 	}
@@ -694,7 +697,7 @@ pub fn dispatch_sync_signal(context &cpulocal.GPRState, signal u8) bool {
 	}
 	original_pc := context.pc
 	katomic.bts(mut &current_thread.pending_signals, signal - 1)
-	dispatch_a_signal_with_fault(context, signal, context.pc, 0, 0)
+	dispatch_a_signal_with_fault(context, signal, context.pc, esr, 0)
 	return context.pc != original_pc
 }
 

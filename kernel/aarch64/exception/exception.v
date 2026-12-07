@@ -364,7 +364,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 		}
 		0x00, 0x07, 0x19, 0x1d { // Undefined or unavailable FP/SVE/SME instruction
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill), esr) {
 					return
 				}
 				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill), 0)
@@ -373,7 +373,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 		}
 		0x2c { // Trapped floating-point exception
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigfpe)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigfpe), esr) {
 					return
 				}
 				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigfpe), 0)
@@ -386,7 +386,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 			// programs abort, so it arrives from ordinary applications rather
 			// than only from a debugger.
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigtrap)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigtrap), esr) {
 					return
 				}
 				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigtrap), 0)
@@ -406,7 +406,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 			// userspace fault here does, and it hides which program was at
 			// fault. Linux reports both as SIGBUS.
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigbus)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigbus), esr) {
 					return
 				}
 				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigbus), 0)
@@ -420,7 +420,7 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if emulate_id_register_read(esr, gpr_state) {
 					return
 				}
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill), esr) {
 					return
 				}
 				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill), 0)
@@ -545,7 +545,7 @@ fn terminate_faulting_process(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRS
 	// reported, not a kernel bug being debugged.
 	C.printf(c'\n\e[31mfault\e[m: %s[%d] killed by signal %d (ec=0x%llx esr=0x%llx far=0x%llx pc=0x%llx)\n',
 		name, pid, int(signal), ec, esr, far, gpr_state.pc)
-	userland.exit_with_hardware_fault(signal, gpr_state, code)
+	userland.exit_with_hardware_fault(signal, gpr_state, code, far, esr)
 }
 
 fn dump_reg(name &u8, val u64) {

@@ -27,6 +27,7 @@ struct FaultFrame {
 	fp u64
 	registers voidptr
 	code i32
+	address u64
 }
 
 // exit(2): terminate the calling thread only. The process goes away with its

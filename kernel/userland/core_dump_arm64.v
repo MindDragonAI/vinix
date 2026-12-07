@@ -7,13 +7,30 @@ import aarch64.cpu.local as cpulocal
 const core_register_count = 34
 
 @[noreturn]
-pub fn exit_with_hardware_fault(signal u8, regs &cpulocal.GPRState, code i32) {
+pub fn exit_with_hardware_fault(signal u8, regs &cpulocal.GPRState, code i32, far u64, esr u64) {
+	mut address := u64(0)
+	mut fault_code := i32(128) // SI_KERNEL
+	ec := (esr >> 26) & 0x3f
+	match ec {
+		0x20, 0x24 {
+			// FAR only describes these aborts when the syndrome marks it valid.
+			if esr & (u64(1) << 10) == 0 { address = far }
+			status := esr & 0x3f
+			fault_code = if code != 0 { code } else if status >= 0x0c && status <= 0x0f { 2 } else { 1 }
+		}
+		0x00, 0x07, 0x18, 0x19, 0x1d, 0x3c {
+			address = regs.pc
+			fault_code = 1 // ILL_ILLOPC or TRAP_BRKPT
+		}
+		else {}
+	}
 	exit_signal(signal, FaultFrame{
 		pc:        regs.pc
 		sp:        regs.sp
 		fp:        regs.x29
 		registers: voidptr(regs)
-		code:      code
+		code:      fault_code
+		address:   address
 	})
 }
 

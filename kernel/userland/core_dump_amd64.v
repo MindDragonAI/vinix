@@ -9,13 +9,18 @@ import x86.cpu.local as cpulocal
 const core_register_count = 27
 
 @[noreturn]
-pub fn exit_with_hardware_fault(signal u8, regs &cpulocal.GPRState, code i32) {
+pub fn exit_with_hardware_fault(signal u8, regs &cpulocal.GPRState, code i32, address u64) {
+	vector := regs.err >> 32
+	// Divide errors and invalid instructions identify the instruction via RIP.
+	fault_address := if vector == 0 || vector == 6 { regs.rip } else { address }
+	fault_code := if vector == 6 { i32(2) } else { code } // ILL_ILLOPN
 	exit_signal(signal, FaultFrame{
 		pc:        regs.rip
 		sp:        regs.rsp
 		fp:        regs.rbp
 		registers: voidptr(regs)
-		code:      code
+		code:      fault_code
+		address:   fault_address
 	})
 }
 
