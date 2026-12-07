@@ -619,3 +619,93 @@ verified with SHA-256
 `16c206ed57b41b78dbfb2d7022609a786f0b42042c98059477e5ad0a9dd2e75b`.
 It covers the timeout controls, ARM64 cross-link, source and input pins,
 both native boots, independent readback and exact stopped disk archive.
+
+### Direct-boot loopback SSH replay
+
+Use the same signed x86-64 Alpine Virt ISO and verified guest tools
+repository as the direct-agent replay. The guest repository must also
+contain the resolved Alpine OpenSSH server packages. Supply the x86-64
+OpenSSH client from the verified network-tools stage and its SHA-256.
+Use `--direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT
+CLIENT_SHA256` when staging. This profile also needs `unsquashfs` to
+read the E1000 module from the pinned ISO's module archive.
+
+The stager creates a fixture client key, an Alpine host key and a second
+host pin for the mismatch check. The V init in the gzip-compressed
+initramfs configures `10.0.2.15` on Alpine's E1000 adapter, sets ownership
+of the guest account's authorized key and launches `sshd`. The outer QEMU
+runs with its NIC disabled. Inside Vinix, the VM
+manager forwards `127.0.0.1:2222` to Alpine's SSH server and opens the
+private guest-agent socket. The controller checks all three agent replies,
+the IPv4 loopback listener and the absence of a listener for that port in
+`/proc/net/tcp6`. It verifies signed SSH readback as the guest's UID 1000,
+public-key authentication refusal without a client key and host-key
+verification refusal with the second pin. The x86-64 replay gives each
+SSH connection and initial handshake up to 120 seconds and caps each
+client process at 150 seconds.
+
+Use `installed-host --x86-direct-network` for the installed replay and
+`installed-host --readback STOPPED_STATE --x86-direct-network` for the
+stopped-disk readback. The readback checks both boots' SSH and agent evidence
+with the serial verdicts and the exact managed disk sector.
+
+The original macOS control passed two cold boots using QEMU 11.1.3 TCG. Both
+boots verified the three queries against Alpine's `qemu-ga` 10.0.0,
+reached SSH as UID 1000, refused both negative authentication cases and
+recorded a single IPv4 loopback listener. The second boot observed the
+first boot's exact 512-byte marker sector. `qemu-img check` passed, and
+the installed controller rejected this network stage when invoked with
+the isolated `--x86-direct-agent` profile.
+
+The 38-entry `HOST-SHA256SUMS` under
+`/Users/alex/.local/state/vinix/section17-network-direct.ufcxoV`
+verified with SHA-256
+`51e59fa356f7b62abe6949ce2974355981fa59fe56028001bfd11d116c764111`.
+It covers the host replies, SSH evidence, serial transcripts, source patch,
+managed disk and marker sector.
+
+The V setup and 9.4 MiB gzip initramfs passed both macOS cold boots with
+the same SSH and agent checks. The two qcow2 files were byte-identical,
+and both had the expected 512-byte marker sector. The 37-entry
+`V-HOST-SHA256SUMS` in the same directory verified with SHA-256
+`0690f9a30da799183217ebfc5846ff37be4e86967fa4f083a68a5b6724f0bd88`.
+
+The first installed x86-64 run used the original setup and a 30-second
+SSH handshake limit. Its first cold boot passed the three agent queries,
+both SSH refusals, signed SSH and clean shutdown. The second cold boot
+passed the agent queries and published the loopback listener evidence.
+OpenSSH connected and reported `Connection timed out during banner
+exchange` before the unauthenticated login reached the server's public-key
+authentication check. Independent readback of the stopped disk recovered
+the first boot's results, the second boot's error and the exact marker
+sector. The 59-entry `ORIGINAL-NATIVE-SHA256SUMS` verified with SHA-256
+`b95f0f3417c1023e1d82c2f3412748cd0bb70da002e8adfe80b00c1b62b156c0`.
+
+The V setup repeated the banner timeout on its first installed boot with
+the 30-second limit, after the three agent queries and the listener check
+passed. The 37-entry `V-30S-NATIVE-SHA256SUMS` verified with SHA-256
+`efcc0d55aaaf3c0ed0c1aa3e44f642a99ac38b41473f34081d841e206716d6c2`.
+It covers the exact stopped disk, the decoded disk hash and the recovered
+agent, SSH and storage evidence.
+
+On 8 December 2026, the fixture passed all checks on the first cold boot
+of installed x86-64 Vinix with the 120-second SSH handshake limit and
+150-second process watchdog. UID/GID 1000 launched QEMU 9.1.2, Alpine returned the three
+agent replies, and the forward listened on IPv4 loopback. The guest
+accepted signed SSH as UID 1000 and rejected the no-key and wrong-host
+cases. The guest shut down cleanly after the serial acknowledgment.
+
+The second cold boot again passed the agent queries, loopback listener
+and no-key refusal. The signed SSH client reached the process watchdog
+with empty output. The VM manager acknowledged its QMP quit during
+cleanup. Both guest serial transcripts reported HPET/TSC watchdog delays,
+and the emulator log was empty. The stopped logs leave the stage of the
+signed SSH stall and its transport or scheduling cause unresolved.
+
+Independent readback from the decoded stopped image recovered both sets
+of agent and listener evidence, the first boot's SSH verdicts, the second
+boot's no-key refusal and the exact marker sector. The 106-entry
+`NATIVE-SHA256SUMS` in the same directory verified with SHA-256
+`ec3488b66fdff0dc56b5f8d6203c6acccfbc2da74075f275f738541773aec6a8`.
+It includes the stopped image, raw digest, test logs and the fixture patch
+against `d82712e029910899c6b42916b14d58629c573164`.

@@ -7,8 +7,9 @@ import os
 import sourcecommand
 import tools.development.devcore
 import tools.development.vmcore
+import tools.development.vmfixture.guestsetup
 
-const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256 | [--early-console [--debug-init]] [--sata-optical]]'
+const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256 | --direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT CLIENT_SHA256 | [--early-console [--debug-init]] [--sata-optical]]'
 const probe_cmdline = 'console=ttyS0,115200 earlycon=uart8250,io,0x3f8,115200n8 nokaslr rdinit=/init panic=1'
 
 fn checked(args []string, log string) ! {
@@ -43,7 +44,7 @@ fn copy_runtime(packages string, source string, target string) ! {
 	os.chmod(target, int(os.stat(file)!.mode & 0o755))!
 }
 
-fn stage_agent(repository devcore.Pin, guest string, state string, repo string) ![]devcore.Pin {
+fn stage_agent(repository devcore.Pin, guest string, state string, repo string, network bool) ![]devcore.Pin {
 	devcore.verify(repository)!
 	mut pins := [repository]
 	mut command := [repo + '/build-support/alpine-resolve']
@@ -54,7 +55,9 @@ fn stage_agent(repository devcore.Pin, guest string, state string, repo string) 
 		command << ['--index', channel, index]
 	}
 	manifest := state + '/agent-packages.log'
-	resolved := sourcecommand.capture([...command, 'qemu-guest-agent'], os.environ(), 120,
+	command << 'qemu-guest-agent'
+	if network { command << 'openssh-server' }
+	resolved := sourcecommand.capture(command, os.environ(), 120,
 		1024 * 1024, unsafe { nil })!
 	os.write_file(manifest, resolved.stdout)!
 	resolver_log := state + '/agent-resolver.log'
@@ -77,11 +80,67 @@ fn stage_agent(repository devcore.Pin, guest string, state string, repo string) 
 	for path in ['/lib', '/usr/lib', '/usr/bin/qemu-ga'] {
 		copy_runtime(packages, packages + path, guest + path)!
 	}
+	if network {
+		os.mkdir(guest + '/usr/sbin')!
+		copy_runtime(packages, packages + '/usr/sbin/sshd', guest + '/usr/sbin/sshd')!
+	}
 	for path in ['/proc', '/run'] { os.mkdir(guest + path)! }
 	return pins
 }
 
-fn stage_direct_probe(alpine string, root string, state string, agent_repo devcore.Pin) ![]devcore.Pin {
+fn stage_network(alpine string, original string, root string, guest string, state string, client devcore.Pin) ![]devcore.Pin {
+	devcore.verify(client)!
+	os.cp(client.path, root + '/usr/bin/ssh')!
+	os.chmod(root + '/usr/bin/ssh', 0o755)!
+	os.cp(guest + '/usr/lib/libcrypto.so.3', root + '/usr/lib/libcrypto.so.3')!
+	os.write_file(root + '/etc/passwd', 'root:x:0:0:root:/root:/bin/sh\ndeveloper:x:1000:1000:Developer:/home/developer:/bin/sh\n')!
+	os.write_file(root + '/etc/group', 'root:x:0:\ndeveloper:x:1000:\n')!
+	modloop := state + '/alpine-modloop'
+	checked(['xorriso', '-osirrox', 'on', '-indev', alpine, '-extract', '/boot/modloop-virt', modloop],
+		state + '/network-modloop.log')!
+	listing := state + '/network-modules.log'
+	checked(['unsquashfs', '-ls', modloop], listing)!
+	modules := os.read_lines(listing)!.filter(it.starts_with('squashfs-root/modules/')
+		&& it.ends_with('/kernel/drivers/net/ethernet/intel/e1000/e1000.ko') && '..' !in it.split('/'))
+	if modules.len != 1 { return error('expected one Alpine E1000 module') }
+	extract := state + '/network-module'
+	module_path := modules[0].all_after('squashfs-root/')
+	checked(['unsquashfs', '-no-progress', '-d', extract, modloop, module_path],
+		state + '/network-module-extract.log')!
+	os.rename(extract + '/' + module_path, guest + '/e1000.ko')!
+	checked(['bsdtar', '--no-same-owner', '-xpf', original, '-C', guest, 'bin/busybox'],
+		state + '/network-busybox.log')!
+	for command in ['cat', 'id', 'sh'] {
+		os.symlink('busybox', guest + '/bin/' + command)!
+	}
+	for path in ['/etc/ssh', '/run/sshd', '/var/empty', '/home/vmcheck/.ssh'] {
+		os.mkdir_all(guest + path)!
+	}
+	os.chmod(guest + '/home/vmcheck/.ssh', 0o700)!
+	os.write_file(guest + '/etc/passwd', 'root:x:0:0:root:/root:/bin/sh\nsshd:x:22:22:sshd:/var/empty:/sbin/nologin\nvmcheck:x:1000:1000:VM Check:/home/vmcheck:/bin/sh\n')!
+	os.write_file(guest + '/etc/group', 'root:x:0:\nsshd:x:22:\nvmcheck:x:1000:\n')!
+	os.write_file(guest + '/etc/shadow', 'root:!:0:0:99999:7:::\nsshd:!:0:0:99999:7:::\nvmcheck:NP:0:0:99999:7:::\n')!
+	os.chmod(guest + '/etc/shadow', 0o600)!
+	os.write_file(guest + '/etc/ssh/sshd_config', guestsetup.sshd_config +
+		'ListenAddress ${guestsetup.direct_network_address}\n')!
+	os.write_file(guest + '/etc/vinix-network-proof', guestsetup.direct_network_proof)!
+	for key in [root + '/opt/vm-client', guest + '/run/sshd/host', state + '/wrong-host'] {
+		checked(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key],
+			state + '/key-${os.base(key)}.log')!
+		os.chmod(key, 0o600)!
+	}
+	os.cp(root + '/opt/vm-client.pub', guest + '/home/vmcheck/.ssh/authorized_keys')!
+	os.chmod(guest + '/home/vmcheck/.ssh/authorized_keys', 0o600)!
+	for index, key in [guest + '/run/sshd/host.pub', state + '/wrong-host.pub'] {
+		name := if index == 0 { 'vm-known-hosts' } else { 'vm-wrong-hosts' }
+		public_key := os.read_file(key)!.trim_space()
+		os.write_file(root + '/opt/' + name, '[127.0.0.1]:${guestsetup.installed_port} ${public_key}\n')!
+	}
+	return [client, ...[modloop, guest + '/e1000.ko', guest + '/bin/busybox', root + '/opt/vm-known-hosts',
+		root + '/opt/vm-wrong-hosts'].map(devcore.Pin{it, devcore.file_hash(it)!})]
+}
+
+fn stage_direct_probe(alpine string, root string, state string, agent_repo devcore.Pin, client devcore.Pin) ![]devcore.Pin {
 	kernel := root + '/opt/linux-kernel'
 	initrd := root + '/opt/linux-initrd'
 	original := state + '/alpine-initrd'
@@ -114,12 +173,17 @@ fn stage_direct_probe(alpine string, root string, state string, agent_repo devco
 	mut pins := []devcore.Pin{}
 	if os.is_file(runtime) { pins << devcore.Pin{runtime, devcore.file_hash(runtime)!} }
 	if agent_repo.path != '' {
-		pins << stage_agent(agent_repo, guest, state, repo)!
+		pins << stage_agent(agent_repo, guest, state, repo, client.path != '')!
 		entries << ['lib', 'proc', 'run', 'usr']
 		pins << [repo + '/tools/development/vmfixture/guestsetup/setup.v', guest + '/usr/bin/qemu-ga']
 			.map(devcore.Pin{it, devcore.file_hash(it)!})
 	}
-	checked(['bsdtar', '--format=newc', '--uid=0', '--gid=0', '-cf', initrd, '-C', guest,
+	if client.path != '' {
+		pins << stage_network(alpine, original, root, guest, state, client)!
+		entries << ['bin', 'e1000.ko', 'etc', 'home', 'var']
+	}
+	create := if client.path == '' { '-cf' } else { '-czf' }
+	checked(['bsdtar', '--format=newc', '--uid=0', '--gid=0', create, initrd, '-C', guest,
 		...entries], state + '/linux-initrd-build.log')!
 	pins << [source, v, cc, original, guest + '/virtio_blk.ko', guest + '/init', kernel,
 		initrd].map(devcore.Pin{it, devcore.file_hash(it)!})
@@ -131,8 +195,10 @@ fn stage(args []string) ! {
 	sata_optical := args.len > 9 && args.last() == '--sata-optical'
 	end := args.len - int(sata_optical)
 	options := args[9..end]
-	agent := !sata_optical && options.len == 3 && options[0] == '--direct-agent'
+	network := !sata_optical && options.len == 5 && options[0] == '--direct-network'
+	agent := network || !sata_optical && options.len == 3 && options[0] == '--direct-agent'
 	agent_repo := if agent { devcore.Pin{os.real_path(options[1]), options[2]} } else { devcore.Pin{} }
+	client := if network { devcore.Pin{os.real_path(options[3]), options[4]} } else { devcore.Pin{} }
 	direct := agent || options == ['--direct-probe'] && !sata_optical
 	if !direct && options !in [[]string{}, ['--early-console'], ['--early-console', '--debug-init']] {
 		return error(usage)
@@ -182,7 +248,7 @@ fn stage(args []string) ! {
 	iso := '/opt/installer.iso'
 	mut inputs := [apks, alpine, code, vars]
 	if direct {
-		inputs << stage_direct_probe(alpine.path, root, state, agent_repo)!
+		inputs << stage_direct_probe(alpine.path, root, state, agent_repo, client)!
 	} else {
 		// Native x86 installer media needs an explicit serial console under UEFI.
 		grub := state + '/grub.cfg'
@@ -212,6 +278,8 @@ fn stage(args []string) ! {
 		jit:            true
 		serial_console: !direct || agent
 		guest_agent:    agent
+		network:        network
+		ssh_port:       if network { guestsetup.installed_port } else { 0 }
 		guest_agent_timeout_seconds: if agent { 45 } else { 5 }
 	}
 	os.write_file(root + '/opt/vm.json', json2.encode(config, prettify: true) + '\n')!

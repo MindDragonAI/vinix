@@ -18,6 +18,20 @@ fn test_direct_agent_requires_exact_read_only_commands_and_isolated_interfaces()
 	if _ := check_direct(replies) {
 		assert false, 'accepted an additional guest network interface'
 	}
+	if _ := check_direct_network(replies, true) {
+		assert false, 'accepted an unconfigured adapter on the private QEMU network'
+	}
+	private_network := '[{"name":"lo"},{"name":"eth0","ip-addresses":[{"ip-address":"10.0.2.15"}]}]'
+	replies['guest-network'] = private_network
+	assert check_direct_network(replies, true)! == 'fixture'
+	replies['guest-network'] = private_network.replace('10.0.2.15', '10.0.2.16')
+	if _ := check_direct_network(replies, true) {
+		assert false, 'accepted an unexpected IPv4 address on the private QEMU network'
+	}
+	replies['guest-network'] = private_network[..private_network.len - 1] + ',{"name":"eth1"}]'
+	if _ := check_direct_network(replies, true) {
+		assert false, 'accepted an additional adapter on the private QEMU network'
+	}
 	replies['guest-network'] = '[{"name":"lo"}]'
 	replies['guest-info'] = info.replace('"guest-shutdown","enabled":false', '"guest-shutdown","enabled":true')
 	if _ := check_direct(replies) {

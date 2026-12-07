@@ -173,6 +173,9 @@ fn direct_guest_session(verify bool) ! {
 	$if vm_x86_direct_agent ? {
 		wait_serial(mut manager, mut serial, false, guestsetup.direct_agent_ready, 1200)!
 		verify_direct_agent(marker)!
+		$if vm_x86_direct_network ? {
+			verify_ssh('${marker}-', guestsetup.direct_network_readback, guestsetup.direct_network_proof, true)!
+		}
 		serial = serialtransport.connect(state + '/serial.sock')!
 		serial_connected = true
 		serial.write_string(guestsetup.direct_poweroff)!
@@ -200,8 +203,10 @@ fn verify_direct_agent(marker string) ! {
 		replies[action] = result.output
 		os.write_file(state + '/${marker}-${action}.json', result.output)!
 	}
-	version := guestsetup.check_direct(replies)!
-	println('NATIVE VM DIRECT AGENT: ${version}, three read-only queries, loopback only')
+	network := $if vm_x86_direct_network ? { true } $else { false }
+	version := guestsetup.check_direct_network(replies, network)!
+	address := if network { 'private QEMU network' } else { 'loopback only' }
+	println('NATIVE VM DIRECT AGENT: ${version}, three read-only queries, ${address}')
 }
 
 fn install_alpine() ! {
@@ -249,6 +254,33 @@ fn verify_guest_integration() ! {
 	}
 	agent := guestsetup.check(replies)!
 	println('NATIVE VM ALPINE AGENT: ${agent}, four queries, five allowed commands')
+	verify_ssh('', guestsetup.readback, guestsetup.share_proof, false)!
+	if os.read_file(guestsetup.installed_share + '/share-proof')! != guestsetup.share_proof {
+		return error('Alpine changed the read-only Vinix share')
+	}
+}
+
+fn run_ssh(args []string, timeout int) os.Result {
+	mut child := os.new_process(args[0])
+	child.set_args(args[1..])
+	child.set_redirect_stdio_merged()
+	child.run()
+	defer { child.close() }
+	deadline := time.sys_mono_now() + u64(timeout) * u64(time.second)
+	for child.is_alive() && time.sys_mono_now() < deadline {
+		time.sleep(100 * time.millisecond)
+	}
+	timed_out := child.is_alive()
+	if timed_out { child.signal_kill() }
+	child.wait()
+	output := child.stdout_slurp()
+	return os.Result{
+		exit_code: if timed_out { -1 } else { child.code }
+		output: if timed_out { output + 'SSH subprocess exceeded ${timeout} seconds\n' } else { output }
+	}
+}
+
+fn verify_ssh(prefix string, command string, proof string, check_wrong_host bool) ! {
 	port := '${guestsetup.installed_port:04X}'
 	for table in ['/proc/net/tcp', '/proc/net/tcp6'] {
 		mut matches := []string{}
@@ -264,26 +296,35 @@ fn verify_guest_integration() ! {
 			if matches.len != 1 || matches[0].fields()[1] != '0100007F:' + port {
 				return error('expected one IPv4 loopback listener, found ${matches}')
 			}
-			os.write_file(state + '/loopback-listener.txt', matches[0] + '\n')!
+			os.write_file(state + '/${prefix}loopback-listener.txt', matches[0] + '\n')!
 		}
 	}
-	argv := ['/usr/bin/ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
-		'-o', 'IdentityAgent=none', '-o', 'StrictHostKeyChecking=yes', '-o',
-		'UserKnownHostsFile=/opt/vm-known-hosts', '-o', 'GlobalKnownHostsFile=/dev/null', '-o',
-		'ConnectTimeout=15', '-p', guestsetup.installed_port.str()]
-	remote := ['vmcheck@127.0.0.1', guestsetup.readback]
-	denied := os.exec([...argv, '-o', 'IdentityFile=none', ...remote])
-	os.write_file(state + '/ssh-no-key.log', denied.output)!
+	connect_timeout := if check_wrong_host { 120 } else { 15 }
+	watchdog := connect_timeout + 30
+	argv := ['/usr/bin/ssh', '-n', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+		'-o', 'IdentityAgent=none', '-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
+		'-o', 'ConnectTimeout=${connect_timeout}', '-p', guestsetup.installed_port.str()]
+	pinned := [...argv, '-o', 'UserKnownHostsFile=/opt/vm-known-hosts']
+	remote := ['vmcheck@127.0.0.1', command]
+	denied := run_ssh([...pinned, '-o', 'IdentityFile=none', ...remote], watchdog)
+	os.write_file(state + '/${prefix}ssh-no-key.log', denied.output)!
 	if denied.exit_code != 255 || !denied.output.contains('Permission denied (publickey)') {
 		return error('unexpected unauthenticated SSH result: ${denied.output}')
 	}
-	readback := os.exec([...argv, '-i', '/opt/vm-client', ...remote])
-	if readback.exit_code != 0 || readback.output != guestsetup.share_proof {
+	readback := run_ssh([...pinned, '-i', '/opt/vm-client', ...remote], watchdog)
+	if readback.exit_code != 0 || readback.output != proof {
 		return error('signed loopback SSH readback failed: ${readback.output}')
 	}
-	os.write_file(state + '/ssh-readback.txt', readback.output)!
-	if os.read_file(guestsetup.installed_share + '/share-proof')! != guestsetup.share_proof {
-		return error('Alpine changed the read-only Vinix share')
+	os.write_file(state + '/${prefix}ssh-readback.txt', readback.output)!
+	if check_wrong_host {
+		wrong := run_ssh([...argv, '-o', 'UserKnownHostsFile=/opt/vm-wrong-hosts', '-i',
+			'/opt/vm-client', ...remote], watchdog)
+		os.write_file(state + '/${prefix}ssh-wrong-host.log', wrong.output)!
+		if wrong.exit_code != 255 || !wrong.output.contains('REMOTE HOST IDENTIFICATION HAS CHANGED')
+			|| !wrong.output.contains('Host key verification failed') {
+			return error('unexpected SSH host-key mismatch result: ${wrong.output}')
+		}
+		println('NATIVE VM SSH: mismatched host key refused')
 	}
 	println('NATIVE VM SSH: loopback bound, no-key refusal and ordinary-account readback passed')
 }
@@ -422,7 +463,13 @@ fn run_from_installed_disk() !string {
 	device := (os.stat('/')!).dev
 	arch_inputs := $if amd64 { ['/opt/code.fd', '/opt/vars.fd'] } $else { ['/opt/packages/aarch64/APKINDEX.tar.gz'] }
 	boot_inputs := $if vm_x86_direct ? { ['/opt/linux-kernel', '/opt/linux-initrd'] } $else { ['/opt/installer.iso'] }
-	for path in ['/sbin/init', qemu, cli, '/usr/bin/qemu-img', '/opt/vm.json', ...boot_inputs, ...arch_inputs] {
+	network_inputs := $if vm_x86_direct_network ? {
+		['/usr/bin/ssh', '/usr/lib/libcrypto.so.3', '/opt/vm-known-hosts', '/opt/vm-wrong-hosts']
+	} $else {
+		[]string{}
+	}
+	for path in ['/sbin/init', qemu, cli, '/usr/bin/qemu-img', '/opt/vm.json', ...boot_inputs,
+		...arch_inputs, ...network_inputs] {
 		info := os.stat(path)!
 		if info.dev != device || info.uid != 0 || info.gid != 0 || info.mode & 0o022 != 0 {
 			return error('unexpected installed input device, owner, or mode: ${path}')
@@ -444,6 +491,15 @@ fn run_from_installed_disk() !string {
 			}
 			os.chown(key, 1000, 1000)!
 		}
+	}
+	$if vm_x86_direct_network ? {
+		key := '/opt/vm-client'
+		stat := os.lstat(key)!
+		if stat.dev != device || stat.uid !in [u32(0), u32(1000)] || stat.gid !in [u32(0), u32(1000)]
+			|| stat.get_filetype() != .regular || stat.mode & 0o777 != 0o600 {
+			return error('expected a private SSH client key on the installed root')
+		}
+		os.chown(key, 1000, 1000)!
 	}
 	authorize_emulator()!
 	pid := C.fork()

@@ -9,7 +9,7 @@ import tools.development.vmcore
 import tools.development.vmfixture.guestsetup
 
 const usage = 'Usage: installed-host BASE_INSTALLER_ISO BASE_SHA256 NESTED_FIXTURE_ISO NESTED_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE [--guest-integration APK_REPO REPO_SHA256 SSH_ROOT SSH_ROOT_SHA256]\n       installed-host --readback STOPPED_STATE [--guest-integration]'
-const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct | --x86-direct-agent] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct | --x86-direct-agent]'
+const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct | --x86-direct-agent | --x86-direct-network] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct | --x86-direct-agent | --x86-direct-network]'
 const modules = ['initramfs.tar.gz', 'nested-install-overlay.tar.gz', 'nested-install-openssl.tar.gz']
 const nested_logs = ['VM_DISK_INSTALLED', 'VM_DISK_BOOTED', 'VM_DISK_PERSISTED']
 const x86_logs = ['VM_X86_MEDIA_BOOTED', 'VM_X86_MEDIA_PERSISTED']
@@ -20,16 +20,22 @@ enum GuestBoot {
 	x86_media
 	x86_direct
 	x86_direct_agent
+	x86_direct_network
 }
 
 fn (boot GuestBoot) direct() bool {
-	return boot in [.x86_direct, .x86_direct_agent]
+	return boot in [.x86_direct, .x86_direct_agent, .x86_direct_network]
+}
+
+fn (boot GuestBoot) agent() bool {
+	return boot in [.x86_direct_agent, .x86_direct_network]
 }
 
 fn parse_guest_boot(flag string) GuestBoot {
 	return match flag {
 		'--x86-direct' { .x86_direct }
 		'--x86-direct-agent' { .x86_direct_agent }
+		'--x86-direct-network' { .x86_direct_network }
 		'--x86-media' { .x86_media }
 		else { .arm64 }
 	}
@@ -107,10 +113,11 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	}
 	if boot.direct() {
 		configuration := json2.decode[vmcore.Config](os.read_file(root + '/opt/vm.json')!, strict: true)!
-		agent := boot == .x86_direct_agent
-		if configuration.guest_agent != agent || agent && (!configuration.serial_console
-			|| configuration.network || configuration.shared_directory != '') {
-			return error('expected matching direct-boot guest agent, an isolated guest and a private serial channel')
+		network := boot == .x86_direct_network
+		if configuration.guest_agent != boot.agent() || boot.agent() && !configuration.serial_console
+			|| configuration.network != network || configuration.shared_directory != ''
+			|| configuration.ssh_port != if network { guestsetup.installed_port } else { 0 } {
+			return error('direct-boot configuration does not match the requested agent and network profile')
 		}
 	}
 	staged_manager := root + '/usr/bin/vinix-vm'
@@ -127,7 +134,8 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	if integration.len != 0 { generate << ['-d', 'vm_guest_integration'] }
 	if extended_login { generate << ['-d', 'vm_x86_extended_login'] }
 	if boot.direct() { generate << ['-d', 'vm_x86_direct'] }
-	if boot == .x86_direct_agent { generate << ['-d', 'vm_x86_direct_agent'] }
+	if boot.agent() { generate << ['-d', 'vm_x86_direct_agent'] }
+	if boot == .x86_direct_network { generate << ['-d', 'vm_x86_direct_network'] }
 	run([...generate, '-o', generated, init_source], state + '/generate-init.log')!
 	runtime := os.dir(os.real_path(v)) + '/vlib/os/execute_capture_nix.c'
 	if !os.is_file(runtime) { return error('could not find the V process runtime source') }
@@ -151,7 +159,7 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 		...extras] {
 		pins << devcore.Pin{path, devcore.file_hash(path)!}
 	}
-	if integration.len != 0 || boot == .x86_direct_agent {
+	if integration.len != 0 || boot.agent() {
 		setup := repo + '/tools/development/vmfixture/guestsetup/setup.v'
 		pins << devcore.Pin{setup, devcore.file_hash(setup)!}
 	}
@@ -205,15 +213,22 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 	logs := match boot {
 		.arm64 { nested_logs }
 		.x86_media { x86_logs }
-		.x86_direct, .x86_direct_agent { direct_logs }
+		.x86_direct, .x86_direct_agent, .x86_direct_network { direct_logs }
 	}
 	mut files := [...logs.map(it + '.log'), 'disk.qcow2']
 	if integration {
 		files << ['VM_GUEST_INTEGRATION.log', 'ssh-readback.txt', 'ssh-no-key.log', 'loopback-listener.txt']
 		files << guestsetup.queries.map(it + '.json')
 	}
-	if boot == .x86_direct_agent {
-		for marker in logs { files << guestsetup.direct_queries.map('${marker}-${it}.json') }
+	if boot.agent() {
+		for marker in logs {
+			files << guestsetup.direct_queries.map('${marker}-${it}.json')
+			if boot == .x86_direct_network {
+				for name in ['ssh-readback.txt', 'ssh-no-key.log', 'ssh-wrong-host.log', 'loopback-listener.txt'] {
+					files << '${marker}-${name}'
+				}
+			}
+		}
 	}
 	for name in files {
 		from := '/home/developer/vm/' + name
@@ -236,7 +251,7 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 			&& it.trim_right('\r').ends_with(', 64 MiB VirtIO disk')) {
 			return error('inner guest did not report its Alpine kernel and VirtIO disk in ${marker}')
 		}
-		if boot == .x86_direct_agent {
+		if boot.agent() {
 			if !log.split_into_lines().any(it.trim_space() == guestsetup.direct_agent_ready) {
 				return error('inner guest did not report its Alpine agent in ${marker}')
 			}
@@ -244,7 +259,18 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 			for action in guestsetup.direct_queries {
 				replies[action] = os.read_file(paths + '/${marker}-${action}.json')!
 			}
-			guestsetup.check_direct(replies)!
+			guestsetup.check_direct_network(replies, boot == .x86_direct_network)!
+		}
+		if boot == .x86_direct_network {
+			prefix := paths + '/${marker}-'
+			listener := os.read_file(prefix + 'loopback-listener.txt')!.fields()
+			wrong := os.read_file(prefix + 'ssh-wrong-host.log')!
+			if os.read_file(prefix + 'ssh-readback.txt')! != guestsetup.direct_network_proof
+				|| !os.read_file(prefix + 'ssh-no-key.log')!.contains('Permission denied (publickey)')
+				|| !wrong.contains('REMOTE HOST IDENTIFICATION HAS CHANGED') || !wrong.contains('Host key verification failed')
+				|| listener.len < 4 || listener[1] != '0100007F:${guestsetup.installed_port:04X}' || listener[3] != '0A' {
+				return error('invalid persisted SSH and listener evidence in ${marker}')
+			}
 		}
 	}
 	if integration {
@@ -316,6 +342,10 @@ fn qualify(arguments []string) ! {
 		devcore.Pin{os.real_path(args[2]), args[3]}, devcore.Pin{os.real_path(args[4]), args[5]},
 		os.real_path(args[6]), integration, boot, extended_login)!
 	export(state, integration.len != 0, boot)!
+	if boot == .x86_direct_network {
+		println('Installed x86-64 Vinix verified the Alpine agent, pinned-key loopback SSH and managed disk persistence on both cold boots.')
+		return
+	}
 	if boot == .x86_direct_agent {
 		println('Installed x86-64 Vinix verified Alpine agent queries and managed disk persistence on both cold boots.')
 		return

@@ -51,6 +51,9 @@ pub const direct_agent_commands = ['guest-info', 'guest-network-get-interfaces',
 	'guest-sync-delimited']
 pub const direct_agent_ready = 'VINIX_NATIVE_VM_X86_AGENT_READY'
 pub const direct_poweroff = 'poweroff\n'
+pub const direct_network_proof = 'vinix-x86-direct-ssh\n'
+pub const direct_network_readback = 'test "$(id -un)" = vmcheck && test "$(id -u)" = 1000 && cat /etc/vinix-network-proof'
+pub const direct_network_address = '10.0.2.15'
 pub const readback = 'test "$(id -un)" = vmcheck && test "$(id -u)" -ne 0 && cat /mnt/vinix/share-proof'
 pub const installed_port = 2222
 pub const installed_share = '/opt/vm-guest-share'
@@ -98,11 +101,18 @@ pub fn check(results map[string]string) !string {
 }
 
 pub fn check_direct(results map[string]string) !string {
+	return check_direct_network(results, false)
+}
+
+pub fn check_direct_network(results map[string]string, network bool) !string {
 	info := json2.decode[AgentInfo](results['guest-info'])!
 	interfaces := json2.decode[[]AgentInterface](results['guest-network'])!
+	loopback := interfaces.filter(it.name == 'lo')
+	adapters := interfaces.filter(it.name != 'lo')
 	if json2.decode[map[string]json2.Any](results['guest-ping'])!.len != 0 || info.version == ''
-		|| interfaces.len != 1 || interfaces[0].name != 'lo' {
-		return error('expected a running guest agent on an isolated Alpine guest')
+		|| loopback.len != 1 || adapters.len != int(network)
+		|| network && !adapters[0].addresses.any(it.value == direct_network_address) {
+		return error('unexpected direct-boot Alpine agent or network state')
 	}
 	mut enabled := info.supported_commands.filter(it.enabled).map(it.name)
 	enabled.sort()

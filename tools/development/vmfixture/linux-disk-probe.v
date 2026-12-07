@@ -38,11 +38,11 @@ fn console() ! {
 	}
 }
 
-fn load_disk_driver() ! {
-	mut module_file := os.open('/virtio_blk.ko')!
+fn load_driver(path string) ! {
+	mut module_file := os.open(path)!
 	defer { module_file.close() }
 	if unsafe { C.syscall(C.SYS_finit_module, module_file.fd, c'', 0) } != 0 {
-		return error('load Alpine VirtIO disk module: ${os.last_error()}')
+		return error('load Alpine module ${path}: ${os.last_error()}')
 	}
 }
 
@@ -90,10 +90,32 @@ fn agent_device() !string {
 	return error('Alpine guest agent port was not discovered')
 }
 
+fn start_ssh() ! {
+	load_driver('/e1000.ko')!
+	adapters := os.ls('/sys/class/net')!.filter(it != 'lo')
+	if adapters.len != 1 { return error('expected one Alpine network adapter, found ${adapters}') }
+	adapter := adapters[0]
+	for arguments in [['link', 'set', 'lo', 'up'], ['link', 'set', adapter, 'up'],
+		['addr', 'add', '${guestsetup.direct_network_address}/24', 'dev', adapter]] {
+		result := os.exec(['/bin/busybox', 'ip', ...arguments])
+		if result.exit_code != 0 { return error('configure Alpine network ${arguments}: ${result.output}') }
+	}
+	for file in ['/home/vmcheck', '/home/vmcheck/.ssh', '/home/vmcheck/.ssh/authorized_keys'] {
+		os.chown(file, 1000, 1000)!
+	}
+	os.setenv('PATH', '/bin:/usr/bin:/usr/sbin', true)
+	result := os.exec(['/usr/sbin/sshd', '-E', '/run/sshd.log', '-f', '/etc/ssh/sshd_config'])
+	if result.exit_code != 0 {
+		log := os.read_file('/run/sshd.log') or { '' }
+		return error('configure Alpine guest SSH: ${result.output}${log}')
+	}
+}
+
 fn wait_for_agent_queries() ! {
 	if C.mount(c'proc', c'/proc', c'proc', 0, unsafe { nil }) != 0 {
 		return error('mount proc for the agent: ${os.last_error()}')
 	}
+	if os.exists('/etc/ssh/sshd_config') { start_ssh()! }
 	device := agent_device()!
 	serial := C.open(c'/dev/ttyS0', C.O_RDONLY | C.O_NOCTTY | C.O_NONBLOCK | C.O_CLOEXEC, 0)
 	if serial < 0 { return error('open serial acknowledgment channel: ${os.last_error()}') }
@@ -138,7 +160,7 @@ fn probe() !string {
 	if C.mount(c'sysfs', c'/sys', c'sysfs', 0, unsafe { nil }) != 0 {
 		return error('mount sysfs: ${os.last_error()}')
 	}
-	load_disk_driver()!
+	load_driver('/virtio_blk.ko')!
 	println('NATIVE VM LINUX DIRECT: ${os.uname().release}, 64 MiB VirtIO disk')
 	marker := exercise_disk()!
 	if os.exists('/usr/bin/qemu-ga') { wait_for_agent_queries()! }
