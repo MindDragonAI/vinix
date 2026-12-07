@@ -198,9 +198,8 @@ fn developer(workload Workload, device u64, verify bool) ! {
 	output := workload.output
 	receipt := output + '/persisted.sha256'
 	if !verify {
-		result := os.exec(['/usr/bin/vinix-build', 'build', workload.plan, output])
-		println(result.output.trim_space())
-		if result.exit_code != 0 {
+		status := os.system_args(['/usr/bin/vinix-build', 'build', workload.plan, output])
+		if status != 0 {
 			mut names := ['kernel', 'test', 'compile', 'run', 'prepare-payload', 'copy-payload', 'pack-package',
 				'archive-package']
 			if workload.kernel { names << installedproof.sampler_steps }
@@ -213,7 +212,7 @@ fn developer(workload Workload, device u64, verify bool) ! {
 				log := os.read_file(output + '/' + name + '.log') or { continue }
 				println(log[if log.len > 32768 { log.len - 32768 } else { 0 }..].trim_space())
 			}
-			return error('vinix-build returned ${result.exit_code}')
+			return error('vinix-build returned ${status}')
 		}
 		os.write_file(receipt, check_output(workload, device)!)!
 	} else {

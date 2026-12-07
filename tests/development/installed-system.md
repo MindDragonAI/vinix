@@ -117,15 +117,17 @@ that copy and verifies the installed build files again. The candidate boot
 transcript is under `candidate-boot` and the hashes for the ESP readback
 and extracted kernel are in `evidence/candidate.sha256`.
 
-## Optional native AArch64 desktop build
+## Optional native desktop build
 
 Pass `--desktop` and a pinned SDK root archive with the desktop development
 files. The root needs the native V compiler, Alpine TinyCC and its headers
 and libraries, musl development files, the desktop runtime and assets,
-`/usr/bin/vinix-build` and `/usr/bin/vinix-desktop-build`. The `--with-v`
-mode of `scripts/build-desktop-aarch64.sh` stages the desktop source and
-modules. Use a matching native `vinix-build` from the kernel SDK when the root
-does not include one. Write the full desktop source commit to
+`/usr/bin/vinix-build` and `/usr/bin/vinix-desktop-build`. Run the desktop
+image builder for the target architecture with `--with-v` to stage the
+desktop source and modules. On x86-64 pass `--arch amd64` before `--desktop`
+or `--desktop-seat` and use the x86-64 partition installer and SDK. Use a
+matching native `vinix-build` from the kernel SDK when the root does not
+include one. Write the full desktop source commit to
 `usr/share/vinix/desktop-dev/SOURCE_REVISION` when sealing the archive. The
 fixture checks this against the supplied Git commit and hashes the complete
 source tree.
@@ -144,6 +146,11 @@ receipt. A second disk-only boot verifies the persisted ELF and receipt as
 UID/GID 1000. The host reads the ELF, receipt and compile log independently
 from VJFS and verifies their checksums.
 
+On an installed desktop image with the development layer, run
+`vinix-desktop-build --no-reload` from an ordinary account to build a
+compositor in that account's home directory. It uses the native compiler,
+the system-owned source tree and a cache under that account's home.
+
 Use `--desktop-seat` to also qualify the rebuilt compositor's first frame.
 This mode needs `/usr/sbin/vinix-session` and an SDK that leaves the fixture
 account name `developer` and ID 1000 available. It creates the account with
@@ -152,6 +159,15 @@ persisted ELF. The guest verifies that the kernel assigned the display seat
 to the developer's login session. It waits for the compositor's first-frame
 marker and monitors the same process for ten more seconds. The host then
 captures the frame through QMP in `vm/desktop.ppm`.
+
+Use the partition runner to replay a stopped desktop-seat fixture from
+its disposable disk. It checks the persisted build and captures the frame
+in the new state directory.
+
+```sh
+v -cc cc run tests/iso-partition-install/main.v \
+  --verify-development-disk ARCH DISK QMP_CLIENT NEW_STATE --desktop-seat
+```
 
 ## Optional native userland build
 
@@ -386,6 +402,38 @@ compressed installed disk, capture and serial logs, is retained at
 `~/.local/state/vinix/section17-desktop-startup.lthMVu/audit-first-frame`.
 The verified sibling `.inventory.json` has SHA-256
 `c3f8b952fb02a52eede06f02718bd1e5984b8477109ceb7c3e613f282818695b`.
+
+## x86-64 installed desktop qualification on 7 December 2026
+
+QEMU 11.1.3 with TCG refused an occupied target and installed a fresh VJFS
+root. UID/GID 1000 rebuilt the desktop from Vinix revision
+`1b3143227cc5f161e1e2bb286bb3aa1e1b7157c2` on the first disk-only boot.
+The SDK used V `3c6a2222a936bee76c6f4a2d9ca67e25828cc9ff`, ui2
+`ce3579e70bd97d1b05e8df3231d7a88a98a22364` and Alpine TinyCC
+`0.9.27_git20250619-r1`. Read-only VJFS extraction matched the completed
+receipt, compiler log and static x86-64 ELF to the guest's persisted hashes.
+
+The first cold verification matched the build and refused to start the seat
+because the fixture SDK supplied `/etc/shadow` with mode 0644. Fixture
+preparation now sets mode 0600 before provisioning the account. A stopped
+disk clone with only that inode mode corrected acquired the authorized seat
+as UID/GID 1000, verified the exact ELF, painted in software and stayed
+alive for the 1024 × 768 QMP capture. The fixture omits the separate Files
+launcher.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| SDK archive | `5d37a91593fb4b03c24907b12bb6b894468c52f88e0d0d3b41d8646e23a67e57` |
+| Fixture ISO | `efa1ce64f5bfada171f545eebd3299f3f5778441bce39aa771c5ad3b74dc2809` |
+| Persisted desktop ELF | `970b071ded2a959cc9f463894070f6584fd4970d3b0c7f8c1d42c00279adf4cc` |
+| Build receipt | `78bac538872861e3abad732bd79066a173e07ba5d79ebf68a83e504eb5db08bc` |
+| Framebuffer readback | `8271400c5395e5b28e207d9353b20f6436d5d4889963167fdc6895a17b238dde` |
+
+The fixture inputs, original and replay disks, byte comparison, build
+receipt, serial logs and frame are retained in
+`/Users/alex/.local/state/vinix/sec17-dev.qQ46aB`. All 21 entries in
+`SHA256SUMS` verified. The manifest SHA-256 is
+`b40b1d526dd51a59b9279d992b4359cbb40ed5531730aebb1ad9afa4186cffec`.
 
 ## AArch64 installed userland qualification on 2 December 2026
 

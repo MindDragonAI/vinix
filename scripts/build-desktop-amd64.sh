@@ -461,7 +461,10 @@ if [ "$WITH_PYTHON" -eq 1 ]; then
     optional_command_paths+=(usr/bin/python3)
 fi
 if [ "$WITH_V" -eq 1 ]; then
-    optional_command_paths+=(usr/bin/v usr/bin/tcc)
+    install -m755 "$SCRIPT_DIR/build-support/v-command" "$STAGING/usr/bin/v"
+    install -m755 "$SCRIPT_DIR/build-support/vinix-desktop-build" "$STAGING/usr/bin/vinix-desktop-build"
+    install -m755 "$SCRIPT_DIR/build-support/vinix-host-sync" "$STAGING/usr/bin/vinix-host-sync"
+    optional_command_paths+=(usr/bin/v usr/bin/tcc usr/bin/vinix-desktop-build usr/bin/vinix-host-sync)
 fi
 if [ "$WITH_CODEX" -eq 1 ]; then
     optional_command_paths+=(usr/bin/codex)
@@ -536,16 +539,17 @@ if [ -d "$BUILD_DIR/wallpapers" ]; then
         "$STAGING/usr/share/vinix/wallpapers/" 2>/dev/null || true
 fi
 # The desktop's sources, for the V compiler to rebuild it in the guest.
+DESKTOP_DEV_ROOT="$STAGING/usr/share/vinix/desktop-dev"
+rm -rf "$DESKTOP_DEV_ROOT"
 if [ "$WITH_V" -eq 1 ]; then
-    mkdir -p "$STAGING/root/desktop"
-    (
-        # The V migration may leave no handwritten C sources to ship.
-        shopt -s nullglob
-        cp "$SCRIPT_DIR/desktop"/*.v "$SCRIPT_DIR/desktop"/*.c "$SCRIPT_DIR/desktop"/*.h \
-            "$APP_SRC/app_icon_data.h" "$SCRIPT_DIR/desktop/README.md" \
-            "$STAGING/root/desktop/"
-    )
+    VFLAGS="${VFLAGS:-} -nocache" "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/desktop/tools/build-services.v" \
+        --desktop-dev-build="$BUILD_DIR" --staging="$STAGING"
+    "$SCRIPT_DIR/build-support/content-key" \
+        "$DESKTOP_DEV_ROOT/desktop" "$DESKTOP_DEV_ROOT/vmodules" \
+        > "$DESKTOP_DEV_ROOT/.source-version"
 fi
+rm -rf "$STAGING/root/desktop" "$STAGING/root/vmodules" \
+    "$STAGING/root/.vinix-desktop-dev-version"
 
 # The X11 that pkg installs onto an image built without it (vinix-pkg's
 # install_x11): the layer and its launcher, less every path this image already

@@ -74,8 +74,13 @@ cat > "$work/bin/vinix-host-sync" <<'EOF'
 #!/bin/sh
 : > "$VINIX_DESKTOP_TEST_SYNCED"
 EOF
+cat > "$work/bin/uname" <<'EOF'
+#!/bin/sh
+[ "$1" = -m ] || exit 1
+printf '%s\n' "${VINIX_DESKTOP_TEST_MACHINE:-aarch64}"
+EOF
 chmod 755 "$work/bin/v" "$work/bin/tcc" "$work/bin/python3"
-chmod 755 "$work/bin/vinix-host-sync"
+chmod 755 "$work/bin/vinix-host-sync" "$work/bin/uname"
 
 output="$(
 	PATH="$work/bin:/usr/bin:/bin" \
@@ -103,6 +108,7 @@ case "$output" in
 esac
 grep -F "$work/system/desktop" "$work/v-args" >/dev/null
 grep -F "$work/system/vmodules" "$work/v-args" >/dev/null
+grep -F -- '-arch arm64 -musl' "$work/v-args" >/dev/null
 grep -F -- "-o $work/home/.cache/vinix-desktop/build/vinix-desktop" "$work/v-args" >/dev/null
 [ -x "$work/vinix-desktop" ]
 [ "$work/vinix-desktop" -ef "$work/home/.cache/vinix-desktop/build/vinix-desktop" ]
@@ -120,11 +126,9 @@ ln "$work/home/.cache/vinix-desktop/compat/time-autostr.o" "$work/first-compat-o
 
 cp "$work/system/.source-version" "$work/home/.vinix-desktop-dev-version"
 PATH="$work/bin:/usr/bin:/bin" \
-VINIX_DESKTOP_HOME_DEV="$work/home" \
+HOME="$work/home" \
 VINIX_DESKTOP_SYSTEM_DEV="$work/system" \
-VINIX_DESKTOP_OUTPUT="$work/vinix-desktop" \
 VINIX_DESKTOP_V_COMPILER="$work/bin/v" \
-VINIX_DESKTOP_V3CACHE="$work/v3" \
 VINIX_DESKTOP_TEST_CACHE_PATH="$work/cache-path" \
 VINIX_DESKTOP_TEST_CC_PATH="$work/cc-path" \
 VINIX_DESKTOP_TEST_VFLAGS="$work/vflags" \
@@ -133,6 +137,8 @@ VINIX_DESKTOP_TEST_V_ARGS="$work/v-args" \
 	"$repo/build-support/vinix-desktop-build" --no-reload >/dev/null
 grep -F "$work/home/desktop" "$work/v-args" >/dev/null
 grep -F "$work/home/vmodules" "$work/v-args" >/dev/null
+grep -Fqx "$work/home/.cache/vinix-desktop/v3" "$work/cache-path"
+[ "$work/home/vinix-desktop" -ef "$work/home/.cache/vinix-desktop/build/vinix-desktop" ]
 [ "$work/first-cc-shim" -ef "$work/home/.cache/vinix-desktop/bin/cc" ]
 [ "$work/first-tcc-shim" -ef "$work/home/.cache/vinix-desktop/bin/tcc" ]
 [ "$work/first-compat-object" -ef "$work/home/.cache/vinix-desktop/compat/time-autostr.o" ]
@@ -163,6 +169,7 @@ printf 'host service\n' > "$work/host-source-url"
 PATH="$work/bin:/usr/bin:/bin" \
 VINIX_HOST_SOURCE_URL_FILE="$work/host-source-url" \
 VINIX_HOST_MOUNT="$host" \
+VINIX_DESKTOP_TEST_MACHINE=x86_64 \
 VINIX_DESKTOP_HOME_DEV="$work/home" \
 VINIX_DESKTOP_SYSTEM_DEV="$work/system" \
 VINIX_DESKTOP_OUTPUT="$work/vinix-desktop" \
@@ -177,6 +184,7 @@ VINIX_DESKTOP_TEST_V_ARGS="$work/v-args" \
 VINIX_DESKTOP_TEST_STAGED_SOURCE="$work/staged-main.v" \
 	"$repo/build-support/vinix-desktop-build" --no-reload >/dev/null
 test -f "$work/synced"
+grep -F -- '-arch amd64 -musl' "$work/v-args" >/dev/null
 grep -F "$host|$host/third_party" "$work/v-args" >/dev/null
 if grep -Fq -- '-cc' "$work/v-args"; then
 	echo "desktop build disabled V3 module caching with an explicit C compiler" >&2

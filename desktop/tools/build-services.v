@@ -38,7 +38,7 @@ fn install_services(output string, staging string) ! {
 // The editable in-guest desktop also needs every module it imports from this
 // repository: its own (desktop.workflowcore, ...), the package manager's
 // (tools.packages.*) and the login service's (authproto, loginchannel, ...),
-// and theirs in turn. build-desktop-aarch64.sh finds them through the
+// and theirs in turn. The desktop image builders find them through the
 // repository root and tools/accounts; vinix-desktop-build finds them in
 // vmodules, so stage each one there under its import path.
 const client_module_roots = ['', '/tools/accounts']
@@ -75,6 +75,33 @@ fn stage_client_modules(root string, staging string) ! {
 		}
 		pending << client_module_imports(source)!
 	}
+}
+
+fn stage_desktop_development(root string, staging string, build string) ! {
+	development := staging + '/usr/share/vinix/desktop-dev'
+	app := build + '/app-src'
+	ui2 := build + '/vmodules/ui'
+	if !os.is_file(app + '/main.v') || !os.is_file(ui2 + '/v.mod') {
+		return error('the desktop build must contain staged desktop sources and ui')
+	}
+	if os.is_dir(development) { os.rmdir_all(development)! }
+	desktop := development + '/desktop'
+	os.mkdir_all(desktop)!
+	for filename in os.ls(app)! {
+		if filename.ends_with('.v') || filename.ends_with('.h') || filename.ends_with('.vml') {
+			os.cp(app + '/' + filename, desktop + '/' + filename)!
+		}
+	}
+	for name in ['execinfo.c', 'gpu-present-soft.c'] {
+		os.cp(build + '/' + name, desktop + '/' + name)!
+	}
+	os.cp(root + '/desktop/README.md', desktop + '/README.md')!
+	for name in ['execinfocore', 'gpucore'] {
+		os.cp_all(root + '/desktop/' + name, desktop + '/' + name, false)!
+	}
+	os.mkdir_all(development + '/vmodules')!
+	os.cp_all(ui2, development + '/vmodules/ui', false)!
+	stage_client_modules(root, staging)!
 }
 
 // client_module_imports lists the modules a directory's sources import.
@@ -128,6 +155,7 @@ fn main() {
 	mut staging := ''
 	mut install_only := false
 	mut modules_only := false
+	mut desktop_dev_build := ''
 	for arg in os.args[1..] {
 		if arg.starts_with('--arch=') {
 			arch = arg['--arch='.len..]
@@ -141,10 +169,20 @@ fn main() {
 			install_only = true
 		} else if arg == '--client-modules-only' {
 			modules_only = true
+		} else if arg.starts_with('--desktop-dev-build=') {
+			desktop_dev_build = os.abs_path(arg['--desktop-dev-build='.len..])
 		} else {
-			eprintln('Usage: build-services.v --arch=arm64|amd64|native --sysroot=DIR --output=DIR [--staging=DIR] [--install-only]')
+			eprintln('Usage: build-services.v --arch=arm64|amd64|native --sysroot=DIR --output=DIR [--staging=DIR] [--install-only | --client-modules-only | --desktop-dev-build=DIR]')
 			exit(2)
 		}
+	}
+	if desktop_dev_build != '' {
+		if staging == '' || install_only || modules_only {
+			eprintln('--desktop-dev-build requires --staging and selects development staging')
+			exit(2)
+		}
+		stage_desktop_development(root, staging, desktop_dev_build)!
+		return
 	}
 	if modules_only {
 		if staging == '' {

@@ -5,10 +5,10 @@
 set -eu
 
 system_dev_dir=${VINIX_DESKTOP_SYSTEM_DEV:-/usr/share/vinix/desktop-dev}
-home_dev_dir=${VINIX_DESKTOP_HOME_DEV:-/root}
+home_dev_dir=${VINIX_DESKTOP_HOME_DEV:-${HOME:-/root}}
 source_dir=${VINIX_DESKTOP_SOURCE:-$home_dev_dir/desktop}
 module_dir=${VINIX_DESKTOP_MODULES:-$home_dev_dir/vmodules}
-output=${VINIX_DESKTOP_OUTPUT:-/root/vinix-desktop}
+output=${VINIX_DESKTOP_OUTPUT:-$home_dev_dir/vinix-desktop}
 system_version_file=$system_dev_dir/.source-version
 home_version_file=$home_dev_dir/.vinix-desktop-dev-version
 host_url_file=${VINIX_HOST_SOURCE_URL_FILE:-/etc/vinix/qemu-host-source-url}
@@ -47,6 +47,12 @@ for argument in "$@"; do
 		*) echo "vinix-desktop-build: unknown option: $argument" >&2; usage ;;
 	esac
 done
+
+case "$(uname -m)" in
+	aarch64|arm64) desktop_arch=arm64 ;;
+	x86_64|amd64) desktop_arch=amd64 ;;
+	*) echo "vinix-desktop-build: unsupported machine architecture" >&2; exit 1 ;;
+esac
 
 # /proc/uptime uses the same monotonic clock as the desktop. Keep the start
 # time across the compositor exec so the replacement Terminal can include its
@@ -139,9 +145,8 @@ v_compiler=${VINIX_DESKTOP_V_COMPILER:-/usr/lib/vlang/v}
 }
 real_tcc=$(command -v tcc)
 cache_dir=${VINIX_DESKTOP_CACHE_DIR:-$home_dev_dir/.cache/vinix-desktop}
-# V3 opens hundreds of cache entries per build. A shallow path avoids extra
-# Vinix ext2 lookups; /tmp is on the disk-root volume in the desktop VM.
-V3CACHE=${VINIX_DESKTOP_V3CACHE:-/tmp/v3}
+# Keep each account's module cache alongside its other build files.
+V3CACHE=${VINIX_DESKTOP_V3CACHE:-$cache_dir/v3}
 mkdir -p "$cache_dir/build" "$cache_dir/bin" "$cache_dir/compat" "$V3CACHE"
 export V3CACHE
 
@@ -306,7 +311,7 @@ fi
 # APIs. Their implementations both insert sync/thread_helper.h under different
 # C contexts, which makes V3 abandon the module cache for the entire build.
 echo "==> Building Vinix desktop with V3 and TCC"
-if ! VFLAGS= "$v_compiler" -no-memory-limit -no-parallel -os linux -arch arm64 -musl -showcc -gc none -manualfree \
+if ! VFLAGS= "$v_compiler" -no-memory-limit -no-parallel -os linux -arch "$desktop_arch" -musl -showcc -gc none -manualfree \
 	-enable-globals -no-retry-compilation -cflags -I/usr/include -ldflags "-static $compat_object $presenter_object" \
 	-d ui_headless -exclude '@vlib/time/timer*.c.v,@vlib/sync/waitgroup*.c.v' \
 	-path "@vlib|$module_path|@vmodules|$source_dir" \

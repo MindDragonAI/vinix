@@ -24,7 +24,7 @@ fn test_module_readonly_header_multiple_prototypes_and_uppercase() {
 	os.write_file(os.join_path(work, 'core.v'), '// ABI readonly-pointer: first.data\n') or { panic(err) }
 	output := os.join_path(work, 'compiler.c')
 	header := os.join_path(work, 'ß-api.h')
-	os.write_file(output, '__attribute__((visibility("default"))) void first(char** data); __attribute__((visibility("default"))) i32 second(i32\tvalue);\n') or { panic(err) }
+	os.write_file(output, '__attribute__((visibility("default"))) void (first)(char** data); __attribute__((visibility("default"))) i32 second(i32\tvalue);\n') or { panic(err) }
 	emit_module_header(work, output, header) or { panic(err) }
 	text := os.read_file(header) or { panic(err) }
 	assert text.contains('#ifndef VINIX_GENERATED_SS_API_H\n')

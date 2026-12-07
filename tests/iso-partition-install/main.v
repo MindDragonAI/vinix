@@ -28,9 +28,11 @@ enum FixtureMode {
 }
 
 fn main() {
-	if os.args.len == 6 && os.args[1] == '--verify-development-disk' && os.args[2] in ['amd64', 'arm64'] {
+	if os.args.len in [6, 7] && os.args[1] == '--verify-development-disk' && os.args[2] in ['amd64', 'arm64']
+		&& (os.args.len == 6 || os.args[6] == '--desktop-seat') {
 		state := os.abs_path(os.args[5])
-		verify_development_disk(os.args[2], os.real_path(os.args[3]), os.real_path(os.args[4]), state) or {
+		boot_name := if os.args.len == 7 { 'disk-desktop-seat' } else { 'disk-verify' }
+		verify_development_disk(os.args[2], os.real_path(os.args[3]), os.real_path(os.args[4]), state, boot_name) or {
 			eprintln(err)
 			exit(1)
 		}
@@ -40,15 +42,15 @@ fn main() {
 		match os.args[5] {
 			'--development' { FixtureMode.ordinary }
 			'--kernel-development' { FixtureMode.kernel }
-			'--desktop-development' { if os.args[1] == 'arm64' { FixtureMode.desktop } else { FixtureMode.none } }
-			'--desktop-seat' { if os.args[1] == 'arm64' { FixtureMode.desktop_seat } else { FixtureMode.none } }
+			'--desktop-development' { FixtureMode.desktop }
+			'--desktop-seat' { FixtureMode.desktop_seat }
 			'--zsh-history' { FixtureMode.zsh_history }
 			else { FixtureMode.none }
 		}
 	} else { FixtureMode.none }
 	if (os.args.len !in [5, 7] && mode == .none) || os.args[1] !in ['amd64', 'arm64'] {
 		eprintln('usage: run amd64|arm64 FIXTURE_ISO QMP_CLIENT NEW_STATE_DIR [--development | --kernel-development | --desktop-development | --desktop-seat | --zsh-history | BTRFS_VOLUME SHARED_BTRFS_VOLUME]')
-		eprintln('       run --verify-development-disk amd64|arm64 DISPOSABLE_DISK QMP_CLIENT NEW_STATE_DIR')
+		eprintln('       run --verify-development-disk amd64|arm64 DISPOSABLE_DISK QMP_CLIENT NEW_STATE_DIR [--desktop-seat]')
 		exit(2)
 	}
 	volumes := if os.args.len == 7 { os.args[5..].map(os.real_path(it)) } else { []string{} }
@@ -58,13 +60,13 @@ fn main() {
 	}
 }
 
-fn verify_development_disk(arch string, disk string, qmp string, state string) ! {
+fn verify_development_disk(arch string, disk string, qmp string, state string, boot_name string) ! {
 	if !os.is_file(disk) || os.file_size(disk) != u64(disk_bytes) {
 		return error('expected the disposable 6 GiB development disk')
 	}
 	os.mkdir(state)!
-	boot(arch, '', qmp, state, disk, 'disk-verify', dev_marker + ' PASS', false)!
-	require_development_mount(state, 'disk-verify')!
+	boot(arch, '', qmp, state, disk, boot_name, dev_marker + ' PASS', false)!
+	require_development_mount(state, boot_name)!
 }
 
 fn require_development_mount(state string, name string) ! {

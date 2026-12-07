@@ -183,6 +183,10 @@ fn provision_desktop_account(root string) ! {
 		'/etc/shadow': 'developer:*:0:0:99999:7:::'
 	} {
 		path_on_disk := root + path
+		if (os.lstat(path_on_disk)!).get_filetype() != .regular {
+			return error('the desktop SDK account database entry must be a regular file: ' + path)
+		}
+		if path == '/etc/shadow' { os.chmod(path_on_disk, 0o600)! }
 		contents := os.read_file(path_on_disk)!
 		for line in contents.split_into_lines() {
 			fields := line.split(':')
@@ -223,8 +227,6 @@ fn write_desktop_plan(root string, revision string, desktop DesktopQualification
 		timeout_seconds: 3600
 		environment: {
 			'VINIX_DESKTOP_V_COMPILER': '{v}'
-			'VINIX_DESKTOP_HOME_DEV':   '{output}/home'
-			'VINIX_DESKTOP_V3CACHE':   '{output}/v3'
 		}
 		steps: [devcore.BuildStep{
 			name: 'compile'
@@ -308,6 +310,8 @@ fn prepare(args []string, state string, repo string, v string, arch string, pack
 	plan := if kernel_input.path != '' {
 		install_kernel_plan(root, args[4], kernel_input, package_arch(arch))!
 	} else if desktop != .none {
+		require_elf(root + '/usr/lib/vlang/v', arch)!
+		require_elf(root + '/usr/bin/tcc', arch)!
 		write_desktop_plan(root, args[4], desktop)!
 	} else if userland {
 		write_userland_plan(root, repo, args[4], arch)!
@@ -594,7 +598,6 @@ fn qualify(arguments []string) ! {
 		devcore.verify(kernel_input)!
 		args = args[3..]
 	} else if args.len > 0 && args[0] in ['--desktop', '--desktop-seat'] {
-		if arch != 'arm64' { return error(usage) }
 		desktop = if args[0] == '--desktop-seat' { .seat } else { .readback }
 		args = args[1..]
 	} else if args.len > 0 && args[0] == '--userland' {

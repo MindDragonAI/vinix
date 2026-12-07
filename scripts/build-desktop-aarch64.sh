@@ -2017,20 +2017,8 @@ fi
 DESKTOP_DEV_ROOT="$STAGING/usr/share/vinix/desktop-dev"
 rm -rf "$DESKTOP_DEV_ROOT"
 if [ "$WITH_V" -eq 1 ]; then
-    mkdir -p "$DESKTOP_DEV_ROOT/desktop"
-    cp -L "$APP_SRC"/*.v "$APP_SRC"/*.vml "$APP_SRC"/*.h \
-        "$BUILD_DIR/execinfo.c" "$BUILD_DIR/gpu-present-soft.c" \
-        "$SCRIPT_DIR/desktop/README.md" "$DESKTOP_DEV_ROOT/desktop/"
-    cp -a "$SCRIPT_DIR/desktop/execinfocore" "$SCRIPT_DIR/desktop/gpucore" "$DESKTOP_DEV_ROOT/desktop/"
-    mkdir -p "$DESKTOP_DEV_ROOT/vmodules/ui"
-    cp -aL "$UI2_MODULES/ui/." "$DESKTOP_DEV_ROOT/vmodules/ui/"
     VFLAGS="${VFLAGS:-} -nocache" "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/desktop/tools/build-services.v" \
-        --client-modules-only --staging="$STAGING"
-    if [ ! -f "$DESKTOP_DEV_ROOT/desktop/main.v" ] || \
-       [ ! -f "$DESKTOP_DEV_ROOT/vmodules/ui/v.mod" ]; then
-        echo "ERROR: system desktop development tree is incomplete" >&2
-        exit 1
-    fi
+        --desktop-dev-build="$BUILD_DIR" --staging="$STAGING"
     "$SCRIPT_DIR/build-support/content-key" \
         "$DESKTOP_DEV_ROOT/desktop" "$DESKTOP_DEV_ROOT/vmodules" \
         > "$DESKTOP_DEV_ROOT/.source-version"
