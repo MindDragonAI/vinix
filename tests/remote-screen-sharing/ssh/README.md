@@ -101,6 +101,21 @@ EOF and keeps both SSH forwards connected. The owner-only journal records
 two starts and handshakes, a viewer disconnect, and the final session
 switch. Screenshots and matching frame counts are in the run directory.
 
+### Disconnect while local consent is pending
+
+Use `--reinvite-pending` with the same packaged OpenSSH inputs. The first
+viewer waits silently while the local consent panel is visible and closes
+before approval. The panel dismisses and a local click at the old approval
+position leaves it closed. Both authenticated SSH forwards refuse the old
+endpoint. The guest verifies that the original desktop seat stays active
+and that the pending connection produced no screen-sharing journal entry.
+
+The local user invites the replacement viewer and approves its own consent
+prompt. The replacement waits silently until approval and then receives a
+frame that matches the local display pixel for pixel. Local lock closes its
+RFB connection while both SSH forwards stay connected. The private journal
+contains only the replacement's start, handshake and stop at lock.
+
 ### Local keyboard takeback
 
 Append `--control-takeback` to the graphical runner command to use its

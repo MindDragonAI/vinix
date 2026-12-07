@@ -401,7 +401,7 @@ fn smoke() ! {
 			// verifies that SSH stays live.
 			keep_listener = true
 		}
-		$if graphical_ssh_reinvite ? {
+		$if graphical_ssh_reinvite ? || graphical_ssh_reinvite_pending ? {
 			keep_listener = true
 		}
 	} $else {
