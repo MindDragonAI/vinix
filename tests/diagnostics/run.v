@@ -171,6 +171,13 @@ fn main() {
 			ending:   .poweroff
 			timeout:  70
 		}, hwhost.Scenario{
+			name:     'process-credentials'
+			about:    'caller-scoped filesystem credentials and capability masks checked against kernel syscalls'
+			arches:   ['aarch64', 'x86_64']
+			required: ['HWTEST START process-credentials', 'HWTEST PROCESS CREDENTIALS PASS', 'HWTEST PASS process-credentials']
+			ending:   .poweroff
+			timeout:  75
+		}, hwhost.Scenario{
 			name:     'thread-cpu'
 			about:    'CPU time and scheduling state for verified threads and process thread groups'
 			arches:   ['aarch64', 'x86_64']

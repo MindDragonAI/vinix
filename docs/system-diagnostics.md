@@ -811,6 +811,24 @@ the first fixture and all six staged executable hashes. It is at
 `~/.local/state/vinix/section18-process-limits.pccDLR/process-limits.tar.gz`
 with SHA-256 `821756e18dc28ced957eaad856c12f276543846ec526838b56168940cb062913`.
 
+### Inspect a process's credentials
+
+```sh
+vinix-admin diagnostics process-credentials-json PID
+vinix-diagnostics process-credentials-json PID
+```
+
+The version 1 report includes `pid`, the filesystem IDs `filesystem_uid`
+and `filesystem_gid`, `umask` as four octal digits, and the available
+`capabilities` masks. Each inheritable, permitted, effective, bounding, or
+ambient mask is a 16-digit hexadecimal string. A zero mask has all 16
+digits. Individual unavailable values are omitted.
+
+The command verifies the caller's inspection permissions and the live
+process identity around a single status read. Denied access, a substituted
+procfs entry, process exit, or a snapshot without verified credentials
+returns an error with empty standard output.
+
 ### Read per-process page faults
 
 ```sh

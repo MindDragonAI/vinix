@@ -702,6 +702,7 @@ fn test_scenario(name string) ! {
 		'process-group-interval-aarch64', 'process-group-interval-x86-64' { test_process_group_interval_guest()! }
 		'process-diagnostics' { test_process_guest()! }
 		'process-limits' { test_process_limits_guest()! }
+		'process-credentials' { test_process_credentials_guest()! }
 		'thread-cpu' { test_thread_cpu_guest()! }
 		'thread-security' { test_thread_security_guest()! }
 		'syscall-policy-crash' { test_syscall_policy_crash()! }
