@@ -122,7 +122,7 @@ fn stage_network(alpine string, original string, root string, guest string, stat
 	os.write_file(guest + '/etc/shadow', 'root:!:0:0:99999:7:::\nsshd:!:0:0:99999:7:::\nvmcheck:NP:0:0:99999:7:::\n')!
 	os.chmod(guest + '/etc/shadow', 0o600)!
 	os.write_file(guest + '/etc/ssh/sshd_config', guestsetup.sshd_config +
-		'ListenAddress ${guestsetup.direct_network_address}\n')!
+		'ListenAddress ${guestsetup.direct_network_address}\nLogLevel VERBOSE\n')!
 	os.write_file(guest + '/etc/vinix-network-proof', guestsetup.direct_network_proof)!
 	for key in [root + '/opt/vm-client', guest + '/run/sshd/host', state + '/wrong-host'] {
 		checked(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key],

@@ -260,9 +260,17 @@ fn verify_guest_integration() ! {
 	}
 }
 
-fn run_ssh(args []string, timeout int) os.Result {
+fn run_ssh(args []string, timeout int, trace string) !os.Result {
 	mut child := os.new_process(args[0])
-	child.set_args(args[1..])
+	if trace == '' {
+		child.set_args(args[1..])
+	} else {
+		// OpenSSH writes diagnostics directly to the private file. A verbose
+		// handshake cannot fill the output pipe or alter the command proof.
+		mut log := os.open_file(trace, 'w', 0o600)!
+		log.close()
+		child.set_args(['-vv', '-E', trace, ...args[1..]])
+	}
 	child.set_redirect_stdio_merged()
 	child.run()
 	defer { child.close() }
@@ -306,23 +314,35 @@ fn verify_ssh(prefix string, command string, proof string, check_wrong_host bool
 		'-o', 'ConnectTimeout=${connect_timeout}', '-p', guestsetup.installed_port.str()]
 	pinned := [...argv, '-o', 'UserKnownHostsFile=/opt/vm-known-hosts']
 	remote := ['vmcheck@127.0.0.1', command]
-	denied := run_ssh([...pinned, '-o', 'IdentityFile=none', ...remote], watchdog)
-	os.write_file(state + '/${prefix}ssh-no-key.log', denied.output)!
-	if denied.exit_code != 255 || !denied.output.contains('Permission denied (publickey)') {
-		return error('unexpected unauthenticated SSH result: ${denied.output}')
+	log_prefix := state + '/${prefix}ssh-'
+	no_key_trace := if check_wrong_host { log_prefix + 'no-key.trace' } else { '' }
+	denied := run_ssh([...pinned, '-o', 'IdentityFile=none', ...remote], watchdog, no_key_trace)!
+	denied_message := if no_key_trace == '' { denied.output } else {
+		denied.output + os.read_file(no_key_trace)!
 	}
-	readback := run_ssh([...pinned, '-i', '/opt/vm-client', ...remote], watchdog)
+	os.write_file(log_prefix + 'no-key.log', denied_message)!
+	if denied.exit_code != 255 || !denied_message.contains('Permission denied (publickey)') {
+		return error('unexpected unauthenticated SSH result. See ${log_prefix}no-key.log')
+	}
+	signed_trace := if check_wrong_host { log_prefix + 'signed.trace' } else { '' }
+	readback := run_ssh([...pinned, '-i', '/opt/vm-client', ...remote], watchdog, signed_trace)!
 	if readback.exit_code != 0 || readback.output != proof {
+		if signed_trace != '' {
+			os.write_file(log_prefix + 'signed-error.log', readback.output)!
+			return error('signed loopback SSH readback failed with status ${readback.exit_code}. See ${signed_trace}')
+		}
 		return error('signed loopback SSH readback failed: ${readback.output}')
 	}
-	os.write_file(state + '/${prefix}ssh-readback.txt', readback.output)!
+	os.write_file(log_prefix + 'readback.txt', readback.output)!
 	if check_wrong_host {
+		wrong_trace := log_prefix + 'wrong-host.trace'
 		wrong := run_ssh([...argv, '-o', 'UserKnownHostsFile=/opt/vm-wrong-hosts', '-i',
-			'/opt/vm-client', ...remote], watchdog)
-		os.write_file(state + '/${prefix}ssh-wrong-host.log', wrong.output)!
-		if wrong.exit_code != 255 || !wrong.output.contains('REMOTE HOST IDENTIFICATION HAS CHANGED')
-			|| !wrong.output.contains('Host key verification failed') {
-			return error('unexpected SSH host-key mismatch result: ${wrong.output}')
+			'/opt/vm-client', ...remote], watchdog, wrong_trace)!
+		wrong_message := wrong.output + os.read_file(wrong_trace)!
+		os.write_file(log_prefix + 'wrong-host.log', wrong_message)!
+		if wrong.exit_code != 255 || !wrong_message.contains('REMOTE HOST IDENTIFICATION HAS CHANGED')
+			|| !wrong_message.contains('Host key verification failed') {
+			return error('unexpected SSH host-key mismatch result. See ${log_prefix}wrong-host.log')
 		}
 		println('NATIVE VM SSH: mismatched host key refused')
 	}

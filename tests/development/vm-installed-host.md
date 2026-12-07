@@ -709,3 +709,39 @@ boot's no-key refusal and the exact marker sector. The 106-entry
 `ec3488b66fdff0dc56b5f8d6203c6acccfbc2da74075f275f738541773aec6a8`.
 It includes the stopped image, raw digest, test logs and the fixture patch
 against `d82712e029910899c6b42916b14d58629c573164`.
+
+#### SSH transport diagnostics
+
+The direct network fixture records separate OpenSSH client traces for the
+no-key, signed and wrong-host-key attempts. The proof command still has to
+produce the exact expected standard output. Alpine records verbose server
+events on its serial console, so the server side survives a forced stop.
+The fixture keeps the 120-second handshake deadline and 150-second client
+watchdog.
+
+Use `installed-host --ssh-traces STOPPED_STATE` after a replay. The command
+copies the installed partition to scratch space and exports the available
+client traces and guest serial logs to `STOPPED_STATE/ssh-traces`. It lists
+absent files in `missing.json` and records SHA-256 digests in `sha256.json`.
+This also works for an earlier stopped disk with an incomplete result.
+
+The host control boots the staged Linux kernel and initramfs twice on the
+same disk under local QEMU. It selects an available IPv4 loopback port
+and verifies the original public host-key pins at that port.
+
+```sh
+v -enable-globals -cc cc -o /path/to/vinix-vm tools/development/vm.v
+v -cc cc -path '@vlib|@vmodules|.|tools|tools/development' run \
+  tools/development/vmfixture/direct-network-control.v \
+  STAGED_ROOT ROOT_SHA256 /path/to/vinix-vm FRESH_STATE
+```
+
+Both macOS-hosted TCG boots passed the agent and SSH checks and recorded
+the accepted public-key login on the serial console. An independent
+`qemu-img` read matched the persisted 512-byte marker sector. The trace
+exporter also recovered the serial logs of the earlier failed installed
+replay and reported the client traces that were absent from that disk.
+The host and extractor evidence is in
+`~/.local/state/vinix/section17-ssh-traces.rdMoII`. The verified
+`HOST-SHA256SUMS` has SHA-256
+`8de80d2ea9b9b6ddeabcb2bb6424f66b59c90b7b375927b1f66bcfd18bd9bd3a`.

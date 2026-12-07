@@ -10,6 +10,7 @@ import tools.development.vmfixture.guestsetup
 
 const usage = 'Usage: installed-host BASE_INSTALLER_ISO BASE_SHA256 NESTED_FIXTURE_ISO NESTED_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE [--guest-integration APK_REPO REPO_SHA256 SSH_ROOT SSH_ROOT_SHA256]\n       installed-host --readback STOPPED_STATE [--guest-integration]'
 const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct | --x86-direct-agent | --x86-direct-network] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct | --x86-direct-agent | --x86-direct-network]'
+const trace_usage = '       installed-host --ssh-traces STOPPED_STATE'
 const modules = ['initramfs.tar.gz', 'nested-install-overlay.tar.gz', 'nested-install-openssl.tar.gz']
 const nested_logs = ['VM_DISK_INSTALLED', 'VM_DISK_BOOTED', 'VM_DISK_PERSISTED']
 const x86_logs = ['VM_X86_MEDIA_BOOTED', 'VM_X86_MEDIA_PERSISTED']
@@ -176,18 +177,20 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	run([runner, arch, fixture, qmp, state + '/vm', '--development'], state + '/run.log')!
 }
 
-fn view_installed_partition(state string) !string {
+fn view_installed_partition(state string, scratch string) !string {
 	disk := state + '/vm/target.img'
-	info := state + '/partition.txt'
+	info := scratch + '/partition.txt'
 	run(['sgdisk', '-i', '8', disk], info)!
 	geometry := os.read_file(info)!.split_into_lines().filter(it.starts_with('First sector: '))
 	if geometry.len != 1 { return error('cannot read the installed system partition offset') }
 	sector := geometry[0].all_after('First sector: ').all_before(' ').u64()
 	if sector == 0 || sector % 2048 != 0 { return error('expected a MiB-aligned system partition') }
-	partition := state + '/system.raw'
+	partition := scratch + '/system.raw'
 	if os.exists(partition) || os.is_link(partition) { return error('scratch partition already exists') }
+	mut prepared := false
+	defer { if !prepared { os.rm(partition) or {} } }
 	run(['dd', 'if=' + disk, 'of=' + partition, 'bs=1048576', 'skip=${sector / 2048}',
-		'conv=sparse'], state + '/partition-copy.log')!
+		'conv=sparse'], scratch + '/partition-copy.log')!
 	// debugfs reads the VJFS inode layout in a scratch copy with the ext2 signature.
 	mut file := os.open_file(partition, 'r+')!
 	defer { file.close() }
@@ -197,16 +200,56 @@ fn view_installed_partition(state string) !string {
 	}
 	file.seek(i64(magic_offset), .start)!
 	file.write([u8(0x53), 0xef])!
+	prepared = true
 	return partition
+}
+
+fn new_export_directory(paths string) ! {
+	for character in ['"', '\\', '\n', '\r'] {
+		if paths.contains(character) { return error('unsupported path for debugfs: ${paths}') }
+	}
+	devcore.fresh_directory(paths)!
+}
+
+fn dump_vm_file(debugfs string, partition string, name string, target string) ! {
+	from := '/home/developer/vm/' + name
+	run([debugfs, '-R', 'dump "${from}" "${target}"', partition], target + '.readback.log')!
+}
+
+fn export_network_traces(state string) ! {
+	paths := state + '/ssh-traces'
+	new_export_directory(paths)!
+	partition := view_installed_partition(state, paths)!
+	defer { os.rm(partition) or {} }
+	debugfs := executable('debugfs', 'VINIX_DEBUGFS')!
+	mut files := ['serial.log', 'qemu.log']
+	for marker in direct_logs {
+		files << marker + '.log'
+		files << ['ssh-no-key.trace', 'ssh-signed.trace', 'ssh-wrong-host.trace',
+			'ssh-signed-error.log', 'ssh-readback.txt'].map('${marker}-${it}')
+	}
+	mut digests := map[string]string{}
+	mut missing := []string{}
+	for name in files {
+		target := paths + '/' + name
+		dump_vm_file(debugfs, partition, name, target)!
+		if os.is_file(target) {
+			digests[name] = devcore.file_hash(target)!
+		} else if os.read_file(target + '.readback.log')!.contains('File not found by ext2_lookup') {
+			missing << name
+		} else {
+			return error('could not extract ${name}. See ${target}.readback.log')
+		}
+	}
+	os.write_file(paths + '/sha256.json', json2.encode(digests, prettify: true) + '\n')!
+	os.write_file(paths + '/missing.json', json2.encode(missing, prettify: true) + '\n')!
+	println('Exported ${digests.len} trace files and recorded ${missing.len} absent files in ${paths}.')
 }
 
 fn export(state string, integration bool, boot GuestBoot) ! {
 	paths := state + '/evidence'
-	for character in ['"', '\\', '\n', '\r'] {
-		if paths.contains(character) { return error('unsupported path for debugfs: ${paths}') }
-	}
-	os.mkdir(paths)!
-	partition := view_installed_partition(state)!
+	new_export_directory(paths)!
+	partition := view_installed_partition(state, state)!
 	defer { os.rm(partition) or {} }
 	debugfs := executable('debugfs', 'VINIX_DEBUGFS')!
 	mut digests := map[string]string{}
@@ -231,9 +274,8 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 		}
 	}
 	for name in files {
-		from := '/home/developer/vm/' + name
 		target := paths + '/' + name
-		run([debugfs, '-R', 'dump "${from}" "${target}"', partition], target + '.readback.log')!
+		dump_vm_file(debugfs, partition, name, target)!
 		digests[name] = devcore.file_hash(target)!
 	}
 	for index, marker in logs {
@@ -310,6 +352,12 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 }
 
 fn qualify(arguments []string) ! {
+	if arguments.len == 2 && arguments[0] == '--ssh-traces' {
+		state := os.abs_path(arguments[1])
+		devcore.private_directory(state)!
+		export_network_traces(state)!
+		return
+	}
 	mut args := arguments.clone()
 	boot := parse_guest_boot(args[0] or { '' })
 	x86 := boot != .arm64
@@ -318,7 +366,7 @@ fn qualify(arguments []string) ! {
 	if extended_login { args = args[1..] }
 	if args.len in [2, 3] && args[0] == '--readback' {
 		if x86 || args.len == 3 && args[2] != '--guest-integration' && parse_guest_boot(args[2]) == .arm64 {
-			return error(usage + '\n' + x86_usage)
+			return error(usage + '\n' + x86_usage + '\n' + trace_usage)
 		}
 		state := os.abs_path(args[1])
 		devcore.private_directory(state)!
@@ -328,7 +376,7 @@ fn qualify(arguments []string) ! {
 		return
 	}
 	if args.len != 8 && (x86 || args.len != 13 || args[8] != '--guest-integration') {
-		return error(usage + '\n' + x86_usage)
+		return error(usage + '\n' + x86_usage + '\n' + trace_usage)
 	}
 	integration := if args.len == 13 {
 		[devcore.Pin{os.real_path(args[9]), args[10]}, devcore.Pin{os.real_path(args[11]), args[12]}]

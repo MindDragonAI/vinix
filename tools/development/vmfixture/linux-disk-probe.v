@@ -104,10 +104,11 @@ fn start_ssh() ! {
 		os.chown(file, 1000, 1000)!
 	}
 	os.setenv('PATH', '/bin:/usr/bin:/usr/sbin', true)
-	result := os.exec(['/usr/sbin/sshd', '-E', '/run/sshd.log', '-f', '/etc/ssh/sshd_config'])
+	// Keep the server side of the handshake on the recorded console even
+	// when the disposable guest has to be stopped before clean shutdown.
+	result := os.exec(['/usr/sbin/sshd', '-E', '/dev/console', '-f', '/etc/ssh/sshd_config'])
 	if result.exit_code != 0 {
-		log := os.read_file('/run/sshd.log') or { '' }
-		return error('configure Alpine guest SSH: ${result.output}${log}')
+		return error('configure Alpine guest SSH: ${result.output}')
 	}
 }
 
