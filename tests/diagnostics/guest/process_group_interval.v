@@ -89,6 +89,9 @@ fn require_group_interval(result os.Result, pid int, minimum_ms u64) !ObservedPr
 
 fn group_interval_ordinary(target int) ! {
 	if !ordinary_group_credentials() { return error('cannot switch to ordinary group interval observer') }
+	check_completed_group_io(admin_program, ['diagnostics', 'process-group-io-json', target.str()], target)!
+	check_denied(program, ['process-group-io-json', '1'])!
+	check_denied(admin_program, ['diagnostics', 'process-group-io-json', '1'])!
 	view := require_group_interval(run('/usr/bin/vinix-admin', ['diagnostics', 'process-group-delta-json',
 		target.str(), '1']), target, 900)!
 	if view.disk != ?activitygroupio.DiskIo(activitygroupio.DiskIo{}) {
@@ -130,6 +133,7 @@ fn test_process_group_interval_guest() ! {
 	defer { C.umount2(group_mount_path.str, 0) }
 	target := start_group_worker(report_batch)!
 	defer { stop_group_worker(target) }
+	check_idle_group_io(target)!
 	group_control(report_batch + '/memory.high', '1048576')!
 	before := read_group_pressure_totals(target)!
 	disk := system_io_fixture_disk()!
@@ -146,6 +150,14 @@ fn test_process_group_interval_guest() ! {
 		|| disk_delta.read_ops == 0 || disk_delta.write_ops == 0 || (view.cpu.usage_ns or { u64(0) }) == 0 {
 		return error('group interval missed the nested CPU or disk workload: ${view}')
 	}
+	check_completed_group_io(program, ['process-group-io-json', target.str()], target)!
+	check_group_io_substitution(target)!
+	if !run(program, ['help']).output.contains('vinix-diagnostics process-group-io-json PID')
+		|| !run(admin_program, ['help', 'diagnostics']).output.contains('diagnostics process-group-io-json PID') {
+		return error('per-device I/O report missing from help')
+	}
+	check_no_process_counter_report(['process-group-io-json', '0'])!
+	check_no_process_counter_report(['process-group-io-json', target.str(), '/tmp'])!
 	pressure := view.pressure_events or { return error('group interval has no pressure event counts') }
 	initial_high := before.memory_high or { return error('initial group report has no memory.high count') }
 	after := read_group_pressure_totals(target)!
@@ -176,5 +188,6 @@ fn test_process_group_interval_guest() ! {
 			return error('group interval accepted invalid arguments')
 		}
 	}
+	report('HWTEST PROCESS GROUP IO PASS verified device counters, exited descendant I/O, control substitution, and caller scope')
 	report('HWTEST PROCESS GROUP INTERVAL PASS nested CPU, block I/O, and memory pressure, move refusal, and caller scope')
 }

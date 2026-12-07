@@ -851,6 +851,25 @@ A separately restored source and log summary is stored at
 `~/.local/state/vinix/section18-group-topology.IC8viF/process-group-topology-summary.tar.gz`,
 with SHA-256 `ef788081172bd36222ebd3c039a4a00f4b40f009417965ee988f956427bf80f8`.
 
+### Read a process group's completed disk I/O by device
+
+```sh
+vinix-admin diagnostics process-group-io-json PID
+vinix-diagnostics process-group-io-json PID
+```
+
+The version 1 report includes the `pid`, caller-relative `cgroup` path, and
+up to 32 `devices` sorted by numeric `major` and `minor`. Each device has
+`read_bytes`, `write_bytes`, `read_ops`, and `write_ops`. The counters come
+from one verified `io.stat` read and include completed I/O by descendants
+that have already exited. A configured device can appear with zero counters.
+
+An empty `devices` array means the verified control has no rows. The field is
+omitted if the control is missing, substituted, invalid, or the global cgroup
+root publishes only a placeholder. The command rechecks the process and group
+identities and the caller's inspection access before printing. A failed
+identity or access check exits with empty standard output.
+
 ### Read a process group's per-device I/O limits
 
 ```sh

@@ -4,6 +4,11 @@ module activitygroupio
 
 import os
 
+fn parse_disk_stat(data string) ?DiskSnapshot {
+	table := parse_disk_stat_table(data)?
+	return table.summary()
+}
+
 fn test_disk_io_accepts_empty_and_aggregates_distinct_devices() {
 	assert parse_disk_stat('')? == DiskSnapshot{}
 	assert parse_disk_stat('254:0 rbytes=4096 wbytes=0 rios=1 wios=0\n254:16 rbytes=0 wbytes=8192 rios=0 wios=2\n')?.totals ==

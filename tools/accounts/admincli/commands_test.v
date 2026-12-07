@@ -39,6 +39,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['diagnostics', 'process-group-placement-json'], ['diagnostics', 'process-group-placement-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-memory-json'], ['diagnostics', 'process-group-memory-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-topology-json'], ['diagnostics', 'process-group-topology-json', '1', '/tmp/cgroup'],
+		['diagnostics', 'process-group-io-json'], ['diagnostics', 'process-group-io-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-io-limits-json'], ['diagnostics', 'process-group-io-limits-json', '1', '/tmp/cgroup'],
 		['diagnostics', 'process-group-delta-json', '1'], ['diagnostics', 'process-group-delta-json', '1', '1', '/tmp'],
 		['diagnostics', 'wait-process-group-pressure', '1'],
@@ -287,7 +288,7 @@ fn test_audit_json_commands_use_fixed_administrator_actions() ! {
 fn test_process_inspection_runs_with_the_callers_credentials() ! {
 	for verb in ['inspect', 'stack', 'process-io-json', 'process-page-faults-json', 'process-cpu-json',
 		'process-resident-json', 'process-group-placement-json', 'process-group-memory-json',
-		'process-group-topology-json', 'process-group-io-limits-json'] {
+		'process-group-topology-json', 'process-group-io-json', 'process-group-io-limits-json'] {
 		command := find(['diagnostics', verb, '42'])!
 		assert command.program == '/usr/bin/vinix-diagnostics'
 		assert command.argv(['42'], false) == [verb, '42']

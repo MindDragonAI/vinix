@@ -433,6 +433,9 @@ peak memory, swap, configured limits, and OOM policy for the verified group.
 `vinix-admin diagnostics process-group-topology-json PID` reads descendant
 counts, topology limits, subtree population, and local and effective freeze.
 [Process group topology and freeze state](system-diagnostics.md#read-a-process-groups-topology-and-freeze-state)
+`vinix-admin diagnostics process-group-io-json PID` reads the group's
+cumulative completed disk bytes and operations for each device.
+[Process group disk I/O](system-diagnostics.md#read-a-process-groups-completed-disk-io-by-device)
 `vinix-admin diagnostics process-group-io-limits-json PID` reads local disk
 bandwidth and operation-rate limits for each device in the verified group.
 [Process group I/O limits](system-diagnostics.md#read-a-process-groups-per-device-io-limits)

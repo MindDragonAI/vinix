@@ -40,6 +40,26 @@ pub:
 	top_write    ?DiskDevice
 }
 
+pub struct DiskDeviceIo {
+	id u64
+pub:
+	io DiskIo
+}
+
+pub fn (device DiskDeviceIo) major() u64 {
+	return device.id >> 20
+}
+
+pub fn (device DiskDeviceIo) minor() u64 {
+	return device.id & 0xfffff
+}
+
+pub struct DiskStatTable {
+pub:
+	rows  [disk_controller_devices]DiskDeviceIo
+	count int
+}
+
 pub struct DiskRates {
 pub:
 	read_bytes_per_second  f64
@@ -136,35 +156,43 @@ fn top_disk_device(previous DiskDevice, id u64, bytes u64) DiskDevice {
 	return previous
 }
 
-fn parse_disk_stat(data string) ?DiskSnapshot {
-	mut total := DiskIo{}
-	mut top_read := DiskDevice{}
-	mut top_write := DiskDevice{}
-	mut devices := [disk_controller_devices]u64{}
+fn parse_disk_stat_table(data string) ?DiskStatTable {
+	mut rows := [disk_controller_devices]DiskDeviceIo{}
 	mut count := 0
 	mut start := 0
 	for end, byte in data {
 		if byte != `\n` { continue }
-		if count == devices.len { return none }
+		if count == rows.len { return none }
 		device, io := disk_stat_row(unsafe { tos(data.str + start, end - start) })?
 		for index in 0 .. count {
-			if devices[index] == device { return none }
+			if rows[index].id == device { return none }
 		}
+		rows[count] = DiskDeviceIo{id: device, io: io}
+		count++
+		start = end + 1
+	}
+	if start != data.len { return none }
+	return DiskStatTable{rows, count}
+}
+
+fn (table DiskStatTable) summary() ?DiskSnapshot {
+	mut total := DiskIo{}
+	mut top_read := DiskDevice{}
+	mut top_write := DiskDevice{}
+	for index in 0 .. table.count {
+		row := table.rows[index]
+		io := row.io
 		if total.read_bytes > max_u64 - io.read_bytes || total.write_bytes > max_u64 - io.write_bytes
 			|| total.read_ops > max_u64 - io.read_ops || total.write_ops > max_u64 - io.write_ops {
 			return none
 		}
-		devices[count] = device
-		count++
 		total.read_bytes += io.read_bytes
 		total.write_bytes += io.write_bytes
 		total.read_ops += io.read_ops
 		total.write_ops += io.write_ops
-		top_read = top_disk_device(top_read, device, io.read_bytes)
-		top_write = top_disk_device(top_write, device, io.write_bytes)
-		start = end + 1
+		top_read = top_disk_device(top_read, row.id, io.read_bytes)
+		top_write = top_disk_device(top_write, row.id, io.write_bytes)
 	}
-	if start != data.len { return none }
 	return DiskSnapshot{
 		totals: total
 		top_read: if top_read.bytes > 0 { top_read } else { none }
@@ -172,8 +200,8 @@ fn parse_disk_stat(data string) ?DiskSnapshot {
 	}
 }
 
-// Report cumulative disk activity for the group and descendants from one read.
-pub fn disk_snapshot(directory int, device u64, root_path bool, buffer &u8, capacity int) ?DiskSnapshot {
+// Read per-device cumulative disk activity for the group and descendants.
+pub fn disk_stat_table(directory int, device u64, root_path bool, buffer &u8, capacity int) ?DiskStatTable {
 	if capacity < disk_stat_read_limit { return none }
 	if root_path {
 		// The global root's empty io.stat is a placeholder. A verified
@@ -184,7 +212,12 @@ pub fn disk_snapshot(directory int, device u64, root_path bool, buffer &u8, capa
 		C.close(limit)
 	}
 	data := verified_control_text(directory, c'io.stat', device, buffer, disk_stat_read_limit)?
-	return parse_disk_stat(data)
+	return parse_disk_stat_table(data)
+}
+
+pub fn disk_snapshot(directory int, device u64, root_path bool, buffer &u8, capacity int) ?DiskSnapshot {
+	table := disk_stat_table(directory, device, root_path, buffer, capacity)?
+	return table.summary()
 }
 
 pub fn disk_io(directory int, device u64, root_path bool, buffer &u8, capacity int) ?DiskIo {

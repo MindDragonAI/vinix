@@ -184,6 +184,8 @@ pub const commands = [
 		['process-group-memory-json'], false},
 	Command{'diagnostics', 'process-group-topology-json', ['PID'], '/usr/bin/vinix-diagnostics',
 		['process-group-topology-json'], false},
+	Command{'diagnostics', 'process-group-io-json', ['PID'], '/usr/bin/vinix-diagnostics',
+		['process-group-io-json'], false},
 	Command{'diagnostics', 'process-group-io-limits-json', ['PID'], '/usr/bin/vinix-diagnostics',
 		['process-group-io-limits-json'], false},
 	Command{'diagnostics', 'process-group-delta-json', ['PID', 'SECONDS'], '/usr/bin/vinix-diagnostics', [
