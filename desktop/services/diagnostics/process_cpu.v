@@ -10,6 +10,7 @@ const process_cpu_delta_syntax = 'process-cpu-delta-json PID SECONDS'
 struct ProcessCpuReport {
 	version    int = 1
 	pid        int
+	tid        ?int
 	user_ns    u64
 	system_ns  u64
 	elapsed_ms ?u64
@@ -40,6 +41,7 @@ fn process_cpu_delta(before ProcessCpuSample, after ProcessCpuSample) !ProcessCp
 	if before.identity == 0 || before.identity != after.identity || before.report.pid != after.report.pid {
 		return error('process changed between CPU samples')
 	}
+	if before.report.tid != after.report.tid { return error('thread changed between CPU samples') }
 	if after.at_ns <= before.at_ns || after.at_ns - before.at_ns < u64(time.millisecond) {
 		return error('process CPU sampling clock did not advance')
 	}
@@ -48,6 +50,7 @@ fn process_cpu_delta(before ProcessCpuSample, after ProcessCpuSample) !ProcessCp
 	}
 	return ProcessCpuReport{
 		pid:        after.report.pid
+		tid:        after.report.tid
 		user_ns:    after.report.user_ns - before.report.user_ns
 		system_ns:  after.report.system_ns - before.report.system_ns
 		elapsed_ms: (after.at_ns - before.at_ns) / u64(time.millisecond)

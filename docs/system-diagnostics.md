@@ -556,6 +556,24 @@ The complete evidence inventory matched a fresh extraction of
 The archive SHA-256 is
 `ab495a1d8f2b17f5e6b225805ae775c203f9d4f75b322a6e0ca1fef306f63a77`.
 
+### Read per-thread user and system CPU time
+
+```sh
+vinix-admin diagnostics thread-cpu-json PID TID
+vinix-admin diagnostics thread-cpu-delta-json PID TID SECONDS
+```
+
+The equivalent `vinix-diagnostics` commands report `pid`, `tid`, `user_ns`,
+and `system_ns` for one live thread at 10 ms resolution. Passing the process
+ID as `TID` measures the leader. The process CPU commands continue to
+include work by other threads and threads that have exited.
+
+The interval command samples the same verified thread across 1 to 10 seconds
+and includes the measured `elapsed_ms`. An idle thread can report zeroes
+while a sibling is busy. An invalid PID and TID pair, an exited thread, a
+counter rollback, or loss of inspection access produces an error with empty
+standard output.
+
 ### Read per-process resident memory
 
 ```sh

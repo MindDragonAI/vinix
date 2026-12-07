@@ -47,11 +47,15 @@ fn live_process_identity(pid int, status TaskStatus) !u64 {
 fn parse_process_counter_interval(args []string, syntax string, resource string) !(int, int) {
 	if args.len != 2 { return error('usage: vinix-diagnostics ${syntax}') }
 	pid := positive_id(args[0])!
-	seconds := decimal(args[1]) or { 0 }
+	return pid, parse_counter_seconds(args[1], 'process', resource)!
+}
+
+fn parse_counter_seconds(value string, subject string, resource string) !int {
+	seconds := decimal(value) or { 0 }
 	if seconds < 1 || seconds > 10 {
-		return error('process ${resource} sampling duration must be 1 to 10 seconds')
+		return error('${subject} ${resource} sampling duration must be 1 to 10 seconds')
 	}
-	return pid, seconds
+	return seconds
 }
 
 // Reserve the last byte of the buffer to detect a truncated procfs read.

@@ -30,6 +30,8 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['diagnostics', 'watch-boot'], ['diagnostics', 'inspect'], ['diagnostics', 'inspect', '1', '2'],
 		['diagnostics', 'process-cpu-json'], ['diagnostics', 'process-cpu-json', '1', '2'],
 		['diagnostics', 'process-cpu-delta-json', '1'], ['diagnostics', 'process-cpu-delta-json', '1', '2', '--system'],
+		['diagnostics', 'thread-cpu-json', '1'], ['diagnostics', 'thread-cpu-json', '1', '2', '--system'],
+		['diagnostics', 'thread-cpu-delta-json', '1', '2'], ['diagnostics', 'thread-cpu-delta-json', '1', '2', '3', '--system'],
 		['diagnostics', 'process-resident-json'], ['diagnostics', 'process-resident-json', '1', '2'],
 		['diagnostics', 'process-resident-delta-json', '1'], ['diagnostics', 'process-resident-delta-json', '1', '2', '--system'],
 		['diagnostics', 'process-page-faults-json'], ['diagnostics', 'process-page-faults-json', '1', '2'],
@@ -328,6 +330,15 @@ fn test_stack_capture_forwards_optional_thread_without_elevation() ! {
 		assert command.usage() == 'diagnostics capture-stack PID [--thread TID] SECONDS'
 		assert command.argv(tail, false) == ['capture-stack', ...tail]
 		assert command.argv(tail, true) == ['capture-stack', ...tail]
+	}
+}
+
+fn test_thread_cpu_commands_run_with_the_callers_credentials() ! {
+	for args in [['thread-cpu-json', '42', '43'], ['thread-cpu-delta-json', '42', '43', '2']] {
+		command := find(['diagnostics', ...args])!
+		assert command.program == '/usr/bin/vinix-diagnostics'
+		assert command.argv(args[1..], false) == args
+		assert command.argv(args[1..], true) == args
 	}
 }
 
