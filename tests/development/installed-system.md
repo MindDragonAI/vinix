@@ -483,13 +483,15 @@ steps and reached GCC's `-O2` kernel compilation before the host deadline.
 Its stopped disk and the interrupted `run` disk are stored as `target.img.zst`
 in the respective `vm` directories. Verify `SHA256SUMS.compressed-disk`
 before decoding each image and checking it against `SHA256SUMS.raw-disk`.
-The `r3`, `r2` and `run` installer ISOs contain
-the exact `boot/initramfs.tar.gz` from their original staging directories.
+The `r3`, `r2`, `run` and `replay-5787` installer ISOs contain the exact
+`boot/initramfs.tar.gz` from their original staging directories.
 Each directory's `restore-fixture-archive.txt` records how to recover the
 archive and reconstruct the expanded root.
 The separate `interrupted-5787-checkpoint` directory retains the stopped
 clone and its scratch filesystem view as Zstandard archives. Its
 `RESTORE.txt` records the verified hashes and reconstruction steps.
+The retained `arm64-fixture.tar.gz` also reconstructs the staging tree for
+its AArch64 control. See `restore-arm64-archive-root.txt` in the same state.
 
 ## AArch64 installed desktop qualification on 2 December 2026
 
