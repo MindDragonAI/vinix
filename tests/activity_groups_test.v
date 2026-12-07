@@ -1087,24 +1087,27 @@ fn test_activity_groups_distinguish_global_root_from_group_namespace_root() ! {
 fn test_activity_group_labels_are_available_in_each_desktop_language() {
 	fonts := load_fonts()
 	for language in desktop_languages {
-		table := desktop_translations[language.code()]
-		assert table['activity.groups.disk_read_ops'] != table['activity.inspector.io.disk_read']
-		assert table['activity.groups.disk_write_ops'] != table['activity.inspector.io.disk_write']
-		assert table['activity.groups.disk_read_rate'] != table['activity.groups.disk_write_rate']
-		assert table['activity.groups.disk_read_ops_rate'] != table['activity.groups.disk_write_ops_rate']
-		assert table['activity.groups.disk_read_device'] != table['activity.groups.disk_write_device']
-		assert table['activity.groups.memory_oom_largest_process'] != table['activity.groups.memory_oom_whole_group']
-		assert table['activity.groups.cpu_user_time'] != table['activity.groups.cpu_system_time']
-		assert table['activity.groups.cpu_period'] != table['activity.groups.cpu_periods_elapsed']
-		assert table['activity.groups.live_memory'] != table['activity.groups.memory_peak']
-		assert table['activity.groups.freeze_on'] != table['activity.groups.freeze_off']
-		assert table['activity.groups.local_freeze'] != table['activity.groups.effective_freeze']
-		assert table['activity.groups.populated'] != table['activity.groups.empty']
-		assert table['activity.groups.available_controllers'] != table['activity.groups.enabled_controllers']
-		assert table['activity.groups.effective_cpus'] != table['activity.groups.effective_memory_nodes']
-		assert table['activity.groups.configured_cpus'] != table['activity.groups.effective_cpus']
-		assert table['activity.groups.configured_memory_nodes'] != table['activity.groups.effective_memory_nodes']
-		assert table['activity.groups.inherited'] != table['activity.groups.empty']
+		for pair in [
+			['activity.groups.disk_read_ops', 'activity.inspector.io.disk_read']!,
+			['activity.groups.disk_write_ops', 'activity.inspector.io.disk_write']!,
+			['activity.groups.disk_read_rate', 'activity.groups.disk_write_rate']!,
+			['activity.groups.disk_read_ops_rate', 'activity.groups.disk_write_ops_rate']!,
+			['activity.groups.disk_read_device', 'activity.groups.disk_write_device']!,
+			['activity.groups.memory_oom_largest_process', 'activity.groups.memory_oom_whole_group']!,
+			['activity.groups.cpu_user_time', 'activity.groups.cpu_system_time']!,
+			['activity.groups.cpu_period', 'activity.groups.cpu_periods_elapsed']!,
+			['activity.groups.live_memory', 'activity.groups.memory_peak']!,
+			['activity.groups.freeze_on', 'activity.groups.freeze_off']!,
+			['activity.groups.local_freeze', 'activity.groups.effective_freeze']!,
+			['activity.groups.populated', 'activity.groups.empty']!,
+			['activity.groups.available_controllers', 'activity.groups.enabled_controllers']!,
+			['activity.groups.effective_cpus', 'activity.groups.effective_memory_nodes']!,
+			['activity.groups.configured_cpus', 'activity.groups.effective_cpus']!,
+			['activity.groups.configured_memory_nodes', 'activity.groups.effective_memory_nodes']!,
+			['activity.groups.inherited', 'activity.groups.empty']!,
+		]! {
+			assert desktop_translation(language, pair[0]) != desktop_translation(language, pair[1])
+		}
 		for key in ['activity.view.groups', 'activity.groups.scope', 'activity.groups.skipped',
 			'activity.groups.rss', 'activity.groups.live_count', 'activity.groups.sampled_count',
 			'activity.groups.live_cpu', 'activity.groups.sampled_cpu', 'activity.groups.live_memory', 'activity.groups.memory_peak',
@@ -1155,7 +1158,7 @@ fn test_activity_group_labels_are_available_in_each_desktop_language() {
 			'activity.groups.disk_limit_devices', 'activity.groups.disk_limit_types',
 			'activity.groups.disk_limit_byte_rate', 'activity.groups.disk_limit_operation_rate',
 			'activity.groups.disk_limit_both_rates', 'activity.groups.disk_limit_none']! {
-			text := table[key]
+			text := desktop_translation(language, key)
 			assert text != ''
 			assert text.contains('{0}') == (key in ['activity.groups.skipped', 'activity.inspector.oom_adjustment',
 				'activity.inspector.history_rates', 'activity.inspector.history_network_rates',
