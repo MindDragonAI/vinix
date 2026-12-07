@@ -274,6 +274,25 @@ The report omits mount and device identifiers, filesystem names, paths,
 sources, and option strings. An invalid or unreadable mount snapshot causes
 an error with empty standard output.
 
+#### Mount inventory count export qualification
+
+Revision `d623407be` passed six native mount-inventory and administrative
+CLI test files. Four focused files also passed under AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+The packaged `mounts-json` scenario passed in 14.5 seconds on AArch64 QEMU
+HVF and 93.6 seconds on x86-64 QEMU TCG using the pinned `14021c7db` kernels.
+UID 1000 counted four additional writable mounts and one additional read-only
+bind in a copied namespace. Root still saw the original inventory. Both
+entry points returned the exact count-only JSON and rejected a mount table
+path override. The existing mount detail and capacity checks also passed.
+Both guests ended with QMP guest shutdown.
+
+Restoration verified all 72 archive entries and six staged executable hashes.
+The archive is at
+`~/.local/state/vinix/section18-mount-summary.iWBmSf/mount-summary.tar.gz`
+with SHA-256 `a38e4cfb89935a134e8e07f7b91822285eff4308da684a41b9de91a65cf0b842`.
+
 ### Read filesystem capacity
 
 `vinix-admin storage capacity-json PATH` reports the filesystem containing an
