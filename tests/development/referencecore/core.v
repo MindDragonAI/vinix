@@ -7,7 +7,7 @@ import os
 import tools.development.devcore
 
 pub const catalog = ['make', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
-	'go', 'java', 'http']
+	'go', 'go-module', 'java', 'http']
 
 pub struct Settings {
 pub:
@@ -29,7 +29,7 @@ pub fn required_tools(profiles []string) []string {
 			'npm' { ['node', 'npm'] }
 			'rust' { ['rustc', 'gcc', 'ld'] }
 			'cargo' { ['cargo', 'rustc', 'gcc', 'ld'] }
-			'go' { ['go'] }
+			'go', 'go-module' { ['go'] }
 			'java' { ['java', 'javac', 'jar'] }
 			'http' { ['busybox'] }
 			else { []string{} }
@@ -117,6 +117,7 @@ pub fn artifacts(profiles []string) []string {
 			'npm' { paths << [base + 'vinix-local-dependency-1.0.0.tgz', base + 'package-lock.json',
 				base + 'node_modules/vinix-local-dependency/index.js', base + 'project.js', base + 'project.data'] }
 			'cargo' { paths << [base + 'Cargo.lock', base + 'target/debug/vinix-project', base + 'project.data'] }
+			'go-module' { paths << [base + 'go.mod', base + 'answer/go.mod', base + 'project', base + 'project.data'] }
 			'cmake' { paths << [base + 'build/project', base + 'project.data'] }
 			'java' { paths << [base + 'Project.class', base + 'project.jar', base + 'project.data'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
@@ -205,6 +206,15 @@ fn commands(profile string, work string) [][]string {
 		}
 		'go' { return [[bin + 'go', 'build', '-trimpath', '-buildvcs=false', '-o', 'project', 'main.go'],
 			[work + '/project']] }
+		'go-module' {
+			return [[bin + 'go', 'mod', 'graph'],
+				[bin + 'go', 'vet', '-mod=readonly', '-p=2', './...', 'example.org/vinix/answer'],
+				[bin + 'go', 'test', '-mod=readonly', '-p=2', '-trimpath', '-count=1', '-v',
+					'./...', 'example.org/vinix/answer'],
+				[bin + 'go', 'build', '-mod=readonly', '-p=2', '-trimpath', '-buildvcs=false',
+					'-o', 'project', '.'],
+				[work + '/project']]
+		}
 		'java' { return [[bin + 'java', '--version'], [bin + 'javac', '--version'], [bin + 'jar', '--version'],
 			[bin + 'javac', 'Project.java'],
 			[bin + 'jar', '--create', '--date=2023-11-14T22:13:20Z', '--file', 'project.jar', '--main-class', 'Project', 'Project.class'],
@@ -268,7 +278,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['node', 'typescript', 'npm', 'rust', 'cargo'] {
+		if profile in ['node', 'typescript', 'npm', 'rust', 'cargo', 'go-module'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }

@@ -151,6 +151,7 @@ fn (mut runner Runner) profile(name string) ! {
 			runner.command('go', ['build', '-trimpath', '-buildvcs=false', '-o', 'project', 'main.go'])!
 			runner.verify_binary('project')!
 		}
+		'go-module' { runner.go_module_project()! }
 		'java' {
 			for program in ['java', 'javac', 'jar'] { runner.command(program, ['--version'])! }
 			runner.write('Project.java', java_source)!

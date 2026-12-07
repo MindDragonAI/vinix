@@ -34,6 +34,7 @@ uploads are disabled in project command environments.
 | V | Compile the project with the installed native C compiler, use an array, write/read a file and execute the exact binary. |
 | Rust / Cargo | Compile or build offline, run a thread, use a vector, write/read a file and execute the exact binary. |
 | Go | Build, communicate with a goroutine through a channel, write/read a file and execute the exact binary. |
+| Go modules | Resolve a versioned requirement using a local replacement, run vet and uncached tests for both modules, and build and execute the application with unchanged module manifests. |
 | Java | Record JDK/JAR versions, compile, create an executable JAR with fixed entry timestamps, run it, join a thread and write/read a file. |
 | JavaScript / TypeScript | Run Node file/crypto checks, compile strict typed code with tsc, and execute the resulting JavaScript with a file readback. |
 | GNU make / CMake / Ninja | Build and execute the same C thread/file project through each build system. |
@@ -70,7 +71,7 @@ qualify the complete catalog or IDE workflows.
 The guest controller also accepts a separate prepared reference prefix through
 `VINIX_DEVELOPMENT_REFERENCE_SDK`, with an explicit comma-separated
 `VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from
-`make,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,java,http`.
+`make,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,http`.
 Its [reference-mode instructions](../../tests/development/README.md) describe the
 flat prefix, required tool entries and native runtime closure. Each selected
 workflow runs twice as UID/GID 1000 through a pinned build plan. The controller
@@ -94,9 +95,11 @@ compiler/runtime tuple; other CMake platform/project workflows remain separate.
 from an existing overlay without running its package builder. The relative
 compiler alias lets Go discover its pinned standard library in the reference
 prefix. Its native AArch64 gate validates the version, full SDK/runtime pins,
-actual trimmed compile argv and exact executed artifact hash. This covers the
-pure-Go reference project; x86 Go, cgo, wider modules and network/server projects
-remain open.
+actual trimmed compile argv and exact executed artifact hash. Select
+`go-module` to also verify the dependency graph and both modules' vet and
+test commands with a fresh cache, local toolchain and read-only module
+resolution. The [native Go module gate](../../tests/development/go-module.md)
+records the reproduction commands and qualification results.
 
 [stage-node.v](stage-node.v) imports a native musl Node.js installation and
 its npm and TypeScript packages. The native profiles use `node --jitless` for

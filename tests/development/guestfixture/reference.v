@@ -43,6 +43,10 @@ fn reference_checks() {
 				C.snprintf(&path[0], path.len, c'%s/work/qualification/java/command-%d.log', output, index)
 				emit_command_log(&path[0])
 			}
+			for index in 0 .. 5 {
+				C.snprintf(&path[0], path.len, c'%s/work/qualification/go-module/command-%d.log', output, index)
+				emit_command_log(&path[0])
+			}
 			C.snprintf(&path[0], path.len, c'%s/receipt.json', output)
 			emit_receipt(&path[0], c'Vinix', false)
 			if status != 0 {

@@ -349,6 +349,7 @@ are refused before creating state. The reference catalog is:
 | `typescript` | `node`, `tsc`, with the matching TypeScript package |
 | `npm` | `node`, `npm`, with the matching npm package |
 | `go` | `go`, with its matching standard library and native compiler subprograms |
+| `go-module` | `go`, with its matching standard library, compiler and vet subprograms |
 | `java` | `java`, `javac`, `jar`, with a complete matching JDK |
 | `http` | `busybox`, with the HTTP applet, Basic authentication and CGI support |
 
@@ -379,6 +380,9 @@ runs retain version/command diagnostics and the failed build receipt.
 
 See the [JavaScript gate](node.md) for prepared Node.js SDK inputs and native
 Node, TypeScript and npm receipts.
+
+See the [Go module gate](go-module.md) for offline local dependency resolution,
+testing and reproducible builds on the native Go toolchain.
 
 The [minimal server builder](../../tools/development/build-http.v) prepares
 BusyBox 1.36.1 from a pinned archive with the required HTTP/Basic-auth/CGI

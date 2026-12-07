@@ -219,6 +219,42 @@ fn test_java_receipts_require_compilation_deterministic_packing_and_jar_executio
 	}
 }
 
+fn test_go_module_receipts_require_dependency_tests_and_module_metadata() {
+	work := '/home/developer/reference-a/work'
+	project := work + '/qualification/go-module'
+	qualifier := 'a'.repeat(64)
+	tool_hash := 'b'.repeat(64)
+	executable := 'c'.repeat(64)
+	tools := {'go': devcore.Pin{'/opt/reference/bin/go', tool_hash}}
+	profiles := ['go-module']
+	mut executed := []Command{}
+	for i, argv in commands('go-module', project) {
+		executed << Command{argv: argv, executable_sha256: if i == 4 { executable } else { tool_hash },
+			log: project + '/command-${i}.log'}
+	}
+	report := Report{schema: 1, kernel: 'Vinix', architecture: 'aarch64', uid: 1000,
+		context: 'vinix-native', runner_sha256: qualifier, requested: profiles,
+		command_timeout_seconds: 600, complete: true, all_selected_passed: true,
+		results: [Verdict{profile: 'go-module', status: 'passed', commands: executed}]}
+	mut outputs := {
+		'qualification/go-module/go.mod':        'd'.repeat(64)
+		'qualification/go-module/answer/go.mod': 'e'.repeat(64)
+		'qualification/go-module/project':       executable
+		'qualification/go-module/project.data':  'f'.repeat(64)
+	}
+	verify_report(json2.encode(report), 'aarch64', profiles, qualifier, tools, work, outputs)!
+	mut changed := executed.clone()
+	changed[2] = Command{...executed[2], argv: executed[2].argv[..executed[2].argv.len - 1].clone()}
+	forged := Report{...report, results: [Verdict{...report.results[0], commands: changed}]}
+	if _ := verify_report(json2.encode(forged), 'aarch64', profiles, qualifier, tools, work, outputs) {
+		assert false, 'report accepted a test command that excluded the dependency'
+	}
+	outputs.delete('qualification/go-module/answer/go.mod')
+	if _ := verify_report(json2.encode(report), 'aarch64', profiles, qualifier, tools, work, outputs) {
+		assert false, 'report accepted missing dependency module metadata'
+	}
+}
+
 fn test_cargo_reference_requires_the_offline_locked_build_test_and_linker_pin() {
 	work := '/home/developer/reference-a/work'
 	project := work + '/qualification/cargo'

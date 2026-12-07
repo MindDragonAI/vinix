@@ -7,7 +7,7 @@ import json2
 import os
 import time
 
-pub const catalog = ['c', 'cpp', 'v', 'node', 'typescript', 'rust', 'cargo', 'go', 'java', 'make',
+pub const catalog = ['c', 'cpp', 'v', 'node', 'typescript', 'rust', 'cargo', 'go', 'go-module', 'java', 'make',
 	'cmake', 'ninja', 'npm', 'gdb', 'sqlite', 'http']
 const marker = 'VINIX-TOOLCHAIN:PASS'
 
@@ -151,6 +151,10 @@ pub fn qualify(profiles []string, output_path string, require_vinix bool) !Repor
 		env['GOSUMDB'] = 'off'
 		env['GOENV'] = 'off'
 		env['GOTOOLCHAIN'] = 'local'
+		if profile == 'go-module' {
+			env['GOWORK'] = 'off'
+			env['CGO_ENABLED'] = '0'
+		}
 		env['npm_config_cache'] = work + '/home/npm-cache'
 		env['VJOBS'] = '1'
 		env['V_C_ERROR_BUG_REPORT_DISABLED'] = '1'
