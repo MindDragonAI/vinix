@@ -670,3 +670,31 @@ The event snapshot and event log fuzz targets checked 100,000 inputs each.
 The complete proof matched its archive by content and metadata. The archive is
 `~/.local/state/vinix/section18-audit-flush-json.m3PMab/audit-flush-json.tar.gz`.
 Its SHA-256 is `698ed56f731f7ffcef38c370103943a35bc34829eb8d7c052169a76614548171`.
+
+### Managed OpenSSH status export qualification
+
+Revision `d0c9a8259` passed the two-boot managed-listener fixture on AArch64
+HVF and x86-64 TCG with packaged OpenSSH 9.9p2 and kernels from `14021c7db`.
+Both verified exact output for all four listener and saved-profile states
+through the direct root and audited commands. After reboot, the same tests
+checked the existing private report and the export through a host-key-pinned
+SSH login. With an unsafe profile, the private command returned its existing
+diagnostic and the export returned only its fixed failure. The guests denied
+the ordinary caller at the CLI, direct root command, and authorization daemon.
+The daemon audit attributed successful, failed, and denied action submissions.
+
+Nine native SSH service, administrator CLI, and authorization test files
+passed. Three focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. The production account stager built static
+`vinix-admin` and `vinix-system` and installed the exact action on both
+architectures.
+
+The first guest attempts expected the CLI's authorization preflight to submit
+a denied action. Both passed after the fixture added a separate daemon
+request to verify the denied audit record.
+
+The restored archive matched all 374 entries, including the first attempts'
+logs, the passing serial and QMP logs, input pins, staged executables, and the
+production build receipts. The archive is
+`~/.local/state/vinix/section18-ssh-status-export.u2PGVm/ssh-status-export.tar.gz`.
+Its SHA-256 is `ebc5df75bbfb1c48d9c7e1b99fe4b0dd1d69c5825fbebc7b9ac7e3535a675b78`.
