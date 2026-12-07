@@ -3,6 +3,7 @@
 module main
 
 import json2
+import ocidevice
 import os
 import time
 
@@ -508,6 +509,7 @@ fn verify_namespace() ! {
 	$if oci_namespaces ? { verify_namespaces()! }
 	$if oci_storage ? { verify_overlay_probe()! }
 	$if oci_seccomp ? { verify_seccomp_container()! }
+	$if oci_runc ? && oci_devices ? { ocidevice.verify_runtime_devices()! }
 	println('OCI PROBE PASS pid=1 hostname=${name} host_file=absent root=EROFS')
 }
 
@@ -585,6 +587,7 @@ fn launch() ! {
 		return error('guest cgroup2 mount returned errno ${C.errno}')
 	}
 	println('OCI HOST cgroup2 mounted')
+	$if oci_devices ? { ocidevice.qualify()! }
 	$if oci_rootless ? { verify_memory_devices()! }
 	$if oci_memory ? {
 		os.write_file('/sys/fs/cgroup/cgroup.subtree_control', '+memory')!
@@ -667,6 +670,14 @@ fn container_lifecycle() ! {
 	result := runtime_command(root, ['run', '--bundle', '/oci/bundle', 'vinix-run'])!
 	if result.exit_code != 0 || !result.output.contains('OCI PROBE PASS') {
 		return error('${runtime_name} run did not pass the isolation probe')
+	}
+	$if oci_runc ? && oci_devices ? {
+		if !result.output.contains(ocidevice.runtime_marker) {
+			return error('runc run did not report the device policy verdict')
+		}
+		// Report the captured verdict after the CLI exits so kernel tracing and
+		// forwarded payload output do not share this serial marker.
+		println('OCI RUNC DEVICE POLICY VERIFIED')
 	}
 	if runtime_command(root, ['state', 'vinix-run'])!.exit_code == 0 || os.exists(root + '/vinix-run') {
 		return error('${runtime_name} run left container state')

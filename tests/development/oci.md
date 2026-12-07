@@ -63,6 +63,53 @@ image. All 12 entries in the evidence manifest under
 verified. The manifest SHA-256 is
 `d986843d334ce3c76c327c7e009c9ec81c29bb9d1ae5fb5d88b7f9757c66a856`.
 
+### Cgroup device policy qualification
+
+Set `VINIX_OCI_DEVICES=1` to run the rootful cgroup v2 device-policy probe.
+With `VINIX_OCI_RUNTIME=runc`, it also selects the
+[device rules bundle](oci/devices-config.json). Use a signed runtime overlay,
+a matching kernel and a fresh state directory.
+
+```sh
+VINIX_OCI_RUNTIME=runc VINIX_OCI_DEVICES=1 VINIX_OCI_ARCH=aarch64 \
+  v -cc cc -path '@vlib|@vmodules|tests/hardware-platform' run \
+  tests/development/oci/run.v "$KERNEL" "$RUNC_OVERLAY" "$STATE"
+```
+
+Use `VINIX_OCI_ARCH=x86_64` for the x86-64 inputs. The direct probe attaches
+a filter that allows reading `/dev/zero` and refuses its writable opens and
+`mknod` with `EPERM`. It also opens `/dev/null` read-write. An allow filter in
+the child cgroup leaves the parent restriction in effect for both the member
+and its forked child. The outer process still has its original access. The
+probe verifies direct and effective program IDs, refusal of an incomplete
+filter, `EPERM` for UID/GID 1000 on load, ID lookup and query, and program
+lifetime after close, replace, detach and cgroup removal.
+
+On 7 December 2026, AArch64 Vinix under HVF and x86-64 Vinix under TCG passed
+the direct probe and the full `create`, `state`, forced `delete` and `run`
+lifecycle with stock Alpine `runc` `1.2.2-r5`. The unmodified runtime applied
+the OCI read-only device rule inside the namespace, and the guest captured
+the payload's refusal of the writable `/dev/zero` open. The baseline
+namespace and read-only root checks also passed. Networking was disabled.
+
+Ubuntu Linux `6.8.0-147-generic` on AArch64 and Alpine Linux `6.12.51-0-virt`
+on x86-64 passed the same direct probe and signed runtime workload. The
+AArch64 Linux control with the baseline bundle passed the direct checks
+and then reported the expected writable `/dev/zero` when the bundle rule
+was omitted. The previous AArch64 Vinix build stopped at the first device
+program query with `ENOSYS`.
+
+The retained proof includes signed indexes and three authenticated APKs
+per architecture, kernel and fixture pins, transcripts, and the exact
+native boot media and Linux control disks. Independent media extraction
+matched the kernel, probe, configuration, signed runtime and library bytes.
+The x86-64 ISO readback matched the staged root and verified its appended
+image ID. Both kernels used source `6c4df27d0` with the cgroup device patch
+from `53efe0dba`. The archive and restoration instructions are under
+`/Users/alex/.local/state/vinix/section17-oci-devices.C8FGGO`. All 142 entries
+in `SHA256SUMS` verified. Its SHA-256 is
+`00e433053ef4ff1c93f9e463ddbaf34a464b38973cf82449be56962d57e5e72c`.
+
 ## 2 December 2026 AArch64 qualification
 
 Alpine `crun` 1.31, upstream revision `a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b`,

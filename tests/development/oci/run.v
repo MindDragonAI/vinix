@@ -30,11 +30,15 @@ fn run() ! {
 	namespaces := enabled('VINIX_OCI_NAMESPACES')!
 	storage := enabled('VINIX_OCI_STORAGE')!
 	seccomp := enabled('VINIX_OCI_SECCOMP')!
+	devices := enabled('VINIX_OCI_DEVICES')!
 	if runtime_name == 'runc' && (rootless || pids || memory || cpu || namespaces || storage || seccomp) {
 		return error('VINIX_OCI_RUNTIME=runc requires the baseline rootful bundle')
 	}
 	if seccomp && (!rootless || storage) {
 		return error('VINIX_OCI_SECCOMP requires the rootless fixture without storage')
+	}
+	if devices && (rootless || pids || memory || cpu || namespaces || storage || seccomp) {
+		return error('VINIX_OCI_DEVICES requires the rootful fixture without other profiles')
 	}
 	if rootless && pids { return error('VINIX_OCI_PIDS requires the rootful fixture') }
 	if memory && (rootless || pids) { return error('VINIX_OCI_MEMORY cannot be combined with VINIX_OCI_ROOTLESS or VINIX_OCI_PIDS') }
@@ -59,7 +63,7 @@ fn run() ! {
 	init := state + '/init'
 	v_arch := if arch == 'aarch64' { 'arm64' } else { 'amd64' }
 	mut compile := [host.v, '-os', 'linux', '-arch', v_arch, '-gc', 'none', '-d', 'no_backtrace',
-		'-d', 'no_segfault_handler']
+		'-d', 'no_segfault_handler', '-path', '@vlib|@vmodules|' + source]
 	if rootless { compile << ['-d', 'oci_rootless'] }
 	if pids { compile << ['-d', 'oci_pids'] }
 	if memory { compile << ['-d', 'oci_memory'] }
@@ -67,6 +71,7 @@ fn run() ! {
 	if namespaces { compile << ['-d', 'oci_namespaces'] }
 	if storage { compile << ['-d', 'oci_storage'] }
 	if seccomp { compile << ['-d', 'oci_seccomp'] }
+	if devices { compile << ['-d', 'oci_devices'] }
 	if runtime_name == 'runc' { compile << ['-d', 'oci_runc'] }
 	compile << ['-o', generated, source + '/guest.v']
 	checked(compile, state + '/generate.log')!
@@ -92,7 +97,9 @@ fn run() ! {
 		os.write_file(stage + '/oci/layers/lower/base', 'original')!
 		os.write_file(stage + '/oci/layers/lower/removed', 'lower-only')!
 	}
-	config := if seccomp {
+	config := if devices && runtime_name == 'runc' {
+		'devices-config.json'
+	} else if seccomp {
 		'rootless-seccomp-config.json'
 	} else if rootless && storage {
 		'rootless-storage-config.json'
@@ -112,7 +119,8 @@ fn run() ! {
 	os.cp(source + '/' + config, bundle + '/config.json')!
 	os.cp(init, bundle + '/rootfs/probe')!
 	os.chmod(bundle + '/rootfs/probe', 0o755)!
-	mut required := ['HWTEST START oci-${runtime_name}', 'OCI PROBE PASS', 'OCI LIFECYCLE PASS',
+	probe_marker := if devices && runtime_name == 'runc' { 'OCI RUNC DEVICE POLICY VERIFIED' } else { 'OCI PROBE PASS' }
+	mut required := ['HWTEST START oci-${runtime_name}', probe_marker, 'OCI LIFECYCLE PASS',
 		'HWTEST END oci-${runtime_name}']
 	if pids { required << ['OCI PIDS CREATED PASS', 'OCI PIDS PASS', 'OCI PIDS CLEANUP PASS'] }
 	if memory { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY PASS', 'OCI MEMORY CLEANUP PASS'] }
@@ -125,6 +133,10 @@ fn run() ! {
 	if seccomp {
 		required << ['OCI ROOTLESS SECCOMP PROBE PASS', 'OCI ROOTLESS SECCOMP EXEC PASS',
 			'OCI ROOTLESS SECCOMP OUTER PASS']
+	}
+	if devices {
+		required << ['OCI DEVICES ACCESS PASS', 'OCI DEVICES AUTHORITY PASS',
+			'OCI DEVICES INHERITANCE PASS', 'OCI DEVICES LIFETIME PASS', 'OCI DEVICES VERIFIER PASS']
 	}
 	if rootless {
 		etc := stage + '/etc'
