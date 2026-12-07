@@ -345,6 +345,12 @@ cancellation. The same viewer received updated video until local lock. The
 private journal recorded one completed transfer and one cancellation.
 [Graphical outgoing file qualification](remote-screen-sharing.md#graphical-openssh-outgoing-file-qualification)
 
+Both graphical OpenSSH guests verified that an approved file offer expires
+after 60 seconds while the viewer remains connected. A fresh local approval
+allowed one replacement download. Local lock then closed the viewer while
+the pinned forwards stayed connected.
+[Graphical outgoing file expiry qualification](remote-screen-sharing.md#graphical-openssh-outgoing-file-expiry-qualification)
+
 Both graphical guests also held one RFB frame request open while the outgoing
 file picker was visible. Changing the local selection sent zero bytes to the
 viewer. After confirmation, the same request returned a clean frame that
@@ -1229,6 +1235,12 @@ substitute. An isolated AArch64 production desktop installed the exact
 published build.
 [Activity Monitor charged memory breakdown qualification](../tests/activity-monitor/README.md#group-charged-memory-breakdown-qualification)
 
+The Groups view shows **Paged anonymous charge**, the nonresident portion
+of committed anonymous memory. Both packaged guests checked the reading
+before and after pageout and unmapping in a leaf group and its ancestor.
+An isolated AArch64 desktop installed the exact published build.
+[Activity Monitor paged anonymous charge qualification](../tests/activity-monitor/README.md#paged-anonymous-charge-qualification)
+
 The Groups view also shows peak charged memory from the verified pressure
 snapshot. Both guests measured memory growth and reclamation and checked
 that the peak stayed available in the leaf and its ancestor after the
@@ -1398,6 +1410,11 @@ checked the read-only command through the authenticated action and tracked
 the running state across an in-place restart and shutdown. Native tests
 verified recovery of the previous log slot and handling of an old boot cursor.
 [Collector JSON status qualification](../tools/security-events/README.md#collector-json-status-qualification)
+
+`vinix-admin services export-audit-status` reports whether the collector is
+running and how many uncollected records are still in the kernel ring or have
+already been overwritten. It omits boot identifiers, sequence numbers and paths.
+[Shareable audit status qualification](administration.md#shareable-audit-status-qualification)
 
 `vinix-admin services audit-retention-json` reports the collector's configured
 retention and verified active and archived log sizes through the audited
