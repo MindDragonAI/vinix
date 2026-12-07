@@ -474,6 +474,56 @@ const toolbar_glyph_pause = [glyph_line(5.75, 3.75, 5.75, 12.25), glyph_line(10.
 const toolbar_glyph_trash = [glyph_line(2.75, 4.25, 13.25, 4.25), glyph_line(6.25, 4, 6.75, 2.25),
 	glyph_line(6.75, 2.25, 9.25, 2.25), glyph_line(9.25, 2.25, 9.75, 4), glyph_frame(4.25, 4.25,
 		11.75, 14, 1.5), glyph_line(6.75, 7, 6.75, 11.25), glyph_line(9.25, 7, 9.25, 11.25)]
+const toolbar_glyph_home = [
+	glyph_line(1.75, 7.25, 8, 2),
+	glyph_line(8, 2, 14.25, 7.25),
+	glyph_line(3.25, 6.25, 3.25, 13.75),
+	glyph_line(12.75, 6.25, 12.75, 13.75),
+	glyph_line(3.25, 13.75, 12.75, 13.75),
+	glyph_line(6.25, 13.75, 6.25, 9.25),
+	glyph_line(6.25, 9.25, 9.75, 9.25),
+	glyph_line(9.75, 9.25, 9.75, 13.75),
+]
+const toolbar_glyph_downloads = [
+	glyph_ring(8, 8, 6),
+	glyph_line(8, 4.75, 8, 10.75),
+	glyph_line(5.5, 8.5, 8, 11),
+	glyph_line(8, 11, 10.5, 8.5),
+]
+const toolbar_glyph_pictures = [
+	glyph_frame(1.75, 2.75, 14.25, 13.25, 2),
+	glyph_dot(5.25, 6, 1),
+	glyph_line(3, 12.5, 8.75, 7.5),
+	glyph_line(8.75, 7.5, 13.75, 11.75),
+]
+const toolbar_glyph_music = [
+	glyph_line(6, 11.75, 6, 3.75),
+	glyph_line(6, 3.75, 13.25, 2),
+	glyph_line(6, 6.5, 13.25, 4.75),
+	glyph_line(13.25, 2, 13.25, 10),
+	glyph_dot(4.25, 12.25, 2),
+	glyph_dot(11.5, 10.5, 2),
+]
+const toolbar_glyph_drive = [
+	glyph_frame(1.75, 3, 14.25, 13, 2),
+	glyph_line(2, 9, 14, 9),
+	glyph_dot(11.5, 11, 0.85),
+]
+const toolbar_glyph_network_drive = [
+	glyph_frame(4.75, 2.25, 11.25, 7.5, 1.25),
+	glyph_line(8, 7.5, 8, 10.25),
+	glyph_line(2.75, 10.25, 13.25, 10.25),
+	glyph_line(2.75, 10.25, 2.75, 12.5),
+	glyph_line(13.25, 10.25, 13.25, 12.5),
+	glyph_dot(2.75, 13.25, 1.15),
+	glyph_dot(13.25, 13.25, 1.15),
+]
+const toolbar_glyph_sidebar = [
+	glyph_frame(1.75, 3, 14.25, 13, 1.75),
+	glyph_line(6.25, 3, 6.25, 13),
+	glyph_line(3.75, 6.5, 4.25, 6.5),
+	glyph_line(3.75, 9.5, 4.25, 9.5),
+]
 const toolbar_glyph_stop = [ToolbarStroke{
 	kind: .frame
 	x0:   4
@@ -517,6 +567,13 @@ fn (mut c Canvas) draw_named_toolbar_glyph(name string, x int, y int, w int, h i
 		'toolbar_play' { toolbar_glyph_play }
 		'toolbar_pause' { toolbar_glyph_pause }
 		'toolbar_trash' { toolbar_glyph_trash }
+		'toolbar_home' { toolbar_glyph_home }
+		'toolbar_downloads' { toolbar_glyph_downloads }
+		'toolbar_pictures' { toolbar_glyph_pictures }
+		'toolbar_music' { toolbar_glyph_music }
+		'toolbar_drive' { toolbar_glyph_drive }
+		'toolbar_network_drive' { toolbar_glyph_network_drive }
+		'toolbar_sidebar' { toolbar_glyph_sidebar }
 		'toolbar_stop' { toolbar_glyph_stop }
 		'toolbar_moon' { toolbar_glyph_moon }
 		else { return false }

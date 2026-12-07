@@ -407,5 +407,5 @@ fn (a &FilesContextApp) operation_panel(size ui.Rect) ui.Element {
 		button_width := (int(size.width) - 16) / 6
 		rows << ui.button(pair[0], pair[1], ui.rect(f64(8 + i * button_width), 34, f64(button_width - 4), 28), ui.BoxStyle{bg: body_panel}, ui.TextStyle{color: body_text, size: 11})
 	}
-	return ui.view('files.operation.panel', ui.rect(0, size.height - 100, size.width, 66), ui.BoxStyle{bg: app_surface}, rows)
+	return ui.view('files.operation.panel', ui.rect(0, size.height - 66, size.width, 66), ui.BoxStyle{bg: app_surface}, rows)
 }

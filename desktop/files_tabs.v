@@ -152,7 +152,7 @@ fn (a &FilesContextApp) tabs_height() int {
 }
 
 fn (a &FilesContextApp) browser_height(height int) int {
-	available := height - a.tabs_height() - 34 - if a.operation_open { 66 } else { 0 }
+	available := height - a.tabs_height() - if a.operation_open { 66 } else { a.trash_status_height() }
 	return if available > 0 { available } else { 1 }
 }
 
@@ -170,7 +170,8 @@ fn (mut a FilesContextApp) tab_strip(size ui.Rect) []ui.Element {
 }
 
 fn (a &FilesContextApp) path_at(x int, y int, width int) string {
-	if y < a.files.rows_top || y >= a.files.rows_top + a.files.rows_height || x < files_content_left(width) { return '' }
+	if y < a.files.rows_top || y >= a.files.rows_top + a.files.rows_height
+		|| x < files_content_left(width) || a.files.pointer_over_sidebar(x, y) { return '' }
 	if a.files.active_tag_id >= 0 {
 		if y < a.files.rows_top + 26 { return '' }
 		paths := a.files.settings.tagged_paths(a.files.active_tag_id)

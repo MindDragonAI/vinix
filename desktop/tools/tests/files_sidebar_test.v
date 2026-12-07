@@ -90,3 +90,79 @@ fn test_files_list_draws_last_row_that_fits_above_window_bottom() {
 	app.browser.free_entries()
 	unsafe { app.browser.path.free() }
 }
+
+fn test_files_sidebar_opens_trash_and_mounted_locations() {
+	root := os.join_path(os.real_path(os.temp_dir()), 'vinix-files-sidebar-mounts-test')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(os.join_path(root, 'Home'))!
+	os.mkdir_all(os.join_path(root, 'Archive'))!
+	os.mkdir_all(os.join_path(root, 'Share'))!
+	os.mkdir_all(os.join_path(root, 'Scratch'))!
+	defer {
+		files_follow_theme(.default_)
+		os.rmdir_all(root) or {}
+	}
+	home := os.join_path(root, 'Home')
+	mounts := os.join_path(root, 'mounts')
+	os.write_file(mounts, '/dev/root / ext2 rw 0 0\n/dev/disk ${root}/Archive ext2 rw 0 0\n'
+		+ '/dev/disk ${root}/Archive ext2 rw 0 0\nserver:/share ${root}/Share nfs rw 0 0\n'
+		+ 'tmpfs ${root}/Scratch tmpfs rw 0 0\n')!
+	desktop_use_user_home(home.clone())
+	for theme in [ThemeKind.default_, .macos] {
+		files_follow_theme(theme)
+		mut app := FilesContextApp{}
+		app.files.browser.read(home.clone())
+		app.refresh_volumes_from(mounts)
+		assert app.files.volumes.len == 4
+		size := ui.rect(0, 0, 450, 286)
+		tree := app.build(size)!
+		sidebar := files_sidebar_find(tree, 'files.sidebar') or { panic('missing sidebar') }
+		assert files_sidebar_find(sidebar, files_action_trash) != none
+		assert files_sidebar_find(tree, 'files.volumes.open') == none
+		home_row := files_sidebar_find(sidebar, 'files.location.home') or { panic('missing Home') }
+		assert home_row.children[0].image_path == 'builtin:toolbar_home'
+		assert sidebar.frame.height == size.height - files_header_height()
+		free_tree(tree)
+
+		app.pointer_event(.scroll, .no_button, -20, 20, 80, 450, 286)
+		scrolled := app.build(size)!
+		archive := files_sidebar_find(scrolled, 'files.volume.1') or { panic('missing Archive') }
+		assert archive.children[1].text == 'Archive'
+		assert archive.tooltip == '${root}/Archive'
+		share := files_sidebar_find(scrolled, 'files.volume.2') or { panic('missing Share') }
+		assert share.children[0].image_path == 'builtin:toolbar_network_drive'
+		assert files_sidebar_find(scrolled, 'files.volume.0') == none
+		assert files_sidebar_find(scrolled, 'files.volume.3') == none
+		free_tree(scrolled)
+
+		app.handle(files_action_trash)!
+		trash_tree := app.build(size)!
+		trash := files_sidebar_find(trash_tree, files_action_trash) or { panic('missing Trash') }
+		assert !trash.box.transparent
+		assert files_sidebar_find(trash_tree, 'files.trash.restore') != none
+		free_tree(trash_tree)
+		app.handle('files.trash.empty')!
+		confirm_tree := app.build(size)!
+		confirm := files_sidebar_find(confirm_tree, 'files.trash.confirm') or { panic('missing confirmation') }
+		assert confirm.frame.y + confirm.frame.height <= size.height
+		free_tree(confirm_tree)
+		app.handle('files.location.home')!
+		assert !app.trash_open && !app.trash.confirming
+
+		app.refresh_volumes_from(mounts)
+		app.handle('files.volume.1')!
+		assert app.files.current_path() == '${root}/Archive'
+		compact := ui.rect(0, 0, 320, 330)
+		app.handle(files_action_sidebar)!
+		overlaid := app.build(compact)!
+		assert files_sidebar_find(overlaid, 'files.volume.1') != none
+		free_tree(overlaid)
+		app.key_input('\x1b')
+		dismissed := app.build(compact)!
+		assert files_sidebar_find(dismissed, 'files.sidebar') == none
+		free_tree(dismissed)
+		app.close_app()
+		app.files.browser.free_entries()
+		unsafe { app.files.browser.path.free() }
+	}
+}

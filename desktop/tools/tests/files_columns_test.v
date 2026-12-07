@@ -171,7 +171,7 @@ fn test_miller_row_actions_keep_column_identity() {
 fn test_horizontal_swipes_pan_columns_in_both_themes_without_scrolling_rows() {
 	root := os.join_path(os.temp_dir(), 'vinix-files-horizontal-scroll-test')
 	os.mkdir_all(os.join_path(root, 'child')) or { panic(err) }
-	for index in 0 .. 20 {
+	for index in 0 .. 24 {
 		os.write_file(os.join_path(root, 'item-${index}.txt'), 'hello') or { panic(err) }
 	}
 	defer {

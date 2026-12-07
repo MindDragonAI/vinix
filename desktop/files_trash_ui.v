@@ -64,34 +64,41 @@ fn (mut trash FilesTrash) build(size ui.Rect) ui.Element {
 	width := int(size.width)
 	height := int(size.height)
 	inner := if width > 16 { width - 16 } else { 1 }
-	available := height - 246
+	button_columns := if inner >= 520 { 4 } else { 2 }
+	button_width := (inner + 8) / button_columns
+	hint_y := 40 + 4 / button_columns * 36
+	show_help := height >= hint_y + 66 + 48 + 104
+	rows_top := hint_y + if show_help { 66 } else { 2 }
+	available := height - rows_top - 104
 	trash.visible_rows = if available >= 48 { available / 48 } else { 1 }
 	if trash.visible_rows > files_trash_limit { trash.visible_rows = files_trash_limit }
 	trash.clamp_page()
 	mut children := frame_elements(18 + trash.visible_rows)
 	children << ui.label('', tr('files.trash.title'), ui.rect(8, 8, f64(inner), 26), ui.TextStyle{ color: body_text, size: 18 })
-	children << console_button('files.trash.back', 'files.trash.back', 8, 40, 136, false)
-	children << console_button('files.trash.refresh', 'files.trash.refresh', 152, 40, 92, false)
-	children << console_button('files.trash.restore', 'files.trash.restore', 252, 40, 150, false)
-	children << console_button('files.trash.empty', 'files.trash.empty', 410, 40, 132, false)
-	children << ui.label('', tr('files.trash.hint'), ui.rect(8, 76, f64(inner), 28), ui.TextStyle{ color: body_muted, size: 11, lines: 2 })
-	children << ui.label('', tr('files.trash.limited'), ui.rect(8, 108, f64(inner), 28), ui.TextStyle{ color: body_muted, size: 11, lines: 2 })
+	for i, action in ['files.trash.back', 'files.trash.refresh', 'files.trash.restore', 'files.trash.empty']! {
+		children << console_button(action, action, 8 + i % button_columns * button_width,
+			40 + i / button_columns * 36, button_width - 8, false)
+	}
+	if show_help {
+		children << ui.label('', tr('files.trash.hint'), ui.rect(8, f64(hint_y), f64(inner), 28), ui.TextStyle{ color: body_muted, size: 11, lines: 2 })
+		children << ui.label('', tr('files.trash.limited'), ui.rect(8, f64(hint_y + 32), f64(inner), 28), ui.TextStyle{ color: body_muted, size: 11, lines: 2 })
+	}
 	if trash.entries.len == 0 {
 		children << ui.label('', tr(if trash.damaged {
 			'files.trash.damaged'
 		} else {
 			'files.trash.empty_list'
-		}), ui.rect(8, 146, f64(inner), 24), ui.TextStyle{ color: body_muted, size: 12 })
+		}), ui.rect(8, f64(rows_top + 4), f64(inner), 24), ui.TextStyle{ color: body_muted, size: 12 })
 	}
 	for row in 0 .. trash.visible_rows {
 		index := trash.page * trash.visible_rows + row
-		if index >= trash.entries.len || 142 + (row + 1) * 48 > height - 104 { break }
+		if index >= trash.entries.len { break }
 		entry := &trash.entries[index]
 		mut labels := frame_elements(2)
 		label_width := if inner > 16 { inner - 16 } else { 1 }
 		labels << ui.label('', files_trash_name(entry.path), ui.rect(8, 3, f64(label_width), 20), ui.TextStyle{ color: body_text, size: 13 })
 		labels << ui.label('', entry.path, ui.rect(8, 23, f64(label_width), 19), ui.TextStyle{ color: body_muted, size: 11 })
-		children << ui.clickable_view(entry.action, ui.rect(8, f64(142 + row * 48), f64(inner), 44), ui.BoxStyle{
+		children << ui.clickable_view(entry.action, ui.rect(8, f64(rows_top + row * 48), f64(inner), 44), ui.BoxStyle{
 			bg:            if trash.selected == index { body_panel } else { app_surface }
 			radius:        4
 			border_color:  if trash.selected == index { app_accent } else { body_rule }
@@ -101,14 +108,18 @@ fn (mut trash FilesTrash) build(size ui.Rect) ui.Element {
 			border_bottom: 1
 		}, labels)
 	}
-	footer := if height > 104 { height - 104 } else { 0 }
-	children << console_button('files.trash.previous', 'files.trash.previous', 8, footer, 100, false)
-	children << console_button('files.trash.next', 'files.trash.next', 116, footer, 100, false)
+	minimum_footer := rows_top + if trash.entries.len > 0 { 48 } else { 28 }
+	footer := if height - 104 > minimum_footer { height - 104 } else { minimum_footer }
+	half := (inner + 8) / 2
+	nav_width := if half < 108 { half - 8 } else { 100 }
 	if trash.confirming {
-		children << ui.label('', tr('files.trash.confirm_hint'), ui.rect(8, f64(footer + 32), f64(inner), 26), ui.TextStyle{ color: body_text, size: 11, lines: 2 })
-		children << console_button('files.trash.confirm', 'files.trash.confirm', 8, footer + 64, 180, false)
-		children << console_button('files.trash.cancel', 'files.trash.cancel', 196, footer + 64, 100, false)
+		children << ui.label('', tr('files.trash.confirm_hint'), ui.rect(8, f64(footer), f64(inner), 42), ui.TextStyle{ color: body_text, size: 11, lines: 3 })
+		confirm_width := if half < 188 { half - 8 } else { 180 }
+		children << console_button('files.trash.confirm', 'files.trash.confirm', 8, footer + 44, confirm_width, false)
+		children << console_button('files.trash.cancel', 'files.trash.cancel', 16 + confirm_width, footer + 44, nav_width, false)
 	} else {
+		children << console_button('files.trash.previous', 'files.trash.previous', 8, footer, nav_width, false)
+		children << console_button('files.trash.next', 'files.trash.next', 16 + nav_width, footer, nav_width, false)
 		children << ui.label('', tr(trash.status), ui.rect(8, f64(footer + 34), f64(inner), 54), ui.TextStyle{ color: body_text, size: 12, lines: 3 })
 	}
 	return ui.screen(app_surface, children)
@@ -128,20 +139,36 @@ fn (mut a FilesContextApp) open_trash() {
 	a.files.info.close()
 	a.tag_picker = false
 	a.files.search_focused = false
+	a.files.sidebar_overlay = false
 	a.trash_open = true
 	a.trash.reload()
 }
 
-// Reserve an actual footer instead of covering the browser's last row.
-fn (a &FilesContextApp) trash_footer(size ui.Rect) []ui.Element {
+fn (mut a FilesContextApp) close_trash() {
+	a.trash_open = false
+	a.trash.confirming = false
+	a.refresh_to(a.files.current_path().clone())
+}
+
+fn (mut a FilesContextApp) build_trash(size ui.Rect) ui.Element {
+	left := files_content_left(int(size.width))
+	pane := a.trash.build(ui.rect(0, 0, size.width - left, size.height))
 	mut children := frame_elements(3)
-	top := if size.height > 34 { size.height - 34 } else { 0.0 }
-	children << ui.view('', ui.rect(0, top, size.width, 34), ui.BoxStyle{ bg: body_panel }, [])
-	children << console_button('files.trash.open', 'files.trash.open', 8, int(top) + 3, 96, false)
-	children << control_button('files.volumes.open', 'Volumes', ui.rect(112, top + 3, 90, control_height),
-		.normal, true)
-	if size.width > 216 && a.trash.status != 'files.trash.ready' {
-		children << ui.label('', tr(a.trash.status), ui.rect(208, top + 3, size.width - 216, 28), ui.TextStyle{ color: body_text, size: 11, lines: 2 })
-	}
-	return children
+	children << ui.view('', ui.rect(f64(left), 0, size.width - left, size.height),
+		ui.BoxStyle{ bg: app_surface }, pane.children)
+	a.files.add_sidebar(mut children, int(size.width), files_header_height(), int(size.height), true)
+	return ui.screen(app_surface, children)
+}
+
+fn (a &FilesContextApp) trash_status_height() int {
+	return if a.trash.status == 'files.trash.ready' { 0 } else { 28 }
+}
+
+fn (a &FilesContextApp) trash_status_bar(size ui.Rect) ui.Element {
+	height := a.trash_status_height()
+	mut children := frame_elements(1)
+	children << ui.label('', tr(a.trash.status), ui.rect(8, 0, size.width - 16, f64(height)),
+		ui.TextStyle{ color: body_text, size: 11, lines: 2 })
+	return ui.view('', ui.rect(0, size.height - height, size.width, f64(height)),
+		ui.BoxStyle{ bg: body_panel }, children)
 }

@@ -31,7 +31,7 @@ fn (mut a FilesContextApp) open_index_search() {
 	if a.index_search.index.roots.len == 0 {
 		if id := workflowcore.identify(home) { a.index_search.index.roots << workflowcore.SearchRoot{path: home.clone(), identity: id, enabled: true, contents: true} }
 	}
-	for volume in a.volumes {
+	for volume in a.files.volumes {
 		if a.index_search.index.roots.any(it.path == volume.path) { continue }
 		if id := workflowcore.identify(volume.path) { a.index_search.index.roots << workflowcore.SearchRoot{path: volume.path.clone(), identity: id, network: volume.network, removable: volume.removable} }
 	}

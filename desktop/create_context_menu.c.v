@@ -350,8 +350,6 @@ mut:
 	preview             FilesQuickLook
 	trash               FilesTrash
 	trash_open          bool
-	volumes             []FilesVolume
-	volumes_open        bool
 	selection           []string
 	selection_directory string
 	multi_select        bool
@@ -723,8 +721,7 @@ fn (mut a FilesContextApp) build(size ui.Rect) !ui.Element {
 	if a.settings_only {
 		return a.settings_window(size)
 	}
-	if a.trash_open { return a.trash.build(size) }
-	if a.volumes_open { return a.volumes_panel(size) }
+	if a.trash_open { return a.build_trash(size) }
 	if a.index_search.open { return a.index_panel(size) }
 	if a.document_choose { return a.document_open_panel(size) }
 	a.start_visible_thumbnails()
@@ -743,8 +740,11 @@ fn (mut a FilesContextApp) build(size ui.Rect) !ui.Element {
 	a.highlight_selection(mut content)
 	browser_children << content
 	browser_children << a.tab_strip(size)
-	browser_children << a.trash_footer(size)
-	if a.operation_open { browser_children << a.operation_panel(size) }
+	if a.operation_open {
+		browser_children << a.operation_panel(size)
+	} else if a.trash_status_height() > 0 {
+		browser_children << a.trash_status_bar(size)
+	}
 	root := ui.Element{ ...browser_root, frame: size, children: browser_children }
 	if a.tag_picker {
 		mut children := frame_elements(root.children.len + 1)
@@ -866,27 +866,42 @@ fn (mut a FilesContextApp) handle(event_id string) ! {
 		if a.context_path.len > 0 { a.toggle_selection(a.context_path) }
 		return
 	}
-	if !a.settings_only && a.volume_action(event_id) { return }
 	if event_id == files_settings_refresh {
 		a.reload_files_settings(desktop_home)
 		return
 	}
-	if !a.settings_only && event_id == 'files.trash.open' {
-		a.open_trash()
-		return
+	if !a.settings_only {
+		if event_id == files_action_sidebar && !a.files.info.open && !a.tag_picker {
+			a.files.sidebar_overlay = !a.files.sidebar_overlay
+			a.files.search_focused = false
+			return
+		}
+		if event_id == files_action_refresh_volumes {
+			a.refresh_volumes()
+			return
+		}
+		if event_id == files_action_trash {
+			if !a.trash_open { a.open_trash() }
+			return
+		}
+		if event_id != 'files.sidebar' { a.files.sidebar_overlay = false }
 	}
+	sidebar_folder := event_id.starts_with('files.location.')
+		|| event_id.starts_with(files_volume_action_prefix)
+		|| (event_id.starts_with(files_action_tag_prefix) && !event_id.starts_with(files_action_tag_row))
 	if a.trash_open {
 		if event_id == 'files.trash.back' {
-			a.trash_open = false
-			a.trash.confirming = false
-			current := a.files.current_path().clone()
-			a.refresh_to(current)
+			a.close_trash()
+			return
+		} else if sidebar_folder {
+			a.close_trash()
 		} else if event_id == 'files.trash.confirm' {
 			a.start_trash_empty() or { a.operation_error(err.msg()) }
+			return
 		} else {
 			a.trash.action(event_id)
+			return
 		}
-		return
 	}
 	if a.files.info.open {
 		if event_id == files_action_info_close { a.files.info.close() }
@@ -911,6 +926,11 @@ fn (mut a FilesContextApp) handle(event_id string) ! {
 			a.files.settings.save(desktop_home)
 			a.sync_index_tags(a.context_path)
 		}
+		return
+	}
+	if event_id.starts_with(files_volume_action_prefix) {
+		a.files.search_focused = false
+		a.open_volume(event_id)
 		return
 	}
 	// Finder's search field has the keyboard from a click on it until a click
@@ -987,9 +1007,7 @@ fn (mut a FilesContextApp) handle(event_id string) ! {
 		|| event_id == files_action_forward || event_id == files_action_view_list
 		|| event_id == files_action_view_columns || event_id == files_action_view_commander
 		|| event_id == files_action_pane_left || event_id == files_action_pane_right
-		|| event_id.starts_with('files.location.')
-		|| (event_id.starts_with(files_action_tag_prefix)
-			&& !event_id.starts_with(files_action_tag_row)) {
+		|| sidebar_folder {
 		a.clear_context_path()
 	}
 	a.handle_browser_action(event_id, desktop_home)!
@@ -1051,16 +1069,20 @@ fn (mut a FilesContextApp) pointer_event(phase AppPointerPhase, button AppPointe
 	if a.index_search.open { if phase == .scroll { a.index_search.scroll = files_clamp(a.index_search.scroll - scroll, if a.index_search.results.len > 0 { a.index_search.results.len - 1 } else { 0 }) }; return }
 	tabs_height := a.tabs_height()
 	browser_y := y - if files_catalina && y < files_header_height() { 0 } else { tabs_height }
-	if !a.settings_only && !a.trash_open && !a.preview.open && !a.volumes_open && !a.files.info.open && !a.tag_picker && a.workflow_drag(phase, button, x, browser_y, width) { return }
-	if a.volumes_open { return }
 	if a.trash_open {
 		if phase == .scroll {
-			a.trash.page -= scroll
-			a.trash.confirming = false
-			a.trash.clamp_page()
+			if a.files.pointer_over_sidebar(x, y) {
+				a.files.scroll_sidebar(scroll)
+			} else {
+				a.trash.page -= scroll
+				a.trash.confirming = false
+				a.trash.clamp_page()
+			}
 		}
 		return
 	}
+	if !a.settings_only && !a.preview.open && !a.files.info.open && !a.tag_picker
+		&& a.workflow_drag(phase, button, x, browser_y, width) { return }
 	if a.settings_only {
 		if phase == .scroll && a.settings_tab == 1 {
 			a.settings_scroll = files_clamp(a.settings_scroll - scroll,
@@ -1109,7 +1131,8 @@ fn (mut a FilesContextApp) key_input(input string) {
 	a.follow_theme()
 	if a.document_choose { if input == '\x1b' { a.document_choose = false }; return }
 	if a.index_search.open { a.index_key(input); return }
-	if !a.settings_only && !a.files.search_focused && !a.trash_open && !a.preview.open && !a.tag_picker && !a.files.info.open && !a.volumes_open && a.rename_path.len == 0 && a.workflow_key(input) { return }
+	if input == '\x1b' && a.files.sidebar_overlay { a.files.sidebar_overlay = false; return }
+	if !a.settings_only && !a.files.search_focused && !a.trash_open && !a.preview.open && !a.tag_picker && !a.files.info.open && a.rename_path.len == 0 && a.workflow_key(input) { return }
 	if a.trash_open {
 		a.trash.key(input)
 		return
@@ -1148,8 +1171,8 @@ fn (mut a FilesContextApp) close_app() {
 	a.index_search.close()
 	a.close_workflows()
 	a.clear_volumes()
-	unsafe { a.volumes.free() }
-	a.volumes = []FilesVolume{}
+	unsafe { a.files.volumes.free() }
+	a.files.volumes = []FilesVolume{}
 	a.trash.close()
 	a.preview.close()
 	a.files.info.close()

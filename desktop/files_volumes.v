@@ -2,40 +2,66 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui
 import desktop.workflowcore
 
+const files_volume_action_prefix = 'files.volume.'
+const files_action_refresh_volumes = 'files.volumes.refresh'
+
 struct FilesVolume {
-	path string
-	label string
-	action string
-	device u64
-	inode u64
-	network bool
-	removable bool
+	path            string
+	label           string
+	action          string
+	device          u64
+	inode           u64
+	network         bool
+	removable       bool
+	show_in_sidebar bool
 }
 
 fn (mut a FilesContextApp) clear_volumes() {
-	for volume in a.volumes { unsafe { volume.path.free(); volume.label.free(); volume.action.free() } }
-	a.volumes.clear()
+	for volume in a.files.volumes {
+		unsafe { volume.path.free(); volume.label.free(); volume.action.free() }
+	}
+	a.files.volumes.clear()
 }
 
 fn (mut a FilesContextApp) refresh_volumes() {
+	a.refresh_volumes_from('/proc/mounts')
+}
+
+fn (mut a FilesContextApp) refresh_volumes_from(mounts_path string) {
 	a.clear_volumes()
 	mut inventory := DiskUtilityApp{}
 	// The raw collector expects typed backing arrays, as refresh_sources does.
 	inventory.prepare_snapshot()
-	inventory.collect_mounts('/proc/mounts')
+	inventory.collect_mounts(mounts_path)
 	defer { inventory.close_app() }
+	if a.files.volumes.cap == 0 {
+		a.files.volumes = []FilesVolume{cap: inventory.mounts.len}
+		unsafe { a.files.volumes.flags |= .noslices }
+	}
 	for mount in inventory.mounts {
-		if mount.filesystem in ['proc', 'sysfs', 'devtmpfs', 'devpts', 'cgroup', 'cgroup2'] { continue }
+		if mount.filesystem in ['proc', 'sysfs', 'devtmpfs', 'devpts', 'cgroup', 'cgroup2']! { continue }
+		if a.files.volumes.any(it.path == mount.target) { continue }
 		info := workflowcore.identify(mount.target) or { continue }
 		if !info.directory() { continue }
-		network := mount.filesystem in ['nfs', 'nfs4', 'cifs', 'smb3', 'sshfs', 'fuse.sshfs', '9p']
+		network := mount.filesystem in ['nfs', 'nfs4', 'cifs', 'smb3', 'sshfs', 'fuse.sshfs', '9p']!
 		removable := mount.target.starts_with('/media/') || mount.target.starts_with('/mnt/') || mount.target.starts_with('/run/media/')
-		index := a.volumes.len.str()
-		kind := if network { 'Network' } else if removable { 'Removable' } else { 'Local' }
-		a.volumes << FilesVolume{path: mount.target.clone(), label: '${mount.target} (${kind}, ${mount.filesystem})', action: 'files.volume.${index}', device: info.device, inode: info.inode, network: network, removable: removable}
+		index := a.files.volumes.len.str()
+		name_start := (mount.target.last_index('/') or { -1 }) + 1
+		a.files.volumes << FilesVolume{
+			path: mount.target.clone()
+			label: if name_start < mount.target.len { mount.target[name_start..] } else { mount.target.clone() }
+			action: files_volume_action_prefix + index
+			device: info.device
+			inode: info.inode
+			network: network
+			removable: removable
+			// Computer already represents /. Hide virtual system mounts in the
+			// sidebar while retaining their roots for path and Trash lookup.
+			show_in_sidebar: mount.target != '/' && (removable || (mount.filesystem != 'tmpfs'
+				&& !file_context_path_inside(mount.target, '/run')))
+		}
 		unsafe { index.free() }
 	}
 }
@@ -58,14 +84,14 @@ fn (mut a FilesContextApp) trash_for_path(path string) {
 	if !file_context_path_inside(path, home) {
 		a.refresh_volumes()
 		root = ''
-		for volume in a.volumes {
+		for volume in a.files.volumes {
 			if file_context_path_inside(path, volume.path) && volume.path.len > root.len { root = volume.path }
 		}
 		if root == '' { a.trash.status = 'files.trash.unavailable'; return }
 	} else {
 		// A removable mount beneath Home still owns its own Trash.
 		a.refresh_volumes()
-		for volume in a.volumes {
+		for volume in a.files.volumes {
 			if volume.path.len > home.len && file_context_path_inside(path, volume.path) && volume.path.len > root.len { root = volume.path }
 		}
 	}
@@ -76,31 +102,22 @@ fn (mut a FilesContextApp) trash_for_path(path string) {
 	unsafe { owned.free() }
 }
 
-fn (a &FilesContextApp) volumes_panel(size ui.Rect) ui.Element {
-	mut rows := frame_elements(a.volumes.len + 3)
-	rows << ui.button('files.volumes.close', 'Close', ui.rect(8, 8, 100, 28), ui.BoxStyle{bg: body_panel}, ui.TextStyle{color: body_text, size: 12})
-	rows << ui.button('files.volumes.refresh', 'Refresh volumes', ui.rect(116, 8, 160, 28), ui.BoxStyle{bg: body_panel}, ui.TextStyle{color: body_text, size: 12})
-	for i, volume in a.volumes {
-		if 44 + (i + 1) * 32 > int(size.height) { break }
-		rows << ui.button(volume.action, volume.label, ui.rect(8, f64(44 + i * 32), size.width - 16, 30), ui.BoxStyle{bg: body_panel}, ui.TextStyle{color: body_text, size: 12, align: .left})
+fn (mut a FilesContextApp) open_volume(action string) {
+	for volume in a.files.volumes {
+		if volume.action != action { continue }
+		if current := workflowcore.identify(volume.path) {
+			if current.device == volume.device && current.inode == volume.inode && current.directory() {
+				a.files.note_location()
+				a.files.navigate_to(volume.path)
+				a.clear_context_path()
+				if a.files.current_path() != a.selection_directory { a.clear_selection_paths() }
+				return
+			}
+		}
+		message := tr_fill('files.cannot_open', volume.path)
+		a.operation_error(message)
+		unsafe { message.free() }
+		a.refresh_volumes()
+		return
 	}
-	return ui.screen(app_surface, rows)
-}
-
-fn (mut a FilesContextApp) volume_action(event string) bool {
-	if event == 'files.volumes.open' || event == 'files.volumes.refresh' { a.refresh_volumes(); a.volumes_open = true; return true }
-	if event == 'files.volumes.close' { a.volumes_open = false; return true }
-	if !event.starts_with('files.volume.') { return false }
-	index := event['files.volume.'.len..].int()
-	if index < 0 || index >= a.volumes.len { return true }
-	volume := a.volumes[index]
-	current := workflowcore.identify(volume.path) or { a.trash.status = 'files.trash.unavailable'; return true }
-	if current.device != volume.device || current.inode != volume.inode || !current.directory() {
-		a.trash.status = 'files.trash.unavailable'
-		return true
-	}
-	a.files.navigate_to(volume.path)
-	a.volumes_open = false
-	a.clear_context_path()
-	return true
 }

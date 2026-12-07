@@ -161,7 +161,7 @@ const files_folder_icon = u32(0x5b8def)
 const files_file_icon = u32(0x9aa5b5)
 const files_sidebar_bg = u32(0xf3f5f9)
 const files_sidebar_selected = u32(0xdfe7f5)
-const files_sidebar_icon = u32(0x6d82a0)
+const files_sidebar_glyph = u32(0x586b84)
 // The default theme's Files toolbar: borderless icon buttons, and the views as
 // one segmented control whose chosen segment is a raised white tile.
 const files_toolbar_glyph = u32(0x465264)
@@ -215,7 +215,6 @@ const finder_sidebar_rule = u32(0xd4d4d4)
 const finder_sidebar_selected = u32(0xc3c3c3)
 const finder_sidebar_heading = u32(0x6e6e6e)
 const finder_sidebar_icon = u32(0x6c6c6c)
-const finder_sidebar_row_height = 26
 const finder_text = u32(0x262626)
 const finder_text_muted = u32(0x808080)
 const finder_selection = u32(0x0063e1)

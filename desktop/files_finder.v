@@ -535,7 +535,14 @@ fn (mut a FileBrowserApp) finder_toolbar(width int) ui.Element {
 		back_x + half + 1, half, a.history_forward.len > 0, finder_control_glyph)
 
 	// The views, as one segmented control, then the settings and Edit Tags.
-	after_back := back_x + 2 * half + 1 + finder_gap + 1
+	mut after_back := back_x + 2 * half + 1 + finder_gap + 1
+	if files_content_left(width) == 0 {
+		finder_bezel(mut items, after_back, half)
+		finder_control(mut items, files_action_sidebar, tr('files.sidebar.locations'),
+			files_sidebar_icon('builtin:toolbar_sidebar', 'builtin:column_view'),
+			after_back, half, true, finder_control_glyph)
+		after_back += half + finder_gap
+	}
 	group_width := 3 * finder_segment_width + 3 * (finder_gap + finder_button_width)
 	views_x := if width - finder_search_width - finder_control_inset - 24 - group_width >= finder_views_x {
 		finder_views_x
@@ -644,105 +651,6 @@ fn (mut a FileBrowserApp) tag_action(id int) string {
 	return action
 }
 
-// Section headings sit ten pixels below the section before and nineteen
-// above their first row, whose selection leaves a pixel above and below it.
-const finder_heading_gap = 10
-const finder_heading_to_row = 19
-
-fn finder_sidebar_heading(mut rows []ui.Element, text string, y int) {
-	rows << ui.label('', text, ui.rect(10, f64(y), finder_sidebar_width - 20, 20), ui.TextStyle{
-		color: finder_sidebar_heading
-		size:  11
-		bold:  true
-	})
-}
-
-fn finder_sidebar_row(mut rows []ui.Element, action string, y int, selected bool, contents []ui.Element) {
-	rows << ui.clickable_view(action, ui.rect(0, f64(y + 1), finder_sidebar_width,
-		finder_sidebar_row_height - 2), ui.BoxStyle{
-		bg:          finder_sidebar_selected
-		transparent: !selected
-	}, contents)
-}
-
-// finder_sidebar_height is how tall the sidebar's contents are, for scrolling.
-fn (a &FileBrowserApp) finder_sidebar_height() int {
-	favorites := files_locations.len - 1
-	mut height := 5 + finder_heading_to_row + favorites * finder_sidebar_row_height
-	height += finder_heading_gap + finder_heading_to_row + finder_sidebar_row_height
-	mut tags := 0
-	for tag in a.settings.tags {
-		if tag.sidebar {
-			tags++
-		}
-	}
-	if tags > 0 {
-		height += finder_heading_gap + finder_heading_to_row + tags * finder_sidebar_row_height
-	}
-	return height + 4
-}
-
-fn (mut a FileBrowserApp) finder_sidebar(height int) ui.Element {
-	mut rows := frame_elements(files_locations.len + a.settings.tags.len + 4)
-	mut heading_y := 5 - a.sidebar_scroll
-	finder_sidebar_heading(mut rows, tr('files.sidebar.favorites'), heading_y)
-	mut y := heading_y + finder_heading_to_row
-	current := a.current_path()
-	for index, location in files_locations {
-		if index == files_locations.len - 1 {
-			heading_y = y + finder_heading_gap
-			finder_sidebar_heading(mut rows, tr('files.sidebar.locations'), heading_y)
-			y = heading_y + finder_heading_to_row
-		}
-		if y + finder_sidebar_row_height > 0 && y < height {
-			mut contents := frame_elements(2)
-			contents << ui.Element{
-				...ui.image('', location.icon, ui.rect(17, 3, 18, 18))
-				text_style: ui.TextStyle{
-					color: finder_sidebar_icon
-				}
-			}
-			contents << ui.label('', location.display_title(), ui.rect(40, 0, finder_sidebar_width - 44,
-				finder_sidebar_row_height - 2), ui.TextStyle{
-				color: finder_text
-				size:  13
-			})
-			finder_sidebar_row(mut rows, location.action, y, a.active_tag_id < 0
-				&& current == location.path, contents)
-		}
-		y += finder_sidebar_row_height
-	}
-	mut first_tag := true
-	for tag in a.settings.tags {
-		if !tag.sidebar {
-			continue
-		}
-		if first_tag {
-			heading_y = y + finder_heading_gap
-			finder_sidebar_heading(mut rows, tr('files.settings.tags'), heading_y)
-			y = heading_y + finder_heading_to_row
-			first_tag = false
-		}
-		if y + finder_sidebar_row_height > 0 && y < height {
-			mut contents := frame_elements(2)
-			contents << ui.view('', ui.rect(21, 6, 12, 12), ui.BoxStyle{
-				bg:     tag.color
-				radius: 6
-			}, [])
-			contents << ui.label('', tag.display_name(), ui.rect(41, 0, finder_sidebar_width - 45,
-				finder_sidebar_row_height - 2), ui.TextStyle{
-				color: finder_text
-				size:  13
-			})
-			finder_sidebar_row(mut rows, a.tag_action(tag.id), y, a.active_tag_id == tag.id, contents)
-		}
-		y += finder_sidebar_row_height
-	}
-	return ui.clickable_view('files.sidebar', ui.rect(0, f64(files_header_height()), finder_sidebar_width,
-		f64(height)), ui.BoxStyle{
-		bg: finder_sidebar_bg
-	}, rows)
-}
 
 // ── Columns ────────────────────────────────────────────────────────
 

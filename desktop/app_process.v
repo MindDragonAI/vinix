@@ -79,7 +79,8 @@ const app_extended_window_title = u32(512)
 // The hosted client accepts a Kitty key record and its legacy text fallback.
 const app_extended_physical_keys = u32(1024)
 const app_extended_battery_history = u32(2048)
-const app_extended = app_extended_luna | app_extended_taskbar_visibility | app_extended_client_frame | app_extended_toolbar_glyphs | app_extended_pointer_speed | app_extended_controls | app_extended_wallpapers | app_extended_settings_icons | app_extended_renderer | app_extended_window_title | app_extended_battery_history
+const app_extended_files_sidebar_icons = u32(4096)
+const app_extended = app_extended_luna | app_extended_taskbar_visibility | app_extended_client_frame | app_extended_toolbar_glyphs | app_extended_pointer_speed | app_extended_controls | app_extended_wallpapers | app_extended_settings_icons | app_extended_renderer | app_extended_window_title | app_extended_battery_history | app_extended_files_sidebar_icons
 const app_extended_option = '--app-extended='
 const app_extended_mark = [u8(`V`), `E`, `X`, `T`]!
 
