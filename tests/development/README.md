@@ -342,6 +342,7 @@ are refused before creating state. The reference catalog is:
 | Profile | Required `bin` entries |
 | --- | --- |
 | `make` | `make`, `cc`, `sh` |
+| [`make-pkgconfig`](make-pkgconfig.md) | `make`, `cc`, `sh`, `pkgconf`, `readelf`, with the packaged zlib headers, library and metadata |
 | `ninja` | `ninja`, `cc`, `sh` |
 | `cmake` | `cmake`, `ninja`, `cc`, `sh` |
 | `sqlite` | `sqlite3` |

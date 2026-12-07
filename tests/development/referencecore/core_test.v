@@ -78,6 +78,61 @@ fn test_a_version_command_or_forged_executable_pin_cannot_qualify_a_project() {
 	}
 }
 
+fn test_make_pkgconfig_requires_the_qualified_dependency_workflow() {
+	work := '/home/developer/reference-a/work'
+	profile := 'make-pkgconfig'
+	project := work + '/qualification/' + profile
+	bin := '/opt/reference/bin/'
+	qualifier := 'a'.repeat(64)
+	tool_hash := 'b'.repeat(64)
+	elf_hash := 'c'.repeat(64)
+	mut tools := map[string]devcore.Pin{}
+	for name in ['make', 'cc', 'sh', 'pkgconf', 'readelf'] {
+		tools[name] = devcore.Pin{bin + name, tool_hash}
+	}
+	make_args := ['CC=' + bin + 'cc', 'PKGCONF=' + bin + 'pkgconf', 'SDK=/opt/reference']
+	argv := [[bin + 'pkgconf', '--define-variable=prefix=/opt/reference', '--cflags', '--libs',
+		'/opt/reference/lib/pkgconfig/zlib.pc'], [bin + 'make', '-j2', ...make_args],
+		[bin + 'make', '-q', ...make_args], [bin + 'readelf', '-d', 'project'], [project + '/project']]
+	mut receipts := []Command{}
+	for i, args in argv {
+		receipts << Command{
+			argv: args
+			executable_sha256: if i == 4 { elf_hash } else { tool_hash }
+			log: project + '/command-' + i.str() + '.log'
+		}
+	}
+	report := Report{
+		schema: 1
+		kernel: 'Vinix'
+		architecture: 'aarch64'
+		uid: 1000
+		context: 'vinix-native'
+		runner_sha256: qualifier
+		requested: [profile]
+		command_timeout_seconds: 600
+		complete: true
+		all_selected_passed: true
+		results: [Verdict{profile: profile, status: 'passed', commands: receipts}]
+	}
+	mut outputs := {
+		'qualification/make-pkgconfig/main.o': 'd'.repeat(64)
+		'qualification/make-pkgconfig/roundtrip.o': 'e'.repeat(64)
+		'qualification/make-pkgconfig/project': elf_hash
+		'qualification/make-pkgconfig/project.data': 'f'.repeat(64)
+	}
+	verify_report(json2.encode(report), 'aarch64', [profile], qualifier, tools, work, outputs)!
+	changed := receipts[..2].clone()
+	incomplete := Report{...report, results: [Verdict{...report.results[0], commands: changed}]}
+	if _ := verify_report(json2.encode(incomplete), 'aarch64', [profile], qualifier, tools, work, outputs) {
+		assert false, 'a build alone qualified the project'
+	}
+	outputs.delete('qualification/make-pkgconfig/roundtrip.o')
+	if _ := verify_report(json2.encode(report), 'aarch64', [profile], qualifier, tools, work, outputs) {
+		assert false, 'missing zlib object accepted'
+	}
+}
+
 fn test_node_scripts_are_pinned_inside_the_sdk_and_use_the_pinned_interpreter() {
 	root := sourcecommand.temporary('vinix-reference-node')!
 	defer { os.rmdir_all(root) or {} }

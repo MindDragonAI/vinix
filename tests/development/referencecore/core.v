@@ -6,7 +6,7 @@ import json2
 import os
 import tools.development.devcore
 
-pub const catalog = ['make', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
+pub const catalog = ['make', 'make-pkgconfig', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
 	'go', 'go-module', 'java', 'http']
 
 pub struct Settings {
@@ -21,6 +21,7 @@ pub fn required_tools(profiles []string) []string {
 	for profile in profiles {
 		selected := match profile {
 			'make' { ['make', 'cc', 'sh'] }
+			'make-pkgconfig' { ['make', 'cc', 'sh', 'pkgconf', 'readelf'] }
 			'cmake' { ['cmake', 'ninja', 'cc', 'sh'] }
 			'ninja' { ['ninja', 'cc', 'sh'] }
 			'sqlite' { ['sqlite3'] }
@@ -71,6 +72,20 @@ pub fn options(root string, selection string, arch string) !Settings {
 		return error('reference musl runtime must be an ordinary file inside the SDK')
 	}
 	elf(base + '/lib/libc.so', arch)!
+	if 'make-pkgconfig' in profiles {
+		for name in ['include/zlib.h', 'include/zconf.h', 'lib/pkgconfig/zlib.pc'] {
+			path := base + '/' + name
+			if os.lstat(path)!.get_filetype() != .regular || !os.real_path(path).starts_with(base + '/') {
+				return error('zlib SDK input must be an ordinary file inside the SDK: ' + name)
+			}
+		}
+		runtime := os.real_path(base + '/lib/libz.so.1')
+		if !runtime.starts_with(base + '/lib/') || !os.is_file(runtime)
+			|| os.real_path(base + '/lib/libz.so') != runtime {
+			return error('zlib linker and runtime paths must use the same library inside the SDK')
+		}
+		elf(runtime, arch)!
+	}
 	return Settings{base, profiles, tools}
 }
 
@@ -116,6 +131,7 @@ pub fn artifacts(profiles []string) []string {
 		base := 'qualification/' + name + '/'
 		match name {
 			'sqlite' { paths << base + 'project.db' }
+			'make-pkgconfig' { paths << [base + 'main.o', base + 'roundtrip.o', base + 'project', base + 'project.data'] }
 			'node' { paths << [base + 'project.js', base + 'project.data'] }
 			'typescript' { paths << [base + 'project.ts', base + 'project.js', base + 'project.data'] }
 			'npm' { paths << [base + 'vinix-local-dependency-1.0.0.tgz', base + 'package-lock.json',
@@ -189,6 +205,14 @@ fn commands(profile string, work string, arch string) [][]string {
 	bin := '/opt/reference/bin/'
 	match profile {
 		'make' { return [[bin + 'make', 'CC=' + bin + 'cc'], [work + '/project']] }
+		'make-pkgconfig' {
+			sdk := '/opt/reference'
+			make_args := ['CC=' + bin + 'cc', 'PKGCONF=' + bin + 'pkgconf', 'SDK=' + sdk]
+			return [[bin + 'pkgconf', '--define-variable=prefix=' + sdk, '--cflags', '--libs',
+				sdk + '/lib/pkgconfig/zlib.pc'], [bin + 'make', '-j2', ...make_args],
+				[bin + 'make', '-q', ...make_args], [bin + 'readelf', '-d', 'project'],
+				[work + '/project']]
+		}
 		'ninja' { return [[bin + 'ninja'], [work + '/project']] }
 		'cmake' { return [[bin + 'cmake', '-S', '.', '-B', 'build', '-G', 'Ninja', '-DCMAKE_C_COMPILER=' + bin + 'cc'],
 			[bin + 'cmake', '--build', 'build'], [work + '/build/project']] }
@@ -284,7 +308,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['node', 'typescript', 'npm', 'rust', 'cargo', 'go-module'] {
+		if profile in ['make-pkgconfig', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }

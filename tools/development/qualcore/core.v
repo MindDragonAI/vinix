@@ -7,7 +7,7 @@ import json2
 import os
 import time
 
-pub const catalog = ['c', 'cpp', 'v', 'v-module', 'node', 'typescript', 'rust', 'cargo', 'go', 'go-module', 'java', 'make',
+pub const catalog = ['c', 'cpp', 'v', 'v-module', 'node', 'typescript', 'rust', 'cargo', 'go', 'go-module', 'java', 'make', 'make-pkgconfig',
 	'cmake', 'ninja', 'npm', 'gdb', 'sqlite', 'http']
 const marker = 'VINIX-TOOLCHAIN:PASS'
 
