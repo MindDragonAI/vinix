@@ -33,6 +33,7 @@ pub:
 	ssh_port         int
 	shared_directory string
 	guest_agent      bool
+	guest_agent_timeout_seconds int = 5
 	serial_console   bool
 	start_paused     bool
 }
@@ -74,6 +75,9 @@ fn validate_settings(config Config) ! {
 		|| config.ssh_port < 0 || config.ssh_port > 65535 || config.ssh_port != 0 && !config.network
 		|| config.jit && config.accelerator != 'tcg' {
 		return error('invalid VM configuration')
+	}
+	if config.guest_agent_timeout_seconds < 1 || config.guest_agent_timeout_seconds > 120 {
+		return error('guest_agent_timeout_seconds must be between 1 and 120')
 	}
 	if config.disk_bus != 'virtio' && (config.disk_bus != 'sata' || config.architecture != 'x86_64') {
 		return error('disk bus must be virtio or x86_64 SATA')

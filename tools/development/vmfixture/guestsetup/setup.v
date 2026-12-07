@@ -46,6 +46,11 @@ pub const mount = 'modprobe 9pnet_virtio && mkdir -p /mnt/vinix && ' +
 	'mount -t 9p -o trans=virtio,version=9p2000.L vinix-share /mnt/vinix && ' +
 	'sh /mnt/vinix/setup'
 pub const queries = ['guest-ping', 'guest-info', 'guest-osinfo', 'guest-network']
+pub const direct_queries = ['guest-ping', 'guest-info', 'guest-network']
+pub const direct_agent_commands = ['guest-info', 'guest-network-get-interfaces', 'guest-ping',
+	'guest-sync-delimited']
+pub const direct_agent_ready = 'VINIX_NATIVE_VM_X86_AGENT_READY'
+pub const direct_poweroff = 'poweroff\n'
 pub const readback = 'test "$(id -un)" = vmcheck && test "$(id -u)" -ne 0 && cat /mnt/vinix/share-proof'
 pub const installed_port = 2222
 pub const installed_share = '/opt/vm-guest-share'
@@ -88,6 +93,21 @@ pub fn check(results map[string]string) !string {
 	if enabled != ['guest-get-osinfo', 'guest-info', 'guest-network-get-interfaces', 'guest-ping',
 		'guest-sync-delimited'] {
 		return error('guest agent does not enforce the configured read-only commands')
+	}
+	return info.version
+}
+
+pub fn check_direct(results map[string]string) !string {
+	info := json2.decode[AgentInfo](results['guest-info'])!
+	interfaces := json2.decode[[]AgentInterface](results['guest-network'])!
+	if json2.decode[map[string]json2.Any](results['guest-ping'])!.len != 0 || info.version == ''
+		|| interfaces.len != 1 || interfaces[0].name != 'lo' {
+		return error('expected a running guest agent on an isolated Alpine guest')
+	}
+	mut enabled := info.supported_commands.filter(it.enabled).map(it.name)
+	enabled.sort()
+	if enabled != direct_agent_commands {
+		return error('guest agent does not enforce the configured direct-boot commands')
 	}
 	return info.version
 }

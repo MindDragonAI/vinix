@@ -334,12 +334,13 @@ With that transport enabled and a running guest agent, query it from the host:
 
 These commands return JSON for agent health, agent version/capabilities,
 guest OS details and guest interfaces respectively. Integer counters retain
-their exact values. Each exchange has a five-second socket deadline, a 1 MiB
-total receive budget including discarded stale data, and a JSON nesting limit
-of 64. Missing, disabled, paused or unresponsive agents fail without starting
-the VM or changing its configuration. Guest policy errors are returned to the
-caller. No arbitrary RPC, guest execution, file access, freeze, password change
-or time adjustment is exposed by this CLI.
+their exact values. Each exchange has a five-second socket deadline by
+default. Set `guest_agent_timeout_seconds` to an integer from 1 through 120
+for a slow guest. The 1 MiB total receive budget includes discarded stale data,
+and the JSON nesting limit is 64. Missing, disabled, paused or unresponsive
+agents fail without starting the VM or changing its configuration. Guest
+policy errors are returned to the caller. No arbitrary RPC, guest execution,
+file access, freeze, password change or time adjustment is exposed by this CLI.
 
 The client follows QEMU's
 [guest-agent synchronization protocol](https://www.qemu.org/docs/master/interop/qemu-ga-ref.html#command-guest-sync-delimited):

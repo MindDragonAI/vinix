@@ -5,10 +5,11 @@ module main
 import json2
 import os
 import tools.development.devcore
+import tools.development.vmcore
 import tools.development.vmfixture.guestsetup
 
 const usage = 'Usage: installed-host BASE_INSTALLER_ISO BASE_SHA256 NESTED_FIXTURE_ISO NESTED_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE [--guest-integration APK_REPO REPO_SHA256 SSH_ROOT SSH_ROOT_SHA256]\n       installed-host --readback STOPPED_STATE [--guest-integration]'
-const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct]'
+const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct | --x86-direct-agent] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct | --x86-direct-agent]'
 const modules = ['initramfs.tar.gz', 'nested-install-overlay.tar.gz', 'nested-install-openssl.tar.gz']
 const nested_logs = ['VM_DISK_INSTALLED', 'VM_DISK_BOOTED', 'VM_DISK_PERSISTED']
 const x86_logs = ['VM_X86_MEDIA_BOOTED', 'VM_X86_MEDIA_PERSISTED']
@@ -18,6 +19,20 @@ enum GuestBoot {
 	arm64
 	x86_media
 	x86_direct
+	x86_direct_agent
+}
+
+fn (boot GuestBoot) direct() bool {
+	return boot in [.x86_direct, .x86_direct_agent]
+}
+
+fn parse_guest_boot(flag string) GuestBoot {
+	return match flag {
+		'--x86-direct' { .x86_direct }
+		'--x86-direct-agent' { .x86_direct_agent }
+		'--x86-media' { .x86_media }
+		else { .arm64 }
+	}
 }
 
 fn run(args []string, log string) ! {
@@ -86,9 +101,17 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	}
 	inputs := if x86 { ['/opt/qemu/qemu-system-x86_64', '/opt/code.fd', '/opt/vars.fd'] }
 		else { ['/opt/qemu/qemu-system-aarch64', '/opt/packages/aarch64/APKINDEX.tar.gz', '/usr/bin/vinix-vm'] }
-	boot_inputs := if boot == .x86_direct { ['/opt/linux-kernel', '/opt/linux-initrd'] } else { ['/opt/installer.iso'] }
+	boot_inputs := if boot.direct() { ['/opt/linux-kernel', '/opt/linux-initrd'] } else { ['/opt/installer.iso'] }
 	for path in ['/opt/vm.json', '/usr/bin/qemu-img', ...boot_inputs, ...inputs] {
 		if !os.is_file(root + path) { return error('nested fixture inputs are missing ${path}') }
+	}
+	if boot.direct() {
+		configuration := json2.decode[vmcore.Config](os.read_file(root + '/opt/vm.json')!, strict: true)!
+		agent := boot == .x86_direct_agent
+		if configuration.guest_agent != agent || agent && (!configuration.serial_console
+			|| configuration.network || configuration.shared_directory != '') {
+			return error('expected matching direct-boot guest agent, an isolated guest and a private serial channel')
+		}
 	}
 	staged_manager := root + '/usr/bin/vinix-vm'
 	os.cp(manager.path, staged_manager)!
@@ -103,7 +126,8 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 		'-d', 'installed_host']
 	if integration.len != 0 { generate << ['-d', 'vm_guest_integration'] }
 	if extended_login { generate << ['-d', 'vm_x86_extended_login'] }
-	if boot == .x86_direct { generate << ['-d', 'vm_x86_direct'] }
+	if boot.direct() { generate << ['-d', 'vm_x86_direct'] }
+	if boot == .x86_direct_agent { generate << ['-d', 'vm_x86_direct_agent'] }
 	run([...generate, '-o', generated, init_source], state + '/generate-init.log')!
 	runtime := os.dir(os.real_path(v)) + '/vlib/os/execute_capture_nix.c'
 	if !os.is_file(runtime) { return error('could not find the V process runtime source') }
@@ -126,8 +150,12 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 		...extras] {
 		pins << devcore.Pin{path, devcore.file_hash(path)!}
 	}
+	if integration.len != 0 || boot == .x86_direct_agent {
+		setup := repo + '/tools/development/vmfixture/guestsetup/setup.v'
+		pins << devcore.Pin{setup, devcore.file_hash(setup)!}
+	}
 	if integration.len != 0 {
-		for path in [repo + '/tools/development/vmfixture/guestsetup/setup.v', root + '/usr/bin/ssh',
+		for path in [root + '/usr/bin/ssh',
 			root + '/usr/lib/libcrypto.so.3', root + '/opt/vm-known-hosts',
 			root + guestsetup.installed_share + '/host.pub'] {
 			pins << devcore.Pin{path, devcore.file_hash(path)!}
@@ -176,12 +204,15 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 	logs := match boot {
 		.arm64 { nested_logs }
 		.x86_media { x86_logs }
-		.x86_direct { direct_logs }
+		.x86_direct, .x86_direct_agent { direct_logs }
 	}
 	mut files := [...logs.map(it + '.log'), 'disk.qcow2']
 	if integration {
 		files << ['VM_GUEST_INTEGRATION.log', 'ssh-readback.txt', 'ssh-no-key.log', 'loopback-listener.txt']
 		files << guestsetup.queries.map(it + '.json')
+	}
+	if boot == .x86_direct_agent {
+		for marker in logs { files << guestsetup.direct_queries.map('${marker}-${it}.json') }
 	}
 	for name in files {
 		from := '/home/developer/vm/' + name
@@ -200,9 +231,19 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 		if boot == .arm64 && index != 0 && !log.contains('/dev/vda2 / ext4 rw') {
 			return error('inner guest did not report its installed root in ${marker}')
 		}
-		if boot == .x86_direct && !log.split_into_lines().any(it.starts_with('NATIVE VM LINUX DIRECT: ')
+		if boot.direct() && !log.split_into_lines().any(it.starts_with('NATIVE VM LINUX DIRECT: ')
 			&& it.trim_right('\r').ends_with(', 64 MiB VirtIO disk')) {
 			return error('inner guest did not report its Alpine kernel and VirtIO disk in ${marker}')
+		}
+		if boot == .x86_direct_agent {
+			if !log.split_into_lines().any(it.trim_space() == guestsetup.direct_agent_ready) {
+				return error('inner guest did not report its Alpine agent in ${marker}')
+			}
+			mut replies := map[string]string{}
+			for action in guestsetup.direct_queries {
+				replies[action] = os.read_file(paths + '/${marker}-${action}.json')!
+			}
+			guestsetup.check_direct(replies)!
 		}
 	}
 	if integration {
@@ -232,7 +273,7 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 		run([image_tool, 'dd', '-f', 'qcow2', 'if=' + paths + '/disk.qcow2', 'of=' + sector,
 			'bs=512', 'skip=1', 'count=2'], paths + '/qcow2-read-sector.log')!
 		bytes := os.read_bytes(sector)!
-		marker := if boot == .x86_direct { 'vinix-x86-direct'.bytes() } else { 'vinix-x86-media'.bytes() }
+		marker := if boot.direct() { 'vinix-x86-direct'.bytes() } else { 'vinix-x86-media'.bytes() }
 		if bytes.len != 512 || bytes[..marker.len] != marker || !bytes[marker.len..].all(it == 0) {
 			return error('read back an incorrect persisted x86 disk marker')
 		}
@@ -243,22 +284,18 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 
 fn qualify(arguments []string) ! {
 	mut args := arguments.clone()
-	boot := if args.len > 0 && args[0] == '--x86-direct' { GuestBoot.x86_direct }
-		else if args.len > 0 && args[0] == '--x86-media' { GuestBoot.x86_media }
-		else { GuestBoot.arm64 }
+	boot := parse_guest_boot(args[0] or { '' })
 	x86 := boot != .arm64
 	if x86 { args = args[1..] }
 	extended_login := boot == .x86_media && args.len > 0 && args[0] == '--extended-login'
 	if extended_login { args = args[1..] }
 	if args.len in [2, 3] && args[0] == '--readback' {
-		if x86 || args.len == 3 && args[2] !in ['--guest-integration', '--x86-media', '--x86-direct'] {
+		if x86 || args.len == 3 && args[2] != '--guest-integration' && parse_guest_boot(args[2]) == .arm64 {
 			return error(usage + '\n' + x86_usage)
 		}
 		state := os.abs_path(args[1])
 		devcore.private_directory(state)!
-		readback := if args.len == 3 && args[2] == '--x86-direct' { GuestBoot.x86_direct }
-			else if args.len == 3 && args[2] == '--x86-media' { GuestBoot.x86_media }
-			else { GuestBoot.arm64 }
+		readback := parse_guest_boot(args[2] or { '' })
 		export(state, args.len == 3 && args[2] == '--guest-integration', readback)!
 		println('Read back the stopped installed Vinix disk and verified persisted nested VM evidence.')
 		return
@@ -278,7 +315,11 @@ fn qualify(arguments []string) ! {
 		devcore.Pin{os.real_path(args[2]), args[3]}, devcore.Pin{os.real_path(args[4]), args[5]},
 		os.real_path(args[6]), integration, boot, extended_login)!
 	export(state, integration.len != 0, boot)!
-	if boot == .x86_direct {
+	if boot == .x86_direct_agent {
+		println('Installed x86-64 Vinix verified Alpine agent queries and managed disk persistence on both cold boots.')
+		return
+	}
+	if boot.direct() {
 		println('Installed x86-64 Vinix booted the Alpine kernel as UID/GID 1000 and preserved the managed disk data across a cold boot.')
 		return
 	}

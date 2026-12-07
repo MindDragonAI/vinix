@@ -167,12 +167,44 @@ fn direct_guest_session(verify bool) ! {
 		manager.close()
 	}
 	mut serial := unix.StreamConn{}
-	wait_serial(mut manager, mut serial, false, 'VINIX_NATIVE_${marker}', 1200)!
+	mut serial_connected := false
+	defer {
+		if serial_connected { serial.close() or {} }
+	}
+	$if vm_x86_direct_agent ? {
+		wait_serial(mut manager, mut serial, false, guestsetup.direct_agent_ready, 1200)!
+		verify_direct_agent(marker)!
+		serial = unix.connect_stream(state + '/serial.sock')!
+		serial_connected = true
+		serial.set_read_timeout(100 * time.millisecond)
+		serial.set_write_timeout(5 * time.second)
+		serial.write_string(guestsetup.direct_poweroff)!
+	}
+	wait_serial(mut manager, mut serial, serial_connected, 'VINIX_NATIVE_${marker}', 1200)!
 	wait_guest_poweroff(mut manager, marker)!
 	manager.wait()
 	if manager.code != 0 { return error('VM manager failed to exit after ${marker}') }
 	println('NATIVE VM DIRECT PASS: ${marker}')
 	os.rename(state + '/serial.log', state + '/${marker}.log')!
+}
+
+fn verify_direct_agent(marker string) ! {
+	// The virtio port can be visible before Alpine's packaged agent is ready.
+	deadline := time.sys_mono_now() + u64(120 * time.second)
+	mut ping := os.exec([cli, 'guest-ping', state])
+	for ping.exit_code != 0 && time.sys_mono_now() < deadline {
+		time.sleep(500 * time.millisecond)
+		ping = os.exec([cli, 'guest-ping', state])
+	}
+	mut replies := map[string]string{}
+	for action in guestsetup.direct_queries {
+		result := if action == 'guest-ping' { ping } else { os.exec([cli, action, state]) }
+		if result.exit_code != 0 { return error('${action} failed: ${result.output}') }
+		replies[action] = result.output
+		os.write_file(state + '/${marker}-${action}.json', result.output)!
+	}
+	version := guestsetup.check_direct(replies)!
+	println('NATIVE VM DIRECT AGENT: ${version}, three read-only queries, loopback only')
 }
 
 fn install_alpine() ! {

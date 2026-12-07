@@ -467,3 +467,102 @@ the exported qcow2, and the exact marker sector.
 
 The direct fixture qualifies an Alpine kernel and VirtIO disk persistence.
 The full x86-64 Alpine live-media login remains open.
+
+### Direct-boot guest-agent replay
+
+The x86-64 direct-boot fixture can also check Alpine's packaged `qemu-ga`.
+Use a verified x86-64 guest tools repository prepared with
+[`native-repository.v`](../../tools/development/vmfixture/native-repository.v)
+and `--guest x86_64`. Verify its `SHA256SUMS` and obtain the tree digest
+with `vinix-build hash`. Replace the stager's `--direct-probe` with
+`--direct-agent VERIFIED_AGENT_REPO REPO_SHA256`, and use
+`installed-host --x86-direct-agent` for installation and
+`installed-host --readback STOPPED_STATE --x86-direct-agent` for independent
+readback.
+
+The stager resolves the agent's native dependency closure from the pinned
+repository and embeds it in the direct-boot initramfs. The Alpine kernel
+provides the VirtIO console driver. The VM manager opens its private
+VirtIO-serial agent channel with networking and shared directories disabled.
+During both cold Vinix boots, the ordinary account uses `vinix-vm` to query
+the running agent for ping, version and capabilities, and its interface list.
+The checks require exactly the four allowed RPCs, including synchronization,
+and a single loopback interface. Once the replies pass, a separate private
+serial channel lets the fixture ask Alpine to shut down. The readback checks
+both sets of agent replies, both serial transcripts, and the persisted
+512-byte VirtIO disk marker. The fixture sets `guest_agent_timeout_seconds`
+to 45 for nested TCG. Other configurations retain the five-second default
+unless they set a different timeout.
+
+The macOS control passed both direct boots with QEMU 11.1.3 TCG and Alpine's
+`qemu-guest-agent` `10.0.0-r1`. Both boots reported the four allowed RPCs
+and only `lo`. Both powered off cleanly. The qcow2 passed `qemu-img check`
+and an independent read matched the 512-byte marker. The installed-host
+controller also rejected the agent-enabled stage when invoked with the
+basic direct-boot profile. The basic profile booted a guest and refused a
+guest-agent query when the channel was disabled.
+
+The 26-entry `host-SHA256SUMS` under
+`/Users/alex/.local/state/vinix/section17-direct-agent.MM1mnX` verified with
+SHA-256 `adad8660a68efd23f27d0811196d4dd50a64153f86eae0401643eaa4a5a4ebd0`.
+It covers the source patch, input pins, replies, serial logs and exact
+managed disk readback.
+All eight host test files passed, and the legacy installed bootstraps
+cross-linked as static ELF binaries on ARM64 and x86-64. The deadline test
+accepted a read-only reply delayed by six seconds with a 15-second setting
+and rejected out-of-range settings. The macOS control also passed both boots
+with the 45-second fixture setting. Its 20-entry `retry-host-SHA256SUMS`
+verified with SHA-256
+`f962ff4b75eb68e1fa13c9767cc2f3d16b256a072dbf0ae5a1ca6fbb84d6429a`.
+
+An initial installed x86-64 run reached the packaged Alpine agent and
+persisted the successful `guest-ping` response. `guest-info` expired at the
+five-second deadline. The stopped disk independently supplied the ping JSON
+and the nested Alpine transcript. The 15-entry `negative-SHA256SUMS` in the
+same evidence directory verified with SHA-256
+`d87225355d85fabc92a2600032341a81124129cf0d69f9e7cd1454f1b2aab89b`.
+It includes the compressed stopped disk and the SHA-256 of its decoded bytes.
+
+The first 45-second replay completed all three queries. Alpine's serial log
+recorded an incomplete shutdown acknowledgment, and the fixture did not
+finish powering off within the observation window. After stopping that
+disposable VM, independent VJFS readback verified all three replies, the clean
+qcow2 and the exact sector. The 26-entry `shutdown-control-SHA256SUMS` verified with
+SHA-256 `13b5e263ad220837156818cb081b0e401f88ad63993ce6fb50180fca659d68c6`.
+The updated fixture lets PID 1 sync and power off without waiting for the
+agent to close its VirtIO port. Its two macOS controls passed and the
+17-entry `final-host-SHA256SUMS` verified with SHA-256
+`109b4795ddae3002aa0be1f2d61a446a6cf35aa3c40014c3a1656486641a7f75`.
+
+The native control with that payload again passed all three queries. Both
+incomplete serial transcripts ended in `70 6f 77 65 72 6f 66 66`, the eight
+bytes of `poweroff`, with no terminating `0a`. The native controller had
+closed the serial connection immediately after writing the acknowledgment.
+It now keeps the connection open until Alpine emits the verdict and exits.
+The 28-entry `serial-control-SHA256SUMS` verified with SHA-256
+`33479eeac8639560fa35a8555c264294d1c109272f2142fd835b7fbbbd3fcc6d`.
+It includes the raw serial bytes, all three replies and the exact disk sector.
+
+With the connection kept open, disk-installed x86-64 Vinix provisioned and
+started the guest under native QEMU 9.1.2 TCG as UID/GID 1000. Alpine's
+transcript recorded `poweroff` followed by `0d 0a` and a clean poweroff.
+VJFS readback recovered the three successful replies, a clean qcow2 and the
+exact written sector. The 19-entry `first-native-SHA256SUMS` verified with
+SHA-256 `03758c8070813b359d7d481d855d548bfc256f05047fca563313a393e735b046`.
+
+The second cold Vinix boot again confirmed the JIT policy and ran the same
+VM as UID/GID 1000. Alpine answered all three queries, reported the
+persisted sector and powered off cleanly. Host and native `qemu-img check`
+passed. The qcow2 and its 512-byte marker matched the first boot byte for
+byte. A second invocation of `--readback` on a copy of the stopped disk
+reproduced the automatic readback's complete hash map for both transcripts,
+all six replies, and the disk evidence.
+
+The 53-entry `native-SHA256SUMS` in the same evidence directory verified
+with SHA-256 `1b3fa2d937186e05e4a1544134a085675b9c46b42027ee9da2aae9e68da4c9fc`.
+It covers the original and independent readbacks, source patch, build and
+input pins, and exact stopped disk in `native/target.img.zst`. For another
+independent readback, decode the archived disk to `STOPPED_STATE/vm/target.img`
+and verify its SHA-256 against `native/raw-disk.sha256`. Copy `disk-build.log`
+and `disk-verify.log` from `native/outer/` into `STOPPED_STATE/vm/` and run
+`installed-host --readback STOPPED_STATE --x86-direct-agent`.
