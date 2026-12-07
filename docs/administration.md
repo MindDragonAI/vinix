@@ -413,6 +413,29 @@ mount paths, sources, IDs, device numbers, options, and capacity values. If
 the mount table cannot be read, standard output is empty and the command
 returns an error.
 
+#### Mount capacity status export qualification
+
+Revision `2c46f7862` passed six native mount inventory and administrative
+CLI test files. Four focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. The native test checked exact JSON for a mixed
+status snapshot and an empty snapshot.
+
+The packaged `mounts-json` scenario passed on AArch64 QEMU HVF in 14.1
+seconds and on x86-64 QEMU TCG in 84.7 seconds. Both guests independently
+counted the detailed reports and matched the count-only output through
+both commands. The UID 1000 fixture measured its writable tmpfs, read-only
+bind, and topmost covered mount. The restricted mount and hidden layer
+counted as `unavailable` and `different_mount`, respectively. Root's
+summary stayed the same across the copied namespace run. Both guests
+refused path overrides, passed the existing capacity checks, and ended
+with QMP guest shutdown.
+
+All 72 evidence entries and six staged executable hashes matched after
+restoration from
+`~/.local/state/vinix/section18-mount-capacity-status.WiGqsX/mount-capacity-status.tar.gz`.
+The archive SHA-256 is
+`c7758c8a93a5c265ab4a22f1fb31fa08ceaa0bbde1e9389ed50bcc900b512548`.
+
 ### Read the local account inventory
 
 `vinix-admin users list-json` returns a version 1 JSON object on standard
