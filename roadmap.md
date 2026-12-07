@@ -3132,6 +3132,9 @@ records the native workflows and the remaining acceptance gates.
   [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
+  [direct-boot guest-agent replay](tests/development/vm-installed-host.md#direct-boot-guest-agent-replay)
+  verified Alpine's four-command read-only policy, loopback interface and
+  exact managed disk contents on both cold boots. The
   [ARM64 guest integration check](tests/development/vm-installed-host.md#guest-integration-on-2-december-2026)
   verified the Alpine guest agent, a loopback-only forward and SSH that
   refused connections without a key and accepted the pinned key. The
