@@ -25,9 +25,10 @@ login and encrypts the connection to the machine.
    viewer keyboard and pointer access to your open application windows for
    five minutes from approval. The sharing panel counts down the two-minute
    invitation while it waits for an SSH viewer. Once a viewer connects, the
-   approval prompt counts down its own 30-second deadline. The prompt closes
-   at that deadline, or if the viewer disconnects or sends data before
-   approval. Use a fresh invitation to reconnect.
+   approval prompt counts down its own 30-second deadline. Choose **Deny**
+   to close the pending connection immediately. The prompt also closes at its
+   deadline or if the viewer disconnects or sends data before approval. Use
+   a fresh invitation to reconnect.
 4. The red taskbar badge counts down the current control grant. Move the
    local pointer or press a local key to take control back before the five
    minutes end. The viewer stays connected in view-only mode after
@@ -835,6 +836,34 @@ three guest executables. It contains the screenshots, SSH and journal logs,
 preflight failure, input pins and source patch. The archive is at
 `~/.local/state/vinix/section18-graphical-pending.4Gzr6P/pending-consent.tar.gz`
 with SHA-256 `2cc1c0bb76b763edd88d098dc68801ee3d7d1bc9c3987aa704dca00ed58e61fd`.
+
+### Graphical OpenSSH local denial qualification
+
+Fixture revision `9a27fb874` passed on AArch64 QEMU HVF and x86-64 QEMU
+TCG with packaged OpenSSH 9.9p2 and the pinned `2618a06c5` compositor. A
+connected viewer stayed silent until the local user clicked **Deny**, which
+closed that viewer with EOF and zero RFB bytes. Both host-key-pinned SSH
+forwards refused the retired socket. A click at the former approval position
+left the prompt closed. The ordinary seat stayed active, and the private
+journal contained no screen-sharing event for the denied viewer.
+
+A new local invitation and separate approval let the replacement receive
+all 307,200 matching pixels. Both final runs checked that the replacement
+stayed idle before **Super+L**. Lock ended that connection with EOF and kept
+both SSH forwards connected. The owner-only journal recorded the replacement's
+start, handshake, stop and session switch.
+[Graphical local denial fixture](../tests/remote-screen-sharing/ssh/README.md#deny-while-local-consent-is-pending)
+
+The first AArch64 run reached lock and recorded the session switch, but its
+viewer EOF check timed out. The successful replays added the idle check
+before lock and still required EOF. The existing AArch64 pending-disconnect
+regression passed. All 38 native RFB cases passed with manual allocation
+and again with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+Restoration matched all 182 typed entries and seven fixture executable
+hashes. The archive preserves the initial runs and final replays at
+`~/.local/state/vinix/section18-graphical-denied.jEKyrR/local-denial.tar.gz`
+with SHA-256 `45c04dace80b63bda2904fc464540c9cf5e855a4ad1d722407f73b9a880a48ce`.
 
 ### Framebuffer resize stop qualification
 
