@@ -5,6 +5,7 @@ module main
 import crypto.sha256
 import json2
 import limineprovenance
+import nativedesktopprovenance
 import os
 import tools.packages.pkgcore
 import tools.releasesignature
@@ -14,8 +15,14 @@ const update_test_tag = 'iso-2026-12-01-10'
 const update_test_commit = '0123456789abcdef0123456789abcdef01234567'
 const comparison_root = ImageMember{path: '/', type: 'directory', mode: 0o755, uid: 0, gid: 0}
 
+@[params]
+struct ComparisonFixture {
+	members        []ImageMember = [comparison_root]
+	native_desktop ?nativedesktopprovenance.Layer
+}
+
 fn stage_comparison_fixture(request Request, key string, packages ?pkgcore.IsoPackageReceipt,
-	limine ?limineprovenance.Layer) !ApprovedImage {
+	limine ?limineprovenance.Layer, fixture ComparisonFixture) !ApprovedImage {
 	os.mkdir(request.directory, mode: 0o700)!
 	suffix := target_suffix(request.architecture)!
 	iso := 'vinix-${suffix}.iso'
@@ -34,8 +41,9 @@ fn stage_comparison_fixture(request Request, key string, packages ?pkgcore.IsoPa
 		receipt_asset = fixture_asset(request.directory, receipt)!
 		assets << receipt
 	}
-	mut extra := '"members":' + json2.encode([comparison_root]) + ','
+	mut extra := '"members":' + json2.encode(fixture.members) + ','
 	if layer := limine { extra += '"limine":' + json2.encode(layer) + ',' }
+	if layer := fixture.native_desktop { extra += '"native_desktop":' + json2.encode(layer) + ',' }
 	os.write_file(os.join_path(request.directory, manifest), json2.encode(Inventory{
 		format:       1
 		tag:          request.expected_tag
@@ -243,6 +251,168 @@ fn test_bootloader_comparison_reverifies_approved_signed_iso_layers() ! {
 	contents := os.read_file(manifest)!
 	os.write_file(manifest, contents.replace('upstream-binary', 'external-loader'))!
 	bootloader_comparison_refused(signers, before, after, 'after image: vinix-image-amd64.json differs')!
+}
+
+const native_session_path = '/usr/bin/vinix-session'
+
+fn native_desktop_fixture(architecture string, revision string, session_sha256 string) ComparisonFixture {
+	input_sha256 := 'a'.repeat(64)
+	mut files := []nativedesktopprovenance.File{}
+	mut members := [comparison_root]
+	for path in nativedesktopprovenance.executable_paths {
+		digest := if path == native_session_path { session_sha256 } else { input_sha256 }
+		files << nativedesktopprovenance.File{
+			path: path
+			kind: 'file'
+			mode: 0o755
+			bytes: 128
+			sha256: digest
+		}
+		members << ImageMember{path: path, type: 'file', mode: 0o755, uid: 0, gid: 0, bytes: 128, sha256: digest}
+	}
+	files << nativedesktopprovenance.File{
+		path: nativedesktopprovenance.boot_link
+		kind: 'symlink'
+		target: '../bin/vinix-diagnostics'
+	}
+	members << ImageMember{
+		path: nativedesktopprovenance.boot_link
+		type: 'symlink'
+		mode: 0o777
+		uid: 0
+		gid: 0
+		target: '../bin/vinix-diagnostics'
+	}
+	source := nativedesktopprovenance.Source{
+		commit: revision
+		archive_sha256: input_sha256
+		license: 'GPL-2.0-or-later'
+		license_sha256: input_sha256
+	}
+	receipt := nativedesktopprovenance.Receipt{
+		format: 1
+		architecture: architecture
+		source_date_epoch: 1_767_225_600
+		vinix: source
+		ui2: nativedesktopprovenance.Source{...source, license: 'MIT'}
+		sysroot_sha256: input_sha256
+		v_runtime_sha256: input_sha256
+		clang_sha256: input_sha256
+		linker_sha256: input_sha256
+		strip_sha256: input_sha256
+		host_cc_sha256: input_sha256
+		qualified_overlay_sha256: input_sha256
+		files: files
+	}
+	text := json2.encode(receipt) + '\n'
+	digest := sha256.hexhash(text)
+	members << ImageMember{
+		path: nativedesktopprovenance.receipt_path
+		type: 'file'
+		mode: 0o644
+		uid: 0
+		gid: 0
+		bytes: text.len
+		sha256: digest
+	}
+	return ComparisonFixture{
+		members: members
+		native_desktop: nativedesktopprovenance.Layer{receipt_sha256: digest, receipt: receipt}
+	}
+}
+
+fn native_desktop_comparison_refused(signers string, before ApprovedImage, after ApprovedImage,
+	reason string) ! {
+	compare_native_desktop(signers, before, after) or {
+		assert err.msg().contains(reason), err.msg()
+		return
+	}
+	return error('accepted invalid native desktop comparison input')
+}
+
+fn test_native_desktop_comparison_rechecks_signed_provenance_and_archive_members() ! {
+	work := sourcecommand.temporary('vinix-compare-native-desktop')!
+	defer { os.rmdir_all(work) or {} }
+	key := os.join_path(work, 'key')
+	run_fixture_tool(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key])!
+	signers := os.join_path(work, 'allowed-signers')
+	os.write_file(signers, '${repository} namespaces="${releasesignature.signature_namespace}" ${os.read_file(key + '.pub')!}')!
+	for architecture in ['aarch64', 'x86_64']! {
+		prefix := os.join_path(work, architecture)
+		request := Request{prefix + '-before', signers, architecture, 'iso-preview-2026-11-30',
+			'iso-preview-2026-12-01', update_test_commit}
+		updated := Request{...request, directory: prefix + '-after',
+			installed_tag: request.expected_tag, expected_tag: 'iso-preview-2026-12-02'}
+		previous := native_desktop_fixture(architecture, '1'.repeat(40), 'b'.repeat(64))
+		current := native_desktop_fixture(architecture, '2'.repeat(40), 'c'.repeat(64))
+		before := stage_comparison_fixture(request, key, none, none, previous)!
+		after := stage_comparison_fixture(updated, key, none, none, current)!
+		report := compare_native_desktop(signers, before, after)!
+		assert report.format == 1
+		assert report.before.review.fingerprint == before.fingerprint
+		assert report.after.review.fingerprint == after.fingerprint
+		assert report.before.native_desktop == previous.native_desktop?
+		assert report.after.native_desktop == current.native_desktop?
+		assert report.receipt_changed
+		assert report.changes.len == 1
+		change := report.changes[0]
+		assert change.path == native_session_path && change.change == 'changed'
+		assert change.before?.sha256 == 'b'.repeat(64)
+		assert change.after?.sha256 == 'c'.repeat(64)
+		reverse := compare_native_desktop(signers, after, before)!
+		assert reverse.changes == [ImageMemberChange{change.path, 'changed', change.after, change.before}]
+		same := compare_native_desktop(signers, after, after)!
+		assert !same.receipt_changed && same.changes.len == 0
+		run(['compare-native-desktop', signers, before.cache, before.review_path, before.fingerprint,
+			after.cache, after.review_path, after.fingerprint])!
+
+		input_change := stage_comparison_fixture(Request{...updated, directory: prefix + '-source'},
+			key, none, none, native_desktop_fixture(architecture, '2'.repeat(40), 'b'.repeat(64)))!
+		source_only := compare_native_desktop(signers, before, input_change)!
+		assert source_only.receipt_changed && source_only.changes.len == 0
+		mut ownership := current.members.clone()
+		for index, member in ownership {
+			if member.path == native_session_path { ownership[index] = ImageMember{...member, uid: 17} }
+		}
+		metadata := stage_comparison_fixture(Request{...updated, directory: prefix + '-ownership'},
+			key, none, none, ComparisonFixture{...current, members: ownership})!
+		metadata_only := compare_native_desktop(signers, after, metadata)!
+		assert !metadata_only.receipt_changed && metadata_only.changes.len == 1
+		assert metadata_only.changes[0].after?.uid == 17
+		legacy := stage_comparison_fixture(Request{...updated, directory: prefix + '-legacy'},
+			key, none, none)!
+		native_desktop_comparison_refused(signers, before, legacy,
+			'after image: no native desktop provenance')!
+		assert compare_images(signers, before, legacy)!.removed == current.members.len - 1
+		native_desktop_comparison_refused(signers, before, ApprovedImage{...after, fingerprint: before.fingerprint},
+			'after image: system update review fingerprint differs')!
+
+		layer := current.native_desktop?
+		invalid_layer := nativedesktopprovenance.Layer{...layer, receipt_sha256: 'd'.repeat(64)}
+		bad_layer := stage_comparison_fixture(Request{...updated, directory: prefix + '-layer'},
+			key, none, none, ComparisonFixture{...current, native_desktop: invalid_layer})!
+		native_desktop_comparison_refused(signers, before, bad_layer,
+			'after image: native desktop receipt differs from the signed boot archive inventory')!
+		for path in [native_session_path, nativedesktopprovenance.boot_link, nativedesktopprovenance.receipt_path] {
+			mut mismatched := current.members.clone()
+			for index, member in mismatched {
+				if member.path != path { continue }
+				mismatched[index] = if member.type == 'symlink' {
+					ImageMember{...member, target: '../bin/vinix-session'}
+				} else {
+					ImageMember{...member, sha256: 'e'.repeat(64)}
+				}
+			}
+			bad_members := stage_comparison_fixture(Request{...updated, directory: prefix + '-' + os.file_name(path)},
+				key, none, none, ComparisonFixture{...current, members: mismatched})!
+			reason := if path == nativedesktopprovenance.receipt_path {
+				'after image: native desktop receipt differs from the signed boot archive inventory'
+			} else {
+				'after image: native desktop member differs from its qualified overlay: ${path}'
+			}
+			native_desktop_comparison_refused(signers, before, bad_members, reason)!
+		}
+	}
 }
 
 fn run_fixture_tool(argv []string) ! {

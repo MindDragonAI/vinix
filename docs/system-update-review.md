@@ -247,6 +247,31 @@ The restored replay archive matched its complete typed inventory. It is at
 `~/.local/state/vinix/section18-bootloader-comparison.kjIkLi.tar.gz`,
 SHA-256 `7d161f749007ffad28a892a38f34d4439d88aa67a94dad70c64ace1f17ab4feb`.
 
+## Compare native desktop provenance on two approved ISOs
+
+Use two local staged caches with their saved reviews and separately approved
+fingerprints. Both releases must target the same architecture and channel
+under the same allowed signers.
+
+```sh
+/tmp/vinix-system-update compare-native-desktop "$allowed_signers" \
+    "$before_cache" "$before_review" "$before_fingerprint" \
+    "$after_cache" "$after_review" "$after_fingerprint"
+```
+
+The comparison verifies the approvals, signatures, and ISO hashes again. It
+checks each native desktop receipt against its signed boot archive entry and
+matches the receipt's five executables and diagnostics boot link to the
+corresponding signed archive measurements. The report includes each
+release's source, license, toolchain, sysroot, and overlay pins, plus the
+before and after values for changed members. `receipt_changed` can be true
+with an empty `changes` array when only a receipt input changed.
+
+If either release lacks an attested native desktop receipt, the comparison
+exits nonzero with empty stdout. Older releases remain available to the
+normal review and staging commands and to `compare-images`.
+[Native desktop provenance](reproducible-native-desktop.md#bind-a-qualification-to-a-release-image)
+
 ## Compare two approved package selections
 
 Use the saved reviews, separately approved fingerprints, and private staged

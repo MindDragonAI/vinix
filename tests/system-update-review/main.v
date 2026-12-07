@@ -139,6 +139,13 @@ fn main() {
 		}
 		return
 	}
+	if os.args.len == 5 && os.args[1] == 'compare-native-desktop' {
+		qualify_legacy_native_desktop_comparison(os.args[2], os.args[3], os.args[4]) or {
+			eprintln(err)
+			exit(1)
+		}
+		return
+	}
 	if os.args.len == 7 && os.args[1] == 'compare-packages' {
 		qualify_package_comparison(os.args[2], os.args[3], os.args[4], os.args[5], os.args[6]) or {
 			eprintln(err)
@@ -152,6 +159,7 @@ fn main() {
 		eprintln('       system-update-review export-package-changes SYSTEM_UPDATE RETAINED_PACKAGE_COMPARISON NEW_STATE_DIR')
 		eprintln('       system-update-review compare-packages RELEASE_SIGNATURE SYSTEM_UPDATE BEFORE_ROOT AFTER_ROOT NEW_STATE_DIR')
 		eprintln('       system-update-review compare-bootloader SYSTEM_UPDATE RETAINED_COMPARISON NEW_STATE_DIR')
+		eprintln('       system-update-review compare-native-desktop SYSTEM_UPDATE RETAINED_COMPARISON NEW_STATE_DIR')
 		exit(2)
 	}
 	qualify(os.args[1], os.args[2], os.args[3], os.args[4]) or {

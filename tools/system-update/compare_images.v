@@ -90,11 +90,15 @@ fn image_members(inventory string) !map[string]ImageMember {
 	manifest := json2.decode[ImageMemberInventory](inventory) or {
 		return error('signed image inventory does not contain a valid boot archive member list')
 	}
-	if manifest.image.members.len == 0 {
+	return index_image_members(manifest.image.members)
+}
+
+fn index_image_members(inventory []ImageMember) !map[string]ImageMember {
+	if inventory.len == 0 {
 		return error('signed image inventory contains an empty boot archive member list')
 	}
 	mut members := map[string]ImageMember{}
-	for member in manifest.image.members {
+	for member in inventory {
 		path := member.path
 		if !path.starts_with('/') || path.contains('\x00')
 			|| (path != '/' && path[1..].split('/').any(it in ['', '.', '..']!)) {
