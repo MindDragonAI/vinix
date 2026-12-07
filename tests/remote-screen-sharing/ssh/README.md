@@ -155,6 +155,22 @@ fresh desktop frame after the failure and closes on local lock. The guest
 checks the owner-only journal for exactly one playback failure with fixed
 fields and zero numeric detail, and zero playback completions.
 
+### Viewer audio during video pause
+
+Use `--pause-audio` with the same kernel, desktop, account and OpenSSH
+inputs as `--audio`. The viewer's framebuffer request stays pending through
+a local pause, audio consent and playback. Its separate SSH forward refuses
+audio before consent. One approved PCM upload receives HTTP 204 after
+playback, and replay is refused. The QEMU WAV recording confirms playback
+of the approved tone and the absence of the denied tone.
+
+The viewer receives zero RFB bytes through those actions, including after
+the local sharing panel changes. The local **Resume video** click answers
+the same request. After the panel closes, the next frame matches the local
+display pixel for pixel. Local lock closes the viewer while its SSH tunnel
+stays alive. The owner-only journal records one audio consent and playback
+completion between pause and resume, then the stop at lock.
+
 ### One-shot incoming clipboard
 
 Use `--clipboard` with a desktop that supports Extended Clipboard. The

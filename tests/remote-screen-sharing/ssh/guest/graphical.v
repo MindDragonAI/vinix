@@ -397,6 +397,26 @@ fn graphical_pause(active string, uid u32) ! {
 	report('GRAPHICAL SSH owner-only journal contains two pauses, one resume and one lock stop')
 }
 
+fn graphical_pause_audio(path string, active string, uid u32) ! {
+	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
+	audio := path + '-audio'
+	wait_sharing_record(journal, 'screen_share_video_paused', 1)!
+	if os.exists(audio) { return error('pausing video opened an audio socket without consent') }
+	report('GRAPHICAL SSH local video pause recorded')
+	wait_path(audio, true, sessionipc.monotonic_millis() + 20000)!
+	wait_sharing_record(journal, 'screen_share_audio_receive_approved', 1)!
+	report('GRAPHICAL SSH local paused audio consent opened')
+	wait_path(audio, false, sessionipc.monotonic_millis() + 15000)!
+	wait_sharing_record(journal, 'screen_share_audio_playback_completed', 1)!
+	report('GRAPHICAL SSH paused audio playback completed')
+	wait_sharing_record(journal, 'screen_share_video_resumed', 1)!
+	report('GRAPHICAL SSH local video resume recorded')
+	check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
+		'screen_share_video_paused', 'screen_share_audio_receive_approved', 'screen_share_audio_playback_completed',
+		'screen_share_video_resumed', 'screen_share_stopped', 'screen_share_stopped_session_switch'])!
+	report('GRAPHICAL SSH owner-only journal contains one audio playback between pause and resume')
+}
+
 fn graphical_pause_clipboard(active string, uid u32) ! {
 	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
 	wait_sharing_record(journal, 'screen_share_video_paused', 1)!
@@ -466,7 +486,7 @@ fn graphical_reinvite(path string, active string, uid u32) ! {
 
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_pause_clipboard ? || graphical_ssh_expire_view ? {
+	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_expire_view ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -510,6 +530,8 @@ fn graphical_share(uid u32) ! {
 			graphical_reinvite(path, active, uid)!
 		} $else $if graphical_ssh_pause ? {
 			graphical_pause(active, uid)!
+		} $else $if graphical_ssh_pause_audio ? {
+			graphical_pause_audio(path, active, uid)!
 		} $else $if graphical_ssh_pause_clipboard ? {
 			graphical_pause_clipboard(active, uid)!
 		} $else $if graphical_ssh_limit_view ? {

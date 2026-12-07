@@ -38,6 +38,7 @@ enum ViewerCheck {
 	file_send
 	reinvite
 	pause
+	pause_audio
 	pause_clipboard
 	limit_view
 	expire_view
@@ -655,6 +656,18 @@ fn check_audio_recording(state string) ! {
 	os.write_file('${state}/host-audio-recording.log', '${recording.rate} Hz stereo, ${approved} completed frames, ${denied} denied frames, ${canceled_prefix} canceled prefix frames and ${canceled_tail} canceled tail frames\n')!
 }
 
+fn check_paused_audio_recording(state string) ! {
+	recording := hwhost.read_recording(os.read_bytes('${state}/viewer.wav')!)!
+	approved := recording.frames_at(approved_level)
+	denied := recording.frames_at(denied_level)
+	// Allow the WAV backend the same frame losses as the active-video audio fixture.
+	if recording.rate != 48_000 || recording.channels != 2 || approved < 11_500
+		|| approved > audio_frames || denied != 0 {
+		return error('recorded ${recording.rate} Hz, ${recording.channels} channels, ${approved} approved frames and ${denied} denied frames')
+	}
+	os.write_file('${state}/host-audio-recording.log', '${recording.rate} Hz stereo, ${approved} approved frames and ${denied} denied frames\n')!
+}
+
 fn expect_rfb(mut viewer net.TcpConn, expected []u8) ! {
 	mut received := []u8{len: expected.len}
 	io.read_full(mut viewer, mut received)!
@@ -754,7 +767,7 @@ fn clipboard_packet(kind u8, flags u32, body []u8) []u8 {
 fn provide_clipboard_text(mut viewer net.TcpConn, text string) ! {
 	mut plain := []u8{len: 4, cap: text.len + 5}
 	binary.big_endian_put_u32(mut plain, u32(text.len + 1))
-	plain << text.bytes()
+	for byte in text { plain << byte }
 	plain << u8(0)
 	viewer.write(clipboard_packet(6, 0x10000001, zlib.compress(plain)!))!
 }
@@ -1070,6 +1083,76 @@ fn drive_paused_video(mut monitor qmpclient.Monitor, mut child os.Process, mut v
 	].join('\n')
 }
 
+fn drive_paused_audio(mut monitor qmpclient.Monitor, mut child os.Process, mut viewer net.TcpConn,
+	state string, port u16, remote_socket string) !string {
+	socket := state + '/audio-owner.sock'
+	ssh_log := state + '/audio-owner-ssh.log'
+	audio_socket := remote_socket + '-audio'
+	mut tunnel := start_ssh_forward(state, port, 'viewer', 'share-owner', '${socket}:${audio_socket}',
+		'Local forwarding listening on path ${socket}', ssh_log)!
+	defer { tunnel.stop() }
+	approved_clip := state + '/approved.pcm'
+	denied_clip := state + '/denied.pcm'
+	write_audio_clip(approved_clip, audio_frames, audio_frames, approved_level, approved_level)!
+	write_audio_clip(denied_clip, audio_frames, audio_frames, denied_level, denied_level)!
+	request_desktop_picture(mut viewer)!
+	before := read_desktop_picture(mut viewer, state + '/pause-audio-rfb-before.ppm')!
+	local_before := shot(mut monitor, state, '04-live-sharing')!
+	count_matching_pixels(before, local_before)!
+
+	click(mut monitor, 792, 752)!
+	click(mut monitor, 730, 702)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH local video pause recorded')!
+	paused_panel := shot(mut monitor, state, 'pause-audio-panel')!
+	request_desktop_picture(mut viewer)!
+	transfer_refused(state, 'audio-before-consent', 'audio', denied_clip, socket, audio_socket,
+		ssh_log, 'No such file or directory')!
+	expect_quiet(mut viewer, 800 * time.millisecond, 'viewer received bytes before paused audio was approved')!
+
+	// The viewing-limit button sits between the audio control and the bottom row.
+	click(mut monitor, 792, 630)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH local paused audio consent opened')!
+	consent := shot(mut monitor, state, 'pause-audio-consent')!
+	redrawn := count_pixel_changes(paused_panel, consent)!
+	if redrawn < 1024 { return error('only ${redrawn} local pixels changed after opening paused audio consent') }
+	expect_quiet(mut viewer, 400 * time.millisecond, 'viewer received bytes after the audio consent redraw')!
+	approved_log := state + '/audio-approved.log'
+	post_transfer(socket, 'audio', approved_clip, approved_log)!
+	if os.read_file(approved_log)!.trim_space() != '204' {
+		return error('paused audio upload did not return HTTP 204 after playback')
+	}
+	wait_marker(mut child, state, 'GRAPHICAL SSH paused audio playback completed')!
+	transfer_refused(state, 'audio-replayed', 'audio', denied_clip, socket, audio_socket,
+		ssh_log, 'No such file or directory')!
+	move_pointer(mut monitor, 730, 702)!
+	// The pending request must have no queued bytes from playback or its redrawn panel.
+	expect_quiet(mut viewer, 800 * time.millisecond, 'viewer received bytes during paused audio playback or replay')!
+	set_pointer_button(mut monitor, true)!
+	set_pointer_button(mut monitor, false)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH local video resume recorded')!
+	resumed := read_desktop_picture(mut viewer, state + '/pause-audio-rfb-resumed.ppm')!
+	local_resumed := shot(mut monitor, state, 'pause-audio-local-resumed')!
+	matches := require_resumed_content(resumed, local_resumed)!
+	changed := count_updated_pixels(before, local_before, resumed, local_resumed)
+	if changed < 256 { return error('resumed frame carried only ${changed} verified changed pixels') }
+
+	click(mut monitor, 792, 752)!
+	pixels := capture_matching_desktop(mut monitor, mut viewer, state, 'pause-audio-panel-closed')!
+	if pixels != resumed.width * resumed.height {
+		return error('stable resumed frame matched only ${pixels} pixels')
+	}
+	key(mut monitor, ['meta_l', 'l'])!
+	wait_marker(mut child, state, 'GRAPHICAL SSH lock retired the active seat and invitation')!
+	if tunnel.poll() { return error('audio SSH forwarding disconnected during the lock check') }
+	return [
+		'The audio forward refused access before local consent, returned HTTP 204 after playback, and refused replay',
+		'The pending framebuffer request received zero bytes during consent, ${redrawn} changed local pixels, playback and replay',
+		'Resume answered that request with ${matches} matching pixels and ${changed} verified changed pixels. Any mismatches were confined to the video button',
+		'After the panel closed the same viewer received all ${pixels} matching pixels',
+		'',
+	].join('\n')
+}
+
 fn drive_paused_clipboard(mut monitor qmpclient.Monitor, mut child os.Process, mut viewer net.TcpConn, state string) !string {
 	text := '86429'
 	request_desktop_picture(mut viewer)!
@@ -1305,7 +1388,7 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
 	approve_y := match check {
 		.control_takeback { 666 }
-		.limit_view, .expire_view, .audio_failure, .clipboard, .clipboard_send, .file_send, .pause_clipboard { 594 }
+		.limit_view, .expire_view, .audio_failure, .clipboard, .clipboard_send, .file_send, .pause_audio, .pause_clipboard { 594 }
 		else { 630 }
 	}
 	approve_graphical_viewer(mut monitor, mut viewer, state, '03-local-consent', approve_y)!
@@ -1317,6 +1400,8 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	mut evidence := 'Viewer received a nonblank 16 × 16 region\n'
 	if check == .pause {
 		evidence = drive_paused_video(mut monitor, mut child, mut viewer, state)!
+	} else if check == .pause_audio {
+		evidence = drive_paused_audio(mut monitor, mut child, mut viewer, state, ssh_port, remote_socket)!
 	} else if check == .pause_clipboard {
 		evidence = drive_paused_clipboard(mut monitor, mut child, mut viewer, state)!
 	} else if check == .limit_view {
@@ -1346,7 +1431,7 @@ fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state s
 	}
 	mut byte := []u8{len: 1}
 	// Give the stream-local SSH channel time to propagate EOF on both guests.
-	eof_timeout := if check in [.file_send, .pause_clipboard]! { 10 * time.second } else { 3 * time.second }
+	eof_timeout := if check in [.file_send, .pause_audio, .pause_clipboard]! { 10 * time.second } else { 3 * time.second }
 	viewer.set_read_deadline(time.now().add(eof_timeout))
 	if _ := viewer.read(mut byte) {
 		return error('viewer received RFB data after local lock')
@@ -1414,7 +1499,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --clipboard | --clipboard-send | --control-takeback | --file | --file-send | --reinvite | --pause | --pause-clipboard | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --clipboard | --clipboard-send | --control-takeback | --file | --file-send | --reinvite | --pause | --pause-audio | --pause-clipboard | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1429,6 +1514,7 @@ fn run() ! {
 		'--file-send' { ViewerCheck.file_send }
 		'--reinvite' { ViewerCheck.reinvite }
 		'--pause' { ViewerCheck.pause }
+		'--pause-audio' { ViewerCheck.pause_audio }
 		'--pause-clipboard' { ViewerCheck.pause_clipboard }
 		'--limit-view' { ViewerCheck.limit_view }
 		'--expire-view' { ViewerCheck.expire_view }
@@ -1493,6 +1579,7 @@ fn run() ! {
 	if check == .file_send { guest_flags << ['-d', 'graphical_ssh_file_send'] }
 	if check == .reinvite { guest_flags << ['-d', 'graphical_ssh_reinvite'] }
 	if check == .pause { guest_flags << ['-d', 'graphical_ssh_pause'] }
+	if check == .pause_audio { guest_flags << ['-d', 'graphical_ssh_pause_audio'] }
 	if check == .pause_clipboard { guest_flags << ['-d', 'graphical_ssh_pause_clipboard'] }
 	if check == .limit_view { guest_flags << ['-d', 'graphical_ssh_limit_view'] }
 	if check == .expire_view { guest_flags << ['-d', 'graphical_ssh_expire_view'] }
@@ -1501,9 +1588,9 @@ fn run() ! {
 	if check == .clipboard_send { guest_flags << ['-d', 'graphical_ssh_clipboard_send'] }
 	if check == .control_takeback { guest_flags << ['-d', 'graphical_ssh_control_takeback'] }
 	mut sound := []string{}
-	if check in [.audio, .audio_failure]! {
-		backend := if check == .audio {
-			guest_flags << ['-d', 'graphical_ssh_audio']
+	if check == .audio { guest_flags << ['-d', 'graphical_ssh_audio'] }
+	if check in [.audio, .audio_failure, .pause_audio]! {
+		backend := if check in [.audio, .pause_audio]! {
 			'wav,id=shareaudio,path=${state}/viewer.wav,out.frequency=48000'
 		} else {
 			'none,id=shareaudio'
@@ -1558,6 +1645,9 @@ fn run() ! {
 	if check == .audio {
 		child.wait()
 		check_audio_recording(state)!
+	} else if check == .pause_audio {
+		child.wait()
+		check_paused_audio_recording(state)!
 	}
 	println('HWTEST PASS graphical screen sharing through OpenSSH (${arch}). Evidence in ${state}')
 }
