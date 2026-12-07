@@ -1545,3 +1545,32 @@ The archive at
 has SHA-256 `48a3558dfced27da7d684427dc86b0dc764f0e416d70be72873a2734485a0e48`.
 A fresh restoration verified all 187 entries, the five fixture executables
 and both PCM captures against the approved bytes.
+
+### Graphical OpenSSH incoming file during video pause qualification
+
+Fixture revision `8c29d45ad` passed on AArch64 QEMU HVF and x86-64 QEMU TCG.
+Both guests ran packaged OpenSSH and the pinned `2618a06c5` compositor.
+Their upload forwards refused access before local consent, from a different
+UID and on replay. Each approved upload reached HTTP 204. The guest checked
+that the Save picker preserved the occupied file and wrote the exact first
+payload under a new name owned by the desktop account with mode `0600`.
+
+The same pending framebuffer request received zero bytes while video stayed
+paused through both uploads, the local Save picker and its occupied-name
+refusal. The refusal changed 973 local pixels on each guest. Local resume
+answered the pending request. The next frame after the panel closed matched
+all 307,200 local pixels. Local lock closed the viewer, kept its SSH tunnel
+connected and left the second file unsaved. The owner-only journal recorded
+two approvals and one save between pause and resume, followed by the stop.
+
+The AArch64 legacy incoming-file regression also passed. All 38 native RFB
+cases passed with and without AddressSanitizer and UndefinedBehaviorSanitizer.
+The initial AArch64 attempt clicked the adjacent cancel control. The replay
+used the save row above it. The initial x86-64 replay was stopped before
+testing the uncorrected coordinates.
+[Graphical incoming file pause fixture](../tests/remote-screen-sharing/ssh/README.md#incoming-file-during-video-pause)
+
+The archive at
+`~/.local/state/vinix/section18-graphical-pause-file.e5wgs7/pause-file.tar.gz`
+has SHA-256 `2eab748418844918d2a75877bc9d4e4e1524d3d6c377fcc225b22cda8de552b6`.
+A fresh restoration verified all 168 entries and four fixture executables.
