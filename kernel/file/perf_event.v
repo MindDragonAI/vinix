@@ -25,8 +25,9 @@ const perf_attr_disabled = u8(1)
 const perf_format_time_enabled = u64(1 << 0)
 const perf_format_time_running = u64(1 << 1)
 const perf_format_id = u64(1 << 2)
+const perf_format_group = u64(1 << 3)
 const perf_format_lost = u64(1 << 4)
-const perf_software_formats = perf_format_time_enabled | perf_format_time_running | perf_format_id | perf_format_lost
+const perf_software_formats = perf_format_time_enabled | perf_format_time_running | perf_format_id | perf_format_group | perf_format_lost
 
 const perf_flag_fd_cloexec = u64(1 << 3)
 const perf_open_flags = u64(0xf)
@@ -34,8 +35,12 @@ const perf_event_ioc_enable = u64(0x2400)
 const perf_event_ioc_disable = u64(0x2401)
 const perf_event_ioc_reset = u64(0x2403)
 const perf_event_ioc_id = u64(0x80082407)
+const perf_ioc_flag_group = u64(1)
 
 __global next_perf_event_id u64
+// Accounting changes and borrowed links use the same lock. An FD-table
+// operation may acquire it, so never acquire an FD-table lock while holding it.
+__global perf_software_lock klock.Lock
 
 struct PerfSoftwareAttr {
 	disabled    bool
@@ -60,18 +65,22 @@ mut:
 	status   int
 	can_mmap bool
 
-	clock       &proc.TaskPerfClock = unsafe { nil }
-	charge      kbudget.Charge
-	box         &resource.Resource = unsafe { nil }
-	enabled     bool
-	started     PerfSoftwareReading
-	total       PerfSoftwareReading
-	reset_count u64
+	clock        &proc.TaskPerfClock = unsafe { nil }
+	charge       kbudget.Charge
+	box          &resource.Resource = unsafe { nil }
+	group_leader &PerfSoftwareEvent = unsafe { nil }
+	group_next   &PerfSoftwareEvent = unsafe { nil }
+	enabled      bool
+	started      PerfSoftwareReading
+	total        PerfSoftwareReading
+	reset_count  u64
 }
 
-fn (this &PerfSoftwareEvent) running_locked() PerfSoftwareReading {
-	if !this.enabled { return this.total }
-	now := this.sample()
+fn (this &PerfSoftwareEvent) running_locked(sample proc.TaskPerfSample) PerfSoftwareReading {
+	if !this.enabled || (this.group_leader != unsafe { nil } && !this.group_leader.enabled) {
+		return this.total
+	}
+	now := this.reading(sample)
 	interval_ns := if now.elapsed_ns >= this.started.elapsed_ns {
 		now.elapsed_ns - this.started.elapsed_ns
 	} else {
@@ -88,8 +97,7 @@ fn (this &PerfSoftwareEvent) running_locked() PerfSoftwareReading {
 	}
 }
 
-fn (this &PerfSoftwareEvent) sample() PerfSoftwareReading {
-	sample := this.clock.sample()
+fn (this &PerfSoftwareEvent) reading(sample proc.TaskPerfSample) PerfSoftwareReading {
 	count := match this.config {
 		perf_count_sw_page_faults { sample.page_faults }
 		perf_count_sw_context_switches { sample.switches }
@@ -101,31 +109,60 @@ fn (this &PerfSoftwareEvent) sample() PerfSoftwareReading {
 	return PerfSoftwareReading{count: count, elapsed_ns: sample.elapsed_ns}
 }
 
-fn (mut this PerfSoftwareEvent) read(_handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
-	values := unsafe { &u64(C.vinix_stack_alloc(5 * sizeof(u64))) }
-	this.l.acquire()
-	running := this.running_locked()
-	value := running.count - this.reset_count
-	this.l.release()
-	mut words := 1
-	unsafe {
-		values[0] = value
-		// This per-thread software event always runs while enabled on its task.
-		for flag in [perf_format_time_enabled, perf_format_time_running]! {
-			if this.read_format & flag != 0 {
-				values[words] = running.elapsed_ns
-				words++
-			}
-		}
-		if this.read_format & perf_format_id != 0 {
-			values[words] = this.id
-			words++
-		}
-		if this.read_format & perf_format_lost != 0 {
-			values[words] = 0
-			words++
+fn perf_time_fields(values &u64, start int, format u64, elapsed u64) int {
+	mut next := start
+	for flag in [perf_format_time_enabled, perf_format_time_running]! {
+		if format & flag != 0 {
+			unsafe { values[next] = elapsed }
+			next++
 		}
 	}
+	return next
+}
+
+fn perf_read_extras(values &u64, start int, format u64, id u64) int {
+	mut next := start
+	unsafe {
+		if format & perf_format_id != 0 {
+			values[next] = id
+			next++
+		}
+		if format & perf_format_lost != 0 {
+			values[next] = 0
+			next++
+		}
+	}
+	return next
+}
+
+fn (this &PerfSoftwareEvent) read_locked(values &u64) int {
+	format := this.read_format
+	if format & perf_format_group == 0 {
+		running := if this.enabled { this.running_locked(this.clock.sample()) } else { this.total }
+		unsafe { values[0] = running.count - this.reset_count }
+		return perf_read_extras(values, perf_time_fields(values, 1, format, running.elapsed_ns), format, this.id)
+	}
+	sample := this.clock.sample()
+	leader := this.group_head_locked()
+	mut words := perf_time_fields(values, 1, format, leader.running_locked(sample).elapsed_ns)
+	mut member := leader
+	mut events := u64(0)
+	for member != unsafe { nil } {
+		unsafe { values[words] = member.running_locked(sample).count - member.reset_count }
+		words = perf_read_extras(values, words + 1, format, member.id)
+		events++
+		member = member.group_next
+	}
+	unsafe { values[0] = events }
+	return words
+}
+
+fn (mut this PerfSoftwareEvent) read(_handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
+	max_words := if this.read_format & perf_format_group != 0 { 3 + 3 * perf_software_group_max } else { 5 }
+	values := unsafe { &u64(C.vinix_stack_alloc(max_words * sizeof(u64))) }
+	perf_software_lock.acquire()
+	words := this.read_locked(values)
+	perf_software_lock.release()
 	size := u64(words) * sizeof(u64)
 	if count < size { errno.set(errno.enospc); return none }
 	if buf == unsafe { nil } { errno.set(errno.efault); return none }
@@ -141,31 +178,29 @@ fn (mut this PerfSoftwareEvent) ioctl(handle voidptr, request u64, argument void
 		}
 		return 0
 	}
-	this.l.acquire()
-	defer { this.l.release() }
-	match request {
-		perf_event_ioc_enable {
-			if !this.enabled {
-				this.started = this.sample()
-				this.enabled = true
-			}
+	if request !in [perf_event_ioc_enable, perf_event_ioc_disable, perf_event_ioc_reset]! {
+		return resource.default_ioctl(handle, request, argument)
+	}
+	perf_software_lock.acquire()
+	defer { perf_software_lock.release() }
+	sample := this.clock.sample()
+	if u64(argument) & perf_ioc_flag_group == 0 {
+		this.apply_control_locked(request, sample)
+	} else {
+		mut member := this.group_head_locked()
+		for member != unsafe { nil } {
+			member.apply_control_locked(request, sample)
+			member = member.group_next
 		}
-		perf_event_ioc_disable {
-			if this.enabled {
-				this.total = this.running_locked()
-				this.enabled = false
-			}
-		}
-		perf_event_ioc_reset {
-			this.reset_count = this.running_locked().count
-		}
-		else { return resource.default_ioctl(handle, request, argument) }
 	}
 	return 0
 }
 
 fn (mut this PerfSoftwareEvent) unref(_handle voidptr) ? {
 	if katomic.dec(mut &this.refcount) { return }
+	perf_software_lock.acquire()
+	this.remove_from_group_locked()
+	perf_software_lock.release()
 	this.clock.release()
 	kbudget.release(this.charge)
 	unsafe {
@@ -260,14 +295,32 @@ pub fn syscall_perf_event_open(_ voidptr, attr u64, pid i32, cpu i32, group i32,
 	settings := perf_software_attr(attr) or { return errno.err, errno.get() }
 	if cpu < -1 || (pid == -1 && cpu == -1) { return errno.err, errno.einval }
 	if pid < -1 { return errno.err, errno.esrch }
-	if cpu != -1 || group != -1 || flags & ~perf_flag_fd_cloexec != 0 {
+	if cpu != -1 || flags & ~perf_flag_fd_cloexec != 0 {
 		return errno.err, errno.eopnotsupp
 	}
 	if pid != 0 && int(pid) != proc.own_tid(proc.current_thread()) { return errno.err, errno.eacces }
+	if group < -1 { return errno.err, errno.ebadf }
+	mut group_ref := &FD(unsafe { nil })
+	if group >= 0 { group_ref = fd_from_fdnum(unsafe { nil }, int(group)) or { return errno.err, errno.get() } }
+	defer { if group_ref != unsafe { nil } { group_ref.unref() } }
+	mut leader := &PerfSoftwareEvent(unsafe { nil })
+	if group_ref != unsafe { nil } {
+		mut member_resource := group_ref.handle.resource
+		if mut member_resource is PerfSoftwareEvent {
+			leader = member_resource
+		} else {
+			return errno.err, errno.ebadf
+		}
+	}
 	charge := proc.reserve_kernel(.file, 768) or { return errno.err, errno.get() }
-	clock := proc.retain_current_task_perf_clock() or {
+	mut clock := proc.retain_current_task_perf_clock() or {
 		kbudget.release(charge)
 		return errno.err, errno.get()
+	}
+	if leader != unsafe { nil } && leader.clock != clock {
+		clock.release()
+		kbudget.release(charge)
+		return errno.err, errno.einval
 	}
 	mut counter := &PerfSoftwareEvent{
 		id: katomic.inc(mut &next_perf_event_id) + 1
@@ -277,12 +330,16 @@ pub fn syscall_perf_event_open(_ voidptr, attr u64, pid i32, cpu i32, group i32,
 		charge: charge
 		enabled: !settings.disabled
 	} @[freed]
-	if counter.enabled { counter.started = counter.sample() }
+	if counter.enabled && leader == unsafe { nil } { counter.started = counter.reading(clock.sample()) }
 	counter.stat.mode = stat.ifchr | 0o600
 	counter.stat.blksize = 8
 	counter.box = &resource.Resource(unsafe { counter }) @[freed]
 	open_flags := if flags & perf_flag_fd_cloexec != 0 { resource.o_cloexec } else { resource.o_rdonly }
 	mut res := counter.box
-	fd := fdnum_create_from_resource(unsafe { nil }, mut res, open_flags, 0, false) or { return errno.err, errno.get() }
+	fd := if leader == unsafe { nil } {
+		fdnum_create_from_resource(unsafe { nil }, mut res, open_flags, 0, false) or { return errno.err, errno.get() }
+	} else {
+		install_perf_group_member(mut counter, mut leader, open_flags) or { return errno.err, errno.get() }
+	}
 	return u64(fd), 0
 }

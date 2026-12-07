@@ -284,10 +284,8 @@ fn counter_metadata(linux bool) {
 		if C.close(fd) != 0 { fail(65) }
 	}
 	if !linux {
-		group := Attr{read_format: format_group}
 		unknown := Attr{read_format: u64(1) << 63}
-		if open_event(unsafe { &group }, 0, -1, -1, 0) != -1 || errno() != C.EOPNOTSUPP
-			|| open_event(unsafe { &unknown }, 0, -1, -1, 0) != -1 || errno() != C.EOPNOTSUPP { fail(66) }
+		if open_event(unsafe { &unknown }, 0, -1, -1, 0) != -1 || errno() != C.EOPNOTSUPP { fail(66) }
 	}
 	attr := Attr{read_format: format_enabled | format_running | format_id | format_lost}
 	fd := open_event(unsafe { &attr }, 0, -1, -1, 0)
@@ -827,8 +825,10 @@ fn churn(count int) {
 
 fn measure_churn() {
 	churn(32)
+	group_churn(32)
 	before := slab_snapshot()
 	churn(512)
+	group_churn(512)
 	after := slab_snapshot()
 	if before.count != after.count { fail(56) }
 	for index in 0 .. before.count {
@@ -887,6 +887,7 @@ pub fn run(argc i32, argv &&char) i32 {
 			|| C.getuid() != 1000 || C.getgid() != 1000 { fail(34) }
 		counter_abi(linux)
 		counter_metadata(linux)
+		counter_groups(linux)
 		final_count()
 		context_switch_counter()
 		final_switch_count()

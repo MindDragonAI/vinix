@@ -45,8 +45,25 @@ delivers the event at scheduling in. The shared fixture forces migrations
 with `sched_setaffinity` and checks the destination CPU with `getcpu` before
 reading the counter. See [Linux's scheduler perf hooks](https://github.com/torvalds/linux/blob/v6.8/include/linux/perf_event.h#L1376-L1391).
 
-CPU-wide or foreign-task monitoring, filters, event groups, exit notifications,
-sampling and hardware counters remain open.
+## Software event groups
+
+Open a leader with `group_fd=-1`, then pass its descriptor as `group_fd` for
+other software counters on the same thread. Vinix supports up to 32 events in
+a group. `PERF_FORMAT_GROUP` requests the number of events, optional leader
+timing fields, and the count and requested ID and lost fields for each event.
+The leader appears first, followed by members in the order they were opened.
+Each group read takes a single accounting sample. A short buffer returns
+`ENOSPC`.
+
+Enabling and disabling the leader gates counters whose individual setting is
+enabled. Pass `PERF_IOC_FLAG_GROUP` to enable, disable or reset every event in
+one operation from any member descriptor. Reset preserves timing history.
+Closing a member removes it from subsequent group reads. Closing the last
+leader reference leaves each remaining member as an independent counter.
+[Linux perf group read and detach semantics](https://github.com/torvalds/linux/blob/v6.8/kernel/events/core.c#L5488-L5603)
+
+CPU-wide or foreign-task monitoring, filters, exit notifications, sampling,
+hardware counters and mixed software and hardware groups remain open.
 
 ## Run
 
@@ -65,6 +82,7 @@ tests/kernel-gaps/run-native --arch aarch64 --no-network \
   --source tests/perf-task-clock/fixture/core.v \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
   --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
+  --expect 'PERF SOFTWARE EVENTS: PASS GROUPS' \
   --expect 'PERF SOFTWARE EVENTS: PASS MINOR FAULTS' \
   --expect 'PERF SOFTWARE EVENTS: PASS PAGE FAULTS' \
   --expect 'PERF TASK CLOCK: PASS UID/GID 1000' --fail 'FAIL: perf task clock'
@@ -73,6 +91,7 @@ tests/kernel-gaps/run-native --arch x86_64 --no-network \
   --source tests/perf-task-clock/fixture/core.v \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
   --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
+  --expect 'PERF SOFTWARE EVENTS: PASS GROUPS' \
   --expect 'PERF SOFTWARE EVENTS: PASS MINOR FAULTS' \
   --expect 'PERF SOFTWARE EVENTS: PASS PAGE FAULTS' \
   --expect 'PERF TASK CLOCK: PASS UID/GID 1000' --fail 'FAIL: perf task clock'
@@ -306,3 +325,28 @@ standard cross-build commands.
 
 - Evidence `/Users/alex/.local/state/vinix/section17-perf-allfaults.t1FGlB`
 - Manifest SHA-256 `2cd9068b18258e3c3454679c4216563fb0995c9a76ad4a6db7da770272c30805` for 41 verified `SHA256SUMS` entries
+
+## 8 December 2026 software group qualification
+
+AArch64 HVF, x86-64 TCG and an AArch64 Linux 6.8.0 guest passed the group
+fixture as UID/GID 1000. It checked group layout, leader timing, per-member
+IDs, group enable/disable/reset and a concurrent read during the final
+leader close. The Linux control allowed an oversized read buffer after
+leader retirement because its kernel retained the prior group's size.
+Vinix returned the exact singleton size and refused a 33rd event. Both native
+guests preserved the existing counter, fault and exec checks and passed
+read-only `e2fsck` on their physical backing disks.
+
+The native fixture ran 512 additional singleton cycles and 512 group
+create/read/close cycles after warm-up. None of the 18 AArch64 or 14 x86-64
+slab classes increased. The allocation scan matched all 201 baseline
+file and allocation kind counts and its 164 existing allowlist exceptions.
+Independent lifetime review confirmed lock order and stack storage for the
+FD reservation in generated C.
+
+Boot-media readback matched each kernel and fixture. The x86-64 physical
+root and Linux ext4 root matched their exact fixture as well. The verified
+archive under `~/.local/state/vinix/section17-perf-groups.mZw8ik` records the
+tested patch against `f71f49435` and reproduces all 34 media entries. Its
+`SHA256SUMS` digest is
+`6d46616d4441b8ad4bfc5b9ad59c0a102db1df1d1cec513565a67b459c843a44`.

@@ -87,6 +87,10 @@ pub fn fdnum_install_reserved_fd(reservation &FdReservation, fd &FD) ?int {
 	mut process := unsafe { reservation.process }
 	process.fds_lock.acquire()
 	defer { process.fds_lock.release() }
+	return fdnum_install_reserved_fd_locked(mut process, reservation, fd)
+}
+
+fn fdnum_install_reserved_fd_locked(mut process proc.Process, reservation &FdReservation, fd &FD) ?int {
 	number := reservation.number
 	if number < 0 || number >= process.fds.len || process.fds[number] != unsafe { nil }
 		|| !fd_number_reserved_locked(process, number) { errno.set(errno.einval); return none }
