@@ -196,11 +196,14 @@ fi
 # `cc`, resolve that name to TCC, and hide TCC from the version probe that
 # selects the uncached implicit-TCC path. V's generic `cc` link plan assumes
 # bundled TCC resources, which this image removes in favor of Alpine TCC.
-# The wrapper drops those missing paths. Its stable path and mtime let V reuse
-# cached module objects across invocations.
+# The wrapper drops those missing paths. On x86-64 V's driver links a private
+# fence when available. Drop the extra musl fence injected by stdatomic in
+# that case because it exports the same symbol as Alpine's TinyCC runtime.
+# The wrapper's stable path and mtime let V reuse cached module objects.
 VINIX_DESKTOP_VROOT=${v_compiler%/*}
-export VINIX_DESKTOP_VROOT
-shim_version=$cache_dir/bin/.desktop-shims-v1
+VINIX_DESKTOP_ARCH=$desktop_arch
+export VINIX_DESKTOP_VROOT VINIX_DESKTOP_ARCH
+shim_version=$cache_dir/bin/.desktop-shims-v2
 if [ ! -f "$shim_version" ] || [ ! -x "$cache_dir/bin/cc" ] || [ ! -x "$cache_dir/bin/tcc" ]; then
 	shim_temp_cc=$cache_dir/bin/.cc.$$
 	shim_temp_tcc=$cache_dir/bin/.tcc.$$
@@ -215,6 +218,11 @@ while [ "$remaining" -gt 0 ]; do
 		"-B$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib"|\
 		"-I$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib/include"|\
 		"-L$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib") ;;
+		"$VINIX_DESKTOP_VROOT/thirdparty/stdatomic/nix/atomic.S")
+			if [ "$VINIX_DESKTOP_ARCH" != amd64 ] ||
+				[ ! -f "$VINIX_DESKTOP_VROOT/vlib/sync/stdatomic/atomic_fence_amd64.S" ]; then
+				set -- "$@" "$arg"
+			fi ;;
 		*) set -- "$@" "$arg" ;;
 	esac
 done

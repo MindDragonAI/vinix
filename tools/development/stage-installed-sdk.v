@@ -2,12 +2,13 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import crypto.sha256
 import json2
 import os
 import tests.development.installedproof
 import tools.development.devcore
 
-const usage = 'Usage: stage-installed-sdk KERNEL_ARCHIVE KERNEL_SHA256 DESKTOP_ARCHIVE DESKTOP_SHA256 NEW_STATE'
+const usage = 'Usage: stage-installed-sdk KERNEL_ARCHIVE KERNEL_SHA256 DESKTOP_ARCHIVE DESKTOP_SHA256 NEW_STATE [--desktop-builder HELPER HELPER_SHA256]'
 
 fn tar(argv []string) ! {
 	result := os.exec(['bsdtar', ...argv])
@@ -38,12 +39,23 @@ fn copy_input(desktop string, source string, root string, path string) ! {
 }
 
 fn stage(args []string) ! {
-	if args.len != 5 { return error(usage) }
+	if args.len != 5 && (args.len != 8 || args[5] != '--desktop-builder') { return error(usage) }
 	kernel := devcore.Pin{os.real_path(args[0]), args[1]}
 	desktop := devcore.Pin{os.real_path(args[2]), args[3]}
 	for pin in [kernel, desktop] {
 		if !os.is_file(pin.path) { return error('expected an SDK archive: ${pin.path}') }
 		devcore.verify(pin)!
+	}
+	mut pins := [kernel, desktop]
+	mut builder := ''
+	if args.len == 8 {
+		pin := devcore.Pin{os.real_path(args[6]), args[7]}
+		if !os.is_file(pin.path) { return error('expected a desktop build helper: ${pin.path}') }
+		builder = os.read_file(pin.path)!
+		if builder == '' || sha256.hexhash(builder) != pin.sha256 {
+			return error('desktop build helper does not match its pin: ${pin.path}')
+		}
+		pins << pin
 	}
 	state := os.abs_path(args[4])
 	devcore.fresh_directory(state)!
@@ -52,9 +64,20 @@ fn stage(args []string) ! {
 	extract(kernel, root)!
 	extract(desktop, graphics)!
 	copy_input(graphics, '/usr/lib/vlang', root, os.dir(installedproof.combined_desktop_v))!
-	for path in [installedproof.desktop_source, installedproof.desktop_builder, installedproof.desktop_launcher,
+	for path in [installedproof.desktop_source, installedproof.desktop_launcher,
 		'/usr/bin/tcc', '/usr/lib/tcc', '/usr/lib/libtcc.so'] {
 		copy_input(graphics, path, root, path)!
+	}
+	builder_path := installedproof.desktop_builder
+	if builder == '' {
+		copy_input(graphics, builder_path, root, builder_path)!
+	} else {
+		check_directory(root, os.dir(builder_path), false)!
+		if os.exists(root + builder_path) || os.is_link(root + builder_path) {
+			return error('kernel SDK already supplies a desktop build helper')
+		}
+		os.write_file(root + builder_path, builder)!
+		os.chmod(root + builder_path, 0o755)!
 	}
 	check_directory(root, '/bin', false)!
 	for path in ['/bin/awk', '/bin/cat', '/bin/chmod', '/bin/cmp', '/bin/mktemp'] {
@@ -73,7 +96,8 @@ fn stage(args []string) ! {
 	tar(['--format=ustar', '--uid=0', '--gid=0', '--uname=root', '--gname=root', '-czf',
 		archive, '-C', root, '.'])!
 	output := devcore.Pin{archive, devcore.file_hash(archive)!}
-	os.write_file(state + '/inputs.json', json2.encode([kernel, desktop, output], prettify: true) + '\n')!
+	pins << output
+	os.write_file(state + '/inputs.json', json2.encode(pins, prettify: true) + '\n')!
 	println('${output.sha256}  ${output.path}')
 }
 

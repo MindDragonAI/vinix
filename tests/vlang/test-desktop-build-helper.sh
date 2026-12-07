@@ -38,6 +38,9 @@ printf '%s\n' "${VFLAGS-unset}" > "$VINIX_DESKTOP_TEST_VFLAGS"
 cc "-B$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib" \
 	"-I$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib/include" \
 	"-L$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib" -I/usr/include
+if [ -n "${VINIX_DESKTOP_TEST_FENCE_OBJECT:-}" ]; then
+	cc "$VINIX_DESKTOP_TEST_FENCE_OBJECT" "$VINIX_DESKTOP_VROOT/thirdparty/stdatomic/nix/atomic.S"
+fi
 output=
 last=
 while [ "$#" -gt 0 ]; do
@@ -58,7 +61,7 @@ fi
 EOF
 cat > "$work/bin/tcc" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$*" > "$VINIX_DESKTOP_TEST_TCC_ARGS"
+printf '%s\n' "$@" > "$VINIX_DESKTOP_TEST_TCC_ARGS"
 if [ "${1:-}" = -c ]; then
 	shift
 	[ "$1" = -o ] || exit 1
@@ -166,6 +169,11 @@ fn main() {}
 EOF
 printf 'Module { name: "ui" }\n' > "$host/.vinix-build/vmodules/ui/v.mod"
 printf 'host service\n' > "$work/host-source-url"
+private_fence="$work/bin/vlib/sync/stdatomic/atomic_fence_amd64.S"
+legacy_fence="$work/bin/thirdparty/stdatomic/nix/atomic.S"
+cached_fence="$work/v3_thirdparty_objs/atomic_private.o"
+mkdir -p "$(dirname "$private_fence")" "$(dirname "$legacy_fence")" "$(dirname "$cached_fence")"
+touch "$private_fence" "$legacy_fence" "$cached_fence"
 PATH="$work/bin:/usr/bin:/bin" \
 VINIX_HOST_SOURCE_URL_FILE="$work/host-source-url" \
 VINIX_HOST_MOUNT="$host" \
@@ -179,12 +187,18 @@ VINIX_DESKTOP_TEST_CACHE_PATH="$work/cache-path" \
 VINIX_DESKTOP_TEST_CC_PATH="$work/cc-path" \
 VINIX_DESKTOP_TEST_VFLAGS="$work/vflags" \
 VINIX_DESKTOP_TEST_TCC_ARGS="$work/tcc-args" \
+VINIX_DESKTOP_TEST_FENCE_OBJECT="$cached_fence" \
 VINIX_DESKTOP_TEST_SYNCED="$work/synced" \
 VINIX_DESKTOP_TEST_V_ARGS="$work/v-args" \
 VINIX_DESKTOP_TEST_STAGED_SOURCE="$work/staged-main.v" \
 	"$repo/build-support/vinix-desktop-build" --no-reload >/dev/null
 test -f "$work/synced"
 grep -F -- '-arch amd64 -musl' "$work/v-args" >/dev/null
+grep -Fqx "$cached_fence" "$work/tcc-args"
+if grep -Fqx "$legacy_fence" "$work/tcc-args"; then
+	echo 'desktop helper passed the duplicate x86-64 fence to TinyCC' >&2
+	exit 1
+fi
 grep -F "$host|$host/third_party" "$work/v-args" >/dev/null
 if grep -Fq -- '-cc' "$work/v-args"; then
 	echo "desktop build disabled V3 module caching with an explicit C compiler" >&2
@@ -213,6 +227,25 @@ if grep -Fq 'All rights reserved.' "$work/staged-main.v"; then
 	echo "desktop build retained the V3-incompatible redundant preamble" >&2
 	exit 1
 fi
+
+invoke_cc_shim() {
+	local arch=$1
+	shift
+	VINIX_DESKTOP_ARCH="$arch" VINIX_DESKTOP_VROOT="$work/bin" \
+	VINIX_DESKTOP_REAL_TCC="$work/bin/tcc" VINIX_DESKTOP_TEST_TCC_ARGS="$work/tcc-args" \
+		"$work/home/.cache/vinix-desktop/bin/cc" "$@"
+}
+invoke_cc_shim amd64 "$legacy_fence" "$private_fence"
+grep -Fqx "$private_fence" "$work/tcc-args"
+if grep -Fqx "$legacy_fence" "$work/tcc-args"; then
+	echo 'desktop helper kept the legacy fence with the private assembly input' >&2
+	exit 1
+fi
+invoke_cc_shim arm64 "$legacy_fence"
+grep -Fqx "$legacy_fence" "$work/tcc-args"
+rm -f "$private_fence"
+invoke_cc_shim amd64 "$legacy_fence"
+grep -Fqx "$legacy_fence" "$work/tcc-args"
 
 # A successful V exit is insufficient if its C driver silently chose another
 # compiler. The helper must keep the current binary when that happens.
