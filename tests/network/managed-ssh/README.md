@@ -1,8 +1,8 @@
 # Managed OpenSSH listener
 
 The guest exercises `vinix-admin services ssh-status`, `ssh-status-json`,
-`ssh-check`, `ssh-start`, `ssh-stop`, and `ssh-reload` through the real
-authentication daemon and installed action files. It uses the packaged
+`export-ssh-status`, `ssh-check`, `ssh-start`, `ssh-stop`, and `ssh-reload`
+through the real authentication daemon and installed action files. It uses the packaged
 OpenSSH client and PAM server on loopback, generates
 disposable host and client keys, and checks the OpenSSH protocol identification.
 It checks idempotent start and stop, missing keys, an occupied listen port,
@@ -37,6 +37,12 @@ before and after reload, stop, startup on the next boot, and profile removal.
 They check exact output locally and over the pinned SSH login after reboot,
 refusal of an unsafe profile and ordinary-account denial through both entry
 points.
+
+The shareable export runs the same state checks through its own fixed
+action and the direct root command. The fixture checks exact JSON, a fixed
+diagnostic with an unsafe profile, and audit outcomes for successful,
+failed, and denied requests. It also checks the export over the pinned SSH
+login after reboot.
 
 The fixture also stages the system diagnostics CLI. It checks exactly one
 record per listener transition, including an unexpected SIGKILL and a

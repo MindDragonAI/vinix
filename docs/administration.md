@@ -8,7 +8,7 @@ session, use `ssh -t` when a command needs an interactive password prompt.
 | Group | Commands | Access |
 | --- | --- | --- |
 | `services` | `list`, `status`, `status-json`, `status-detail-json`, `export-status`, `wait-json NAME STATE SECONDS`, `dependencies-json NAME`, `logs NAME LINES`, `logs-json NAME LINES`, `export-log-counts NAME LINES`, `start NAME`, `stop NAME`, `restart NAME`, `enable NAME`, `disable NAME` | Running desktop session for the calling UID. Changes require the ordinary account's own password |
-| `services` | `ssh-status`, `ssh-status-json`, `ssh-start`, `ssh-stop`, `ssh-reload`, `ssh-enable`, `ssh-disable` manage the packaged OpenSSH listener and boot startup | Administrator password or root through `vinix-authd` |
+| `services` | `ssh-status`, `ssh-status-json`, `export-ssh-status`, `ssh-start`, `ssh-stop`, `ssh-reload`, `ssh-enable`, `ssh-disable` manage the packaged OpenSSH listener and boot startup | Administrator password or root through `vinix-authd` |
 | `services` | `ssh-check` validates the packaged OpenSSH configuration and host keys | Administrator password or root through `vinix-authd` |
 | `services` | `audit-status`, `audit-status-json` show the background collector's state and progress. `audit-retention-json` reports retention settings and verified log sizes. `audit-flush`, `audit-flush-json` save the current kernel security snapshot | Administrator password or root through `vinix-authd` |
 | `users` | `list`, `list-json`, `list-json-after UID`, `check`, `add`, `remove`, `rename`, `password`, `lock`, `admin` | Administrator password or root through `vinix-authd` |
@@ -151,6 +151,14 @@ fields describe independent observations. A stopped listener can have a
 saved profile. The command uses the same audited administrator authorization
 as `ssh-status`. If the profile is unsafe or the supervisor control request
 fails, the command returns a diagnostic and a nonzero exit code.
+
+Use `vinix-admin services export-ssh-status` to share listener and boot
+startup status. It returns a version 1 JSON object with the verified
+`running` and `boot_profile_present` fields. The export omits the host
+identity, listener addresses and ports, process ID, and file and socket
+paths. It uses the same audited administrator authorization. If the
+snapshot fails, the command returns a fixed diagnostic and a nonzero
+exit code.
 
 `ssh-stop` stops that listener, so new connections cannot use it. OpenSSH's
 per-connection processes handle established sessions. After editing the OpenSSH

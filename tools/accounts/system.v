@@ -27,7 +27,7 @@
 //	vinix-system filesystem-capacity-json PATH
 //	vinix-system filesystem-capacity-interval-json PATH SECONDS
 //	vinix-system auth-audit-export
-//	vinix-system ssh status|status-json|check|start|stop|reload|enable|disable|boot
+//	vinix-system ssh status|status-json|export-status|check|start|stop|reload|enable|disable|boot
 module main
 
 import json2
@@ -377,6 +377,6 @@ fn main() {
 		C.sync()
 		return
 	}
-	eprintln('usage: vinix-system power off|restart|restart-macos|restart-vinix|suspend | hostname NAME | hosts COMMAND | dns COMMAND | ipv4 COMMAND | interfaces | routes | network-status-json | network-traffic-delta-json SECONDS | network-interface-traffic-delta-json NAME SECONDS | network-snapshot-json | network-interface-snapshot-json NAME | network-export-summary | network-tcp-listeners-json | network-export-tcp-listeners | mounts-json | mounts-export-summary | mounts-capacity-json | mounts-export-capacity-status | filesystem-capacity-json PATH | filesystem-capacity-interval-json PATH SECONDS | ssh status|status-json|check|start|stop|reload|enable|disable|boot')
+	eprintln('usage: vinix-system power off|restart|restart-macos|restart-vinix|suspend | hostname NAME | hosts COMMAND | dns COMMAND | ipv4 COMMAND | interfaces | routes | network-status-json | network-traffic-delta-json SECONDS | network-interface-traffic-delta-json NAME SECONDS | network-snapshot-json | network-interface-snapshot-json NAME | network-export-summary | network-tcp-listeners-json | network-export-tcp-listeners | mounts-json | mounts-export-summary | mounts-capacity-json | mounts-export-capacity-status | filesystem-capacity-json PATH | filesystem-capacity-interval-json PATH SECONDS | ssh status|status-json|export-status|check|start|stop|reload|enable|disable|boot')
 	exit(2)
 }

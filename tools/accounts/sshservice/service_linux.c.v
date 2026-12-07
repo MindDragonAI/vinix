@@ -54,11 +54,7 @@ const reload_request = u8(3)
 const invalid_configuration = u8(4)
 const reload_unavailable = u8(5)
 const configuration_error = 'OpenSSH configuration or host keys failed validation'
-struct ListenerStatus {
-	version              int = 1
-	running              bool
-	boot_profile_present bool
-}
+const status_export_error = 'OpenSSH status export is unavailable'
 
 struct SocketAddress {
 mut:
@@ -355,9 +351,24 @@ fn start(boot bool) ! {
 	}
 }
 
+fn listener_status() !ListenerStatus {
+	return ListenerStatus{
+		running: request(status_request)!
+		boot_profile_present: boot_profile_present()!
+	}
+}
+
+fn prepare_runtime_directory(create bool) ! {
+	check_directory('/run')!
+	if !os.exists(service_dir) && create {
+		os.mkdir(service_dir, mode: 0o755) or { if !os.exists(service_dir) { return err } }
+	}
+	if os.exists(service_dir) { check_directory(service_dir)! }
+}
+
 pub fn run(args []string) ! {
-	if args.len != 1 || args[0] !in ['status', 'status-json', 'check', 'start', 'stop', 'reload', 'enable', 'disable', 'boot'] {
-		return error('usage: vinix-system ssh status|status-json|check|start|stop|reload|enable|disable|boot')
+	if args.len != 1 || args[0] !in ['status', 'status-json', 'export-status', 'check', 'start', 'stop', 'reload', 'enable', 'disable', 'boot'] {
+		return error('usage: vinix-system ssh status|status-json|export-status|check|start|stop|reload|enable|disable|boot')
 	}
 	if args[0] == 'check' {
 		verify_configuration(true) or {
@@ -368,11 +379,10 @@ pub fn run(args []string) ! {
 		println('OpenSSH configuration and host keys passed validation')
 		return
 	}
-	check_directory('/run')!
-	if !os.exists(service_dir) && args[0] in ['start', 'boot'] {
-		os.mkdir(service_dir, mode: 0o755) or { if !os.exists(service_dir) { return err } }
+	prepare_runtime_directory(args[0] in ['start', 'boot']) or {
+		if args[0] == 'export-status' { return error(status_export_error) }
+		return err
 	}
-	if os.exists(service_dir) { check_directory(service_dir)! }
 	match args[0] {
 		'enable' {
 			save_autostart()!
@@ -399,11 +409,13 @@ pub fn run(args []string) ! {
 			println('Managed OpenSSH listener reload requested')
 		}
 		'status-json' {
-			status := ListenerStatus{
-				running: request(status_request)!
-				boot_profile_present: boot_profile_present()!
-			}
-			line := json2.encode(status)
+			line := json2.encode(listener_status()!)
+			defer { unsafe { line.free() } }
+			println(line)
+		}
+		'export-status' {
+			status := listener_status() or { return error(status_export_error) }
+			line := json2.encode(status.exported())
 			defer { unsafe { line.free() } }
 			println(line)
 		}

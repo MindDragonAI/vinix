@@ -31,7 +31,7 @@ fn run() ! {
 	os.symlink('sshd.pam', stage + '/usr/sbin/sshd')!
 	os.symlink('ld-musl-${arch}.so.1', stage + '/lib/libc.musl-${arch}.so.1')!
 	os.chmod(stage + '/etc/shadow', 0o600)!
-	for name in ['status', 'status-json', 'check', 'start', 'stop', 'reload', 'enable', 'disable'] {
+	for name in ['status', 'status-json', 'export-status', 'check', 'start', 'stop', 'reload', 'enable', 'disable'] {
 		action := 'system-ssh-${name}'
 		os.cp(root + '/tools/accounts/actions/' + action, stage + '/usr/share/vinix/actions/' + action)!
 	}
@@ -44,7 +44,8 @@ fn run() ! {
 	diagnostics := hwhost.build_program_with_flags(host, root + '/desktop/services/diagnostics',
 		state + '/guest', 'vinix-diagnostics', ['.'], ['-manualfree'])!
 	os.cp(diagnostics, stage + '/usr/bin/vinix-diagnostics')!
-	guest := hwhost.build_program(host, os.dir(@FILE) + '/guest', state + '/guest', 'init', ['.'])!
+	guest := hwhost.build_program(host, os.dir(@FILE) + '/guest', state + '/guest', 'init',
+		['.', 'tools/accounts'])!
 	disk := state + '/ext2.seed'
 	features := 'filetype,sparse_super,^has_journal,^resize_inode,^dir_index,^extent,^64bit,^metadata_csum'
 	format_disk := ['mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-I', '128', '-O', features, disk]
@@ -67,6 +68,8 @@ fn run() ! {
 			'SSH reload preserved an authenticated session',
 			'SSH persistence saved before reboot', 'SSH persistence kept the identity and settings after reboot',
 			'SSH status JSON returned exact output over a pinned login',
+			'SSH status export returned exact output over a pinned login',
+			'SSH status export verified authorization and redacted failure',
 			'SSH status JSON verified listener and profile across reboot',
 			'HWTEST PASS managed-ssh']
 		forbidden: ['HWTEST FAIL managed-ssh']

@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import authclient
+import authproto
 import desktop.diagnosticlog
 import json2
 import net
@@ -55,6 +57,7 @@ const ssh_profile = '/root/.vinix-ssh.json'
 const journal_path = '/var/log/vinix-diagnostics/events.jsonl'
 const check_ok = 'OpenSSH configuration and host keys passed validation'
 const check_refused = 'vinix-system: OpenSSH configuration or host keys failed validation'
+const export_refused = 'vinix-system: OpenSSH status export is unavailable'
 
 fn capture(argv []string) os.Result {
 	mut command := os.new_process(argv[0])
@@ -94,12 +97,15 @@ fn capture_separate(argv []string) (int, string, string) {
 
 fn require_status_json(running bool, profile_present bool) ! {
 	check_status_json([admin, 'services', 'ssh-status-json'], running, profile_present)!
+	check_status_json([system, 'ssh', 'status-json'], running, profile_present)!
+	check_status_json([admin, 'services', 'export-ssh-status'], running, profile_present)!
+	check_status_json([system, 'ssh', 'export-status'], running, profile_present)!
 }
 
 fn check_status_json(argv []string, running bool, profile_present bool) ! {
 	code, output, diagnostics_output := capture_separate(argv)
 	expected := '{"version":1,"running":${running},"boot_profile_present":${profile_present}}\n'
-	if code != 0 || output != expected {
+	if code != 0 || output != expected || diagnostics_output != '' {
 		return error('unexpected SSH status JSON: ${output}${diagnostics_output}')
 	}
 }
@@ -181,6 +187,8 @@ fn check_ordinary_denial() ! {
 		check_direct := capture([system, 'ssh', 'check'])
 		status_code, status_output, status_error := capture_separate([admin, 'services', 'ssh-status-json'])
 		status_direct := capture([system, 'ssh', 'status-json'])
+		export_code, export_output, export_error := capture_separate([admin, 'services', 'export-ssh-status'])
+		direct_code, direct_output, direct_error := capture_separate([system, 'ssh', 'export-status'])
 		enable := capture([admin, 'services', 'ssh-enable'])
 		disable := capture([system, 'ssh', 'disable'])
 		log := capture([diagnostics, 'show', '--system'])
@@ -193,6 +201,9 @@ fn check_ordinary_denial() ! {
 			&& status_code != 0 && status_output == '' && status_error.contains('not permitted')
 			&& status_direct.exit_code != 0 && status_direct.output.contains('only root')
 			&& !status_direct.output.contains('"running"')
+			&& export_code != 0 && export_output == '' && export_error.contains('not permitted')
+			&& direct_code != 0 && direct_output == '' && direct_error.contains('only root')
+			&& export_action_denied()
 			&& enable.exit_code != 0 && enable.output.contains('not permitted')
 			&& disable.exit_code != 0 && disable.output.contains('only root')
 			&& log.exit_code != 0 && log.output.contains('require root') && !log.output.contains('sshd') {
@@ -205,6 +216,14 @@ fn check_ordinary_denial() ! {
 	if child < 0 || C.waitpid(child, &status, 0) != child || status != 0 {
 		return error('ordinary account reached the managed listener controls')
 	}
+}
+
+fn export_action_denied() bool {
+	// The client declines at describe time. Submit once to test the daemon boundary.
+	mut response := authclient.ask_root(authclient.default_socket, authproto.op_run,
+		'system-ssh-export-status'.bytes(), []u8{}, []u8{}) or { return false }
+	defer { response.close() }
+	return response.code == authproto.status_denied && response.text(0) == 'not permitted'
 }
 
 fn events() ![]diagnosticlog.Event {
@@ -427,7 +446,8 @@ fn exercise() ! {
 	help := checked([admin, 'help', 'services'])!
 	if !help.contains('services ssh-start') || !help.contains('services ssh-stop')
 		|| !help.contains('services ssh-reload') || !help.contains('services ssh-check')
-		|| '  services ssh-status-json' !in help.split_into_lines() {
+		|| '  services ssh-status-json' !in help.split_into_lines()
+		|| '  services export-ssh-status' !in help.split_into_lines() {
 		return error('missing help')
 	}
 	os.write_file(config_path, 'Port 22244\n' + listener_config)!
@@ -474,7 +494,7 @@ fn exercise() ! {
 	require_closed(reloaded_endpoint)!
 	check_lifecycle_records()!
 	audit := os.read_file('/var/log/vinix/auth.log')!
-	for action in ['start', 'status', 'status-json', 'stop', 'reload', 'check'] {
+	for action in ['start', 'status', 'status-json', 'export-status', 'stop', 'reload', 'check'] {
 		if !audit.contains('uid=0 run system-ssh-${action} as root: exit 0') {
 			return error('missing audit outcome for ${action}')
 		}
@@ -485,6 +505,9 @@ fn exercise() ! {
 	if !audit.contains('uid=0 run system-ssh-check as root: exit 1') {
 		return error('missing refused standalone validation audit outcome')
 	}
+	if !audit.contains('uid=1000 run system-ssh-export-status: denied') {
+		return error('missing ordinary account denial audit outcome for status export')
+	}
 	dropin := os.read_file(ssh_dropin)!
 	os.write_file(ssh_dropin, dropin.replace('PasswordAuthentication no', 'PasswordAuthentication yes'))!
 	checked([admin, 'services', 'ssh-enable'])!
@@ -494,11 +517,21 @@ fn exercise() ! {
 	require_status_json(false, true)!
 	os.chmod(ssh_profile, 0o644)!
 	unsafe_status := capture([admin, 'services', 'ssh-status-json'])
+	unsafe_export := capture([admin, 'services', 'export-ssh-status'])
+	export_code, export_output, export_error := capture_separate([system, 'ssh', 'export-status'])
 	os.chmod(ssh_profile, 0o600)!
 	if unsafe_status.exit_code != 1
 		|| unsafe_status.output.trim_space() != 'vinix-system: SSH file .vinix-ssh.json has unsafe ownership, permissions or size' {
 		return error('unexpected SSH status refusal (${unsafe_status.exit_code}): ${unsafe_status.output}')
 	}
+	if unsafe_export.exit_code != 1 || unsafe_export.output.trim_space() != export_refused
+		|| export_code != 1 || export_output != '' || export_error.trim_space() != export_refused {
+		return error('SSH status export refused the unsafe profile with an unexpected diagnostic')
+	}
+	if !os.read_file('/var/log/vinix/auth.log')!.contains('uid=0 run system-ssh-export-status as root: exit 1') {
+		return error('missing refused SSH status export audit outcome')
+	}
+	println('SSH status export verified authorization and redacted failure')
 	check_configuration()!
 	if os.lstat(ssh_profile)!.inode != profile.inode || os.read_file(ssh_profile)! != profile_bytes {
 		return error('standalone validation rewrote the saved SSH profile')
@@ -556,12 +589,14 @@ fn check_after_reboot() ! {
 		|| !os.read_file(ssh_dropin)!.contains('PasswordAuthentication yes') {
 		return error('saved host identity or password setting changed after reboot')
 	}
-	check_status_json(['/usr/bin/ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
+	status_over_ssh := ['/usr/bin/ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3',
 		'-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=[127.0.0.1]:22244',
 		'-o', 'UserKnownHostsFile=/root/known_hosts', '-o', 'IdentitiesOnly=yes', '-i',
-		'/root/managed-client-key', '-p', '22245', 'root@127.0.0.1', admin, 'services',
-		'ssh-status-json'], true, true)!
+		'/root/managed-client-key', '-p', '22245', 'root@127.0.0.1', admin, 'services']
+	check_status_json([...status_over_ssh, 'ssh-status-json'], true, true)!
 	println('SSH status JSON returned exact output over a pinned login')
+	check_status_json([...status_over_ssh, 'export-ssh-status'], true, true)!
+	println('SSH status export returned exact output over a pinned login')
 	// ssh-stop applies to this boot, and a restarted graphical manager must not
 	// undo it when it runs the same boot command again.
 	checked([system, 'ssh', 'stop'])!

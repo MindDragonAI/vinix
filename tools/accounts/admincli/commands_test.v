@@ -120,6 +120,7 @@ fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
 		['services', 'logs-json', 'clock-sync'], ['services', 'logs-json', 'clock-sync', '2', 'other'],
 		['services', 'export-log-counts', 'clock-sync'], ['services', 'export-log-counts', 'clock-sync', '2', 'other'],
 		['services', 'ssh-check', '/etc/ssh/custom.conf'], ['services', 'ssh-status-json', 'sshd'],
+		['services', 'export-ssh-status', 'sshd'],
 		['services', 'audit-status-json', '--directory'], ['services', 'audit-retention-json', '--directory'],
 		['services', 'audit-flush-json', '--source'], ['services', 'audit-flush-json', '--directory'],
 		['services', 'status-json', 'clock-sync'],
@@ -308,6 +309,13 @@ fn test_ssh_status_json_uses_the_fixed_administrator_action() ! {
 	assert command.program == auth
 	assert command.argv([], true) == ['run', 'system-ssh-status-json']
 	assert command.argv([], false) == ['run', 'system-ssh-status-json']
+}
+
+fn test_ssh_status_export_uses_its_fixed_administrator_action() ! {
+	command := find(['services', 'export-ssh-status'])!
+	assert command.program == auth
+	assert command.argv([], true) == ['run', 'system-ssh-export-status']
+	assert command.argv([], false) == ['run', 'system-ssh-export-status']
 }
 
 fn test_audit_json_commands_use_fixed_administrator_actions() ! {
