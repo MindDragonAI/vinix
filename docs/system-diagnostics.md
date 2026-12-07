@@ -610,6 +610,31 @@ The command keeps each thread identity pinned during sampling. A detected
 membership change, revoked access, incomplete sample, or counter rollback
 ends the measurement with an error and empty standard output.
 
+#### Process thread CPU interval qualification
+
+Revision `371106645` passed 26 native diagnostics and administrative CLI
+test files. Three focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+The `thread-cpu` and `process-diagnostics` scenarios passed on AArch64
+QEMU HVF and x86-64 QEMU TCG. Both guests matched the active worker's
+user and system time to independent procfs reads and verified measured
+zeroes for the worker while the leader ran. They checked numeric thread
+ordering, caller permissions, and empty output after inspection was revoked
+or the worker exited. Both scenarios ended with QMP guest shutdown on each
+architecture.
+
+The reduced x86-64 checkout needed build dependencies restored before
+the ISO replay. The first boot reached the guest under the old 55-second
+test deadline and timed out. The successful replay used the same staged
+guest binaries with the expanded fixture's 95-second deadline.
+
+The archive restored all 105 entries. It contains the prior x86-64 logs,
+guest binaries, source patch and successful native and guest results.
+It is stored at
+`~/.local/state/vinix/section18-threads-cpu.4BqaXK/process-threads-cpu.tar.gz`
+with SHA-256 `e242b13e513de284ba8f7168ab43cb192fa8dde94c29f4b0f79e0fa1b6690eb3`.
+
 ### Read per-process resident memory
 
 ```sh

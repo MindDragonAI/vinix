@@ -115,6 +115,12 @@ architectures verified continued video after expiry. The headless compositor
 checked held-input cleanup and the private journal record.
 [Remote control expiry qualification](remote-screen-sharing.md#remote-control-expiry-qualification)
 
+Both graphical OpenSSH guests accepted viewer input near the five-minute
+control deadline. The private journal recorded expiry at about 300 seconds.
+Later viewer input left Calculator unchanged, while the same connection
+received pixel-matched frames until local lock. SSH stayed connected.
+[Graphical OpenSSH control expiry qualification](remote-screen-sharing.md#graphical-openssh-control-expiry-qualification)
+
 The local user can approve a 15-minute view-only share. The fixed deadline
 closes the viewer and transfer sockets, and the private journal records a
 timed viewing expiry. Both packaged transport guests passed the deadline
@@ -525,6 +531,12 @@ an interval. Both guests matched a worker's counters to procfs and observed
 zeroes while its sibling ran. Inspection revocation and thread exit
 withheld the report.
 [Thread CPU diagnostics qualification](system-diagnostics.md#thread-cpu-diagnostics-qualification)
+
+`vinix-admin diagnostics process-threads-cpu-delta-json` reports user and
+system CPU time for every verified thread in a single bounded sample. It
+reports each thread's measured elapsed time and withholds the report if
+inspection is revoked or a thread exits during the interval.
+[Process thread CPU interval qualification](system-diagnostics.md#process-thread-cpu-interval-qualification)
 
 `vinix-diagnostics process-resident-json` reports resident bytes for an
 authorized live process. `process-resident-delta-json` reports both samples,
@@ -1590,6 +1602,13 @@ used a fingerprint recovered from JSON over a pinned SSH reconnect to
 confirm a trial. The local fixtures also checked supersession and refusal
 by the CLI, system tool and authorization daemon.
 [IPv4 trial JSON status qualification](managed-ipv4.md#ipv4-trial-json-status-qualification)
+
+`vinix-admin network export-ipv4-trial-status` returns a shareable trial
+state and, during an active trial, the remaining seconds. Both packaged
+guests verified that it omits the confirmation fingerprint and addresses,
+enforces administrator authorization, and preserves private status and
+cancellation.
+[IPv4 trial status export qualification](managed-ipv4.md#ipv4-trial-status-export-qualification)
 
 Completed live IPv4 trials have separate fixed journal events for
 confirmation, cancellation, successful expiry restoration, supersession
