@@ -26,6 +26,8 @@ const login_marker = 'GRAPHICAL SSH wait for login'
 const outgoing_payload = '\x00graphical outgoing file\xff\r\n'
 const outgoing_picker_marker = 'GRAPHICAL SSH outgoing picker ready at row '
 const five_minute_limit = 5 * time.minute
+const reload_request_path = '/home/share-owner/.vinix-fixture-reload'
+const reload_ready_marker = 'GRAPHICAL SSH compositor replaced with the ordinary seat active'
 
 enum ViewerCheck {
 	none_
@@ -40,6 +42,7 @@ enum ViewerCheck {
 	file_send
 	reinvite
 	reinvite_pending
+	reload
 	pause
 	pause_audio
 	pause_clipboard
@@ -173,7 +176,7 @@ fn drive(mut monitor qmpclient.Monitor, mut child os.Process, state string, view
 	invite_graphical_viewer(mut monitor, state, '02-invitation')!
 	if viewer != '' || check != .none_ {
 		external_viewer(mut monitor, mut child, state, viewer, ssh_port, check)!
-		greeter(mut monitor, state, '05-locked')!
+		if check != .reload { greeter(mut monitor, state, '05-locked')! }
 		return
 	}
 	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
@@ -258,13 +261,17 @@ fn count_matching_pixels(remote hwhost.Picture, local hwhost.Picture) !int {
 	return matches
 }
 
-fn start_ssh_forward(state string, port u16, key_name string, user string, forward string, ready string, log_path string) !hwhost.Child {
-	mut tunnel := hwhost.start_child(['ssh', '-F', '/dev/null', '-n', '-v', '-N',
-		'-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'ExitOnForwardFailure=yes',
+fn pinned_ssh_args(state string, port u16, key_name string) []string {
+	return ['ssh', '-F', '/dev/null', '-n', '-v',
+		'-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
 		'-o', 'StrictHostKeyChecking=yes', '-o', 'GlobalKnownHostsFile=/dev/null',
 		'-o', 'UserKnownHostsFile=${state}/known_hosts', '-o', 'IdentitiesOnly=yes',
-		'-o', 'IdentityAgent=none', '-p', port.str(), '-i', '${state}/fixture-${key_name}',
-		'-L', forward, '${user}@127.0.0.1'], {}, log_path)!
+		'-o', 'IdentityAgent=none', '-p', port.str(), '-i', '${state}/fixture-${key_name}']
+}
+
+fn start_ssh_forward(state string, port u16, key_name string, user string, forward string, ready string, log_path string) !hwhost.Child {
+	mut tunnel := hwhost.start_child([...pinned_ssh_args(state, port, key_name), '-N',
+		'-o', 'ExitOnForwardFailure=yes', '-L', forward, '${user}@127.0.0.1'], {}, log_path)!
 	// Give the guest's authenticated forwarding setup time to finish under TCG.
 	deadline := time.sys_mono_now() + 25 * time.second
 	for !tunnel.poll() && !hwhost.interrupted() && time.sys_mono_now() < deadline {
@@ -1603,6 +1610,31 @@ fn drive_reinvited_viewer(mut monitor qmpclient.Monitor, mut child os.Process, s
 	os.write_file(state + '/host-viewer-check.log', '${evidence}After the first viewer closed, its invitation refused a reconnect\nReplacement invitation remained silent until fresh local approval\nReplacement viewer matched ${replacement} pixels after approval\nReplacement viewer reported EOF at local lock\n')!
 }
 
+fn drive_desktop_reload(mut monitor qmpclient.Monitor, mut child os.Process, state string, ssh_port u16,
+	rfb_port u16, remote_socket string) ! {
+	mut viewer := net.dial_tcp('127.0.0.1:${rfb_port}')!
+	defer { viewer.close() or {} }
+	wait_marker(mut child, state, 'GRAPHICAL SSH viewer waiting for local consent')!
+	approve_graphical_viewer(mut monitor, mut viewer, state, '03-local-consent', 594)!
+	matches := capture_matching_desktop(mut monitor, mut viewer, state, 'reload-live')!
+	if matches != 640 * 480 { return error('pre-reload frame matched only ${matches} pixels') }
+	// Queue a request while video is paused so nothing can answer it before
+	// the guest orders the local compositor reload.
+	click(mut monitor, 792, 752)!
+	click(mut monitor, 730, 702)!
+	wait_marker(mut child, state, 'GRAPHICAL SSH reload armed after local video pause')!
+	shot(mut monitor, state, 'reload-paused')!
+	request_desktop_picture(mut viewer)!
+	expect_quiet(mut viewer, 800 * time.millisecond, 'pending framebuffer request was answered before reload')!
+	hwhost.run_tool([...pinned_ssh_args(state, ssh_port, 'viewer'), 'share-owner@127.0.0.1',
+		'/bin/busybox', 'touch', reload_request_path], {}, state + '/reload-trigger-ssh.log', 20)!
+	require_graphical_viewer_eof(mut viewer, 'compositor reload')!
+	wait_marker(mut child, state, reload_ready_marker)!
+	shot(mut monitor, state, 'reload-local-desktop')!
+	refused_graphical_viewer(state, rfb_port, remote_socket, '${state}/host-ssh.log', 'after compositor reload')!
+	os.write_file(state + '/host-viewer-check.log', 'Approved viewer matched ${matches} local pixels before reload\nPending framebuffer request received no data during pause and genuine EOF at reload\nThe replacement compositor presented a new frame for the same ordinary seat\nThe original pinned SSH forward refused the retired invitation\n')!
+}
+
 // Keep one real RFB session throughout consent, the local action and revocation.
 // The upstream ppmtest example exits after about five seconds on its own.
 fn drive_rfb_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state string, ssh_port u16, rfb_port u16, remote_socket string, check ViewerCheck) ! {
@@ -1688,6 +1720,12 @@ fn external_viewer(mut monitor qmpclient.Monitor, mut child os.Process, state st
 		os.write_file(path, os.read_file(path)! + 'Both SSH tunnels stayed connected after viewer EOF\n')!
 		return
 	}
+	if check == .reload {
+		drive_desktop_reload(mut monitor, mut child, state, ssh_port, port, remote_socket)!
+		wait_marker(mut child, state, 'HWTEST PASS screen-sharing-ssh')!
+		if tunnel.poll() { return error('the SSH tunnel ended during compositor reload') }
+		return
+	}
 	if check != .none_ {
 		drive_rfb_viewer(mut monitor, mut child, state, ssh_port, port, remote_socket, check)!
 		wait_marker(mut child, state, 'GRAPHICAL SSH lock retired the active seat and invitation')!
@@ -1730,7 +1768,7 @@ fn run() ! {
 	arch := if explicit_arch { os.args[1] } else { 'aarch64' }
 	args := os.args[if explicit_arch { 2 } else { 1 }..]
 	if args.len !in [5, 6] {
-		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
+		return error('Usage: graphical [aarch64|x86_64] KERNEL NETWORK_AND_ACCOUNT_ROOT SESSION_SERVICES_ROOT DESKTOP NEW_STATE_DIR [PPMTEST_EXECUTABLE | --audio | --audio-failure | --cancel-transfers | --clipboard | --clipboard-send | --control-takeback | --expire-control | --file | --file-send | --reinvite | --reinvite-pending | --reload | --pause | --pause-audio | --pause-clipboard | --pause-file | --limit-view | --expire-view]')
 	}
 	root := hwhost.find_root(@FILE)!
 	host := hwhost.find_host(root, arch, '')!
@@ -1747,6 +1785,7 @@ fn run() ! {
 		'--file-send' { ViewerCheck.file_send }
 		'--reinvite' { ViewerCheck.reinvite }
 		'--reinvite-pending' { ViewerCheck.reinvite_pending }
+		'--reload' { ViewerCheck.reload }
 		'--pause' { ViewerCheck.pause }
 		'--pause-audio' { ViewerCheck.pause_audio }
 		'--pause-clipboard' { ViewerCheck.pause_clipboard }
@@ -1814,6 +1853,7 @@ fn run() ! {
 	if check == .file_send { guest_flags << ['-d', 'graphical_ssh_file_send'] }
 	if check == .reinvite { guest_flags << ['-d', 'graphical_ssh_reinvite'] }
 	if check == .reinvite_pending { guest_flags << ['-d', 'graphical_ssh_reinvite_pending'] }
+	if check == .reload { guest_flags << ['-d', 'graphical_ssh_reload'] }
 	if check == .pause { guest_flags << ['-d', 'graphical_ssh_pause'] }
 	if check == .pause_audio { guest_flags << ['-d', 'graphical_ssh_pause_audio'] }
 	if check == .pause_clipboard { guest_flags << ['-d', 'graphical_ssh_pause_clipboard'] }

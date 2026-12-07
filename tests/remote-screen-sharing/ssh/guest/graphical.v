@@ -20,6 +20,7 @@ fn C.ioctl(int, u64, ...) int
 const sndctl_dsp_setfmt = u64(0xc0045005)
 const outgoing_name = 'outgoing.bin'
 const outgoing_payload = '\x00graphical outgoing file\xff\r\n'
+const reload_request_path = '/home/${owner}/.vinix-fixture-reload'
 
 fn configure_graphical_password() ! {
 	// The fixture creates disposable credentials. Use the same work factor as
@@ -583,9 +584,60 @@ fn graphical_reinvite(path string, active string, uid u32, pending bool) ! {
 		else { 'GRAPHICAL SSH owner-only journal contains two approved viewers and one disconnect' })
 }
 
+fn managed_graphical_desktop_pid(manager int, uid u32) !int {
+	pids := checked(['/bin/busybox', 'pidof', 'vinix-desktop'])!.fields()
+	mut matching := []int{}
+	for text in pids {
+		pid := text.int()
+		if pid <= 1 || text != pid.str() { continue }
+		process := '/proc/${pid}'
+		status := os.read_file(process + '/status') or { continue }
+		if status.contains('\nPPid:\t${manager}\n')
+			&& status.contains('\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n')
+			&& os.real_path(process + '/exe') == '/usr/bin/vinix-desktop' {
+			matching << pid
+		}
+	}
+	if matching.len != 1 { return error('expected one ordinary compositor owned by the session manager') }
+	return matching[0]
+}
+
+fn graphical_reload(path string, active string, ready string, manager int, uid u32) ! {
+	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
+	wait_sharing_record(journal, 'screen_share_video_paused', 1)!
+	pid := managed_graphical_desktop_pid(manager, uid)!
+	active_inode := os.lstat(active)!.inode
+	if os.exists(reload_request_path) { return error('stale graphical reload request') }
+	report('GRAPHICAL SSH reload armed after local video pause')
+	wait_path(reload_request_path, true, sessionipc.monotonic_millis() + 20000)!
+	if os.lstat(reload_request_path)!.uid != uid { return error('reload request did not come from the ordinary fixture account') }
+	os.rm(reload_request_path)!
+	// The old ready file predates reload. Only the replacement's first
+	// frame can publish a fresh copy for this still-active ordinary seat.
+	os.rm(ready)!
+	if managed_graphical_desktop_pid(manager, uid)! != pid || C.kill(pid, C.SIGHUP) != 0 {
+		return error('could not signal the verified compositor for reload')
+	}
+	wait_sharing_record(journal, 'screen_share_stopped_session_end', 1)!
+	deadline := sessionipc.monotonic_millis() + 15000
+	for (os.read_file(ready) or { '' }) != 'ready\n' {
+		if sessionipc.monotonic_millis() >= deadline { return error('replacement compositor did not publish its first frame') }
+		time.sleep(25 * time.millisecond)
+	}
+	if os.lstat(ready)!.uid != uid || managed_graphical_desktop_pid(manager, uid)! != pid
+		|| os.lstat(active)!.inode != active_inode || os.read_file(active)!.trim_space() != uid.str()
+		|| os.exists(path) {
+		return error('reload replaced the managed process or seat, or left the old invitation available')
+	}
+	check_sharing_records(journal, uid, ['screen_share_started', 'screen_share_handshake_completed',
+		'screen_share_video_paused', 'screen_share_stopped', 'screen_share_stopped_session_end'])!
+	report('GRAPHICAL SSH owner-only journal contains one compositor teardown after local video pause')
+	report('GRAPHICAL SSH compositor replaced with the ordinary seat active')
+}
+
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? {
+	$if (amd64 && graphical_ssh_file_send ?) || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? || graphical_ssh_reload ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -599,7 +651,8 @@ fn graphical_share(uid u32) ! {
 	manager.set_args(['graphical', '--desktop', '/usr/bin/vinix-desktop'])
 	report('GRAPHICAL SSH wait for login')
 	manager.run()
-	wait_path(runtime(uid) + '/vinix-desktop-ready', true, sessionipc.monotonic_millis() + 45000)!
+	ready := runtime(uid) + '/vinix-desktop-ready'
+	wait_path(ready, true, sessionipc.monotonic_millis() + 45000)!
 	active := '/run/vinix/session/active'
 	if os.read_file(active)!.trim_space() != uid.str() || !manager.is_alive() {
 		return error('ordinary desktop did not establish an active seat')
@@ -633,6 +686,10 @@ fn graphical_share(uid u32) ! {
 			graphical_reinvite(path, active, uid, false)!
 		} $else $if graphical_ssh_reinvite_pending ? {
 			graphical_reinvite(path, active, uid, true)!
+		} $else $if graphical_ssh_reload ? {
+			graphical_reload(path, active, ready, manager.pid, uid)!
+			if !manager.is_alive() { return error('session manager exited during compositor reload') }
+			return
 		} $else $if graphical_ssh_pause ? {
 			graphical_pause(active, uid)!
 		} $else $if graphical_ssh_pause_audio ? {

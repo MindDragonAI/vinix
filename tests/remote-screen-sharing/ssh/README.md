@@ -116,6 +116,21 @@ frame that matches the local display pixel for pixel. Local lock closes its
 RFB connection while both SSH forwards stay connected. The private journal
 contains only the replacement's start, handshake and stop at lock.
 
+### Compositor reload with a pending framebuffer request
+
+Use `--reload` with the same packaged OpenSSH inputs. The local user
+approves the viewer and pauses video after the viewer receives a frame
+that matches the local desktop. The host submits another framebuffer
+request and checks that it stays silent. A separate host-key-verified
+fixture command requests a reload. The guest sends SIGHUP only to the
+ordinary compositor started by its session manager.
+
+The original viewer must see EOF without receiving any data for its
+pending request. The original SSH forward remains connected and refuses
+the retired invitation. The guest verifies that the replacement paints
+its first frame under the same process ID and ordinary seat. The private
+journal must record one session-end stop after the local pause.
+
 ### Local keyboard takeback
 
 Append `--control-takeback` to the graphical runner command to use its
