@@ -104,7 +104,7 @@ fn qualify_image_change_export(update string, retained string, state string) ! {
 	println('x86-64 signed image change export, detailed comparison and refusal checks PASS')
 }
 
-fn qualify_legacy_native_desktop_comparison(update string, retained string, state string) ! {
+fn qualify_legacy_native_desktop_comparison(update string, retained string, state string, verb string) ! {
 	executable := os.find_abs_path_of_executable(update)!
 	os.mkdir(state, mode: 0o700)!
 	os.write_file(os.join_path(state, 'input-sha256.txt'), verify_retained_image_inputs(retained)!)!
@@ -114,13 +114,18 @@ fn qualify_legacy_native_desktop_comparison(update string, retained string, stat
 		os.join_path(inputs, '${before_image_tag}-review.json'), before_image_approval]
 	after := [os.join_path(inputs, '${after_image_tag}-approved'),
 		os.join_path(inputs, '${after_image_tag}-review.json'), after_image_approval]
-	prefix := [executable, 'compare-native-desktop', signers]
+	prefix := [executable, verb, signers]
 	refuse_image_export(state, 'forward', [...prefix, ...before, ...after],
 		'before image: no native desktop provenance')!
 	refuse_image_export(state, 'reverse', [...prefix, ...after, ...before],
 		'before image: no native desktop provenance')!
+	if verb == 'export-native-desktop-changes' {
+		refuse_image_export(state, 'wrong-pin', [...prefix, ...before[..2], after_image_approval, ...after],
+			'before image: system update review fingerprint differs')!
+	}
 	expect_image_export(state, 'detailed', [executable, 'compare-images', signers, ...before, ...after],
 		os.read_file(os.join_path(retained, 'qualified-forward.json'))!)!
 	os.write_file(os.join_path(state, 'input-sha256-after.txt'), verify_retained_image_inputs(retained)!)!
-	println('x86-64 legacy signed ISOs refused native desktop comparison and preserved archive comparison PASS')
+	operation := if verb == 'compare-native-desktop' { 'native desktop comparison' } else { verb }
+	println('x86-64 legacy signed ISOs refused ${operation} and preserved archive comparison PASS')
 }

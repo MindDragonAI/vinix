@@ -27,6 +27,19 @@ struct NativeDesktopComparison {
 	changes         []ImageMemberChange
 }
 
+struct NativeDesktopChangeCounts {
+	format          int = 1
+	receipt_changed bool
+	members_changed int
+}
+
+fn (comparison NativeDesktopComparison) counts() NativeDesktopChangeCounts {
+	return NativeDesktopChangeCounts{
+		receipt_changed: comparison.receipt_changed
+		members_changed: comparison.changes.len
+	}
+}
+
 fn native_desktop_side(media ReviewedMedia) !(NativeDesktopSide, []ImageMember) {
 	inventory := json2.decode[NativeDesktopInventory](media.inventory) or {
 		return error('invalid signed native desktop inventory')

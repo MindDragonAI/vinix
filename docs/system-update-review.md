@@ -272,6 +272,25 @@ exits nonzero with empty stdout. Older releases remain available to the
 normal review and staging commands and to `compare-images`.
 [Native desktop provenance](reproducible-native-desktop.md#bind-a-qualification-to-a-release-image)
 
+### Export native desktop change counts
+
+Use the same approved inputs to export a shareable summary from the two
+verified native desktop receipts.
+
+```sh
+/tmp/vinix-system-update export-native-desktop-changes "$allowed_signers" \
+    "$before_cache" "$before_review" "$before_fingerprint" \
+    "$after_cache" "$after_review" "$after_fingerprint" > native-desktop-changes.json
+```
+
+The JSON contains `format` (version `1`), `receipt_changed`, and
+`members_changed`. The count covers the five tracked executables and
+diagnostics boot link, including changes to their signed archive metadata.
+`receipt_changed` can be true when the count is zero, such as when only a
+receipt input changed. The export omits file paths, receipt inputs, digests,
+approval fingerprints and release identities. A verification failure or a
+missing receipt exits nonzero with empty stdout.
+
 ### Signed native desktop comparison qualification
 
 Revision `71bb58398` passed nine native test files. Two also passed with

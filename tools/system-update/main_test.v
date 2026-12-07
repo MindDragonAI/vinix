@@ -361,15 +361,22 @@ fn test_native_desktop_comparison_rechecks_signed_provenance_and_archive_members
 		assert change.after?.sha256 == 'c'.repeat(64)
 		reverse := compare_native_desktop(signers, after, before)!
 		assert reverse.changes == [ImageMemberChange{change.path, 'changed', change.after, change.before}]
+		assert reverse.counts() == report.counts()
+		assert json2.encode(report.counts()) == '{"format":1,"receipt_changed":true,"members_changed":1}'
 		same := compare_native_desktop(signers, after, after)!
 		assert !same.receipt_changed && same.changes.len == 0
+		assert json2.encode(same.counts()) == '{"format":1,"receipt_changed":false,"members_changed":0}'
 		run(['compare-native-desktop', signers, before.cache, before.review_path, before.fingerprint,
 			after.cache, after.review_path, after.fingerprint])!
+		export_before := ['export-native-desktop-changes', signers, before.cache, before.review_path,
+			before.fingerprint]
+		run([...export_before, after.cache, after.review_path, after.fingerprint])!
 
 		input_change := stage_comparison_fixture(Request{...updated, directory: prefix + '-source'},
 			key, none, none, native_desktop_fixture(architecture, '2'.repeat(40), 'b'.repeat(64)))!
 		source_only := compare_native_desktop(signers, before, input_change)!
 		assert source_only.receipt_changed && source_only.changes.len == 0
+		assert source_only.counts() == NativeDesktopChangeCounts{receipt_changed: true}
 		mut ownership := current.members.clone()
 		for index, member in ownership {
 			if member.path == native_session_path { ownership[index] = ImageMember{...member, uid: 17} }
@@ -379,6 +386,7 @@ fn test_native_desktop_comparison_rechecks_signed_provenance_and_archive_members
 		metadata_only := compare_native_desktop(signers, after, metadata)!
 		assert !metadata_only.receipt_changed && metadata_only.changes.len == 1
 		assert metadata_only.changes[0].after?.uid == 17
+		assert metadata_only.counts() == NativeDesktopChangeCounts{members_changed: 1}
 		legacy := stage_comparison_fixture(Request{...updated, directory: prefix + '-legacy'},
 			key, none, none)!
 		native_desktop_comparison_refused(signers, before, legacy,
@@ -393,6 +401,9 @@ fn test_native_desktop_comparison_rechecks_signed_provenance_and_archive_members
 			key, none, none, ComparisonFixture{...current, native_desktop: invalid_layer})!
 		native_desktop_comparison_refused(signers, before, bad_layer,
 			'after image: native desktop receipt differs from the signed boot archive inventory')!
+		if _ := run([...export_before, bad_layer.cache, bad_layer.review_path, bad_layer.fingerprint]) {
+			return error('native desktop export accepted an inconsistent signed receipt')
+		}
 		for path in [native_session_path, nativedesktopprovenance.boot_link, nativedesktopprovenance.receipt_path] {
 			mut mismatched := current.members.clone()
 			for index, member in mismatched {
