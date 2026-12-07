@@ -387,6 +387,34 @@ directory verified with SHA-256
 `d065c4449b6058d1bc6eba19132a7ce740418a722400bd8ed297f696109adcb8`.
 It includes the stopped disk and exact transcripts and readbacks.
 
+#### SATA login replays without shell tracing
+
+Two macOS QEMU 11.1.3 boots of the quiet SATA fixture reached Alpine's
+serial login. Each boot mounted the ISO read-only, and the second verified
+the full VirtIO sector written by the first. Both powered off and the
+qcow2 passed the host check after each boot.
+
+Installed x86-64 Vinix refused the occupied target and provisioned both
+replays offline as UID/GID 1000. Native QEMU 9.1.2 selected the SATA ISO
+and reached GRUB. The quiet run's serial transcript ended there. The
+early-console run mounted the boot media, installed all 28 live-root
+packages and entered OpenRC. Its final line showed OpenRC mounting Alpine's
+modloop. Each run reached the 1,800-second deadline before serial login
+and stopped with QEMU exit code zero.
+
+Independent stopped VJFS readback recovered both transcripts and both
+managed qcow2 disks. Each disk passed `qemu-img check` and its whole marker
+sector held zeroes. The early-console ISO recovered from VJFS matched the
+staged SATA ISO byte for byte. The interactive login and cold marker
+replay on installed x86-64 Vinix remain open.
+
+The replays used source revision `6c4df27d0`. The 161-entry
+`SATA-SHA256SUMS` under
+`/Users/alex/.local/state/vinix/section17-sata-login.1kcjbR` verified with
+SHA-256 `f795316e97104b9444b66159a80dbbb1b241544d2aed9debaf8e84fd6a3fa016`.
+It includes both host logins, both native timeout transcripts, the staged
+input pins, independent readbacks and exact stopped Vinix disk archives.
+
 ## x86-64 direct Linux persistence
 
 Use the inputs from the x86-64 installed VM media check and pass
