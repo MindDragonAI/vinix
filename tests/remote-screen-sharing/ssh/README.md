@@ -116,6 +116,19 @@ frame that matches the local display pixel for pixel. Local lock closes its
 RFB connection while both SSH forwards stay connected. The private journal
 contains only the replacement's start, handshake and stop at lock.
 
+### Deny while local consent is pending
+
+Use `--reinvite-denied` with the same packaged OpenSSH inputs. The first
+viewer stays connected and silent until the local user clicks **Deny**. That
+connection receives EOF without RFB bytes. Both authenticated forwards
+refuse the retired endpoint, and a click at the old approval position leaves
+the prompt closed. The guest records no sharing event for the denied viewer.
+
+A new local invitation and separate approval allow the replacement to receive
+a pixel-matched frame. Lock ends the replacement connection with EOF while
+both SSH forwards stay connected. The private journal records only the
+approved replacement's start, handshake and stop at lock.
+
 ### Compositor reload with a pending framebuffer request
 
 Use `--reload` with the same packaged OpenSSH inputs. The local user
