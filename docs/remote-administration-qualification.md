@@ -318,6 +318,12 @@ Resume returned that request, and the next stable frame matched the local
 display pixel for pixel. Lock closed the viewer while SSH stayed connected.
 [Graphical paused video and clipboard qualification](remote-screen-sharing.md#graphical-openssh-clipboard-during-video-pause-qualification)
 
+Both graphical guests played one locally approved audio clip through the
+packaged OpenSSH path while video was paused. The capture matched every sample
+of the approved stereo clip. The pending framebuffer request stayed silent
+until local resume, and local lock closed the viewer while SSH stayed connected.
+[Graphical paused video and audio qualification](remote-screen-sharing.md#graphical-openssh-audio-during-video-pause-qualification)
+
 One-shot audio playback reached the emulated active-seat output on both
 architectures, using VirtIO sound on AArch64 and Intel HDA on x86-64. The
 guest checks rejected another UID and captured both a completed tone and
@@ -575,6 +581,12 @@ freeze state. Both guest architectures verified an empty descendant, a zero
 limit, inherited freeze, and omission of substituted fields under the
 caller's process-inspection permissions.
 [Process group topology qualification](system-diagnostics.md#process-group-topology-qualification)
+
+`vinix-admin diagnostics process-group-io-json PID` reports verified bytes
+and operations for each disk device, including work by exited descendants.
+Both guest architectures matched the kernel counters, checked same-user
+access and foreign-process refusal, and omitted a substituted control.
+[Process group disk I/O qualification](system-diagnostics.md#process-group-disk-io-qualification)
 
 `vinix-admin diagnostics process-group-io-limits-json PID` reports the
 local disk bandwidth and operation-rate limits for each verified device.
@@ -2016,6 +2028,13 @@ Retained OpenSSH and TLS LDAP captures from both architectures passed.
 [Repeated directory count qualification](fleet-directory-comparison.md#repeated-directory-count-export-qualification)
 
 ## Release verification
+
+`vinix-system-update compare-bootloader` compares Limine source and archive
+pins, EFI loader origin, license and notice files, and shipped file hashes
+between two approved signed release caches. Native signed fixtures covered
+both architectures. The retained x86-64 signed previews matched all six
+independently extracted Limine files and rejected altered inputs or approvals.
+[Signed bootloader comparison qualification](system-update-review.md#signed-bootloader-comparison-qualification)
 
 `vinix-system-update compare-images` authenticates two approved cached releases
 and reports changes to their signed boot archive inventories. The retained

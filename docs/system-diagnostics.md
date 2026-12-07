@@ -870,6 +870,27 @@ root publishes only a placeholder. The command rechecks the process and group
 identities and the caller's inspection access before printing. A failed
 identity or access check exits with empty standard output.
 
+#### Process group disk I/O qualification
+
+Revision `0a7987f5c` passed 29 native diagnostics, controller, and admin CLI
+test files. Three focused files also passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. Activity Monitor passed 118 integration and
+16 lifetime checks, including repeated Groups sampling with zero retained
+bytes. Revision `7c48aca01` restored the Groups test's translation lookup
+after the desktop switched to compiled catalogs.
+
+AArch64 HVF and x86-64 TCG matched the reported device ID, 4096 bytes in each
+direction, and operation counts to `io.stat` after the workload in a descendant
+group exited. Both guests checked verified empty controls, omitted the global
+placeholder and same-device substitutes, and tested access for an ordinary
+caller. The existing interval and I/O limit checks passed in both guests.
+The isolated guest and Activity Monitor builds used the retained `v-cefix`
+compiler after the default compiler failed during host tool generation.
+
+The archive restored all 188 typed entries. It is stored at
+`~/.local/state/vinix/section18-group-device-io.rueXNe/process-group-device-io.tar.gz`
+with SHA-256 `24e98807c54c23e9f5ee7a68434b8ace381a9e5833c165ff9e46e7e8f89d55c1`.
+
 ### Read a process group's per-device I/O limits
 
 ```sh
