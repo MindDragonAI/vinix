@@ -31,8 +31,8 @@ fn run() ! {
 	if memory && (rootless || pids) { return error('VINIX_OCI_MEMORY cannot be combined with VINIX_OCI_ROOTLESS or VINIX_OCI_PIDS') }
 	if cpu && (rootless || pids || memory) { return error('VINIX_OCI_CPU cannot be combined with another OCI profile') }
 	if namespaces && (rootless || pids || memory || cpu) { return error('VINIX_OCI_NAMESPACES cannot be combined with another OCI profile') }
-	if storage && (rootless || pids || memory || cpu || namespaces) {
-		return error('VINIX_OCI_STORAGE cannot be combined with another OCI profile')
+	if storage && (pids || memory || cpu || namespaces) {
+		return error('VINIX_OCI_STORAGE cannot be combined with a limit or namespace profile')
 	}
 	kernel := os.real_path(os.args[1])
 	overlay := os.real_path(os.args[2])
@@ -81,7 +81,9 @@ fn run() ! {
 		os.write_file(stage + '/oci/layers/lower/base', 'original')!
 		os.write_file(stage + '/oci/layers/lower/removed', 'lower-only')!
 	}
-	config := if rootless {
+	config := if rootless && storage {
+		'rootless-storage-config.json'
+	} else if rootless {
 		'rootless-config.json'
 	} else if pids {
 		'pids-config.json'
@@ -103,6 +105,9 @@ fn run() ! {
 	if cpu { required << ['OCI CPU CREATED PASS', 'OCI CPU PASS', 'OCI CPU CLEANUP PASS'] }
 	if namespaces { required << ['OCI NETWORK NAMESPACE PASS', 'OCI IPC NAMESPACE PASS', 'OCI NAMESPACES OUTER PASS'] }
 	if storage { required << ['OCI STORAGE PROBE PASS', 'OCI STORAGE READBACK PASS'] }
+	if rootless && storage {
+		required << ['OCI ROOTLESS STORAGE OUTER PASS', 'OCI ROOTLESS STORAGE BIND PASS']
+	}
 	if rootless {
 		etc := stage + '/etc'
 		os.mkdir_all(etc)!

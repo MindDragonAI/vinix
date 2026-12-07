@@ -179,8 +179,38 @@ The verified `proof/rootless-sha256.txt` manifest has SHA-256
 `84e5f395bf6bdfb4836784c0ce6c48dbb262e7ea2995ffc86e4cebc0154103e1`.
 The verified `proof/native-regressions-sha256.txt` manifest has SHA-256
 `67855bc0661fdfcd9715ba891f264a4d154f4ab4ffb1993509e021bca93a3ad8`.
-Delegated cgroups, subordinate ID ranges, rootless networking and rootless
-overlay storage remain outside this qualification.
+Delegated cgroups, subordinate ID ranges, rootless networking and direct
+overlay mounts from a child user namespace remain open.
+
+### Administrator-provisioned overlay with rootless crun
+
+Set both `VINIX_OCI_ROOTLESS=1` and `VINIX_OCI_STORAGE=1` to run the
+[managed storage bundle](oci/rootless-storage-config.json). In the outer guest,
+the administrator provides a writable overlay over a read-only lower
+attachment and grants UID/GID 1000 access to the fixture files. The runtime
+starts as that account and bind-mounts the existing overlay at `/data` in the
+container's private mount namespace. The container root stays read-only and
+the bind retains `nodev`, `nosuid` and `noexec`.
+
+On 7 December 2026, signed `crun` 1.31 passed the combined profile on
+AArch64 Vinix under HVF, x86-64 Vinix under TCG and Ubuntu Linux
+`6.8.0-147-generic` under AArch64 HVF. Before launch, the ordinary account
+received `EROFS` when opening its lower-layer file for writing and `EPERM`
+when requesting a mount in the outer namespace. The payload confirmed its
+user namespace maps and mount restrictions, copied up a file, hid a
+lower-layer entry and created an upper-layer file. After runtime state
+retirement, an administrator remounted the same layers and verified that
+the lower data remained intact and the copy, new file and whiteout survived
+the remount. The rootful storage profile passed again on AArch64 Vinix.
+
+The fixture uses Vinix revision `33f8f8600` plus the retained test sources
+and the kernels and signed runtime inputs from the previous rootless run.
+Boot-media readback matched the two Vinix kernels and the exact bundles,
+runtime ELFs and probes. The Linux ext4 readback matched the AArch64
+bundle, runtime and probe. The replays and readbacks are retained under
+`/Users/alex/.local/state/vinix/sec17-oci-storage.hWDLyH`. The verified
+`SHA256SUMS` manifest has SHA-256
+`025ca2859625ff8e6f50a5933224b7714e0381281705b916679eaf5d7523c160`.
 
 ## Cgroup v2 PID limit qualification
 

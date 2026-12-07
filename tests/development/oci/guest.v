@@ -67,11 +67,13 @@ const socket_address_size = u32(sizeof(u16)) + 1 + u32(socket_name.len)
 const queue_payload_size = 32
 const queue_name = '/vinix-oci-ipc'
 const overlay_layers = '/oci/layers'
+const overlay_check = overlay_layers + '/check'
+const overlay_flags = uint(C.MS_NODEV | C.MS_NOSUID | C.MS_NOEXEC)
 
 fn wait_child(pid int) ! {
 	mut status := i32(0)
 	if C.waitpid(pid, &status, 0) != pid || status != 0 {
-		return error('could not reap the limit probe child')
+		return error('fixture child failed (wait status ${status})')
 	}
 }
 
@@ -316,6 +318,9 @@ fn verify_overlay_contents(path string, base string) ! {
 }
 
 fn verify_overlay_probe() ! {
+	$if oci_rootless ? {
+		verify_rootless_overlay_bind()!
+	}
 	verify_overlay_contents('/data', 'original')!
 	if os.read_file('/data/removed')! != 'lower-only' {
 		return error('overlay lower file is absent or incorrect before removal')
@@ -330,6 +335,26 @@ fn verify_overlay_probe() ! {
 	println('OCI STORAGE PROBE PASS copy_up=changed removal=hidden new_file=created')
 }
 
+fn mount_overlay_storage() ! {
+	options := 'lowerdir=${overlay_layers}/lower,upperdir=${overlay_layers}/upper,workdir=${overlay_layers}/work'
+	if unsafe { C.mount(c'overlay', overlay_check.str, c'overlay', overlay_flags, options.str) } != 0 {
+		return error('overlay storage mount failed: errno ${C.errno}')
+	}
+}
+
+fn verify_rootless_overlay_bind() ! {
+	mut found := false
+	for line in os.read_lines('/proc/mounts')! {
+		fields := line.fields()
+		if fields.len < 4 || fields[1] != '/data' { continue }
+		options := fields[3].split(',')
+		found = fields[2] == 'overlay' && 'rw' in options && 'nodev' in options
+			&& 'nosuid' in options && 'noexec' in options
+	}
+	if !found { return error('rootless storage bind did not retain its mount restrictions') }
+	println('OCI ROOTLESS STORAGE BIND PASS rw nodev nosuid noexec')
+}
+
 fn verify_overlay_readback() ! {
 	lower := overlay_layers + '/lower'
 	upper := overlay_layers + '/upper'
@@ -341,20 +366,63 @@ fn verify_overlay_readback() ! {
 	if os.read_file(upper + '/created')! != 'container-only' {
 		return error('new overlay file did not persist in the upper layer')
 	}
-	check := overlay_layers + '/check'
-	options := 'lowerdir=${lower},upperdir=${upper},workdir=${overlay_layers}/work'
-	if unsafe { C.mount(c'overlay', check.str, c'overlay', C.MS_NODEV | C.MS_NOSUID | C.MS_NOEXEC,
-		voidptr(options.str)) } != 0 {
-		return error('overlay readback mount failed: errno ${C.errno}')
-	}
-	verify_overlay_contents(check, 'changed')!
-	if os.exists(check + '/removed') || os.read_file(check + '/created')! != 'container-only' {
+	mount_overlay_storage()!
+	verify_overlay_contents(overlay_check, 'changed')!
+	if os.exists(overlay_check + '/removed') || os.read_file(overlay_check + '/created')! != 'container-only' {
 		return error('remounted overlay did not preserve removal and creation')
 	}
-	if C.umount(check.str) != 0 {
+	if C.umount(overlay_check.str) != 0 {
 		return error('overlay readback unmount failed: errno ${C.errno}')
 	}
 	println('OCI STORAGE READBACK PASS lower=unchanged upper=retained whiteout=retained')
+}
+
+fn rootless_overlay_lifecycle() ! {
+	for item in ['lower/base', 'lower/removed', 'upper', 'work', 'check'] {
+		path := '${overlay_layers}/${item}'
+		if C.chown(path.str, 1000, 1000) != 0 {
+			return error('cannot assign ${path} to the overlay fixture account: errno ${C.errno}')
+		}
+	}
+	lower := overlay_layers + '/lower'
+	if unsafe { C.mount(lower.str, lower.str, nil, C.MS_BIND, nil) } != 0 {
+		return error('lower layer bind failed: errno ${C.errno}')
+	}
+	if unsafe { C.mount(nil, lower.str, nil, C.MS_BIND | C.MS_REMOUNT | C.MS_RDONLY | overlay_flags, nil) } != 0 {
+		return error('lower layer read-only remount failed: errno ${C.errno}')
+	}
+	mount_overlay_storage()!
+	child := C.fork()
+	if child == 0 {
+		container_lifecycle() or {
+			eprintln('OCI LIFECYCLE FAIL ${err}')
+			C._exit(1)
+		}
+		C._exit(0)
+	}
+	if child < 0 { return error('rootless storage fixture fork failed') }
+	wait_child(child)!
+	if C.umount(overlay_check.str) != 0 {
+		return error('managed overlay unmount failed: errno ${C.errno}')
+	}
+	verify_overlay_readback()!
+	if C.umount(lower.str) != 0 {
+		return error('lower layer unmount failed: errno ${C.errno}')
+	}
+}
+
+fn verify_rootless_storage_admission() ! {
+	fd := C.open(c'/oci/layers/lower/base', C.O_WRONLY)
+	if fd >= 0 {
+		C.close(fd)
+		return error('ordinary account opened the backing lower file for writing')
+	}
+	if C.errno != C.EROFS { return error('lower write was not refused by read-only attachment') }
+	if unsafe { C.mount(c'tmpfs', c'/oci/state', c'tmpfs', 0, nil) } == 0
+		|| C.errno != C.EPERM {
+		return error('ordinary account unexpectedly had mount authority in the host namespace')
+	}
+	println('OCI ROOTLESS STORAGE OUTER PASS lower=EROFS mount=EPERM')
 }
 
 fn verify_namespace() ! {
@@ -477,6 +545,8 @@ fn launch() ! {
 	}
 	$if oci_namespaces ? {
 		run_with_namespace_controls()!
+	} $else $if oci_rootless ? && oci_storage ? {
+		rootless_overlay_lifecycle()!
 	} $else {
 		container_lifecycle()!
 	}
@@ -484,6 +554,7 @@ fn launch() ! {
 
 fn container_lifecycle() ! {
 	$if oci_rootless ? { become_developer()! }
+	$if oci_rootless ? && oci_storage ? { verify_rootless_storage_admission()! }
 	root := '/oci/state'
 	version := crun(root, ['--version'])!
 	if version.exit_code != 0 { return error('crun version failed') }
@@ -557,7 +628,7 @@ fn container_lifecycle() ! {
 		if os.exists(limit_group) { return error('crun left its CPU cgroup after run') }
 		println('OCI CPU CLEANUP PASS delete=absent run=absent')
 	}
-	$if oci_storage ? { verify_overlay_readback()! }
+	$if oci_storage ? && !oci_rootless ? { verify_overlay_readback()! }
 	println('OCI LIFECYCLE PASS create state delete run')
 }
 
