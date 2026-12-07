@@ -47,6 +47,22 @@ verified with SHA-256
 `dfdbc8c39c7e3a5a5bc67787e208905091e9cf4e97def4d153d9b0f5faa48a89`.
 Restored image digests are in `media-uncompressed.sha256`.
 
+### Confined procfs lookup replay
+
+The AArch64 resolver candidate from `c4dbe7bd23971678e7c17de0fb6312bdda948bdb`
+and the retained patch passed the previous `/proc` mount step with the
+same signed runtime, probe and OCI bundle. The next operation in `create`
+was cgroup device policy setup. Runc reported `ENOSYS` from
+`bpf_prog_query(BPF_CGROUP_DEVICE)` and did not reach `state` or `run`.
+
+Independent boot-media readback verified kernel SHA-256
+`2701a7be935c8dcfa26896e9851eb314e9d70b4e2b79b09856e5934bff5aeb8f`
+and matched the unchanged fixture and runtime bytes against the baseline
+image. All 12 entries in the evidence manifest under
+`/Users/alex/.local/state/vinix/section17-runc-proc-candidate.RDfAAB`
+verified. The manifest SHA-256 is
+`d986843d334ce3c76c327c7e009c9ec81c29bb9d1ae5fb5d88b7f9757c66a856`.
+
 ## 2 December 2026 AArch64 qualification
 
 Alpine `crun` 1.31, upstream revision `a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b`,

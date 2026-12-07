@@ -11684,9 +11684,10 @@ runc uses for cgroup v2 files. Lookup stays within the directory descriptor's
 mount and rejects absolute paths or a `..` component beyond the directory
 with `EXDEV`. An `O_PATH|O_NOFOLLOW` descriptor can name a final symlink
 without following it. Rename and mount writers serialize with the scoped
-lookup, and the resolved node is pinned through open. Creation and BENEATH
-combinations that allow crossing mounts or following symlinks return
-`EOPNOTSUPP`. [Linux pathname lookup](https://www.kernel.org/doc/html/latest/filesystems/path-lookup.html#resolution-restriction-flags)
+lookup, and the resolved node is pinned through open. BENEATH combinations
+that request creation or permit crossing mounts return `EOPNOTSUPP`. The procfs
+profile below supports following synthetic aliases within the same procfs
+root. [Linux pathname lookup](https://www.kernel.org/doc/html/latest/filesystems/path-lookup.html#resolution-restriction-flags)
 
 The same static `open` probe per architecture passed the BENEATH checks on
 Linux 6.12.51 and the AArch64 HVF and x86-64 TCG Vinix builds. It checks
@@ -11706,3 +11707,31 @@ Build and guest evidence is retained alongside the ownership evidence, with
 the Docker run in `beneath-docker-final-serial.log`. SHA-256 of
 `beneath.sha256` is
 `49f70adc575864153527ce5882bf79b0949ba56a9a0bceffb0c4e5db90242e09`.
+
+### Confined procfs aliases
+
+A procfs root descriptor supports `RESOLVE_BENEATH|RESOLVE_NO_XDEV|RESOLVE_NO_MAGICLINKS`
+for existing paths through its synthetic `self` and `thread-self` aliases.
+The kernel uses the original descriptor boundary and mount context while
+resolving the generated relative target. The existing procfs lookup locks,
+access checks and final node pin apply. `RESOLVE_NO_SYMLINKS` still rejects
+following the aliases. The alias profile rejects generic symlink walks.
+
+The `open` suite passed on AArch64 Vinix under HVF and x86-64 Vinix under
+TCG, from `c4dbe7bd23971678e7c17de0fb6312bdda948bdb` plus this change. It
+checks the exact `thread-self/fd/` descriptor against its numeric task
+directory, `self/fd/`, the original boundary after alias resolution and
+magic-link and no-follow behavior. It also passed the earlier BENEATH and
+open ABI checks. The identical probe ELFs passed the applicable reference
+checks on AArch64 Ubuntu Linux `6.8.0-147-generic` and x86-64 Alpine Linux
+`6.12.51-0-virt`. Independent ISO readback matched the kernel and probe on
+both native boot images.
+
+The AArch64 candidate also advanced stock signed runc 1.2.2 past its prior
+confined procfs lookup. Its standard lifecycle now stops at
+`bpf_prog_query(BPF_CGROUP_DEVICE)`, which returns `ENOSYS`.
+
+The qualification bundle is retained at
+`/Users/alex/.local/state/vinix/section17-proc-resolve.oEV1wK`. All 33 entries
+in `SHA256SUMS` verified. The manifest SHA-256 is
+`13ef042576ba903aa3561ad321a8cbab4e794f1df6a3ef4186a0e3480ca1c188`.

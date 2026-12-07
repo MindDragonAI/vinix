@@ -383,7 +383,7 @@ fn get_node_resolved(parent &VFSNode, path string, follow_links bool,
 	identity &lib.MountContext, resolve u64) ?&VFSNode {
 	_, node, _ := walk_path_resolved(parent, path, 0, true, identity, resolve)
 	if node == unsafe { nil } { return none }
-	result := reduce_node_resolved(node, follow_links, 0, true, identity, resolve)
+	result := reduce_node_resolved(node, follow_links, 0, true, identity, resolve, unsafe { nil })
 	if result == unsafe { nil } { return none }
 	return result
 }

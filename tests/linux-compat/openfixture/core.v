@@ -12,11 +12,13 @@ module openfixture
 #include <unistd.h>
 
 struct How { mut: flags u64 mode u64 resolve u64 extra u64 }
-struct C.stat { st_mode u32 }
+struct C.stat { st_dev u64 st_ino u64 st_mode u32 }
 fn C.__errno_location() &i32
 fn C.syscall(isize, ...) isize
 fn C.close(i32) i32
 fn C.open(&char, i32, ...) i32
+fn C.openat(i32, &char, i32, ...) i32
+fn C.readlink(&char, &char, usize) isize
 fn C.strcmp(&char, &char) i32
 fn C.mkdir(&char, u32) i32
 fn C.symlink(&char, &char) i32
@@ -83,6 +85,9 @@ fn beneath_existing(reference bool) bool {
 		how.flags = u64(C.O_PATH | C.O_NOFOLLOW)
 		if !open_at_result(dir, c'link', &how, 24, 0) { return false }
 		if !reference {
+			how.resolve = 0x0b
+			if !open_at_result(dir, c'value', &how, 24, C.EOPNOTSUPP) { return false }
+			how.resolve = 0x0f
 			how.flags = u64(C.O_WRONLY | C.O_CREAT)
 			how.mode = 0o600
 			if !open_at_result(dir, c'absent', &how, 24, C.EOPNOTSUPP)
@@ -92,6 +97,47 @@ fn beneath_existing(reference bool) bool {
 			}
 		}
 		C.puts(c'LINUX OPEN BENEATH: PASS')
+		return true
+	}
+}
+
+fn beneath_proc_aliases() bool {
+	unsafe {
+		proc := C.open(c'/proc', C.O_PATH | C.O_DIRECTORY)
+		if proc < 0 { return false }
+		defer { C.close(proc) }
+		mut how := How{flags: u64(C.O_PATH | C.O_NOFOLLOW | C.O_CLOEXEC), resolve: 0x0b}
+		// Confirm the runtime's exact open reaches the calling thread's own directory.
+		mut thread_link := [64]char{}
+		if C.readlink(c'/proc/thread-self', &thread_link[0], thread_link.len - 1) <= 0 { return false }
+		mut expected_path := [72]char{}
+		C.snprintf(&expected_path[0], expected_path.len, c'%s/fd/', &thread_link[0])
+		opened := i32(C.syscall(isize(C.SYS_openat2), isize(proc), c'thread-self/fd/', &how, isize(24)))
+		expected := C.openat(proc, &expected_path[0], C.O_PATH | C.O_DIRECTORY)
+		defer {
+			if opened >= 0 { C.close(opened) }
+			if expected >= 0 { C.close(expected) }
+		}
+		mut actual_stat := C.stat{}
+		mut expected_stat := C.stat{}
+		if opened < 0 || expected < 0 || C.fstat(opened, &actual_stat) != 0
+			|| C.fstat(expected, &expected_stat) != 0 || actual_stat.st_dev != expected_stat.st_dev
+			|| actual_stat.st_ino != expected_stat.st_ino {
+			C.puts(c'LINUX OPEN FAIL: proc thread-self directory identity')
+			return false
+		}
+		if !open_at_result(proc, c'self/fd/', &how, 24, 0)
+			|| !open_at_result(proc, c'thread-self/fd/../../../../', &how, 24, 0)
+			|| !open_at_result(proc, c'thread-self/fd/../../../../../', &how, 24, C.EXDEV)
+			|| !open_at_result(proc, c'self/exe', &how, 24, 0) {
+			return false
+		}
+		how.flags = u64(C.O_PATH | C.O_CLOEXEC)
+		if !open_at_result(proc, c'self', &how, 24, 0)
+			|| !open_at_result(proc, c'self/exe', &how, 24, C.ELOOP) { return false }
+		how.resolve = 0x0f
+		if !open_at_result(proc, c'thread-self/fd/', &how, 24, C.ELOOP) { return false }
+		C.puts(c'LINUX OPEN PROC BENEATH: PASS')
 		return true
 	}
 }
@@ -385,7 +431,8 @@ fn in_root() bool {
 pub fn run(argc i32, argv &&char) i32 {
 	unsafe {
 		if argc > 1 && C.strcmp(argv[1], c'--reference') == 0 {
-			if !beneath_existing(true) { return 1 }
+			if !beneath_existing(true) || !beneath_proc_aliases() { return 1 }
+			C.puts(c'LINUX OPEN SUMMARY: confined ordinary paths and procfs aliases passed')
 			C.puts(c'LINUX OPEN REFERENCE: PASS')
 			C.fflush(nil)
 			for { C.pause() }
@@ -433,7 +480,8 @@ pub fn run(argc i32, argv &&char) i32 {
 			how.resolve = constraint
 			if !open_result(c'/tmp/linux-open-dir/link/linux-open-target', &how, 24, C.EOPNOTSUPP) { return 1 }
 		}
-		if !in_root() || !path_without_open() || !beneath_existing(false) { return 1 }
+		if !in_root() || !path_without_open() || !beneath_existing(false)
+			|| !beneath_proc_aliases() { return 1 }
 		C.puts(c'LINUX OPEN: PASS'); C.fflush(nil)
 		for { C.pause() }
 	}

@@ -225,10 +225,10 @@ fn reduce_node_bounded(node &VFSNode, follow_symlinks bool, depth int, effective
 }
 
 fn reduce_node_on_mount(node &VFSNode, follow_symlinks bool, depth int, effective bool, identity &lib.MountContext) &VFSNode {
-	return reduce_node_resolved(node, follow_symlinks, depth, effective, identity, 0)
+	return reduce_node_resolved(node, follow_symlinks, depth, effective, identity, 0, unsafe { nil })
 }
 
-fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effective bool, identity &lib.MountContext, resolve u64) &VFSNode {
+fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effective bool, identity &lib.MountContext, resolve u64, boundary &VFSNode) &VFSNode {
 	if depth > 64 { errno.set(errno.eloop); return unsafe { nil } }
 	if node == unsafe { nil } { errno.set(errno.enoent); return unsafe { nil } }
 	if node.resource != unsafe { nil } && voidptr(node.resource) == voidptr(retired_mqueue_resource) {
@@ -236,7 +236,7 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 		return unsafe { nil }
 	}
 	if unsafe { node.redir != 0 } {
-		return reduce_node_resolved(node.redir, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(node.redir, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	previous_mount := lib.mount_context_top(identity)
 	if !self_mount_at(node, identity) { return unsafe { nil } }
@@ -245,7 +245,7 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 	if mounted != unsafe { nil } {
 		if resolve & resolve_no_xdev != 0 { errno.set(errno.exdev); return unsafe { nil } }
 		if !mount_at(node, mounted, identity) { return unsafe { nil } }
-		return reduce_node_resolved(mounted, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(mounted, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	// Check the inode actually being followed, including links reached inside
 	// another link's target. A separate pathname precheck races with rename.
@@ -272,24 +272,29 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 		target := magic_link_mount(node, identity)
 		if target == unsafe { nil } { return unsafe { nil } }
 		if !resolve_mount_allowed(resolve, previous_mount, identity) { return unsafe { nil } }
-		return reduce_node_resolved(target, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(target, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	if follow_symlinks && procfs_is_dynamic_link(node) {
 		// /proc/self and /proc/thread-self name the reading process, so their
-		// target cannot be a string stored on the node.
+		// target cannot be a string stored on the node. In a BENEATH walk,
+		// only aliases rooted at the original procfs descriptor may be followed.
+		if resolve & resolve_beneath != 0 && node.parent != boundary {
+			errno.set(errno.exdev)
+			return unsafe { nil }
+		}
 		target := procfs_dynamic_link_target(node)
 		if target.len == 0 {
 			errno.set(errno.enoent)
 			return unsafe { nil }
 		}
-		_, next_node, _ := walk_path_resolved(node.parent, target, depth + 1, effective, identity, resolve)
+		_, next_node, _ := walk_path_bounded(node.parent, target, depth + 1, effective, identity, resolve, boundary)
 		// Made afresh for every walk through the link, and nothing the walk
 		// returned points into it.
 		unsafe { target.free() }
 		if unsafe { next_node == 0 } {
 			return unsafe { nil }
 		}
-		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	// A descriptor that no name leads to is reached through the link itself.
 	if follow_symlinks && is_anonymous_descriptor_link(node) {
@@ -304,6 +309,10 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 		return unsafe { node }
 	}
 	if node.symlink_target.len != 0 && follow_symlinks == true {
+		if resolve & resolve_beneath != 0 {
+			errno.set(errno.eopnotsupp)
+			return unsafe { nil }
+		}
 		// Resolving a link reads its contents even when the target is public.
 		mac_node(node, proc.mac_read) or { return unsafe { nil } }
 		target := node.symlink_target
@@ -312,7 +321,7 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 		if unsafe { next_node == 0 } {
 			return unsafe { nil }
 		}
-		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	return unsafe { node }
 }
@@ -343,14 +352,18 @@ fn walk_path_bounded(parent &VFSNode, path string, depth int, effective bool, id
 		return unsafe { nil }, unsafe { nil }, ''
 	}
 	mut index := u64(0)
-	mut current_node := reduce_node_resolved(parent, false, depth + 1, effective, identity, resolve)
+	mut current_node := reduce_node_resolved(parent, false, depth + 1, effective, identity, resolve, boundary)
 	if current_node == unsafe { nil } { return unsafe { nil }, unsafe { nil }, '' }
 
 	if path[index] == `/` {
+		if boundary != unsafe { nil } {
+			errno.set(errno.exdev)
+			return unsafe { nil }, unsafe { nil }, ''
+		}
 		previous_mount := lib.mount_context_top(identity)
 		root := root_with_context(identity) or { return unsafe { nil }, unsafe { nil }, '' }
 		if !resolve_mount_allowed(resolve, previous_mount, identity) { return unsafe { nil }, unsafe { nil }, '' }
-		current_node = reduce_node_resolved(root, false, depth + 1, effective, identity, resolve)
+		current_node = reduce_node_resolved(root, false, depth + 1, effective, identity, resolve, boundary)
 		for path[index] == `/` {
 			if index == u64(path.len) - 1 {
 				return current_node, current_node, ''
@@ -375,7 +388,7 @@ fn walk_path_bounded(parent &VFSNode, path string, depth int, effective bool, id
 
 		last := index == u64(path.len)
 
-		current_node = reduce_node_resolved(current_node, false, depth + 1, effective, identity, resolve)
+		current_node = reduce_node_resolved(current_node, false, depth + 1, effective, identity, resolve, boundary)
 		if current_node == unsafe { nil } { return unsafe { nil }, unsafe { nil }, '' }
 
 		if current_node == unsafe { nil } || current_node.resource == unsafe { nil }
@@ -397,7 +410,7 @@ fn walk_path_bounded(parent &VFSNode, path string, depth int, effective bool, id
 			if parent_node == unsafe { nil } { return unsafe { nil }, unsafe { nil }, '' }
 			if !resolve_mount_allowed(resolve, previous_mount, identity) { return unsafe { nil }, unsafe { nil }, '' }
 			new_node = reduce_node_resolved(parent_node, false, depth + 1,
-				effective, identity, resolve)
+			effective, identity, resolve, boundary)
 		} else {
 			// A directory that could not be read in fails the walk with its
 			// errno: its names are not absent.
@@ -413,7 +426,7 @@ fn walk_path_bounded(parent &VFSNode, path string, depth int, effective bool, id
 			}
 
 			new_node = reduce_node_resolved(child, false,
-				depth + 1, effective, identity, resolve)
+				depth + 1, effective, identity, resolve, boundary)
 		}
 
 		if last == true {
@@ -424,7 +437,7 @@ fn walk_path_bounded(parent &VFSNode, path string, depth int, effective bool, id
 		current_node = new_node
 
 		if stat.islnk(current_node.resource.stat.mode) {
-			current_node = reduce_node_resolved(current_node, true, depth + 1, effective, identity, resolve)
+			current_node = reduce_node_resolved(current_node, true, depth + 1, effective, identity, resolve, boundary)
 			if voidptr(current_node) == unsafe { nil } {
 				return unsafe { nil }, unsafe { nil }, ''
 			}
@@ -1219,10 +1232,9 @@ pub fn syscall_openat(gpr_state voidptr, dirfd int, path charptr, flags int, mod
 	return syscall_openat_resolved(gpr_state, dirfd, path, flags, mode, 0)
 }
 
-// Resolve existing names on one mount without following links. The directory
-// boundary, its descendants and the final node remain coherent while rename
-// and mount writers wait for the VFS lock. The open owns a node reference
-// before letting those writers proceed.
+// Resolve existing names on one mount. The directory boundary, its descendants
+// and the final node remain coherent while rename and mount writers wait for
+// the VFS lock. The open owns a node reference before writers can proceed.
 fn open_beneath_node(dirfd int, path string, follow_links bool, identity &lib.MountContext, resolve u64) ?&VFSNode {
 	if path[0] == `/` {
 		errno.set(errno.exdev)
@@ -1231,11 +1243,17 @@ fn open_beneath_node(dirfd int, path string, follow_links bool, identity &lib.Mo
 	vfs_lock.acquire()
 	defer { vfs_lock.release() }
 	parent := parent_and_mount_for(dirfd, path, identity)?
-	boundary := reduce_node_resolved(parent, false, 0, true, identity, resolve)
+	boundary := reduce_node_resolved(parent, false, 0, true, identity, resolve, unsafe { nil })
 	if boundary == unsafe { nil } { return none }
+	// The link-following subset is limited to a real procfs root and its
+	// synthetic relative aliases. Generic symlink walks remain unsupported.
+	if resolve & resolve_no_symlinks == 0 && !is_procfs_root(boundary) {
+		errno.set(errno.eopnotsupp)
+		return none
+	}
 	_, found, _ := walk_path_bounded(boundary, path, 0, true, identity, resolve, boundary)
 	if found == unsafe { nil } { return none }
-	node := reduce_node_resolved(found, follow_links, 0, true, identity, resolve)
+	node := reduce_node_resolved(found, follow_links, 0, true, identity, resolve, boundary)
 	if node == unsafe { nil } { return none }
 	retain_handle_node(voidptr(node))
 	return node
@@ -1257,8 +1275,8 @@ pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_fl
 		return errno.err, errno.eopnotsupp
 	}
 	beneath := resolve & resolve_beneath != 0
-	beneath_required := resolve_no_xdev | resolve_no_symlinks
-	if beneath && (resolve & beneath_required != beneath_required || flags & resource.o_creat != 0) {
+	if beneath && (resolve & resolve_no_xdev == 0 || resolve & (resolve_no_symlinks | resolve_no_magiclinks) == 0
+		|| flags & resource.o_creat != 0) {
 		return errno.err, errno.eopnotsupp
 	}
 	mut current_thread := proc.current_thread()
@@ -1365,7 +1383,7 @@ pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_fl
 	// O_PATH|O_NOFOLLOW holds the link itself, including dangling and procfs
 	// magic links. Following it here would replace the requested inode.
 	if !beneath {
-		node = reduce_node_resolved(node, follow_links, 0, true, open_mount, resolve)
+		node = reduce_node_resolved(node, follow_links, 0, true, open_mount, resolve, unsafe { nil })
 		if unsafe { node == 0 } {
 			return errno.err, errno.get()
 		}
