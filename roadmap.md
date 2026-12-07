@@ -3051,7 +3051,9 @@ records the native workflows and the remaining acceptance gates.
   exec and thread exit on both architectures and on Linux. The
   [page-fault counters](tests/perf-task-clock/README.md#page-fault-qualification)
   tracked minor and major faults during anonymous and physical file mappings
-  on both Vinix architectures and on Linux.
+  on both Vinix architectures and on Linux. The [aggregate counter](tests/perf-task-clock/README.md#aggregate-page-fault-qualification)
+  also counted an unresolvable user fault while both classified counts stayed
+  at zero.
 - [ ] Finish namespaces, resource groups, overlay storage and security semantics
   needed by OCI containers; qualify a mainstream runtime and rootless workflows.
   Both native architectures passed
@@ -3088,6 +3090,9 @@ records the native workflows and the remaining acceptance gates.
   The [rootless seccomp profile](tests/development/oci.md#rootless-seccomp-and-capability-policy)
   verified `no_new_privs`, empty capability sets and a syscall denial
   after fork and exec on both architectures and on Linux.
+  The [stock runc baseline](tests/development/oci.md#stock-runc-baseline)
+  passed on Linux. On ARM64 Vinix it reached procfs setup and hit an
+  unsupported confined directory lookup.
 - [ ] Expand VM hosting beyond the small VT-x interface: practical memory sizes,
   multiple vCPUs, interrupts/devices, Intel/AMD and ARM virtualization backends.
   Native Intel now supports [queued maskable interrupts](docs/hypervisor.md#external-interrupts).
