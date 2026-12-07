@@ -201,6 +201,76 @@ manifest and package payload from the stopped VJFS system. It checks that
 all six programs target the selected architecture and the package contains
 the rebuilt `lscpu`. The rebuilt `init` runs its `--version` entry point.
 
+## Combined installed build
+
+Use `--combined` to build the kernel, desktop, userland tools and package on
+one installed system. Start with the native kernel plan's SDK root and
+preserve its pinned files and directories. From the desktop SDK, stage its
+runtime assets, `/usr/share/vinix/desktop-dev`, `/usr/bin/vinix-desktop-build`,
+`/usr/bin/tcc`, `/usr/lib/tcc`,
+`/usr/lib/libtcc.so` and `/usr/sbin/vinix-session`. Stage the matching desktop
+V installation in `/opt/vlang-desktop` with its `VERSION` and `vlib`. The
+kernel and userland use `/usr/lib/vlang`. Provide the core commands required by
+the desktop helper on `/usr/bin:/bin`, including `awk`, `cat`, `chmod`, `cmp`
+and `mktemp`, and the account files described in the desktop-seat workflow.
+Seal the merged root archive. The guest verifies the compiler and tool pins
+when it runs each plan.
+
+Supply full Git revisions for the kernel and desktop in the `--combined`
+option and for userland after the SDK hash. The recorded revisions identify
+each source tree and can differ when replaying separately pinned projects.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|tools' run \
+  tests/native-guest-tools/development-installed-main.v \
+  --combined KERNEL_PLAN PLAN_SHA256 KERNEL_REVISION DESKTOP_REVISION \
+  BASE_ISO ISO_SHA256 SDK_ARCHIVE SDK_SHA256 USERLAND_REVISION QMP_CLIENT NEW_STATE
+```
+
+The first disk-only boot runs three plans as UID/GID 1000. The userland
+plan builds the package CLI and uses it to package the rebuilt `lscpu`.
+The next cold boot verifies the receipts and artifacts together and gives
+the rebuilt compositor the display seat. The controller reads the evidence
+from VJFS, then places the exact kernel ELF in the EFI partition on a copy
+of the disk. A third cold boot verifies the same builds and paints the
+desktop while running that kernel. The independent readbacks are under
+`evidence/kernel`, `evidence/userland` and `evidence/desktop`.
+The build boot requires two online CPUs. On later combined boots, the guest
+checks the `lscpu` count against the running kernel's affinity mask and
+compares the rest of the output with the saved build log.
+
+### AArch64 combined qualification on 7 December 2026
+
+QEMU 11.1.3 with HVF installed the combined fixture on a disposable GPT
+disk, after refusing the occupied partition. Three plans ran as UID/GID
+1000 on the installed VJFS root. The six rebuilt userland programs ran
+their probes, and the rebuilt `vinix-package` packed the rebuilt `lscpu`.
+The second disk-only boot checked the build files and captured the
+compositor's first frame. Independent VJFS readback verified all three
+receipts and matched the package payload with the built executable.
+
+| Build source | Git revision | Artifact | SHA-256 |
+| --- | --- | --- | --- |
+| Kernel | `4f1ebb0ac0eb29594258c68b3fcdfd0bebc1bd87` | `vinix` | `2d41b6879abdc317e536f6befdb7680f402825ea0ac3936a5c3bd973f57e7de4` |
+| Desktop | `3072aee52ba493059a00d1b9b49d7788e0c16d02` | `vinix-desktop` | `2b87ed5ddfcf0ecbe8bc2afc4354ea3a06bc0fb4db0ccee0e4fab78b12bd0262` |
+| Userland | `fd618d0c21d2e03e63525b4808e5cb5f9ae28a52` | `lscpu` package archive | `c908f554737fe7bd69abe975b81318bc5213c60c24f093bb17efb927203b3f47` |
+
+The candidate kernel matched the prior native reproduction and was read
+back byte for byte from the EFI partition. Its build plan left Limine MP
+disabled, so the first candidate boot exposed one online CPU and failed the
+original fixed-count comparison. The corrected verification binary was
+installed offline on disposable copies of the stopped base and candidate
+disks. Both replays verified the original persisted artifacts. The base
+reported two online CPUs, the candidate reported one, and both painted
+with the exact rebuilt desktop and passed the 1024×768 QMP frame check.
+The verifier also cross-linked as a static x86-64 ELF.
+
+The sealed SDK, fixture ISO, receipts, initial candidate failure, replay
+commands and both final frames are retained under
+`/Users/alex/.local/state/vinix/sec17-suite.xQG98Y`. All 124 entries in
+`SHA256SUMS` verified. The manifest SHA-256 is
+`7c7f400c5b1af2ccb31384314a89133ab1eb02f69cad54b3ed25aa687a0c5703`.
+
 ## AArch64 run on 2 December 2026
 
 QEMU 11.1.3 with HVF installed the fixture on a disposable GPT disk and
@@ -434,6 +504,10 @@ receipt, serial logs and frame are retained in
 `/Users/alex/.local/state/vinix/sec17-dev.qQ46aB`. All 21 entries in
 `SHA256SUMS` verified. The manifest SHA-256 is
 `b40b1d526dd51a59b9279d992b4359cbb40ed5531730aebb1ad9afa4186cffec`.
+The two disks are stored as `target.img.zst` files in their original
+directories. Verify `SHA256SUMS.compressed-disks`, then decompress both into
+their original relative paths in scratch storage before checking the
+complete `SHA256SUMS` manifest.
 
 ## AArch64 installed userland qualification on 2 December 2026
 

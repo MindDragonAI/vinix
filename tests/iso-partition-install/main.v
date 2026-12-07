@@ -22,6 +22,7 @@ enum FixtureMode {
 	none
 	ordinary
 	kernel
+	combined
 	desktop
 	desktop_seat
 	zsh_history
@@ -42,6 +43,7 @@ fn main() {
 		match os.args[5] {
 			'--development' { FixtureMode.ordinary }
 			'--kernel-development' { FixtureMode.kernel }
+			'--combined-development' { FixtureMode.combined }
 			'--desktop-development' { FixtureMode.desktop }
 			'--desktop-seat' { FixtureMode.desktop_seat }
 			'--zsh-history' { FixtureMode.zsh_history }
@@ -49,7 +51,7 @@ fn main() {
 		}
 	} else { FixtureMode.none }
 	if (os.args.len !in [5, 7] && mode == .none) || os.args[1] !in ['amd64', 'arm64'] {
-		eprintln('usage: run amd64|arm64 FIXTURE_ISO QMP_CLIENT NEW_STATE_DIR [--development | --kernel-development | --desktop-development | --desktop-seat | --zsh-history | BTRFS_VOLUME SHARED_BTRFS_VOLUME]')
+		eprintln('usage: run amd64|arm64 FIXTURE_ISO QMP_CLIENT NEW_STATE_DIR [--development | --kernel-development | --combined-development | --desktop-development | --desktop-seat | --zsh-history | BTRFS_VOLUME SHARED_BTRFS_VOLUME]')
 		eprintln('       run --verify-development-disk amd64|arm64 DISPOSABLE_DISK QMP_CLIENT NEW_STATE_DIR [--desktop-seat]')
 		exit(2)
 	}
@@ -132,10 +134,10 @@ fn check(arch string, iso string, qmp string, state string, volumes []string, mo
 		if development {
 			build := match mode {
 				.desktop, .desktop_seat { 'disk-desktop-build' }
-				.kernel { 'disk-kernel-build' }
+				.kernel, .combined { 'disk-kernel-build' }
 				else { 'disk-build' }
 			}
-			verify := if mode == .desktop_seat { 'disk-desktop-seat' } else { 'disk-verify' }
+			verify := if mode in [.desktop_seat, .combined] { 'disk-desktop-seat' } else { 'disk-verify' }
 			boot(arch, '', qmp, state, disk, build, dev_marker + ' BUILT', false)!
 			boot(arch, '', qmp, state, disk, verify, dev_marker + ' PASS', false)!
 			for name in [build, verify] { require_development_mount(state, name)! }

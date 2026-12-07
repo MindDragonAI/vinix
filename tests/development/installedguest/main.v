@@ -3,6 +3,7 @@
 module main
 
 import crypto.sha256
+import math.bits
 import os
 import serialcore as _
 import tests.development.installedproof
@@ -10,6 +11,7 @@ import time
 
 #include <grp.h>
 #include <sys/reboot.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 fn C.fork() int
@@ -20,32 +22,20 @@ fn C.waitpid(int, &int, int) int
 fn C._exit(int)
 fn C.sync()
 fn C.reboot(int) int
+fn C.syscall(int, ...voidptr) i64
 
 const prefix = 'VINIX INSTALLED DEVELOPMENT:'
-const fixture = '/usr/share/vinix-installed-development'
-const home = '/home/developer'
+const fixture = installedproof.fixture_root
+const home = installedproof.developer_home
 const package_recipe = fixture + '/' + installedproof.recipe
 const desktop_ready = '/run/user/1000/vinix-desktop-ready'
 
-struct Workload {
-	plan string
-	output string
-	kernel bool
-	desktop bool
-	userland bool
-}
-
-fn installed_workload() Workload {
-	if os.exists(fixture + '/kernel-plan.json') {
-		return Workload{plan: fixture + '/kernel-plan.json', output: home + '/kernel-build', kernel: true}
+fn installed_workloads(combined bool) []installedproof.WorkloadKind {
+	if combined { return installedproof.combined_workloads }
+	for kind in [installedproof.WorkloadKind.kernel, .desktop, .userland] {
+		if os.exists(installedproof.workload(kind).plan) { return [kind] }
 	}
-	if os.exists(fixture + '/desktop-plan.json') {
-		return Workload{plan: fixture + '/desktop-plan.json', output: installedproof.desktop_output, desktop: true}
-	}
-	if os.exists(installedproof.userland_plan) {
-		return Workload{plan: installedproof.userland_plan, output: installedproof.userland_output, userland: true}
-	}
-	return Workload{plan: fixture + '/plan.json', output: home + '/lscpu-build'}
+	return [.lscpu]
 }
 
 fn require(condition bool, message string) ! {
@@ -86,7 +76,15 @@ fn package_evidence(output string, device u64, architecture string, digest strin
 	return evidence
 }
 
-fn userland_evidence(output string, device u64, architecture string) !string {
+fn online_cpu_count() !int {
+	mut mask := u64(0)
+	bytes := unsafe { C.syscall(C.SYS_sched_getaffinity, i64(0), u64(sizeof(mask)), &mask) }
+	count := bits.ones_count_64(mask)
+	require(bytes == sizeof(mask) && count in [1, 2], 'unexpected CPU affinity for the installed guest')!
+	return count
+}
+
+fn userland_evidence(output string, device u64, architecture string, verify_combined bool) !string {
 	mut evidence := ''
 	mut lscpu_digest := ''
 	for name in installedproof.userland_files(architecture) {
@@ -97,22 +95,29 @@ fn userland_evidence(output string, device u64, architecture string) !string {
 	}
 	for probe in installedproof.userland_probes(architecture) {
 		result := os.exec_opt([output + '/work/' + probe.program, ...probe.args])!
-		require(result.exit_code == 0 && result.output.contains(probe.expected)
-			&& result.output == os.read_file(output + '/' + probe.step + '.log')!,
-			'persisted program output differs from ' + probe.step + ': ' + result.output)!
+		mut expected := os.read_file(output + '/' + probe.step + '.log')!
 		if probe.step == 'inspect-lscpu' {
-			require(result.output.contains('CPU Count:        2\n'), 'unexpected online CPU count')!
+			baseline := 'CPU Count:        2\n'
+			require(expected.contains(baseline), 'unexpected online CPU count in the build log')!
+			if verify_combined {
+				// The rebuilt kernel can bring up a different number of CPUs.
+				count := online_cpu_count()!
+				expected = expected.replace(baseline, 'CPU Count:        ${count}\n')
+				println('${prefix} USERLAND ONLINE CPUS ${count}')
+			}
 		}
+		require(result.exit_code == 0 && result.output.contains(probe.expected) && result.output == expected,
+			'persisted program output differs from ' + probe.step + ': ' + result.output)!
 	}
 	return evidence + package_evidence(output, device, architecture, lscpu_digest)!
 }
 
-fn check_output(workload Workload, device u64) !string {
-	output := workload.output
+fn check_output(kind installedproof.WorkloadKind, device u64, verify_combined bool) !string {
+	output := installedproof.workload(kind).output
 	architecture := $if amd64 { 'x86_64' } $else { 'aarch64' }
-	if workload.userland { return userland_evidence(output, device, architecture) }
+	if kind == .userland { return userland_evidence(output, device, architecture, verify_combined) }
 	mut evidence := ''
-	if workload.desktop {
+	if kind == .desktop {
 		for name in installedproof.desktop_files {
 			hash := artifact_hash(output, name, device)!
 			evidence += hash + '  ' + name + '\n'
@@ -120,7 +125,7 @@ fn check_output(workload Workload, device u64) !string {
 		}
 		return evidence
 	}
-	if workload.kernel {
+	if kind == .kernel {
 		for name in installedproof.kernel_files(architecture) {
 			hash := artifact_hash(output, name, device)!
 			evidence += hash + '  ' + name + '\n'
@@ -186,7 +191,7 @@ fn seat_desktop() ! {
 	launch_desktop(installedproof.desktop_output, (os.stat('/')!).dev)!
 }
 
-fn developer(workload Workload, device u64, verify bool) ! {
+fn developer(kinds []installedproof.WorkloadKind, device u64, verify bool) ! {
 	require(C.setgroups(0, unsafe { nil }) == 0 && C.setgid(1000) == 0 && C.setuid(1000) == 0
 		&& os.getuid() == 1000 && os.geteuid() == 1000 && os.getgid() == 1000 && os.getegid() == 1000,
 		'cannot enter UID/GID 1000')!
@@ -195,6 +200,11 @@ fn developer(workload Workload, device u64, verify bool) ! {
 	os.setenv('PATH', '/usr/bin:/bin', true)
 	os.setenv('HOME', home, true)
 	os.setenv('TMPDIR', home, true)
+	for kind in kinds { developer_workload(kind, device, verify, kinds.len > 1)! }
+}
+
+fn developer_workload(kind installedproof.WorkloadKind, device u64, verify bool, combined bool) ! {
+	workload := installedproof.workload(kind)
 	output := workload.output
 	receipt := output + '/persisted.sha256'
 	if !verify {
@@ -202,8 +212,8 @@ fn developer(workload Workload, device u64, verify bool) ! {
 		if status != 0 {
 			mut names := ['kernel', 'test', 'compile', 'run', 'prepare-payload', 'copy-payload', 'pack-package',
 				'archive-package']
-			if workload.kernel { names << installedproof.sampler_steps }
-			if workload.userland {
+			if kind == .kernel { names << installedproof.sampler_steps }
+			if kind == .userland {
 				architecture := $if amd64 { 'x86_64' } $else { 'aarch64' }
 				names << installedproof.userland_programs.map('compile-' + it)
 				names << installedproof.userland_probes(architecture).map(it.step)
@@ -214,10 +224,10 @@ fn developer(workload Workload, device u64, verify bool) ! {
 			}
 			return error('vinix-build returned ${status}')
 		}
-		os.write_file(receipt, check_output(workload, device)!)!
+		os.write_file(receipt, check_output(kind, device, false)!)!
 	} else {
 		own_path(receipt, device, 1000, 1000)!
-		require(os.read_file(receipt)! == check_output(workload, device)!, 'persisted build evidence changed')!
+		require(os.read_file(receipt)! == check_output(kind, device, combined)!, 'persisted build evidence changed: ${kind}')!
 	}
 }
 
@@ -231,20 +241,23 @@ fn run() !string {
 	require(roots.len == 1, 'ambiguous installed root mount')!
 	println('${prefix} MOUNT ${roots[0]}')
 	device := (os.stat('/')!).dev
-	workload := installed_workload()
-	mut inputs := ['/sbin/init', '/usr/lib/vlang/v', '/usr/bin/vinix-build', workload.plan]
-	seat := workload.desktop && os.exists(installedproof.desktop_seat_fixture)
-	if workload.desktop {
+	combined := os.exists(installedproof.combined_marker)
+	kinds := installed_workloads(combined)
+	mut inputs := ['/sbin/init', '/usr/lib/vlang/v', '/usr/bin/vinix-build']
+	inputs << kinds.map(installedproof.workload(it).plan)
+	if combined { inputs << [installedproof.combined_marker, installedproof.combined_desktop_v] }
+	seat := .desktop in kinds && os.exists(installedproof.desktop_seat_fixture)
+	if .desktop in kinds {
 		inputs << ['/usr/bin/tcc', installedproof.desktop_builder, installedproof.desktop_source + '/SOURCE_REVISION']
 		if seat { inputs << [installedproof.desktop_launcher, installedproof.desktop_seat_fixture] }
-	} else {
-		inputs << ['/usr/bin/gcc', if workload.kernel { '/source/SOURCE_REVISION' }
-			else if workload.userland { installedproof.userland_source + '/SOURCE_REVISION' }
-			else { fixture + '/lscpu/main.v' }]
 	}
+	if kinds.any(it != .desktop) { inputs << '/usr/bin/gcc' }
+	if .kernel in kinds { inputs << '/source/SOURCE_REVISION' }
+	if .userland in kinds { inputs << installedproof.userland_source + '/SOURCE_REVISION' }
+	if .lscpu in kinds { inputs << fixture + '/lscpu/main.v' }
 	if os.exists(package_recipe) {
 		inputs << package_recipe
-		if !workload.userland { inputs << installedproof.package_cli }
+		if .userland !in kinds { inputs << installedproof.package_cli }
 	}
 	for path in inputs {
 		own_path(path, device, 0, 0)!
@@ -256,11 +269,13 @@ fn run() !string {
 		os.chown(home, 1000, 1000)!
 		return 'INSTALLED ROOT'
 	}
-	verify := os.exists(workload.output)
+	existing := kinds.filter(os.exists(installedproof.workload(it).output)).len
+	require(existing == 0 || existing == kinds.len, 'installed build has incomplete workloads')!
+	verify := existing != 0
 	pid := C.fork()
 	require(pid >= 0, 'cannot start the ordinary developer')!
 	if pid == 0 {
-		developer(workload, device, verify) or {
+		developer(kinds, device, verify) or {
 			eprintln('${prefix} FAIL ${err}')
 			C._exit(1)
 		}
