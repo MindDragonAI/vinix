@@ -807,6 +807,35 @@ patch, host logs, kernel pins and both guest workspaces. It is
 `~/.local/state/vinix/section18-pending-share.8XCp2C.tar.gz` with SHA-256
 `3bd1a1a9d49a78c5460102e0c770c4b5ec8a2ad169e4ac4d469912a60310025c`.
 
+### Graphical OpenSSH pending consent qualification
+
+Fixture revision `45341b17e` passed on AArch64 QEMU HVF and x86-64 QEMU
+TCG with packaged OpenSSH 9.9p2 and the pinned `2618a06c5` compositor.
+The first authenticated viewer received zero RFB bytes while the local
+consent panel was visible. Disconnecting dismissed the panel. A click at
+the former **Share screen** position left it closed. Both host-key-pinned SSH
+forwards refused the retired socket, and the ordinary desktop seat stayed
+active without a screen-sharing journal event.
+
+A local **Invite** click opened a new invitation. The replacement stayed
+silent until a separate local approval. Its frame matched all 307,200
+local pixels. Local lock ended the viewer with EOF and left both SSH
+tunnels connected. The owner-only journal contained the replacement's
+start, completed handshake, stop and session-switch attribution.
+[Graphical pending consent fixture](../tests/remote-screen-sharing/ssh/README.md#disconnect-while-local-consent-is-pending)
+
+The existing AArch64 approved-viewer reinvitation also passed. All 38 native
+RFB cases passed with manual allocation and again under AddressSanitizer
+and UndefinedBehaviorSanitizer. The first x86-64 ISO attempt lacked room
+for the temporary installer template on the 1.5 GiB RAM volume. The full
+fixture passed after replay on a 6 GiB RAM volume.
+
+The archive restored all 120 typed entries and reverified the runner and
+three guest executables. It contains the screenshots, SSH and journal logs,
+preflight failure, input pins and source patch. The archive is at
+`~/.local/state/vinix/section18-graphical-pending.4Gzr6P/pending-consent.tar.gz`
+with SHA-256 `2cc1c0bb76b763edd88d098dc68801ee3d7d1bc9c3987aa704dca00ed58e61fd`.
+
 ### Framebuffer resize stop qualification
 
 Revision `0d2c7906d` passed all 24 native transport cases in standard and
