@@ -587,7 +587,7 @@ fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.M
 		// in is replaced, and before the close-on-exec descriptors go. POSIX
 		// timers do not survive an exec either.
 		kill_sibling_threads(mut process, t)
-		begin_exec_signals(mut process, t)
+		former_tid := begin_exec_signals(mut process, t)
 		posixtimer.remove_process_timers(process)
 
 		// Close the O_CLOEXEC descriptors, as execve(2) promises. A pipe end
@@ -728,7 +728,7 @@ fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.M
 				new_thread.sigactions[i].sa_sigaction = voidptr(linux_sig_ign)
 			}
 		}
-		finish_exec_signals(mut process, mut new_thread, t, false)
+		finish_exec_signals(mut process, mut new_thread, t, former_tid, false)
 
 		// This never returns, so the caller cannot free what the exec was
 		// handed; the path was lost with every exec.

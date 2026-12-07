@@ -300,10 +300,11 @@ pub mut:
 	// borrows immutable registers and signal info on the stopped thread's stack.
 	tracer_id               u64
 	trace_stop              voidptr
-	trace_signal            int
+	trace_wait_code         int
 	trace_generation        u64
 	trace_wait_epoch        u64
-	trace_exec_pending      bool
+	trace_exec_tid          i32
+	trace_options           u32
 	wait_exit_ready         bool
 	wait_busy               bool
 	wait_reaped             bool

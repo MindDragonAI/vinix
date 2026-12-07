@@ -19,6 +19,7 @@ fn main() {
 					'HWTEST START ptrace',
 					'HWTEST CASE opted-in child stops at SIGSTOP and executable entry',
 					'HWTEST CASE trace stop reports the sender and queued value',
+					'HWTEST CASE TRACEEXEC reports the event code and former TID',
 					'HWTEST CASE trace access refuses peers and nondumpable children',
 					'HWTEST CASE repeated tracing, SIGKILL and tracer exit',
 					'HWTEST PASS ptrace',

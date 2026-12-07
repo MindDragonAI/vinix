@@ -7,6 +7,7 @@ import os
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/reboot.h>
@@ -17,6 +18,8 @@ import os
 fn C.__errno_location() &i32
 fn C._exit(i32)
 fn C.kill(i32, i32) i32
+fn C.pause() i32
+fn C.pthread_create(&C.pthread_t, voidptr, fn (voidptr) voidptr, voidptr) i32
 fn C.raise(i32) i32
 fn C.reboot(i32) i32
 fn C.setgid(u32) i32
@@ -32,8 +35,12 @@ const trace_me = 0
 const trace_continue = 7
 const trace_attach = 16
 const trace_detach = 17
+const trace_setoptions = 0x4200
+const trace_geteventmsg = 0x4201
 const trace_getsiginfo = 0x4202
 const trace_getregset = 0x4204
+const trace_event_exec = 4
+const trace_o_traceexec = u64(1) << trace_event_exec
 const repeated_stops = 32
 const queued_stop_value = u64(0x5049_5254_5241_4345)
 
@@ -65,6 +72,14 @@ mut:
 	uid          u32
 	value        u64
 	pad          [96]u8
+}
+
+@[typedef]
+struct C.pthread_t {}
+
+struct ExecWorker {
+	image string
+	notify i32
 }
 
 fn last_error() i32 {
@@ -121,13 +136,21 @@ fn check_stop_info(tracee i32, signal i32, code i32, sender i32, value u64) ! {
 	for byte in info.pad { require(byte == 0, 'clear the siginfo unused tail')! }
 }
 
-fn child_exec(image string) ! {
+fn trace_before_exec() ! {
 	ptrace(trace_me, 0, 0, unsafe { nil }, 0)!
 	ptrace(trace_me, 0, 0, unsafe { nil }, C.EPERM)!
 	require(C.raise(C.SIGSTOP) == 0, 'raise stop before exec')!
-	mut exec_argv := [unsafe { &char(image.str) }, c'--executed', unsafe { nil }]!
+}
+
+fn exec_child_image(image string, mode &char) ! {
+	mut exec_argv := [unsafe { &char(image.str) }, mode, unsafe { nil }]!
 	C.syscall(i64(C.SYS_execve), image.str, unsafe { voidptr(&exec_argv[0]) }, unsafe { nil })
 	return error('exec stopped program failed with errno ${last_error()}')
+}
+
+fn child_exec(image string) ! {
+	trace_before_exec()!
+	exec_child_image(image, c'--executed')!
 }
 
 fn launch_and_exec(serial i32, reference bool) ! {
@@ -170,9 +193,19 @@ fn launch_and_exec(serial i32, reference bool) ! {
 			report(serial, 'HWTEST FAIL ${err}')
 			C._exit(103)
 		}
+		ptrace(trace_setoptions, pid, 0, voidptr(trace_o_traceexec), C.ESRCH) or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(103)
+		}
+		ptrace(trace_geteventmsg, pid, 0, unsafe { nil }, C.ESRCH) or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(103)
+		}
 		C._exit(0)
 	}
 	process_status(peer, 0, 0)!
+	ptrace(trace_setoptions, pid, 0, voidptr(trace_o_traceexec), 0)!
+	ptrace(trace_setoptions, pid, 0, unsafe { nil }, 0)!
 	ptrace(trace_continue, pid, 0, unsafe { nil }, 0)!
 	process_status(pid, 0, stop_status(C.SIGTRAP))!
 	check_stop_info(pid, C.SIGTRAP, C.SI_USER, pid, 0)!
@@ -184,6 +217,81 @@ fn launch_and_exec(serial i32, reference bool) ! {
 	process_status(pid, 0, 41 << 8)!
 	ptrace(trace_getregset, pid, 1, unsafe { nil }, C.ESRCH)!
 	ptrace(trace_getsiginfo, pid, 0, unsafe { nil }, C.ESRCH)!
+}
+
+fn exec_worker(context voidptr) voidptr {
+	worker := unsafe { &ExecWorker(context) }
+	tid := i32(C.syscall(i64(C.SYS_gettid)))
+	if C.write(worker.notify, unsafe { &tid }, sizeof(tid)) != sizeof(tid) { C._exit(119) }
+	exec_child_image(worker.image, c'--exec-event-stop') or { C._exit(120) }
+	return unsafe { nil }
+}
+
+fn selected_exec(image string, notify i32, worker_exec bool) ! {
+	trace_before_exec()!
+	if !worker_exec {
+		exec_child_image(image, c'--exec-event-stop')!
+		return
+	}
+	mut worker := ExecWorker{image: image, notify: notify}
+	mut handle := C.pthread_t{}
+	require(C.pthread_create(&handle, unsafe { nil }, exec_worker, &worker) == 0,
+		'start a nonleader to exec the new image')!
+	for { C.pause() }
+}
+
+fn trace_exec_event(serial i32, reference bool) ! {
+	image := if reference { '/sbin/probe' } else { '/sbin/init' }
+	mut ready := [2]i32{}
+	require(C.pipe(unsafe { &ready[0] }) == 0, 'create the former TID pipe')!
+	pid := i32(C.fork())
+	require(pid >= 0, 'fork child for TRACEEXEC')!
+	if pid == 0 {
+		C.close(ready[0])
+		selected_exec(image, ready[1], !reference) or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(121)
+		}
+		C._exit(122)
+	}
+	C.close(ready[1])
+	defer { C.close(ready[0]) }
+	process_status(pid, 0, stop_status(C.SIGSTOP))!
+	mut message := u64(0xffff_ffff_ffff_ffff)
+	ptrace(trace_geteventmsg, pid, 0, &message, 0)!
+	require(message == 0, 'initial signal stop has no event message')!
+	ptrace(trace_setoptions, pid, 0, voidptr(trace_o_traceexec), 0)!
+	ptrace(trace_setoptions, pid, 0, voidptr(trace_o_traceexec | (u64(1) << 31)), C.EINVAL)!
+	ptrace(trace_continue, pid, 0, unsafe { nil }, 0)!
+	mut former_tid := pid
+	if !reference {
+		require(C.read(ready[0], &former_tid, sizeof(former_tid)) == sizeof(former_tid)
+			&& former_tid > 0 && former_tid != pid, 'read the execing worker TID')!
+	}
+	exec_code := i32(C.SIGTRAP | (trace_event_exec << 8))
+	mut info := WaitInfo{}
+	waited := C.syscall(i64(C.SYS_waitid), i32(C.P_PID), pid, &info,
+		i32(C.WSTOPPED | C.WNOWAIT), unsafe { nil })
+	require(waited == 0 && info.si_signal == C.SIGCHLD && info.si_reason == C.CLD_TRAPPED
+		&& info.child_pid == pid && info.child_uid == 1000 && info.status == exec_code,
+		'waitid TRACEEXEC got status ${info.status}, expected ${exec_code}')!
+	process_status(pid, 0, stop_status(exec_code))!
+	check_stop_info(pid, C.SIGTRAP, exec_code, pid, 0)!
+	ptrace(trace_geteventmsg, pid, 0, unsafe { nil }, C.EFAULT)!
+	ptrace(trace_geteventmsg, pid, 0, &message, 0)!
+	require(message == u64(former_tid), 'TRACEEXEC reports former TID ${former_tid}, got ${message}')!
+	program_counter := read_program_counter(pid)!
+	elf := os.read_bytes(image)!
+	require(elf.len >= 32 && program_counter == binary.little_endian_u64(elf[24..32]),
+		'TRACEEXEC stops at executable entry')!
+	ptrace(trace_continue, pid, 0, unsafe { nil }, 0)!
+	process_status(pid, 0, stop_status(C.SIGSTOP))!
+	check_stop_info(pid, C.SIGSTOP, C.SI_TKILL, pid, 0)!
+	ptrace(trace_geteventmsg, pid, 0, &message, 0)!
+	require(message == 0, 'subsequent signal stop clears the exec event message')!
+	ptrace(trace_detach, pid, 0, unsafe { nil }, 0)!
+	process_status(pid, 0, 43 << 8)!
+	ptrace(trace_geteventmsg, pid, 0, &message, C.ESRCH)!
 }
 
 fn reject_unavailable_child(serial i32, opt_in bool) ! {
@@ -331,6 +439,8 @@ fn ordinary_suite(serial i32, reference bool) ! {
 	report(serial, 'HWTEST CASE opted-in child stops at SIGSTOP and executable entry')
 	queued_stop(serial)!
 	report(serial, 'HWTEST CASE trace stop reports the sender and queued value')
+	trace_exec_event(serial, reference)!
+	report(serial, 'HWTEST CASE TRACEEXEC reports the event code and former TID')
 	if reference { return }
 	reject_unavailable_child(serial, false)!
 	reject_unavailable_child(serial, true)!
@@ -342,6 +452,10 @@ fn ordinary_suite(serial i32, reference bool) ! {
 
 fn main() {
 	if os.args.len == 2 && os.args[1] == '--executed' { C._exit(41) }
+	if os.args.len == 2 && os.args[1] == '--exec-event-stop' {
+		if C.raise(C.SIGSTOP) != 0 { C._exit(123) }
+		C._exit(43)
+	}
 	reference := os.args.len == 2 && os.args[1] == '--reference'
 	serial := if reference { i32(1) } else { C.open(serial_device, C.O_WRONLY, 0) }
 	if serial < 0 { exit(1) }
@@ -361,7 +475,7 @@ fn main() {
 			return
 		}
 		if reference {
-			report(serial, 'LINUX PTRACE SUMMARY: SIGSTOP, legacy exec and queued signal information')
+			report(serial, 'LINUX PTRACE SUMMARY: SIGSTOP, legacy exec, signal information and TRACEEXEC')
 			report(serial, 'LINUX PTRACE REFERENCE: PASS')
 		} else {
 			report(serial, 'HWTEST PASS ptrace')

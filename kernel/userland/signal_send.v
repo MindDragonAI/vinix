@@ -174,22 +174,24 @@ fn signal_process_locked_from(mut target proc.Process, signal int, source &proc.
 	return signal_process_with_timer_lock(mut target, signal, true, source)
 }
 
-fn begin_exec_signals(mut target proc.Process, old_thread &proc.Thread) {
+fn begin_exec_signals(mut target proc.Process, old_thread &proc.Thread) i32 {
 	proc.lock_table()
 	target.threads_lock.acquire()
+	former_tid := i32(proc.own_tid(old_thread))
 	katomic.inc(mut &target.exec_count)
 	target.exec_transition = true
 	target.exec_pending_signals = katomic.load(&old_thread.pending_signals)
 	target.exec_signal_thread = unsafe { old_thread }
 	target.threads_lock.release()
 	proc.unlock_table()
+	return former_tid
 }
 
 // The old thread stays alive until exec's final dequeue. The replacement is
 // fully initialized before it becomes signalable or runnable, and no pidfd
 // delivery can select a thread temporarily carrying kernel_process.
 fn finish_exec_signals(mut target proc.Process, mut replacement proc.Thread,
-	old_thread &proc.Thread, trace bool) bool {
+	old_thread &proc.Thread, former_tid i32, trace bool) bool {
 	posixtimer.lock_signal_info()
 	proc.lock_table()
 	target.threads_lock.acquire()
@@ -198,7 +200,7 @@ fn finish_exec_signals(mut target proc.Process, mut replacement proc.Thread,
 	target.exec_pending_signals = 0
 	target.exec_transition = false
 	target.exec_signal_thread = unsafe { nil }
-	queue_exec_trace_stop(mut target)
+	queue_exec_trace_stop(mut target, former_tid)
 	for signal := 1; signal <= 64; signal++ {
 		bit := u64(1) << (signal - 1)
 		if (replacement.pending_signals | katomic.load(&target.shared_pending_signals)) & bit == 0 { continue }

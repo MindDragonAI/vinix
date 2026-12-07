@@ -452,7 +452,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 	handler := sigaction.sa_sigaction
 
 	if which == sigstop || (handler == sig_dfl && stop_signal(which)) {
-		if which == sigstop && trace_stop_at(voidptr(context), which, timer_info) { return }
+		if which == sigstop && trace_stop_at(voidptr(context), which, timer_info, 0) { return }
 		request_group_stop(mut t, which)
 		return
 	}
@@ -1182,7 +1182,7 @@ fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.M
 		// descriptor it was called on.
 		gpu_exec_trace(trace_gpu, 'stopping sibling threads')
 		kill_sibling_threads(mut curr_process, t)
-		begin_exec_signals(mut curr_process, t)
+		former_tid := begin_exec_signals(mut curr_process, t)
 		gpu_exec_trace(trace_gpu, 'sibling threads stopped')
 
 		// Close O_CLOEXEC file descriptors before exec.
@@ -1345,7 +1345,7 @@ fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.M
 			cpu.interrupt_toggle(false)
 			gpu_exec_trace(trace_gpu, 'handoff interrupts disabled')
 		}
-		enqueued := finish_exec_signals(mut curr_process, mut new_thread, t, trace_gpu)
+		enqueued := finish_exec_signals(mut curr_process, mut new_thread, t, former_tid, trace_gpu)
 		if enqueued {
 			gpu_exec_trace(trace_gpu, 'replacement thread enqueued')
 		} else {

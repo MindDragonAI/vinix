@@ -104,7 +104,7 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 		t.masked_signals = previous_mask
 		if which == sigstop {
 			stop_info := posixtimer.take_signal_info(mut t, which, shared)
-			if trace_stop_at(voidptr(context), which, stop_info) { return }
+			if trace_stop_at(voidptr(context), which, stop_info, 0) { return }
 		}
 		request_group_stop(mut t, which)
 		return

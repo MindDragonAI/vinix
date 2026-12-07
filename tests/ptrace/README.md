@@ -20,8 +20,15 @@ value when the signal was queued. `kill` and `tgkill` currently record the
 sender's global UID, including when the tracee maps that UID to another
 number. The legacy exec `SIGTRAP` reports `SI_USER` with the child's PID and
 real UID as seen in its namespaces.
-Both inspection requests recheck the tracing relationship and inspection
-permissions before copying data to the parent.
+
+`PTRACE_SETOPTIONS` accepts `PTRACE_O_TRACEEXEC` or zero on an authorized
+trace stop. With the option enabled, successful exec reports
+`SIGTRAP | (PTRACE_EVENT_EXEC << 8)` through `waitid`'s `si_status`,
+`waitpid`'s `status >> 8` and `PTRACE_GETSIGINFO`'s `si_code`.
+`PTRACE_GETEVENTMSG` returns the former thread ID as seen by the tracer.
+An ordinary signal stop returns zero. Clearing the option restores the
+legacy exec trap. The new requests use the same stop and credential checks
+as register and signal-info inspection.
 
 `PTRACE_CONT` and `PTRACE_DETACH` accept a zero signal argument. The
 tracing parent can release a stopped child with detach after a credential
@@ -50,9 +57,14 @@ program executes. It verifies same-UID peer refusal, revoked dumpability,
 32 distinct wait events, delivery of `SIGKILL` and release on tracer exit.
 It also checks the sender of `raise`, `kill`, and a queued `SIGSTOP`, the
 legacy exec origin, zeroed siginfo padding, and `EFAULT` for a null output.
+The exec event check covers both wait APIs, the exact ELF entry, a rejected
+option bit, the former thread ID, a subsequent `SIGSTOP` and detach. Native
+Vinix exercises the existing process-wide opt-in when a worker execs after
+the leader registered. Linux exercises the leader case because its tracing
+attachment is per thread.
 Use the [Linux reference controller](../linux-compat/README.md) with
 `--case ptrace` and the same fixture ELF from the native run to compare
-these signal and exec stops against a supplied Linux kernel.
+these signal and leader exec stops against a supplied Linux kernel.
 
 ## 8 December 2026 native qualification
 
@@ -86,4 +98,26 @@ under `~/.local/state/vinix/section17-ptrace-siginfo.iahDbK` preserves the
 exact boot media, both Linux controls, and the readbacks. Its `SHA256SUMS`
 digest is `7c78fa74bd06107b38a50120ece055e0bf5b01106654b4d9339c9cbe2d564be3`.
 Extracting `native-and-linux.tar.zst` reproduced all 43 entries in
+`media-raw.sha256`.
+
+## 8 December 2026 TRACEEXEC qualification
+
+AArch64 HVF and x86-64 TCG passed the fixture as UID/GID 1000. Both
+reported the actual former worker TID at the ELF entry, refused a same-UID
+peer, and preserved legacy exec, later signal stops and detach. The same
+fixture ELFs passed the leader case on Alpine Linux 6.12.51. The separate
+terminal job-control regression passed on both native kernels.
+
+The allocation scan matched the `d4ab3a7b5` baseline across 201 file and
+allocation kind counts, including 164 existing allowlist exceptions. Both
+architectures kept the existing stop snapshot on the stopped thread's
+stack. Readback from the stopped boot media matched both tested kernels
+and both fixture ELFs byte for byte.
+
+The verified bundle under `~/.local/state/vinix/section17-traceexec.3aan3j`
+preserves the patch against `d4ab3a7b5`, native boot media, Linux receipts
+and the readbacks. It references the previous siginfo bundle for the
+identical Linux kernel inputs by SHA-256. Its `SHA256SUMS` digest is
+`ec2bd14a76dbc49560497b78228eedc922ac0fc081e8d51cdfb13935dead9340`.
+Extracting `native-and-linux.tar.zst` reproduced all 40 entries in
 `media-raw.sha256`.

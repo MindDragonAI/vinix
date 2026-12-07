@@ -542,7 +542,7 @@ fn scan_child_change(mut parent proc.Process, pid int, target &proc.Process, opt
 		} else if options & (wstopped | wait_trace_stops) != 0
 			&& child.trace_wait_epoch != 0 && child.tracer_id == parent.accounting_id {
 			kind = wstopped
-			status = (child.trace_signal << 8) | 0x7f
+			status = (child.trace_wait_code << 8) | 0x7f
 			epoch = child.trace_wait_epoch
 			traced = true
 		} else if options & wstopped != 0 && child.wait_stop_epoch != 0 {
@@ -837,7 +837,7 @@ pub fn syscall_waitid(_ voidptr, idtype_word u64, id_word u64, infop u64, option
 	}
 	if change.kind == wstopped {
 		info.si_code = if change.traced { i32(4) } else { i32(5) } // CLD_TRAPPED or CLD_STOPPED
-		info.si_status = i32((status >> 8) & 0xff)
+		info.si_status = i32(status >> 8)
 	} else if change.kind == wcontinued {
 		info.si_code = 6 // CLD_CONTINUED
 		info.si_status = i32(sigcont)
