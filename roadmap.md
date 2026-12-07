@@ -3023,6 +3023,9 @@ records the native workflows and the remaining acceptance gates.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
+  A [native V module project](tests/development/v-module.md#7-december-2026-aarch64-qualification)
+  used `v test` in two fresh ARM64 workspaces as UID/GID 1000, then built
+  matching application binaries and read back the expected output.
 - [ ] Complete tracing/debugging interfaces, core dumps, symbols, profiling,
   process stack sampling and hang/crash reports without bypassing authorization.
   Both native architectures passed authorized
@@ -3096,17 +3099,22 @@ records the native workflows and the remaining acceptance gates.
   after fork and exec on both architectures and on Linux.
   [Confined procfs aliases](docs/linux-posix-qualification.md#confined-procfs-aliases)
   passed on both architectures and on Linux. The
-  [stock runc replay](tests/development/oci.md#confined-procfs-lookup-replay)
-  passed its previous procfs setup blocker on ARM64 Vinix. Its cgroup device
-  policy query still returned `ENOSYS`.
+  [cgroup device policy](docs/resource-groups.md#device-access-policy)
+  enforces the bounded BPF filters used by OCI runtimes.
+  [Signed stock `runc`](tests/development/oci.md#cgroup-device-policy-qualification)
+  passed create, state, forced delete and run on both Vinix architectures.
+  The payload read `/dev/zero` and observed `EPERM` on a write open. Direct
+  probes checked inherited policy, replacement, detach and cgroup retirement.
 - [ ] Expand VM hosting beyond the small VT-x interface: practical memory sizes,
   multiple vCPUs, interrupts/devices, Intel/AMD and ARM virtualization backends.
   Native Intel now supports [queued maskable interrupts](docs/hypervisor.md#external-interrupts).
   The [x86-64 allocation fixture](tests/hypervisor/README.md#4-gib-memory-qualification-2026-12-07)
   verified 4 GiB of guest RAM, I/O and shared mappings across EPT directory
-  boundaries, and allocation rollback under memory pressure. Hardware entry
-  with this memory layout and interrupt delivery require nested VT-x or a
-  physical Intel host.
+  boundaries, and allocation rollback under memory pressure. The
+  [indexed vCPU fixture](tests/hypervisor/README.md#indexed-vcpu-qualification-2026-12-07)
+  verified up to eight vCPUs with one shared EPT, independent register and
+  interrupt state, and allocation rollback. Guest entry, interrupt delivery
+  and starting secondary guest CPUs require a host exposing VT-x.
 - [ ] Provide a maintained QEMU/backend integration or compatible host API,
   guest tools, snapshots, networking, shared folders and VM lifecycle management.
   [Offline snapshot recovery](tools/development/virtual-machines.md#offline-snapshot-flush-qualification)
