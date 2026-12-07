@@ -1,0 +1,50 @@
+# Private network namespace loopback
+
+A new network namespace starts with `lo` down and no configured address.
+Route netlink supports bringing `lo` up and down and adding or deleting its
+host-scoped `127.0.0.1/8` address. Bringing the link up configures loopback
+addresses. Bringing it down retains the IPv4 configuration. Requesting the
+same up state again preserves an explicit IPv4 deletion. `RTM_GETLINK`,
+`RTM_GETADDR` and the interface ioctls describe that namespace's state.
+
+A route socket keeps its network namespace through descriptor inheritance
+and a later `unshare`. Link and address changes require `CAP_NET_ADMIN`
+over the socket's namespace at both open and send. The operation works
+before the new user namespace's ID maps are written, as in bubblewrap.
+Vinix publishes the change only after any reply fits in the socket queue.
+Private IP packet I/O and veth remain open.
+[Linux loopback device initialization](https://codebrowser.dev/linux/linux/drivers/net/loopback.c.html#loopback_net_init)
+[Linux IPv4 loopback address configuration](https://codebrowser.dev/linux/linux/net/ipv4/devinet.c.html#L1610)
+[Linux netlink capabilities](https://codebrowser.dev/linux/linux/net/netlink/af_netlink.c.html#__netlink_ns_capable)
+
+Build each kernel in an isolated worktree. Run the native fixture with fresh
+state directories. It drops to UID/GID 1000 before creating the two private
+namespaces. The Linux control runs the same fixture ELF as `/sbin/init` with
+`--reference` on a disposable ext4 root.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|tests/hardware-platform' run \
+  tests/netns-loopback/run.v --arch aarch64 --kernel /path/to/arm/kernel/bin/vinix \
+  --state-dir /external/loopback-arm
+
+v -cc cc -path '@vlib|@vmodules|tests/hardware-platform' run \
+  tests/netns-loopback/run.v --arch x86_64 --kernel /path/to/x86/kernel/bin/vinix \
+  --state-dir /external/loopback-x86
+```
+
+## 8 December 2026 qualification
+
+AArch64 HVF and x86-64 TCG passed address setup before ID mapping, link
+changes, IPv4 deletion and readback, descriptor ownership across `unshare`,
+opener and sender capability checks, and rollback when the reply queue was
+full. Ubuntu Linux `6.8.0-147-generic` passed the common checks with the
+same AArch64 fixture ELF. Both native user-namespace suites also passed
+their 100-cycle storage check. The kernel allocation scan matched all 201
+baseline file and allocation-kind counts and its 164 existing exceptions.
+
+Independent readback matched the native kernels and fixtures, the Linux
+control fixture, and both user-namespace regression fixtures. The archive
+under `~/.local/state/vinix/section17-netns-loopback.4a9hr1` records the
+tested patch against `d4ab3a7b5` and reproduces all 23 boot-media and log
+entries. Its 20-entry `SHA256SUMS` digest is
+`a6eb1ba0bc8b00d5611ec10488e1a2f94c49394d986d30b56d65a8ee27fb404c`.

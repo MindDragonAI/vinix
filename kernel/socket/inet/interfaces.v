@@ -3,6 +3,7 @@
 module inet
 
 import errno
+import katomic
 import proc
 import usercopy
 
@@ -13,6 +14,9 @@ import usercopy
 pub const arphrd_ether = u16(1)
 pub const arphrd_loopback = u16(772)
 pub const iff_lower_up = u32(0x10000)
+pub const iff_up = u32(1)
+pub const loopback_ipv4_configured = u32(2)
+pub const loopback_ipv4_address = u32(0x0100007f)
 
 // IFF_UP | IFF_LOOPBACK | IFF_RUNNING | IFF_LOWER_UP
 const lo_flags = u32(0x10049)
@@ -77,19 +81,34 @@ pub fn ipv6_address(index u32, slot u32) ?IPv6InterfaceAddress {
 
 // The caller frees the list.
 pub fn interfaces() []Interface {
+	namespace := current_network_namespace()
+	return interfaces_in_namespace(namespace, loopback_state(namespace))
+}
+
+pub fn loopback_state(namespace &proc.Namespace) u32 {
+	return if proc.is_initial_namespace(namespace) {
+		iff_up | loopback_ipv4_configured
+	} else {
+		katomic.load(&namespace.net_loopback)
+	}
+}
+
+// Route netlink supplies its socket's namespace and the state staged by the
+// current datagram. Other interface readers use the published state.
+pub fn interfaces_in_namespace(namespace &proc.Namespace, state u32) []Interface {
 	mut list := []Interface{cap: 2} @[freed]
 	list << Interface{
 		index:   1
 		name:    'lo'
 		kind:    arphrd_loopback
-		flags:   lo_flags
+		flags:   if state & iff_up != 0 { lo_flags } else { u32(8) }
 		mtu:     65536
-		address: 0x0100007f
+		address: if state & loopback_ipv4_configured != 0 { loopback_ipv4_address } else { u32(0) }
 		netmask: 0x000000ff
 	}
 	// A network namespace other than the initial one has only its loopback:
 	// the host interface, its addresses and routes are not part of it.
-	if !in_initial_network_namespace() {
+	if !proc.is_initial_namespace(namespace) {
 		return list
 	}
 	mut mac := [6]u8{}
@@ -204,13 +223,13 @@ fn name_matches(req &IfReq, name string) bool {
 
 // SIOCGIFCONF: an ifreq for each interface with an address, or, given no
 // buffer, how much room they need.
-fn interface_list_ioctl(argp voidptr) ?int {
+fn interface_list_ioctl(namespace &proc.Namespace, argp voidptr) ?int {
 	mut conf := IfConf{}
 	if !usercopy.copy_from_user(voidptr(&conf), u64(argp), sizeof(IfConf)) {
 		errno.set(errno.efault)
 		return none
 	}
-	list := interfaces()
+	list := interfaces_in_namespace(namespace, loopback_state(namespace))
 	defer {
 		unsafe { list.free() }
 	}
@@ -246,18 +265,26 @@ fn interface_list_ioctl(argp voidptr) ?int {
 // The SIOCGIF* queries ifconfig, `ip` and the C library's if_nametoindex ask
 // about one interface, named in the ifreq (or, for SIOCGIFNAME, numbered).
 pub fn interface_ioctl(request u64, argp voidptr) ?int {
+	return interface_ioctl_in_namespace(current_network_namespace(), request, argp)
+}
+
+pub fn interface_ioctl_in_namespace(namespace &proc.Namespace, request u64, argp voidptr) ?int {
 	if request in [siocgipv4gateway, siocsipv4gateway, siocsipv4profile]! {
+		if !proc.is_initial_namespace(namespace) && in_initial_network_namespace() {
+			errno.set(errno.eperm)
+			return none
+		}
 		return ipv4_gateway_ioctl(request, argp)
 	}
 	if request == siocgifconf {
-		return interface_list_ioctl(argp)
+		return interface_list_ioctl(namespace, argp)
 	}
 	mut req := IfReq{}
 	if !usercopy.copy_from_user(voidptr(&req), u64(argp), sizeof(IfReq)) {
 		errno.set(errno.efault)
 		return none
 	}
-	list := interfaces()
+	list := interfaces_in_namespace(namespace, loopback_state(namespace))
 	defer {
 		unsafe { list.free() }
 	}
@@ -328,12 +355,15 @@ pub fn interface_ioctl(request u64, argp voidptr) ?int {
 	return 0
 }
 
-// Whether the caller uses the host's network stack. Vinix gives a network
-// namespace of its own nothing but loopback; see socket.socket_create.
-pub fn in_initial_network_namespace() bool {
+pub fn current_network_namespace() &proc.Namespace {
 	task := proc.current_thread()
 	if task == unsafe { nil } || task.process == unsafe { nil } {
-		return true
+		return unsafe { nil }
 	}
-	return proc.is_initial_namespace(task.process.ns.net)
+	return task.process.ns.net
+}
+
+// Only the initial network namespace uses the host IP stack.
+pub fn in_initial_network_namespace() bool {
+	return proc.is_initial_namespace(current_network_namespace())
 }
