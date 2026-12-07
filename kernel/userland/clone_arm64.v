@@ -104,8 +104,12 @@ pub fn syscall_clone3(_gpr_state voidptr, uargs u64, size u64) (u64, u64) {
 			return errno.err, errno.ebadf
 		}
 		node := unsafe { &fs.VFSNode(cgroup_fd.handle.node) }
+		cgroup = fs.cgroup_for_clone(node) or {
+			cgroup_failure := errno.get()
+			cgroup_fd.unref()
+			return errno.err, cgroup_failure
+		}
 		cgroup_fd.unref()
-		cgroup = fs.cgroup_from_node(node) or { return errno.err, errno.ebadf }
 	}
 
 	return do_clone_into(state, args.flags, child_sp, args.parent_tid, args.tls, args.child_tid,

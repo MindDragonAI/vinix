@@ -116,6 +116,8 @@ pub mut:
 	removed bool
 	lock    klock.Lock
 	node    &VFSNode = unsafe { nil }
+	procs_node &VFSNode = unsafe { nil }
+	threads_node &VFSNode = unsafe { nil }
 	parent  &CGroup  = unsafe { nil }
 	next_account &CGroup = unsafe { nil }
 	subtree []string
@@ -254,9 +256,20 @@ fn create_cgroup_directory(parent &VFSNode, name string, parent_group &CGroup) &
 		node:   node
 		parent: unsafe { parent_group }
 	}
+	mut uid := u32(0)
+	mut gid := u32(0)
 	if parent_group != unsafe { nil } {
 		group.account = proc.new_cgroup_account(parent_group.account)
 		group.account.group_data = voidptr(group)
+		creator := calling_process()
+		if creator != unsafe { nil } {
+			uid = creator.fsuid
+			gid = if parent.resource.stat.mode & 0o2000 != 0 {
+				parent.resource.stat.gid
+			} else {
+				creator.fsgid
+			}
+		}
 	}
 	mut dir_res := unsafe { &CGroupResource(node.resource) }
 	dir_res.group = group
@@ -280,8 +293,13 @@ fn create_cgroup_directory(parent &VFSNode, name string, parent_group &CGroup) &
 		res.group = group
 		res.name = file_name
 		res.text = default
-		if file_name == 'cgroup.vinix.processes' {
-			group.process_counts_inode = res.stat.ino
+		res.stat.uid = uid
+		res.stat.gid = gid
+		match file_name {
+			'cgroup.procs' { group.procs_node = child }
+			'cgroup.threads' { group.threads_node = child }
+			'cgroup.vinix.processes' { group.process_counts_inode = res.stat.ino }
+			else {}
 		}
 		child.resource = res.box
 		publish_child(node, file_name, child)
@@ -513,6 +531,10 @@ fn anonymous_bytes_locked(mut process proc.Process) u64 {
 fn cgroup_memory_bytes(group &CGroup) u64 {
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	return cgroup_memory_bytes_locked(group)
+}
+
+fn cgroup_memory_bytes_locked(group &CGroup) u64 {
 	mut total := u64(0)
 	for pid := 1; pid < proc.max_pid; pid++ {
 		mut process := proc.process_at(pid)
@@ -994,9 +1016,8 @@ fn (mut this CGroupResource) write(_handle voidptr, buf voidptr, _loc u64, count
 		'cgroup.procs', 'cgroup.threads' {
 			parsed := cgcontrol.decimal(value) or { errno.set(errno.einval); return none }
 			if parsed > u64(0x7fffffff) { errno.set(errno.einval); return none }
-			pid := int(parsed)
-			target := if pid == 0 { calling_process().pid } else { proc.kernel_id(pid) }
-			move_to_cgroup(mut group, target)?
+			destination := if this.name == 'cgroup.procs' { group.procs_node } else { group.threads_node }
+			move_to_cgroup(mut group, destination, int(parsed))?
 			return i64(count)
 		}
 		'cgroup.subtree_control' {
@@ -1156,15 +1177,44 @@ fn decimal_text(value u64) string {
 	return text.str()
 }
 
-fn move_to_cgroup(mut group CGroup, pid int) ? {
+// Hierarchy links and process membership are stable under the hierarchy lock
+// and process table lock. Use the stored nodes to avoid taking the VFS lock.
+fn require_cgroup_migration(caller &proc.Process, source &CGroup, destination &CGroup, member_file &VFSNode) ? {
+	namespace_root := cgroup_namespace_root(caller)
+	if namespace_root != unsafe { nil }
+		&& (!source.is_within(namespace_root) || !destination.is_within(namespace_root)) {
+		errno.set(errno.eacces)
+		return none
+	}
+	require_access(member_file, access_write)?
+	mut left := unsafe { source }
+	mut right := unsafe { destination }
+	for left.depth > right.depth { left = left.parent }
+	for right.depth > left.depth { right = right.parent }
+	for voidptr(left) != voidptr(right) {
+		left = left.parent
+		right = right.parent
+	}
+	if voidptr(left.procs_node) != voidptr(member_file) {
+		require_access(left.procs_node, access_write)?
+	}
+}
+
+fn move_to_cgroup(mut group CGroup, member_file &VFSNode, local_pid int) ? {
 	cgroup_hierarchy_lock.acquire()
 	defer { cgroup_hierarchy_lock.release() }
 	if group.removed { errno.set(errno.enoent); return none }
-	cgroup_memory_bytes(&group)
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	caller := calling_process()
+	pid := if local_pid == 0 { caller.pid } else { proc.kernel_id_locked(local_pid) }
 	mut process := proc.process_at(pid)
-	if process == unsafe { nil } || process.exiting { errno.set(errno.esrch); return none }
+	if process == unsafe { nil } || process.constructing || process.exiting {
+		errno.set(errno.esrch)
+		return none
+	}
+	require_cgroup_migration(caller, cgroup_of_process(process), &group, member_file)?
+	cgroup_memory_bytes_locked(&group)
 	if process.pagemap != unsafe { nil } {
 		if usage := mmap.anonymous_usage(process.pagemap) {
 			process.cgroup_anonymous_bytes = usage.resident + usage.paged
@@ -1295,18 +1345,26 @@ fn parse_memory_amount(value string) ?u64 {
 	return if amount == 0 { u64(1) } else { amount }
 }
 
-// CLONE_INTO_CGROUP: the group a directory descriptor names, or none.
-pub fn cgroup_from_node(node &VFSNode) ?voidptr {
+// Authorize direct child placement using the same boundary as a PID move.
+pub fn cgroup_for_clone(node &VFSNode) ?voidptr {
 	if node == unsafe { nil } || node.resource == unsafe { nil }
 		|| !is_cgroup_resource(node.resource) || !stat.isdir(node.resource.stat.mode) {
+		errno.set(errno.ebadf)
 		return none
 	}
 	res := unsafe { &CGroupResource(node.resource) }
-	if res.group.removed { return none }
-	if voidptr(res.group) == voidptr(cgroup_root) {
+	group := res.group
+	cgroup_hierarchy_lock.acquire()
+	defer { cgroup_hierarchy_lock.release() }
+	if group.removed { errno.set(errno.enoent); return none }
+	proc.lock_table()
+	defer { proc.unlock_table() }
+	caller := calling_process()
+	require_cgroup_migration(caller, cgroup_of_process(caller), group, group.procs_node)?
+	if voidptr(group) == voidptr(cgroup_root) {
 		return unsafe { nil }
 	}
-	return voidptr(res.group)
+	return voidptr(group)
 }
 
 fn kill_cgroup(group &CGroup) {
@@ -1390,7 +1448,13 @@ fn (mut this CGroupResource) link(_handle voidptr) ? {
 }
 
 fn (mut this CGroupResource) unlink(_handle voidptr) ? {
-	if stat.isdir(this.stat.mode) && this.group.parent != unsafe { nil } {
+	// Interface files last until their group is removed. In particular the
+	// hierarchy must retain the membership nodes used to authorize placement.
+	if !stat.isdir(this.stat.mode) {
+		errno.set(errno.eperm)
+		return none
+	}
+	if this.group.parent != unsafe { nil } {
 		cgroup_hierarchy_lock.acquire()
 		if !this.group.removed {
 			// Generic ACL/MAC admission can reject a freshly created node

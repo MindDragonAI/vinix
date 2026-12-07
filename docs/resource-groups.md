@@ -7,6 +7,31 @@ Membership, task reservations and creator-owned kernel reservations move togethe
 Failed admission returns `EAGAIN` and preserves the old membership and charges.
 A move within a full common parent needs no temporary extra quota.
 
+## Delegating a subtree
+
+An administrator can create a cgroup and hand ownership of its directory,
+`cgroup.procs`, `cgroup.threads` and `cgroup.subtree_control` to an
+ordinary account. The administrator controls which controllers the parent
+exposes and can retain ownership of the delegated root's limits, such as
+`pids.max`. Subgroups created by the ordinary account have controls owned
+by its filesystem UID and GID, with the parent's group inherited when the
+parent is setgid. Interface files last for the lifetime of their group.
+
+Moving a workload also requires write access to the nearest common
+ancestor's `cgroup.procs`. This lets an account move workloads between its
+own subgroups and preserves boundaries between independent delegations,
+including delegations to the same account. `cgroup.threads` retains
+Vinix's whole-process migration behavior. `clone3(CLONE_INTO_CGROUP)`
+checks permission as a move from the caller's group to the group named by
+its directory descriptor.
+
+Placement uses the caller's current filesystem permissions. A previously
+opened descriptor cannot grant access after a credential change. Callers in
+a scoped cgroup namespace can only place workloads between groups within
+that namespace. See the [native delegation fixture](../tests/resource-groups/delegation/README.md).
+
+## Workload observation
+
 `cgroup.vinix.processes` reports two live process counts from a single scan of
 the kernel process table. `direct` counts processes in the open file's group
 and `subtree` includes that group and all descendants. The counts include
