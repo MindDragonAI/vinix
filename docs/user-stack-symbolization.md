@@ -58,6 +58,23 @@ tool versions, guest and host logs, and SHA-256 manifest are in
 The manifest SHA-256 is
 `d940600a3cd6e3834be18aef3983f0621730984a98ed5218507d0b5a682c2343`.
 
+### Administrative stack capture qualification
+
+Revision `6f0b8bf3c` passed eight native test files, including routing and
+argument validation. Five focused test files also passed with
+AddressSanitizer and UndefinedBehaviorSanitizer.
+
+AArch64 HVF and x86-64 TCG guests used UID and GID 1000. The administrative
+command accepted a process ID alone and the explicit `--thread` form with
+the fixture's leader thread. Both matched the direct capture's identities,
+independently read maps, symbolized frames, and profile. When the target
+changed its mappings or cleared dumpability, the administrative command
+returned an error with empty standard output.
+
+The retained archive restored all 143 typed entries. It is stored at
+`~/.local/state/vinix/section18-admin-capture.R9yKk7/admin-stack-capture.tar.gz`
+with SHA-256 `a434fd4b0351607be2813e05acfad987f8c79f754230399461567061de3985b3`.
+
 ## Collect and verify the input
 
 Capture the stack and maps while the same process is blocked, with the
