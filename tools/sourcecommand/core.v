@@ -36,6 +36,8 @@ fn C.posix_spawnattr_setpgroup(voidptr, i32) i32
 fn C.posix_spawnattr_setflags(voidptr, i16) i32
 fn C.posix_spawnattr_setsigdefault(voidptr, voidptr) i32
 fn C.posix_spawnattr_setbinpref_np(voidptr, uint, &i32, &uint) i32
+fn C.vinix_source_sigemptyset(voidptr) i32
+fn C.vinix_source_sigaddset(voidptr, i32) i32
 $if macos || ios || freebsd || openbsd || dragonfly || android || termux {
 	fn C.poll(&C.pollfd, u32, i32) i32
 } $else {
@@ -55,6 +57,13 @@ pub fn temporary(prefix string) !string {
 }
 
 pub struct Output { pub: status int stdout string stderr string }
+
+fn spawn_signal_defaults(signals &C.sigset_t) ! {
+	if C.vinix_source_sigemptyset(signals) != 0 { return os.error_posix() }
+	for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] {
+		if C.vinix_source_sigaddset(signals, signal) != 0 { return os.error_posix() }
+	}
+}
 
 // Only use from a run_owned/capture_owned callback, which reserves the PID
 // until this observation and all callback work have finished.
@@ -238,13 +247,7 @@ fn capture_stream_input_arch(argv []string, env map[string]string, timeout f64, 
 	if C.posix_spawnattr_init(&attributes) != 0 { return error('cannot initialize spawn attributes') }
 	defer { C.posix_spawnattr_destroy(&attributes) }
 	mut signals := C.sigset_t{}
-	$if macos {
-		C.sigemptyset(unsafe { &u32(&signals) })
-		for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] { C.sigaddset(unsafe { &u32(&signals) }, signal) }
-	} $else {
-		C.sigemptyset(&signals)
-		for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] { C.sigaddset(&signals, signal) }
-	}
+	spawn_signal_defaults(&signals)!
 	mut flags := i16(C.POSIX_SPAWN_SETPGROUP | C.POSIX_SPAWN_SETSIGDEF)
 	$if macos {
 		flags |= i16(C.POSIX_SPAWN_CLOEXEC_DEFAULT)

@@ -66,15 +66,7 @@ fn spawn_reader_config(argv []string, environment map[string]string, directory s
 	}
 	defer { C.posix_spawnattr_destroy(&attributes) }
 	mut signals := C.sigset_t{}
-	$if macos {
-		C.sigemptyset(unsafe { &u32(&signals) })
-		for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] {
-			C.sigaddset(unsafe { &u32(&signals) }, signal)
-		}
-	} $else {
-		C.sigemptyset(&signals)
-		for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] { C.sigaddset(&signals, signal) }
-	}
+	spawn_signal_defaults(&signals)!
 	mut flags := i16(C.POSIX_SPAWN_SETPGROUP | C.POSIX_SPAWN_SETSIGDEF)
 	$if macos {
 		flags |= i16(C.POSIX_SPAWN_CLOEXEC_DEFAULT)
