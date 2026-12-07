@@ -23,6 +23,7 @@
 //	vinix-system mounts-json
 //	vinix-system mounts-export-summary
 //	vinix-system mounts-capacity-json
+//	vinix-system mounts-export-capacity-status
 //	vinix-system filesystem-capacity-json PATH
 //	vinix-system filesystem-capacity-interval-json PATH SECONDS
 //	vinix-system auth-audit-export
@@ -274,6 +275,15 @@ fn main() {
 		println(json2.encode(inventory))
 		return
 	}
+	if args.len > 0 && args[0] == 'mounts-export-capacity-status' {
+		if args.len != 1 { fail('usage: vinix-system mounts-export-capacity-status') }
+		counts := mountinventory.read_mount_capacity_counts() or {
+			fail(err.msg())
+			return
+		}
+		println(json2.encode(counts))
+		return
+	}
 	if args.len > 0 && args[0] == 'filesystem-capacity-json' {
 		if args.len != 2 { fail('usage: vinix-system filesystem-capacity-json PATH') }
 		capacity := mountinventory.read_capacity(args[1]) or {
@@ -367,6 +377,6 @@ fn main() {
 		C.sync()
 		return
 	}
-	eprintln('usage: vinix-system power off|restart|restart-macos|restart-vinix|suspend | hostname NAME | hosts COMMAND | dns COMMAND | ipv4 COMMAND | interfaces | routes | network-status-json | network-traffic-delta-json SECONDS | network-interface-traffic-delta-json NAME SECONDS | network-snapshot-json | network-interface-snapshot-json NAME | network-export-summary | network-tcp-listeners-json | network-export-tcp-listeners | mounts-json | mounts-export-summary | mounts-capacity-json | filesystem-capacity-json PATH | filesystem-capacity-interval-json PATH SECONDS | ssh status|status-json|check|start|stop|reload|enable|disable|boot')
+	eprintln('usage: vinix-system power off|restart|restart-macos|restart-vinix|suspend | hostname NAME | hosts COMMAND | dns COMMAND | ipv4 COMMAND | interfaces | routes | network-status-json | network-traffic-delta-json SECONDS | network-interface-traffic-delta-json NAME SECONDS | network-snapshot-json | network-interface-snapshot-json NAME | network-export-summary | network-tcp-listeners-json | network-export-tcp-listeners | mounts-json | mounts-export-summary | mounts-capacity-json | mounts-export-capacity-status | filesystem-capacity-json PATH | filesystem-capacity-interval-json PATH SECONDS | ssh status|status-json|check|start|stop|reload|enable|disable|boot')
 	exit(2)
 }

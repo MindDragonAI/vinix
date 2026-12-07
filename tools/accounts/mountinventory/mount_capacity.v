@@ -21,6 +21,15 @@ pub:
 	mounts  []MountCapacity
 }
 
+pub struct MountCapacityCounts {
+pub:
+	version         int = 1
+	mounts          int
+	measured        int
+	unavailable     int
+	different_mount int
+}
+
 // Mount inventory keeps octal escapes intact for display. Unescape once
 // when looking up a path, including octal-escaped invalid UTF-8 bytes.
 fn decode_mount_path(token string) !string {
@@ -54,4 +63,28 @@ pub fn read_mount_capacities() !CapacityInventory {
 		rows << measure_mount(mount)
 	}
 	return CapacityInventory{ mounts: rows }
+}
+
+pub fn read_mount_capacity_counts() !MountCapacityCounts {
+	inventory := read_mount_capacities()!
+	return inventory.status_counts()
+}
+
+fn (inventory CapacityInventory) status_counts() MountCapacityCounts {
+	mut measured := 0
+	mut unavailable := 0
+	mut different_mount := 0
+	for row in inventory.mounts {
+		match row.status {
+			.measured { measured++ }
+			.unavailable { unavailable++ }
+			.different_mount { different_mount++ }
+		}
+	}
+	return MountCapacityCounts{
+		mounts:          inventory.mounts.len
+		measured:        measured
+		unavailable:     unavailable
+		different_mount: different_mount
+	}
 }

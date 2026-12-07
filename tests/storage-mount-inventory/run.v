@@ -22,6 +22,7 @@ fn main() {
 			required: ['HWTEST START mounts-json',
 				'HWTEST CAPACITY PASS caller namespace, read-only bind, and restricted path',
 				'HWTEST MOUNT CAPACITY PASS descriptor identity, covered and restricted mounts',
+				'HWTEST MOUNT CAPACITY STATUS PASS count-only outcomes in root and ordinary namespaces',
 				'HWTEST CAPACITY INTERVAL PASS monitored allocation, caller scope, and replaced mount refusal',
 				'HWTEST MOUNT SUMMARY PASS counts only for root and ordinary callers in distinct namespaces',
 				'HWTEST PASS mounts-json uid=1000 private namespace and read-only bind']

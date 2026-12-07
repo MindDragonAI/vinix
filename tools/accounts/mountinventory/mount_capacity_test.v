@@ -2,6 +2,27 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module mountinventory
 
+import json2
+
+fn test_capacity_status_export_counts_rows_without_exposing_mount_metadata() {
+	private := Mount{
+		id: 29
+		device_major: 253
+		device_minor: 7
+		mount_point: '/private/mount'
+	}
+	inventory := CapacityInventory{
+		mounts: [MountCapacity{mount: private, status: .measured, capacity: Capacity{total_bytes: 98765}},
+			MountCapacity{mount: private, status: .unavailable},
+			MountCapacity{mount: private, status: .different_mount},
+			MountCapacity{mount: private, status: .measured, capacity: Capacity{}}]
+	}
+	detailed := json2.encode(inventory)
+	assert json2.encode(inventory.status_counts()) == '{"version":1,"mounts":4,"measured":2,"unavailable":1,"different_mount":1}'
+	assert json2.encode(CapacityInventory{}.status_counts()) == '{"version":1,"mounts":0,"measured":0,"unavailable":0,"different_mount":0}'
+	assert json2.encode(inventory) == detailed
+}
+
 fn test_mountpoint_decodes_kernel_escapes_once() ! {
 	assert decode_mount_path(r'/tmp/source\040mount\134part')! == r'/tmp/source mount\part'
 	assert decode_mount_path(r'/tmp/source\134040mount')! == r'/tmp/source\040mount'

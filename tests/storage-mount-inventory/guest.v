@@ -263,6 +263,30 @@ fn check_mount_capacities(mounts mountinventory.Inventory) ! {
 		|| !help.output.contains('storage mounts-capacity-json') {
 		return error('mount capacity inventory argument dispatch failed')
 	}
+	check_mount_capacity_status_export(report)!
+	extra_counts := run(admin, ['storage', 'export-mount-capacity-status', '/proc/1/mountinfo'])
+	direct_extra_counts := run('/usr/sbin/vinix-system', ['mounts-export-capacity-status', '/tmp'])
+	if extra_counts.exit_code != 2 || direct_extra_counts.exit_code != 1
+		|| extra_counts.output.contains('{') || direct_extra_counts.output.contains('{')
+		|| !help.output.contains('storage export-mount-capacity-status') {
+		return error('mount capacity status export accepted a path override or was missing from help')
+	}
+}
+
+fn check_mount_capacity_status_export(report mountinventory.CapacityInventory) !os.Result {
+	measured := report.mounts.filter(it.status == .measured).len
+	unavailable := report.mounts.filter(it.status == .unavailable).len
+	different_mount := report.mounts.filter(it.status == .different_mount).len
+	if measured + unavailable + different_mount != report.mounts.len {
+		return error('mount capacity inventory contains an unknown status')
+	}
+	expected := '{"version":1,"mounts":${report.mounts.len},"measured":${measured},"unavailable":${unavailable},"different_mount":${different_mount}}\n'
+	result := run(admin, ['storage', 'export-mount-capacity-status'])
+	direct := run('/usr/sbin/vinix-system', ['mounts-export-capacity-status'])
+	if result.exit_code != 0 || result.output != expected || direct != result {
+		return error('mount capacity status export differed from the caller’s inventory or exposed mount metadata')
+	}
+	return result
 }
 
 fn ordinary_namespace() ! {
@@ -334,6 +358,7 @@ fn qualify() ! {
 	}
 	capacity_report(run(admin, ['storage', 'capacity-json', private_path]))!
 	baseline := snapshot()!
+	status_before := run(admin, ['storage', 'export-mount-capacity-status'])
 	child := run('/sbin/init', ['--ordinary-namespace'])
 	if child.exit_code != 0 { return error(child.output.trim_space()) }
 	parent := snapshot()!
@@ -341,6 +366,13 @@ fn qualify() ! {
 		return error('the parent saw mounts from the copied namespace')
 	}
 	check_mount_summary(parent)!
+	detailed := run(admin, ['storage', 'mounts-capacity-json'])
+	if detailed.exit_code != 0 { return error('parent mount capacity inventory failed. ${detailed.output}') }
+	capacities := json2.decode[mountinventory.CapacityInventory](detailed.output)!
+	if capacities.version != 1 || capacities.mounts.map(it.mount) != parent.mounts
+		|| check_mount_capacity_status_export(capacities)! != status_before {
+		return error('the parent capacity status export changed after the copied namespace run')
+	}
 }
 
 fn main() {
@@ -357,6 +389,7 @@ fn main() {
 	C.write(serial, start.str, uint(start.len))
 	mut message := 'HWTEST CAPACITY PASS caller namespace, read-only bind, and restricted path\n' +
 		'HWTEST MOUNT CAPACITY PASS descriptor identity, covered and restricted mounts\n' +
+		'HWTEST MOUNT CAPACITY STATUS PASS count-only outcomes in root and ordinary namespaces\n' +
 		'HWTEST CAPACITY INTERVAL PASS monitored allocation, caller scope, and replaced mount refusal\n' +
 		'HWTEST MOUNT SUMMARY PASS counts only for root and ordinary callers in distinct namespaces\n' +
 		'HWTEST PASS mounts-json uid=1000 private namespace and read-only bind\n'
