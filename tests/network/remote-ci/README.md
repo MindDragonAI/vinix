@@ -49,25 +49,29 @@ build and schedule plans, SDK and downloaded artifact.
 
 ## Qualification on 7 December 2026
 
-AArch64 passed on QEMU 11.1.3 with HVF, the release kernel from
-`4c53fc9c383982d78a559a64872101225b9cdec4`, Alpine OpenSSH 9.9p2 and
-Git 2.47.3, and Go 1.23.9. Both scheduled attempts tested, built and ran
-the Git project as UID/GID 1000. The downloaded ELF matched on both attempts
-with SHA-256 `3f43f2c34a29be21598b6553cebadfaab9c74c25a8db972957f0c9e1470ed9b0`.
-An earlier replay passed with that same ELF hash. All four host jobcore test
-files passed.
+AArch64 HVF and x86-64 TCG passed on QEMU 11.1.3 with release kernels from
+`4c53fc9c383982d78a559a64872101225b9cdec4`, Alpine OpenSSH 9.9p2 and Git
+2.47.3. Each guest accepted the pinned login and push, rejected both key
+controls, then tested, built and ran the project twice as UID/GID 1000.
+The downloaded binaries matched on each architecture. All four host
+jobcore test files passed.
 
-An x86-64 TCG run passed SSH authentication, Git delivery and both source
-and SDK pins. The build receipt recorded expiry of the original 500-second
-command budget during its first cold `go test` invocation. The maintained
-runner allows a 900-second build step and a 1,200-second scheduled attempt
-for software emulation.
+| Guest | Go toolchain | Matching binary SHA-256 |
+| --- | --- | --- |
+| AArch64 HVF | Alpine Go 1.23.9 | `3f43f2c34a29be21598b6553cebadfaab9c74c25a8db972957f0c9e1470ed9b0` |
+| x86-64 TCG | Go 1.27.4 | `3b04cbbc3c1daa7aa1259b180322bf994953ed76d122a94b77123a4b05179fd9` |
 
-The evidence is retained under
-`/Users/alex/.local/state/vinix/section17-remote-ci.4k6Q3b`. The final ARM64
-workspace is `arm64-tcg-budget`. Its complete verified inventory
-`arm64-tcg-budget.inventory.json` has SHA-256
-`3950b7920e2f8898856b7797e5b641fa89de157dac35388743b519b2550b2593`.
-The earlier x86-64 command-deadline receipt is `amd64-final/failed-1-receipt.json`.
-The controller and guest source used for this run are retained alongside the
-workspace and are based on Vinix revision `1b3143227`.
+The first x86-64 build receipt recorded expiry of the original 500-second
+command budget during a cold `go test`. The passing runner allows a
+900-second build step and a 1,200-second scheduled attempt for software
+emulation.
+
+The complete workspaces and verified inventories are retained under
+`/Users/alex/.local/state/vinix/section17-remote-ci.4k6Q3b` alongside the
+controller and guest source at revision `39e8537f6`. The earlier x86-64
+command-deadline receipt is `amd64-final/failed-1-receipt.json`.
+
+| Workspace | Inventory SHA-256 |
+| --- | --- |
+| `arm64-tcg-budget` | `3950b7920e2f8898856b7797e5b641fa89de157dac35388743b519b2550b2593` |
+| `amd64-tcg-budget` | `4ee525c95d7f06802a2beaedce28fb48f6e770953a7bef7afc6026ccd07f6917` |

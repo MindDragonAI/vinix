@@ -2985,6 +2985,12 @@ records the native workflows and the remaining acceptance gates.
   Each system ran its persisted executable after a second disk-only boot.
   Both installed systems also packaged their built ELF and verified the
   exact package payload after the cold boot.
+  Both desktop image builders stage a complete `--with-v` source tree and
+  a [native desktop build helper](tests/development/installed-system.md#optional-native-desktop-build)
+  that builds in the ordinary account's home directory.
+  The [installed x86-64 desktop replay](tests/development/installed-system.md#x86-64-installed-desktop-qualification-on-7-december-2026)
+  rebuilt the compositor as UID/GID 1000, verified the exact ELF after a
+  disk-only boot and captured its first frame under the authorized seat.
   The installed [ARM64](tests/development/installed-system.md#aarch64-installed-userland-qualification-on-2-december-2026)
   and [x86-64](tests/development/installed-system.md#x86-64-installed-userland-qualification-on-2-december-2026)
   userland builds rebuilt four utilities, `init` and `vinix-package` on VJFS.
@@ -2998,6 +3004,9 @@ records the native workflows and the remaining acceptance gates.
   passed on both architectures. [Native Rust and offline Cargo](tests/development/rust.md)
   passed in two fresh ordinary-account workspaces per architecture with
   matching artifacts.
+  The [offline Go module workflow](tests/development/go-module.md) resolved a
+  local dependency, vetted and tested both modules, and produced matching
+  artifacts in two ordinary-account ARM64 workspaces.
   [Native CMake and Ninja](tests/development/cmake.md#2-december-2026-aarch64-qualification)
   built and ran the same C project in two fresh workspaces on ARM64 and
   [x86-64](tests/development/cmake.md#2-december-2026-x86-64-qualification),
@@ -3019,6 +3028,10 @@ records the native workflows and the remaining acceptance gates.
   faulting instruction to source on ARM64 and x86-64.
   [Blocked-stack profiles](docs/user-stack-symbolization.md#profile-the-captured-stacks)
   count repeated stacks and leaf and inclusive locations from those captures.
+  [Private stack captures](docs/user-stack-symbolization.md#stack-capture-qualification)
+  now record authorized samples, the memory map, and boot and task identity
+  together. Both architectures matched independent maps and rejected captures
+  when mappings or inspection permissions changed.
   [Software task-clock counters](tests/perf-task-clock/README.md) measure
   the calling thread's CPU time on both architectures, with enable, disable,
   reset and a retained count across exec and exit. The
@@ -3053,13 +3066,21 @@ records the native workflows and the remaining acceptance gates.
   [namespace checks](tests/development/oci.md#network-and-ipc-namespace-qualification)
   verified independent abstract Unix sockets and POSIX message queues on both
   architectures, with Linux controls that detected each omitted namespace.
-  The [AArch64 rootless run](tests/development/oci.md#aarch64-rootless-attempt)
-  stopped at libcrun's memory-file re-execution before namespace setup.
-  The same rootless bundle passed on Linux.
+  The [OCI overlay workload](tests/development/oci.md#overlay-storage-qualification)
+  verified copy-up, whiteouts, and retained upper-directory changes after
+  deletion and remount on both Vinix architectures.
+  The [rootless crun workflow](tests/development/oci.md#7-december-2026-rootless-replay)
+  passed create, state, forced deletion, and run as UID/GID 1000 on both
+  Vinix architectures. It verified one-ID user namespace maps, filesystem
+  isolation and runtime state retirement with cgroup management disabled.
 - [ ] Expand VM hosting beyond the small VT-x interface: practical memory sizes,
   multiple vCPUs, interrupts/devices, Intel/AMD and ARM virtualization backends.
   Native Intel now supports [queued maskable interrupts](docs/hypervisor.md#external-interrupts).
-  Hardware delivery requires nested VT-x or a physical Intel host.
+  The [x86-64 allocation fixture](tests/hypervisor/README.md#4-gib-memory-qualification-2026-12-07)
+  verified 4 GiB of guest RAM, I/O and shared mappings across EPT directory
+  boundaries, and allocation rollback under memory pressure. Hardware entry
+  with this memory layout and interrupt delivery require nested VT-x or a
+  physical Intel host.
 - [ ] Provide a maintained QEMU/backend integration or compatible host API,
   guest tools, snapshots, networking, shared folders and VM lifecycle management.
   [Offline snapshot recovery](tools/development/virtual-machines.md#offline-snapshot-flush-qualification)
@@ -3080,6 +3101,12 @@ records the native workflows and the remaining acceptance gates.
   [early-console replay](tests/development/vm-installed-host.md#early-console-replay)
   ran Alpine's initramfs, detected both devices and stopped during discovery
   of the boot media. The
+  [SATA optical mode](tests/development/vm-installed-host.md#managed-sata-optical-control)
+  reached Alpine serial login, mounted the ISO read-only and persisted a
+  VirtIO disk write in macOS-hosted QEMU. On
+  [installed x86-64 Vinix](tests/development/vm-installed-host.md#installed-sata-optical-replay),
+  Alpine mounted the SATA ISO, detected the VirtIO disk and installed 28
+  live-root packages before the serial login deadline. The
   [ARM64 guest integration check](tests/development/vm-installed-host.md#guest-integration-on-2-december-2026)
   verified the Alpine guest agent, a loopback-only forward and SSH that
   refused connections without a key and accepted the pinned key. The
@@ -3098,6 +3125,10 @@ records the native workflows and the remaining acceptance gates.
   [Git over SSH](tests/network/development.md) passed as an ordinary account
   in Vinix guests on both architectures. [Scheduled native Go CI](tests/development/README.md#scheduled-go-ci-on-x86-64)
   passed two fresh builds and preserved an existing output on x86-64.
+  [Remote CI](tests/network/remote-ci/README.md#qualification-on-7-december-2026)
+  verified a Git push over pinned SSH, two scheduled ordinary-account builds
+  per architecture, restricted credentials, and matching artifacts retrieved
+  over SFTP.
 
 Acceptance: develop, debug, test and package a real project; run an isolated
 container and a practical hardware-accelerated guest OS on supported hosts.

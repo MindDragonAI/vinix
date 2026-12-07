@@ -364,3 +364,25 @@ The 16-entry `host-SHA256SUMS` under
 `3f8a174599619d7d055b42c101af8deede06e69762d7e7a05140e7cb0748a3fe`.
 It covers the source patch, executable pins, staged media, serial
 transcript and marker readback.
+
+#### Installed SATA optical replay
+
+On 7 December 2026, the SATA fixture passed the occupied-partition refusal
+and booted the installed x86-64 Vinix disk with the installer detached.
+Vinix refused the unapproved JIT request and provisioned the managed VM
+as UID/GID 1000 in 42 seconds. Under native QEMU 9.1.2 TCG, UEFI selected
+the SATA DVD-ROM. Linux found the DVD and the separate 64 MiB VirtIO disk.
+Alpine Init mounted `/dev/sr0` as ISO 9660 at kernel time 1111.956082
+seconds and installed all 28 live-root packages from the optical media.
+
+The 1,800-second login bound expired during Alpine's serial-console setup.
+QMP quit succeeded and QEMU recorded exit code zero. Readback from the
+stopped Vinix disk matched the staged ISO, emulator, image tool and TCG
+module byte for byte. Host `qemu-img check` passed and the marker sector
+was zeroed. Alpine login and the second Vinix boot remain open.
+
+The replay used the manager from the host control and the fixture source
+in the retained patch. The 27-entry `native-SHA256SUMS` in the same state
+directory verified with SHA-256
+`d065c4449b6058d1bc6eba19132a7ce740418a722400bd8ed297f696109adcb8`.
+It includes the stopped disk and exact transcripts and readbacks.
