@@ -970,6 +970,29 @@ archive is at
 `~/.local/state/vinix/section18-graphical-reload.GxZLgC/compositor-reload.tar.gz`
 with SHA-256 `60e5319ac85d051da0faa52e68a21c1a09c38394704b9eab6f586f5baae4e0e2`.
 
+### Graphical OpenSSH local stop qualification
+
+Fixture revision `e5a56209f` passed with packaged OpenSSH 9.9p2 on AArch64
+QEMU HVF and x86-64 QEMU TCG using the pinned `2618a06c5` desktop. After
+local consent, both viewers matched all 307,200 local pixels. Each viewer
+sent another framebuffer request after the local user paused video. The
+request stayed silent and received EOF with zero response bytes when the
+local user clicked **Stop sharing**.
+
+The original pinned SSH forward refused the retired endpoint and stayed
+connected while the local user opened Calculator and changed its display
+with a key. The guest verified that the same compositor and ordinary seat
+stayed active. The owner-only journal recorded the start, handshake,
+pause, generic stop, and one `screen_share_stopped_locally` event in
+that order. [Local stop fixture](../tests/remote-screen-sharing/ssh/README.md#local-stop-with-a-pending-framebuffer-request)
+
+The existing AArch64 graphical pause and resume replay passed. All 38
+native RFB cases passed with manual allocation and with AddressSanitizer
+and UndefinedBehaviorSanitizer. Restoration matched all 112 typed entries
+and four fixture executable checksums. The archive is at
+`~/.local/state/vinix/section18-graphical-stop-paused.tCP3hK/local-stop.tar.gz`
+with SHA-256 `302d6eed353745d0408c2de51fce7970a5d1bbc3f5edcc45ad859f67180abbbd`.
+
 ### Remote control expiry qualification
 
 Revision `c7d579700` passed all 27 native transport cases with manual
