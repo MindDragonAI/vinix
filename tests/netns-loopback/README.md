@@ -48,3 +48,9 @@ under `~/.local/state/vinix/section17-netns-loopback.4a9hr1` records the
 tested patch against `d4ab3a7b5` and reproduces all 23 boot-media and log
 entries. Its 20-entry `SHA256SUMS` digest is
 `a6eb1ba0bc8b00d5611ec10488e1a2f94c49394d986d30b56d65a8ee27fb404c`.
+
+The signed stock rootless `crun` replay passed create, state, forced delete
+and run on the same native kernels. Independent boot-media readback matched
+each kernel, runtime, fixture and OCI configuration. The eight-entry
+`OCI-SHA256SUMS` in the same audit directory has digest
+`9ee45c859b28063710ebd7b2b6562840819c618945ef4a2b1e3f37f041874701`.

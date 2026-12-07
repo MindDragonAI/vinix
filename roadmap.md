@@ -3028,6 +3028,9 @@ records the native workflows and the remaining acceptance gates.
   ran a project with a local module from source and bytecode. Four offline
   UID/GID 1000 workspaces across both architectures produced identical
   bytecode and exact runtime output.
+  [Native Perl and prove](tests/development/perl.md#8-december-2026-qualification)
+  ran a local-module project and its TAP tests on both architectures. All
+  four offline UID/GID 1000 workspaces produced matching readbacks.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
@@ -3050,6 +3053,10 @@ records the native workflows and the remaining acceptance gates.
   [Trace stop signal information](tests/ptrace/README.md#8-december-2026-signal-info-qualification)
   verified the legacy exec trap, sender information and queued `SIGSTOP`
   values on both Vinix architectures and Linux.
+  [Opt-in exec trace events](tests/ptrace/README.md#8-december-2026-traceexec-qualification)
+  report exec through both wait interfaces and expose the former TID through
+  `PTRACE_GETEVENTMSG`. Both architectures verified worker exec and matched
+  Linux for leader exec.
   Both native architectures passed authorized
   [blocked-syscall snapshots](tests/process-inspection/README.md#blocked-syscall-snapshots)
   and [blocked user-stack samples](tests/process-inspection/README.md#blocked-user-stack-samples)
@@ -3125,6 +3132,12 @@ records the native workflows and the remaining acceptance gates.
   [namespace checks](tests/development/oci.md#network-and-ipc-namespace-qualification)
   verified independent abstract Unix sockets and POSIX message queues on both
   architectures, with Linux controls that detected each omitted namespace.
+  [Private loopback control](tests/netns-loopback/README.md#8-december-2026-qualification)
+  verified link and address changes before ID mapping, independent state
+  across two namespaces, and authorization for both the route socket opener
+  and the request sender on both native architectures and Linux. Stock
+  rootless `crun` passed create, state, forced delete and run on the same
+  native kernels.
   The [OCI overlay workload](tests/development/oci.md#overlay-storage-qualification)
   verified copy-up, whiteouts, and retained upper-directory changes after
   deletion and remount on both Vinix architectures.
@@ -3192,6 +3205,11 @@ records the native workflows and the remaining acceptance gates.
   the original and a fresh QEMU process and matched the saved firmware bytes.
   Snapshot creation took 199 seconds. The interrupted-save check reached its
   QMP deadline before invoking recovery.
+  With [configurable snapshot and resume deadlines](tests/development/vm-live-snapshot/README.md#installed-arm64-interrupted-save-recovery-on-8-december-2026),
+  installed ARM64 Vinix completed live restore, fresh-process restore,
+  interrupted-save recovery and cold host readback. The configured snapshot
+  budget covered a 222-second save and 34 seconds for QEMU to acknowledge
+  the interrupted save request.
   The [VM manager's installer workflow](tools/development/virtual-machines.md#install-from-an-iso)
   booted Alpine installers on both architectures in host QEMU and installed
   and rebooted the AArch64 guest from its provisioned disk. An ordinary account
