@@ -155,6 +155,7 @@ fn run() ! {
 		'-w', '-fpermissive', '-D_GNU_SOURCE',
 		'-Wl,-z,max-page-size=${if arch == 'aarch64' { 16384 } else { 4096 }}',
 		'-Wl,--dynamic-linker=/lib/${loader}', '-o', actor, generated]
+	if arch == 'aarch64' { args << '-mno-omit-leaf-frame-pointer' }
 	runtime := os.dir(os.real_path(host.v)) + '/vlib/os/execute_capture_nix.c'
 	if os.is_file(runtime) { args << runtime }
 	args << ['-lm', '-lpthread']
@@ -165,7 +166,9 @@ fn run() ! {
 		name:      'user-stack-symbolize'
 		about:     'offline symbolization of blocked and faulting PIE stacks captured in Vinix'
 		arches:    [arch]
-		required:  ['HWTEST START user-stack-symbolize', 'HWTEST UID/GID 1000', 'HWTEST PASS user-stack-symbolize']
+		required:  ['HWTEST START user-stack-symbolize', 'HWTEST UID/GID 1000',
+			'HWTEST WORKER REFUSALS wrong process, revoked access, exited thread',
+			'HWTEST PASS user-stack-symbolize']
 		forbidden: ['HWTEST FAIL user-stack-symbolize']
 		ending:    .running
 	}, hwhost.Run{ kernel: kernel, guest: actor, extras: stage, state: state + '/boot', timeout: 60 })
@@ -254,6 +257,7 @@ fn run() ! {
 		check_capture(symbolizer, out, serial, label, maps, crash_id.bytestr(), resolved_observation,
 			grouped, inputs[4..])!
 	}
+	check_worker_capture(symbolizer, state, serial, inputs[4..], fixture_source)!
 	observed_inputs[3] = '0'.repeat(64)
 	bad_observation := command(symbolizer, observed_inputs, state + '/rejected-observation.log')!
 	if bad_observation.exit_code != 1 || !bad_observation.output.contains('observation evidence does not match its SHA-256')
@@ -273,7 +277,61 @@ fn run() ! {
 			return error('accepted a mismatched ${label} evidence digest')
 		}
 	}
-	println('PASS native ${arch} UID/GID 1000 blocked and faulting PIE stacks, direct and admin captures, permission and maps refusals, profile, DWARF ${dwarf_version} and digest mismatches')
+	println('PASS native ${arch} UID/GID 1000 blocked and faulting PIE stacks, leader and worker admin captures, permission and lifetime refusals, profile, DWARF ${dwarf_version} and digest mismatches')
+}
+
+fn check_worker_capture(symbolizer string, state string, serial string, artifacts []string,
+	fixture_source []string) ! {
+	directory := state + '/worker_capture'
+	os.mkdir(directory, mode: 0o700)!
+	ids := payload(serial, 'WORKER_IDS')!.bytestr().split(' ')
+	if ids.len != 2 || ids[0].int() <= 0 || ids[1].int() <= 0 || ids[0] == ids[1] {
+		return error('worker PID and TID were not distinct positive IDs')
+	}
+	pid := ids[0].int()
+	tid := ids[1].int()
+	maps := payload(serial, 'WORKER_MAPS')!
+	maps_pin := sha256.sum(maps).hex()
+	observation := payload(serial, 'WORKER_OBSERVATION')!
+	observation_pin := sha256.sum(observation).hex()
+	stack := payload(serial, 'WORKER_RAW_STACK')!.bytestr().split_into_lines()
+	os.write_file(directory + '/raw-stack', stack.join('\n') + '\n')!
+	os.write_file_array(directory + '/maps', maps)!
+	os.write_file_array(directory + '/observation.json', observation)!
+	inputs := ['--source-lines', directory + '/observation.json', observation_pin,
+		directory + '/maps', maps_pin, ...artifacts]
+	observed := command(symbolizer, ['--observation', ...inputs], directory + '/symbolized-observation.json')!
+	standalone := json2.decode[ObservationResolution](observed.output)!
+	if observed.exit_code != 0 || standalone.version != 1 || standalone.pid != pid || standalone.tid != tid
+		|| standalone.maps_sha256 != maps_pin || standalone.observation_sha256 != observation_pin
+		|| standalone.samples.len != 2 {
+		return error('independent worker observation did not preserve the recorded identities')
+	}
+	for sample in standalone.samples {
+		if sample.status != 'sampled' || sample.frames.map(it.address) != stack || sample.frames.len < 2
+			|| sample.frames[0].function != 'stack_fixture_block'
+			|| sample.frames[1].function != 'stack_fixture_worker' {
+			return error('worker observation did not match its independent raw stack and caller')
+		}
+		location := sample.frames[0].source or { return error('worker source location missing') }
+		if os.base(location.file) != 'guest.c.v' || location.line <= 0 || location.line > fixture_source.len
+			|| !fixture_source[location.line - 1].contains('asm volatile') {
+			return error('worker source location did not resolve to the blocked syscall')
+		}
+	}
+	profiled := command(symbolizer, ['--profile', ...inputs], directory + '/stack-profile.json')!
+	profile := json2.decode[ProfileResolution](profiled.output)!
+	if profiled.exit_code != 0 || profile.pid != pid || profile.tid != tid || profile.stacks.len != 1
+		|| profile.maps_sha256 != maps_pin || profile.observation_sha256 != observation_pin
+		|| profile.total_samples != 2 || profile.sampled != 2 || profile.stacks[0].count != 2
+		|| profile.stacks[0].frames.len != standalone.samples[0].frames.len
+		|| profile.stacks[0].frames[0].function != 'stack_fixture_block'
+		|| profile.stacks[0].frames[1].function != 'stack_fixture_worker' {
+		return error('worker profile did not preserve the repeated blocked call chain')
+	}
+	accounting_id := payload(serial, 'WORKER_ACCOUNTING_ID')!.bytestr()
+	check_capture(symbolizer, directory, serial, 'WORKER_CAPTURE', maps, accounting_id, standalone,
+		profile, artifacts)!
 }
 
 fn check_capture(symbolizer string, state string, serial string, label string, maps []u8, accounting_id string,
@@ -305,7 +363,8 @@ fn check_capture(symbolizer string, state string, serial string, label string, m
 	}
 	profiled := command(symbolizer, ['--profile', ...args], state + '/captured-profile.json')!
 	resolved_profile := json2.decode[ProfileResolution](profiled.output)!
-	if profiled.exit_code != 0 || resolved_profile.boot_id != capture.boot_id
+	if profiled.exit_code != 0 || resolved_profile.pid != standalone.pid || resolved_profile.tid != standalone.tid
+		|| resolved_profile.boot_id != capture.boot_id
 		|| resolved_profile.accounting_id != accounting_id || resolved_profile.maps_sha256 != profile.maps_sha256
 		|| resolved_profile.observation_sha256 != pin || resolved_profile.stacks != profile.stacks
 		|| resolved_profile.locations != profile.locations {
