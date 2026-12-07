@@ -16,6 +16,7 @@ struct Fixture {
 	state string
 	cli string
 	image string
+	snapshot_timeout_seconds int = vmcore.default_execution_snapshot_timeout_seconds
 }
 
 const default_memory_mib = 256
@@ -30,7 +31,11 @@ fn pin(path string) !devcore.Pin {
 }
 
 fn (f Fixture) capture(argv []string) !sourcecommand.Output {
-	timeout := if argv[0] == f.cli && argv[1].starts_with('live-snapshot-') { 150.0 } else { 60.0 }
+	timeout := if argv[0] == f.cli && argv[1].starts_with('live-snapshot-') {
+		f64(f.snapshot_timeout_seconds + 30)
+	} else {
+		60.0
+	}
 	return sourcecommand.capture(argv, os.environ(), timeout, 1024 * 1024, unsafe { nil })
 }
 
@@ -204,23 +209,32 @@ fn (f Fixture) recover_save() ! {
 		'socket': json2.Any(launch['socket']!)
 		'snapshot': json2.Any({'name': json2.Any('recovered'), 'layout': json2.Any(launch['layout']!)})
 	}))!
+	started := time.sys_mono_now()
 	mut monitor := qmpclient.connect_checked(f.state + '/qmp.sock',
-		time.sys_mono_now() + u64(10 * time.second), unsafe { nil })!
+		started + u64(f.snapshot_timeout_seconds) * u64(time.second), unsafe { nil }) or {
+		return error('interrupted save monitor handshake: ${err}')
+	}
 	defer { monitor.close() }
+	f.record_operation('interrupted save monitor handshake', started, 'connected')!
 	monitor.request('snapshot-save', {
 		'job-id': json2.Any('vinix-execution-snapshot')
 		'tag': json2.Any('recovered')
 		'vmstate': json2.Any('vinix-disk')
 		'devices': json2.Any([json2.Any('vinix-disk'), json2.Any('vinix-vars')])
-	})!
+	}) or { return error('interrupted save submit: ${err}') }
 	monitor.close()
+	f.record_operation('interrupted save submit', started, 'disconnected after acceptance')!
 	refused := f.capture([f.cli, 'resume', f.state])!
 	if refused.status == 0 || !refused.stderr.contains('incomplete execution snapshot') {
 		return error('resume was accepted before execution snapshot recovery: ${refused.stderr}')
 	}
+	recovery_started := time.sys_mono_now()
 	f.checked([f.cli, 'live-snapshot-recover', f.state], 'recover-save')!
+	f.record_operation('interrupted save recovery', recovery_started, 'completed')!
 	monitor = qmpclient.connect_checked(f.state + '/qmp.sock',
-		time.sys_mono_now() + u64(10 * time.second), unsafe { nil })!
+		time.sys_mono_now() + u64(f.snapshot_timeout_seconds) * u64(time.second), unsafe { nil }) or {
+		return error('interrupted save result monitor handshake: ${err}')
+	}
 	if os.exists(pending) || !os.is_file(receipt)
 		|| monitor.request('query-jobs', {})!.as_array().len != 0 {
 		return error('recovery did not publish the saved pair and retire its job')
@@ -286,16 +300,21 @@ fn (f Fixture) replay() ! {
 
 fn run() ! {
 	if os.args.len > 1 && os.args[1] == '--stage-arm64' {
-		if os.args.len !in [4, 6] {
-			return error('usage: --stage-arm64 NATIVE_ROOT HOST_RUN [MEMORY_MIB VCPUS]')
+		if os.args.len !in [4, 6, 8] {
+			return error('usage: --stage-arm64 NATIVE_ROOT HOST_RUN [MEMORY_MIB VCPUS [SNAPSHOT_SECONDS RESUME_SECONDS]]')
 		}
-		memory := if os.args.len == 6 { os.args[4].int() } else { default_memory_mib }
-		cpus := if os.args.len == 6 { os.args[5].int() } else { default_vcpus }
-		if os.args.len == 6 && (os.args[4] != memory.str() || os.args[5] != cpus.str()
-			|| memory < 64 || memory > 65536 || cpus < 1 || cpus > 64) {
-			return error('expected 64 to 65536 MiB of RAM and 1 to 64 vCPUs as whole numbers')
+		memory := if os.args.len >= 6 { stage_integer(os.args[4], 'memory_mib', 64, 65536)! } else { default_memory_mib }
+		cpus := if os.args.len >= 6 { stage_integer(os.args[5], 'cpus', 1, 64)! } else { default_vcpus }
+		mut snapshot_seconds := ?int(none)
+		mut resume_seconds := ?int(none)
+		if os.args.len == 8 {
+			snapshot_seconds = stage_integer(os.args[6], 'execution_snapshot_timeout_seconds', 1,
+				vmcore.max_execution_snapshot_timeout_seconds)!
+			resume_seconds = stage_integer(os.args[7], 'execution_resume_timeout_seconds', 1,
+				vmcore.max_execution_resume_timeout_seconds)!
 		}
-		stage_arm(os.real_path(os.args[2]), os.real_path(os.args[3]), memory, cpus)!
+		stage_arm(os.real_path(os.args[2]), os.real_path(os.args[3]), memory, cpus,
+			snapshot_seconds, resume_seconds)!
 		return
 	}
 	if os.args.len == 4 && os.args[1] == '--prepared' {
@@ -304,7 +323,7 @@ fn run() ! {
 		devcore.fresh_directory(os.args[3])!
 		work := os.real_path(os.args[3])
 		fixture := Fixture{work: work, state: work + '/vm', cli: '/usr/bin/vinix-vm',
-			image: config.qemu_img.path}
+			image: config.qemu_img.path, snapshot_timeout_seconds: config.execution_snapshot_timeout()}
 		fixture.checked([fixture.cli, 'init', os.args[2], fixture.state], 'initialise')!
 		fixture.replay()!
 		println('EXECUTION SNAPSHOT PASS ${config.architecture}: live and cold RAM restore, guest disk restore, exact firmware rollback and QMP job recovery')
@@ -352,7 +371,15 @@ fn run() ! {
 	println('EXECUTION SNAPSHOT PASS ${architecture}: live and cold RAM restore, guest disk restore, exact firmware rollback and QMP job recovery')
 }
 
-fn stage_arm(root string, host_run string, memory int, cpus int) ! {
+fn stage_integer(text string, name string, minimum int, maximum int) !int {
+	value := text.int()
+	if text != value.str() || value < minimum || value > maximum {
+		return error('${name} must be an integer from ${minimum} to ${maximum}')
+	}
+	return value
+}
+
+fn stage_arm(root string, host_run string, memory int, cpus int, snapshot_seconds ?int, resume_seconds ?int) ! {
 	pinned := json2.decode[vmcore.Config](os.read_file(root + '/opt/vm.json')!, strict: true)!
 	if pinned.architecture != 'aarch64' || pinned.qemu.path != '/opt/qemu/qemu-system-aarch64' {
 		return error('stage requires the qualified signed AArch64 QEMU root')
@@ -376,6 +403,8 @@ fn stage_arm(root string, host_run string, memory int, cpus int) ! {
 		linux_cmdline: 'rdinit=/init console=ttyAMA0,115200n8 loglevel=2'
 		start_paused: true
 		execution_snapshots: true
+		execution_snapshot_timeout_seconds: snapshot_seconds
+		execution_resume_timeout_seconds: resume_seconds
 	}
 	os.write_file(root + '/opt/execution.json', json2.encode(config, prettify: true) + '\n')!
 }

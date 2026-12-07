@@ -7,6 +7,11 @@ import json2
 import os
 import os.filelock
 
+const default_control_timeout_seconds = 5
+pub const default_execution_snapshot_timeout_seconds = 120
+pub const max_execution_snapshot_timeout_seconds = 3600
+pub const max_execution_resume_timeout_seconds = 120
+
 pub struct Config {
 pub:
 	schema        int = 1
@@ -37,6 +42,16 @@ pub:
 	serial_console   bool
 	start_paused     bool
 	execution_snapshots bool
+	execution_snapshot_timeout_seconds ?int
+	execution_resume_timeout_seconds ?int
+}
+
+pub fn (config Config) execution_snapshot_timeout() int {
+	return config.execution_snapshot_timeout_seconds or { default_execution_snapshot_timeout_seconds }
+}
+
+pub fn (config Config) execution_resume_timeout() int {
+	return config.execution_resume_timeout_seconds or { default_control_timeout_seconds }
 }
 
 pub fn validate(config Config) ! {
@@ -110,6 +125,18 @@ fn validate_settings(config Config) ! {
 	}
 	if config.execution_snapshots && (config.network || config.shared_directory != '') {
 		return error('execution snapshots require a VM without networking or host shares')
+	}
+	if !config.execution_snapshots && (config.execution_snapshot_timeout_seconds != none
+		|| config.execution_resume_timeout_seconds != none) {
+		return error('execution snapshot and resume timeout settings require execution_snapshots')
+	}
+	if config.execution_snapshot_timeout() < 1
+		|| config.execution_snapshot_timeout() > max_execution_snapshot_timeout_seconds {
+		return error('execution_snapshot_timeout_seconds must be between 1 and ${max_execution_snapshot_timeout_seconds}')
+	}
+	if config.execution_resume_timeout() < 1
+		|| config.execution_resume_timeout() > max_execution_resume_timeout_seconds {
+		return error('execution_resume_timeout_seconds must be between 1 and ${max_execution_resume_timeout_seconds}')
 	}
 }
 

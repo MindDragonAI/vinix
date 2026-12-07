@@ -12,7 +12,6 @@ const live_job = 'vinix-execution-snapshot'
 const live_pending_file = '/live-snapshot.pending.json'
 const live_launch_file = '/live-launch.json'
 const live_devices = ['vinix-disk', 'vinix-vars']
-const live_timeout = 120 * time.second
 
 struct LiveLaunch {
 	layout string
@@ -70,7 +69,14 @@ struct LiveJob {
 }
 
 fn vm_layout(config Config) string {
-	return sha256.sum(json2.encode(config).bytes()).hex()
+	// Omit the operation budgets to preserve existing layout digests and let an
+	// operator extend a deadline while the original monitor can still recover.
+	layout := Config{
+		...config
+		execution_snapshot_timeout_seconds: none
+		execution_resume_timeout_seconds: none
+	}
+	return sha256.sum(json2.encode(layout).bytes()).hex()
 }
 
 fn live_socket(state string) !string {
@@ -277,7 +283,8 @@ pub fn live_snapshot(action string, path string, name string) ! {
 	defer { guard.release() }
 	check_start_snapshot(state)!
 	launch := live_launch(state, config)!
-	mut monitor := qmpclient.connect_checked(state + '/qmp.sock', time.sys_mono_now() + u64(live_timeout), cancelled)!
+	deadline := time.sys_mono_now() + u64(config.execution_snapshot_timeout()) * u64(time.second)
+	mut monitor := qmpclient.connect_checked(state + '/qmp.sock', deadline, cancelled)!
 	defer { monitor.close() }
 	if live_jobs(mut monitor)!.len != 0 { return error('QEMU already has an outstanding job') }
 	inventory := live_inventory(mut monitor, state, name, launch.layout)!
@@ -309,7 +316,8 @@ pub fn live_snapshot_recover(path string) ! {
 		|| launch.socket != pending.socket {
 		return error('execution snapshot recovery requires the original managed QEMU session')
 	}
-	mut monitor := qmpclient.connect_checked(state + '/qmp.sock', time.sys_mono_now() + u64(live_timeout), cancelled)!
+	deadline := time.sys_mono_now() + u64(config.execution_snapshot_timeout()) * u64(time.second)
+	mut monitor := qmpclient.connect_checked(state + '/qmp.sock', deadline, cancelled)!
 	defer { monitor.close() }
 	live_paused(mut monitor)!
 	jobs := live_jobs(mut monitor)!

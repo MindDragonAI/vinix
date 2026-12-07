@@ -52,7 +52,10 @@ Linux kernel and initramfs from `ARM_RUN`.
 ```
 
 The staged guest defaults to 256 MiB of RAM and two vCPUs. Append `128 1`
-to stage the smaller timing probe.
+to stage the smaller timing probe. Append `128 1 300 30` to set the
+manager's snapshot and resume deadlines to 300 and 30 seconds as well.
+The interrupted-save fixture uses the configured snapshot deadline for
+its own QMP submission and records the submission and recovery separately.
 
 Cross-link `run.v` and `native.v` as static Linux AArch64 executables. Build
 the current `vinix-vm` as described in the installed-host replay instructions.
@@ -83,12 +86,12 @@ restore. Independent readback from the stopped second run found all 512
 sector bytes restored to `17`, a healthy qcow2 and 123,883,006 bytes of
 saved execution state. Both post-restore `resume` exchanges reached the
 five-second QMP deadline. Both later managed `quit` commands exited
-cleanly. Guest RAM readback and cold restore remain open on this host.
+cleanly. Those runs left guest RAM readback and cold restore unverified.
 
 A third run tested a longer resume deadline. It reached the existing
 120-second deadline during snapshot creation of the 256 MiB guest and
-left the pending journal. The manager retains the five-second lifecycle
-deadline. The AArch64 macOS control also passed the full fixture with
+left the pending journal. The default lifecycle deadline for that version
+was five seconds. The AArch64 macOS control also passed the full fixture with
 only `qemu-img` for firmware mutation and readback.
 
 The installed runs used the manager from `76d545676` and the separately
@@ -112,10 +115,35 @@ the fresh QEMU process took 2.628 seconds. After the guest reported
 interrupted-save check reached its first QMP exchange deadline and left its
 synthetic `recovered` journal. The managed QEMU quit exited successfully.
 Independent stopped-image readback matched the firmware bytes and all 512
-bytes of the disk marker. The full installed-host gate remains open in
-both profiles.
+bytes of the disk marker. The full installed-host gate remained open in
+those two probes.
 
 The probes used source `f71f49435` and the archived fixture patches. The
 106-entry manifest in `~/.local/state/vinix/section17-native-snapshot-timing.TWb2UW`
 verified with SHA-256
 `fbb9d3449f970593b9a29bafc634113846d357d1d0086e80e6b2250fbbb16a98`.
+
+### Installed ARM64 interrupted-save recovery on 8 December 2026
+
+Signed QEMU 9.1.2 TCG passed the full installed Vinix fixture as UID/GID
+1000. The nested guest used 128 MiB, one vCPU, and the manager's opt-in
+300-second snapshot and 30-second resume deadlines. The baseline save
+took 222.307 seconds. Live resume took 3.776 seconds and fresh-process
+resume took 2.459 seconds. In both processes the restored guest reported
+`saved-memory 17` after the original guest had reported `changed-memory 34`.
+
+The interrupted-save QMP handshake took 2 milliseconds. The save request
+returned after 33.539 seconds. After that client disconnected, the manager
+published the recovered snapshot pair and retired its pending job in
+76 milliseconds. The fixture deleted both checkpoints and the cold Vinix
+host boot read back the completed verdict from VJFS. Independent stopped
+readback matched the full saved firmware image and all 512 bytes of the
+saved guest disk marker. Both extracted qcow2 images passed `qemu-img check`
+and reported an empty snapshot inventory.
+
+The default-deadline fixtures also passed on macOS for AArch64 and x86-64.
+All seven `vmcore` and three `qmpclient` test files passed. The replay overlay,
+exact input pins, source patch, and native and host readbacks are retained at
+`~/.local/state/vinix/section17-execution-deadlines.XiqUbW`. Its 68-entry
+`SHA256SUMS` digest is
+`d1db15a9990a95a2cd987d4f6dc6c6db12828408549f624f921dffac844824a2`.

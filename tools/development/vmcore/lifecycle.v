@@ -229,14 +229,15 @@ pub fn control(action string, path string) !json2.Any {
 		mut guard := guest_lease(state)!
 		defer { guard.release() }
 		if action != 'stop' { check_start_snapshot(state)! }
-		return control_request(state, command)!
+		timeout := if action == 'resume' { config.execution_resume_timeout() } else { default_control_timeout_seconds }
+		return control_request(state, command, timeout)!
 	}
-	return control_request(state, command)!
+	return control_request(state, command, default_control_timeout_seconds)!
 }
 
-fn control_request(state string, command string) !json2.Any {
+fn control_request(state string, command string, timeout_seconds int) !json2.Any {
 	mut monitor := qmpclient.connect_checked(state + '/qmp.sock',
-		time.sys_mono_now() + u64(5 * time.second), unsafe { nil })!
+		time.sys_mono_now() + u64(timeout_seconds) * u64(time.second), unsafe { nil })!
 	defer { monitor.close() }
 	return monitor.request(command, {})!
 }

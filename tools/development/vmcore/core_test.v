@@ -44,6 +44,32 @@ fn test_vm_disk_bus_defaults_to_virtio_and_supports_x86_sata() ! {
 	assert false, 'AArch64 VM accepted a Q35 SATA device'
 }
 
+fn test_execution_snapshot_deadlines_validate_and_keep_existing_layouts() ! {
+	legacy := json2.decode[Config]('{"architecture":"aarch64","execution_snapshots":true}', strict: true)!
+	assert legacy.execution_snapshot_timeout() == 120
+	assert legacy.execution_resume_timeout() == 5
+	assert vm_layout(legacy) == 'e455018cccc2dd338c8b70126841b4db3d7a32773ad2a0134f6e85efaa397c82'
+	long := json2.decode[Config]('{"architecture":"aarch64","execution_snapshots":true,'
+		+ '"execution_snapshot_timeout_seconds":300,"execution_resume_timeout_seconds":30}', strict: true)!
+	validate_settings(long)!
+	assert long.execution_snapshot_timeout() == 300
+	assert long.execution_resume_timeout() == 30
+	assert vm_layout(long) == vm_layout(legacy)
+	assert arguments(long, '/tmp/vinix-vm')! == arguments(legacy, '/tmp/vinix-vm')!
+	assert vm_layout(Config{...long, memory_mib: 128}) != vm_layout(long)
+	for config in [Config{...long, execution_snapshots: false},
+		Config{...long, execution_snapshot_timeout_seconds: 0},
+		Config{...long, execution_snapshot_timeout_seconds: max_execution_snapshot_timeout_seconds + 1},
+		Config{...long, execution_resume_timeout_seconds: -1},
+		Config{...long, execution_resume_timeout_seconds: max_execution_resume_timeout_seconds + 1}] {
+		validate_settings(config) or {
+			assert err.msg().contains('timeout')
+			continue
+		}
+		return error('accepted an invalid execution snapshot timeout')
+	}
+}
+
 fn test_direct_linux_boot_keeps_pinned_private_inputs() ! {
 	root := '/tmp/vinix-vm-linux-pin-${os.getpid()}'
 	devcore.fresh_directory(root)!

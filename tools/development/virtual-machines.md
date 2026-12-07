@@ -385,15 +385,24 @@ configuration and pinned inputs, and restore before resuming. A receipt
 binds the name to both qcow2 snapshots and the launch configuration.
 
 The manager serializes the actions with startup, VM control and guest-agent
-queries. Its QMP connection and job completion share a 120-second deadline.
-It flushes both qcow2 files before publishing completion and dismissing the
-job. An interrupted command leaves the pending record and blocks resume
-and restart. Use `vinix-vm live-snapshot-recover STATE` while the original
-QEMU monitor is still running. Recovery reads the outstanding job result
-and completes publication. If QEMU has exited or a restore has reported a
-failure, preserve the journal and both images for inspection. Use `status`
-to inspect the paused VM or `stop` to quit it after the operation releases
-its lock. The pending record stays on disk after either command.
+queries. Its QMP connection and job completion share a 120-second deadline
+by default. For a slower backend, set `execution_snapshot_timeout_seconds`
+to an integer from 1 through 3600. Resume on an execution-snapshot VM uses
+a five-second deadline by default. Set `execution_resume_timeout_seconds`
+to an integer from 1 through 120 to change that deadline. An operator can
+extend either budget in the private `config.json` while the original VM is
+running. Saved receipts and pending recovery records retain their layout
+identity across timeout changes. The other control commands use five seconds.
+
+The manager flushes both qcow2 files before publishing completion and
+dismissing the job. An interrupted command leaves the pending record and
+blocks resume and restart. Use `vinix-vm live-snapshot-recover STATE` while
+the original QEMU monitor is running. Recovery reads the outstanding job
+result and completes publication. If QEMU has exited or a restore has
+reported a failure, preserve the journal and both images for inspection.
+Use `status` to inspect the paused VM or `stop` to quit it after the
+operation releases its lock. The pending record stays on disk after either
+command.
 
 The [execution snapshot qualification](../../tests/development/vm-live-snapshot/README.md)
 records the guest memory, disk and firmware checks.
