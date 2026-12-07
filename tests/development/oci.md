@@ -272,8 +272,46 @@ The verified `proof/rootless-sha256.txt` manifest has SHA-256
 `84e5f395bf6bdfb4836784c0ce6c48dbb262e7ea2995ffc86e4cebc0154103e1`.
 The verified `proof/native-regressions-sha256.txt` manifest has SHA-256
 `67855bc0661fdfcd9715ba891f264a4d154f4ab4ffb1993509e021bca93a3ad8`.
-Delegated cgroups, subordinate ID ranges, rootless networking and direct
-overlay mounts from a child user namespace remain open.
+Rootless subordinate ID provisioning, rootless networking and direct overlay
+mounts from a child user namespace remain open.
+
+### Administrator-delegated cgroup with rootless crun
+
+Set `VINIX_OCI_DELEGATED_PIDS=1` to select the
+[rootless PID limit bundle](oci/rootless-delegated-pids-config.json).
+Use the matching signed `crun` overlay and a fresh state directory.
+
+```sh
+VINIX_OCI_DELEGATED_PIDS=1 VINIX_OCI_ARCH=aarch64 \
+  v -cc cc -path '@vlib|@vmodules|tests/hardware-platform' run \
+  tests/development/oci/run.v "$KERNEL" "$CRUN_OVERLAY" "$STATE"
+```
+
+The administrator enables the PID controller and delegates a subtree to
+UID/GID 1000. The runtime starts in a caller leaf. Crun uses its standard
+`cgroupfs` manager to create a separate workload leaf with `pids.max=2`.
+After `create`, the fixture matches the sole member against `crun state`
+and verifies the PID control's ownership and values. During `run`, the
+payload observes the workload leaf through `/proc/self/cgroup`, checks
+`EAGAIN` at the task ceiling and forks again after reaping its child.
+Explicit deletion and normal exit each remove the workload leaf and runtime
+state. The outer fixture reaps any adopted runtime descendants, observes
+zero remaining tasks and removes the delegation.
+
+On 7–8 December 2026, signed Alpine `crun` 1.31 passed this profile on
+AArch64 Vinix under HVF, x86-64 Vinix under TCG and AArch64 Ubuntu Linux
+`6.8.0-147-generic` under HVF. The Vinix kernels use source base
+`9dcbb2088` and the recorded delegation patch. The AArch64 rootful PID
+profile also passed. The runner rejected incompatible profiles and an
+invalid option before staging state.
+
+Independent boot-media extraction matched the kernel, runtime, configuration,
+init and probe on both Vinix boots. Linux disk readback matched the same
+AArch64 runtime, configuration, init and probe. The evidence at
+`/Users/alex/.local/state/vinix/section17-crun-delegated-20261208` retains the
+complete boot images in compressed form, input pins and logs. All 53 entries
+in `SHA256SUMS` verified. Its SHA-256 is
+`bc5a887ca962187cd7c983ba8e4d001fa79df797ddf2a3704ba16c4355c7ca1c`.
 
 ### Administrator-provisioned overlay with rootless crun
 

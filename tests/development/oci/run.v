@@ -23,7 +23,8 @@ fn run() ! {
 	if runtime_name !in ['crun', 'runc'] { return error('VINIX_OCI_RUNTIME must be crun or runc') }
 	arch := os.getenv_opt('VINIX_OCI_ARCH') or { 'aarch64' }
 	if arch !in ['aarch64', 'x86_64'] { return error('VINIX_OCI_ARCH must be aarch64 or x86_64') }
-	rootless := enabled('VINIX_OCI_ROOTLESS')!
+	delegated_pids := enabled('VINIX_OCI_DELEGATED_PIDS')!
+	rootless := enabled('VINIX_OCI_ROOTLESS')! || delegated_pids
 	pids := enabled('VINIX_OCI_PIDS')!
 	memory := enabled('VINIX_OCI_MEMORY')!
 	cpu := enabled('VINIX_OCI_CPU')!
@@ -31,6 +32,10 @@ fn run() ! {
 	storage := enabled('VINIX_OCI_STORAGE')!
 	seccomp := enabled('VINIX_OCI_SECCOMP')!
 	devices := enabled('VINIX_OCI_DEVICES')!
+	if delegated_pids && (runtime_name != 'crun' || pids || memory || cpu || namespaces || storage
+		|| seccomp || devices) {
+		return error('VINIX_OCI_DELEGATED_PIDS requires crun without other feature profiles')
+	}
 	if runtime_name == 'runc' && (rootless || pids || memory || cpu || namespaces || storage || seccomp) {
 		return error('VINIX_OCI_RUNTIME=runc requires the baseline rootful bundle')
 	}
@@ -66,6 +71,7 @@ fn run() ! {
 		'-d', 'no_segfault_handler', '-path', '@vlib|@vmodules|' + source]
 	if rootless { compile << ['-d', 'oci_rootless'] }
 	if pids { compile << ['-d', 'oci_pids'] }
+	if delegated_pids { compile << ['-d', 'oci_delegated_pids'] }
 	if memory { compile << ['-d', 'oci_memory'] }
 	if cpu { compile << ['-d', 'oci_cpu'] }
 	if namespaces { compile << ['-d', 'oci_namespaces'] }
@@ -101,6 +107,8 @@ fn run() ! {
 		'devices-config.json'
 	} else if seccomp {
 		'rootless-seccomp-config.json'
+	} else if delegated_pids {
+		'rootless-delegated-pids-config.json'
 	} else if rootless && storage {
 		'rootless-storage-config.json'
 	} else if rootless {
@@ -124,6 +132,9 @@ fn run() ! {
 	mut required := ['HWTEST START oci-${runtime_name}', probe_marker, 'OCI LIFECYCLE PASS',
 		'HWTEST END oci-${runtime_name}']
 	if pids { required << ['OCI PIDS CREATED PASS', 'OCI PIDS CLEANUP PASS'] }
+	if delegated_pids {
+		required << ['OCI DELEGATED CREATED PASS', 'OCI PIDS CLEANUP PASS', 'OCI DELEGATED OUTER CLEANUP PASS']
+	}
 	if memory { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY CLEANUP PASS'] }
 	if cpu { required << ['OCI CPU CREATED PASS', 'OCI CPU CLEANUP PASS'] }
 	if namespaces { required << 'OCI NAMESPACES OUTER PASS' }
