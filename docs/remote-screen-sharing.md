@@ -1819,3 +1819,35 @@ The archived proof restored all 270 entries and verified seven fixture
 executables and the three approved downloads. It is at
 `~/.local/state/vinix/section18-graphical-pause-file-send.r8OaOh/pause-file-send.tar.gz`
 with SHA-256 `110892996f7b38cb9c9b0953cbd5be73884f1ba07ab93acd746c7db937b13019`.
+
+### Graphical OpenSSH outgoing file expiry qualification
+
+Fixture revision `c75182157` passed with packaged OpenSSH and compositor
+revision `2618a06c5` on AArch64 QEMU HVF and x86-64 QEMU TCG. The first
+approved offer stayed unused until its production deadline. The guest
+journal measured 60.043 seconds from approval to expiry on AArch64 and
+60.019 seconds on x86-64. The owner's pinned forward reported the socket
+was gone. A different account stayed blocked by the owner's runtime
+directory permissions. Both probes returned zero bytes, and the original
+viewer received a frame matching all 307,200 local pixels.
+
+After a fresh picker selection and separate local confirmation, the owner
+received HTTP 200 and all 27 selected bytes exactly once. Replay and a
+request after lock returned zero bytes. Local lock closed the RFB viewer
+while all three SSH forwards stayed connected. The guest verified one socket
+creation per approval, the unchanged source file, and one expiry and one
+completion in the owner-only journal. The records contain no file names,
+paths, or payloads.
+[Graphical outgoing file expiry fixture](../tests/remote-screen-sharing/ssh/README.md#let-an-unused-outgoing-file-offer-expire)
+
+The initial runs expected the missing-socket response from both accounts.
+The final fixture checks the directory-permission refusal separately.
+The AArch64 active-video regression passed on replay after an earlier
+startup reached the desktop-ready marker before the active-seat file was
+available. All 38 native RFB cases passed in standard and combined
+AddressSanitizer and UndefinedBehaviorSanitizer builds.
+
+The archive restored all 265 typed entries and verified eight fixture
+executables and three approved downloads. It is at
+`~/.local/state/vinix/section18-graphical-file-expiry.s8JcDT/outgoing-file-expiry.tar.gz`
+with SHA-256 `d5f689fb04678fddc67d3815d8d50f4fcb4bc683b887a4aa4de5ffaf2265ff7a`.
