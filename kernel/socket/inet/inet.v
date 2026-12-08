@@ -104,6 +104,7 @@ pub mut:
 	event    eventstruct.Event
 
 	handle     &C.vinix_socket = unsafe { nil }
+	private_udp &PrivateUdp = unsafe { nil }
 	socktype   int
 	protocol   int
 	family     int
@@ -261,7 +262,8 @@ fn refresh_registered_sockets() {
 }
 
 fn (mut this InetSocket) refresh_status() {
-	is_ready := C.vinix_socket_ready(this.handle)
+	private := this.private_udp != unsafe { nil }
+	is_ready := if private { this.private_udp.readiness() } else { C.vinix_socket_ready(this.handle) }
 	mut status := int(0)
 	if is_ready & ready_read != 0 {
 		status |= file.pollin
@@ -275,14 +277,22 @@ fn (mut this InetSocket) refresh_status() {
 	if is_ready & ready_hangup != 0 {
 		status |= file.pollhup
 	}
-	pending := C.vinix_socket_pending(this.handle)
-	available := C.vinix_socket_available(this.handle)
+	pending := if private { 0 } else { C.vinix_socket_pending(this.handle) }
+	available := this.available()
 	if status != this.status || pending != this.last_pending || available != this.last_available {
 		this.last_pending = pending
 		this.last_available = available
 		this.status = status
 		event.trigger(mut this.event, false)
 	}
+}
+
+// The caller holds net_lock.
+fn (this &InetSocket) available() int {
+	if this.private_udp != unsafe { nil } {
+		return this.private_udp.available()
+	}
+	return C.vinix_socket_available(this.handle)
 }
 
 // The architecture drivers feed this from the scheduler's existing idle
@@ -735,6 +745,9 @@ pub fn (this &InetSocket) linger() (int, int) {
 }
 
 fn (mut this InetSocket) read(handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
+	if this.private_udp != unsafe { nil } {
+		return this.receive(handle, buf, count, unsafe { nil }, unsafe { nil }, 0, unsafe { nil })
+	}
 	open_handle := unsafe { &file.Handle(handle) }
 	this.l.acquire()
 	defer {
@@ -763,6 +776,9 @@ fn (mut this InetSocket) read(handle voidptr, buf voidptr, _loc u64, count u64) 
 }
 
 fn (mut this InetSocket) write(handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
+	if this.private_udp != unsafe { nil } {
+		return this.sendto(handle, buf, count, unsafe { nil }, 0)
+	}
 	open_handle := unsafe { &file.Handle(handle) }
 	this.l.acquire()
 	defer {
@@ -804,8 +820,15 @@ pub fn (mut this InetSocket) sendto(handle voidptr, buf voidptr, count u64, _add
 	deadline := deadline_after(this.send_timeout_ns)
 	for {
 		net_lock.acquire()
-		ret := C.vinix_socket_send_endpoint(this.handle, buf, count, endpoint, has_address)
-		refresh_registered_sockets()
+		ret := if this.private_udp != unsafe { nil } {
+			sent := this.private_udp.send(buf, count, if has_address != 0 { endpoint } else { unsafe { nil } })
+			this.refresh_status()
+			sent
+		} else {
+			sent := C.vinix_socket_send_endpoint(this.handle, buf, count, endpoint, has_address)
+			refresh_registered_sockets()
+			sent
+		}
 		net_lock.release()
 		if ret >= 0 {
 			proc.account_network_transfer(i64(ret), true)
@@ -846,10 +869,14 @@ fn (mut this InetSocket) receive(handle voidptr, buf voidptr, count u64, addr vo
 		}
 		// A wait-all peek must not repeat the same packet into successive slots.
 		// Wait for the requested prefix or EOF, then copy without consuming it.
-		available := C.vinix_socket_available(this.handle)
 		mut ret := i32(-int(errno.eagain))
-		if !peek || !waitall || available >= i32(count) || available == 0 || this.status & file.pollhup != 0 {
-			ret = C.vinix_socket_recv_endpoint_flags(this.handle, unsafe { voidptr(u64(buf) + done) }, count - done, endpoint, flags)
+		if this.private_udp != unsafe { nil } {
+			ret = this.private_udp.receive(buf, count, mut endpoint, flags)
+		} else {
+			available := this.available()
+			if !peek || !waitall || available >= i32(count) || available == 0 || this.status & file.pollhup != 0 {
+				ret = C.vinix_socket_recv_endpoint_flags(this.handle, unsafe { voidptr(u64(buf) + done) }, count - done, endpoint, flags)
+			}
 		}
 		this.refresh_status()
 		generation := event.generation(mut this.event)
@@ -877,6 +904,9 @@ fn (mut this InetSocket) receive(handle voidptr, buf voidptr, count u64, addr vo
 fn (mut this InetSocket) bind(_handle voidptr, _addr voidptr, addrlen u32) ? {
 	mut endpoint := unsafe { &C.vinix_net_endpoint(C.vinix_stack_alloc(sizeof(C.vinix_net_endpoint))) }
 	this.fill_endpoint(_addr, addrlen, mut endpoint)?
+	if this.private_udp != unsafe { nil } {
+		return this.private_udp.bind_socket(endpoint)
+	}
 	// Ports below 1024 are the system's: a service on one of them is taken
 	// for the machine's own. Only CAP_NET_BIND_SERVICE binds them, as on
 	// Linux; the port is in network byte order.
@@ -904,15 +934,27 @@ fn (mut this InetSocket) bind(_handle voidptr, _addr voidptr, addrlen u32) ? {
 
 fn (mut this InetSocket) connect(handle voidptr, _addr voidptr, addrlen u32) ? {
 	mut endpoint := unsafe { &C.vinix_net_endpoint(C.vinix_stack_alloc(sizeof(C.vinix_net_endpoint))) }
-	this.fill_endpoint(_addr, addrlen, mut endpoint)?
+	if this.private_udp != unsafe { nil } && _addr != unsafe { nil } && addrlen >= 2
+		&& unsafe { *&u16(_addr) } == sock_pub.af_unspec {
+		endpoint.family = sock_pub.af_unspec
+	} else {
+		this.fill_endpoint(_addr, addrlen, mut endpoint)?
+	}
 	open_handle := unsafe { &file.Handle(handle) }
 	this.l.acquire()
 	defer {
 		this.l.release()
 	}
 	net_lock.acquire()
-	ret := C.vinix_socket_connect_endpoint(this.handle, endpoint)
-	refresh_registered_sockets()
+	ret := if this.private_udp != unsafe { nil } {
+		result := this.private_udp.connect_socket(endpoint)
+		this.refresh_status()
+		result
+	} else {
+		result := C.vinix_socket_connect_endpoint(this.handle, endpoint)
+		refresh_registered_sockets()
+		result
+	}
 	net_lock.release()
 	if ret == 0 {
 		return
@@ -951,6 +993,10 @@ fn (mut this InetSocket) connect(handle voidptr, _addr voidptr, addrlen u32) ? {
 }
 
 fn (mut this InetSocket) listen(_handle voidptr, backlog int) ? {
+	if this.private_udp != unsafe { nil } {
+		errno.set(errno.eopnotsupp)
+		return none
+	}
 	net_lock.acquire()
 	ret := C.vinix_socket_listen(this.handle, backlog)
 	this.refresh_status()
@@ -1006,7 +1052,11 @@ fn socket_name(mut this InetSocket, peer bool, _addr voidptr, addrlen &u32) ? {
 	}
 	mut endpoint := unsafe { &C.vinix_net_endpoint(C.vinix_stack_alloc(sizeof(C.vinix_net_endpoint))) }
 	net_lock.acquire()
-	ret := C.vinix_socket_name_endpoint(this.handle, endpoint, if peer { 1 } else { 0 })
+	ret := if this.private_udp != unsafe { nil } {
+		this.private_udp.socket_name(peer, mut endpoint)
+	} else {
+		C.vinix_socket_name_endpoint(this.handle, endpoint, if peer { 1 } else { 0 })
+	}
 	if ret == 0 && !peer && this.is_echo_socket() {
 		unsafe { endpoint.port = C.vinix_socket_echo_port(this.handle) }
 	}
@@ -1028,7 +1078,11 @@ fn (mut this InetSocket) sockname(_handle voidptr, _addr voidptr, addrlen &u32) 
 
 fn (mut this InetSocket) shutdown(_handle voidptr, how int) ? {
 	net_lock.acquire()
-	ret := C.vinix_socket_shutdown(this.handle, how)
+	ret := if this.private_udp != unsafe { nil } {
+		this.private_udp.shutdown(how)
+	} else {
+		C.vinix_socket_shutdown(this.handle, how)
+	}
 	this.refresh_status()
 	net_lock.release()
 	if ret != 0 {
@@ -1038,7 +1092,8 @@ fn (mut this InetSocket) shutdown(_handle voidptr, how int) ? {
 }
 
 fn (mut this InetSocket) recvmsg(handle voidptr, msg &sock_pub.MsgHdr, flags int) ?u64 {
-	if flags != 0 {
+	private := this.private_udp != unsafe { nil }
+	if flags != 0 && (!private || flags & ~(0x2 | 0x20 | 0x100) != 0) {
 		errno.set(errno.eopnotsupp)
 		return none
 	}
@@ -1056,13 +1111,17 @@ fn (mut this InetSocket) recvmsg(handle voidptr, msg &sock_pub.MsgHdr, flags int
 	mut source_len := msg.msg_namelen
 	mut hoplimit := i32(-1)
 	hoplimit_out := if this.protocol == ipproto_icmpv6 || this.is_echo_socket() { unsafe { &hoplimit } } else { unsafe { nil } }
-	read_count := this.receive(handle, buffer, count, msg.msg_name, &source_len, 0, hoplimit_out) or {
+	// Ask the private transport for the record length so the header can
+	// report truncation even when the caller did not request that length.
+	receive_flags := if private { flags | 0x20 } else { 0 }
+	read_count := this.receive(handle, buffer, count, msg.msg_name, &source_len, receive_flags,
+		hoplimit_out) or {
 		unsafe { free(buffer) }
 		return none
 	}
 	unsafe {
 		msg.msg_namelen = source_len
-		msg.msg_flags = 0
+		msg.msg_flags = if u64(read_count) > count { 0x20 } else { 0 }
 	}
 	this.write_hoplimit(msg, hoplimit)
 	mut copied := u64(0)
@@ -1077,7 +1136,7 @@ fn (mut this InetSocket) recvmsg(handle voidptr, msg &sock_pub.MsgHdr, flags int
 		copied += amount
 	}
 	unsafe { free(buffer) }
-	return copied
+	return if private && flags & 0x20 != 0 { u64(read_count) } else { copied }
 }
 
 fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?int {
@@ -1096,7 +1155,11 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 			sock_pub.so_type { return this.socktype }
 			sock_pub.so_error {
 				net_lock.acquire()
-				value := C.vinix_socket_error(this.handle, 1)
+				value := if this.private_udp != unsafe { nil } {
+					this.private_udp.take_error()
+				} else {
+					C.vinix_socket_error(this.handle, 1)
+				}
 				this.refresh_status()
 				net_lock.release()
 				return value
@@ -1115,8 +1178,12 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 		if ret == 0 { return int(value) }
 		set_error(ret)
 		return none
-	} else if this.is_recverr_option(level, optname) {
+	} else if this.private_udp == unsafe { nil } && this.is_recverr_option(level, optname) {
 		return this.recverr
+	}
+	if this.private_udp != unsafe { nil } {
+		errno.set(errno.enoprotoopt)
+		return none
 	}
 	mut value := i32(0)
 	net_lock.acquire()
@@ -1130,6 +1197,10 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 }
 
 fn (mut this InetSocket) setsockopt(_handle voidptr, level int, optname int, value int) ? {
+	if this.private_udp != unsafe { nil } {
+		errno.set(errno.enoprotoopt)
+		return none
+	}
 	if this.protocol == ipproto_icmpv6 || this.is_echo_socket() {
 		kind := this.hoplimit_control_bit(level, optname)
 		if kind != 0 {
@@ -1161,13 +1232,16 @@ fn (mut this InetSocket) setsockopt(_handle voidptr, level int, optname int, val
 }
 
 fn (mut this InetSocket) ioctl(handle voidptr, request u64, argp voidptr) ?int {
+	if request == siocsifflags && this.private_udp != unsafe { nil } {
+		return set_private_loopback_flags(mut this.private_udp.network, argp)
+	}
 	if request == ioctl.fionread {
 		if argp == unsafe { nil } {
 			errno.set(errno.efault)
 			return none
 		}
 		net_lock.acquire()
-		value := C.vinix_socket_available(this.handle)
+		value := this.available()
 		net_lock.release()
 		queued := i32(value)
 		if !usercopy.copy_to_user(u64(argp), voidptr(&queued), sizeof(i32)) {
@@ -1177,6 +1251,9 @@ fn (mut this InetSocket) ioctl(handle voidptr, request u64, argp voidptr) ?int {
 		return 0
 	}
 	if is_interface_ioctl(request) {
+		if this.private_udp != unsafe { nil } {
+			return interface_ioctl_in_namespace(this.private_udp.network, request, argp)
+		}
 		return interface_ioctl(request, argp)
 	}
 	return resource.default_ioctl(handle, request, argp)
@@ -1214,10 +1291,14 @@ fn (mut this InetSocket) unref(_handle voidptr) ? {
 		}
 		this.l.release()
 	}
-	unregister(this)
-	net_lock.acquire()
-	C.vinix_socket_free_inet(this.handle)
-	net_lock.release()
+	if this.private_udp != unsafe { nil } {
+		this.private_udp.close()
+	} else {
+		unregister(this)
+		net_lock.acquire()
+		C.vinix_socket_free_inet(this.handle)
+		net_lock.release()
+	}
 	kbudget.release(this.kernel_charge)
 	unsafe {
 		free(voidptr(this.box))

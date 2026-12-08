@@ -726,6 +726,16 @@ pub fn malloc_packed_fallible(size u64) voidptr {
 	return slab.alloc_fallible()
 }
 
+// Reservation cost for a packed heap object. Large allocations include a
+// separate metadata page even when the payload fits on a single page.
+pub fn packed_allocation_charge(size u64) u64 {
+	classes := $if xnu_zone ? { general_slab_classes } $else { slabs.len }
+	if slab := slab_for(size, classes) {
+		return slab.ent_size
+	}
+	return (lib.div_roundup(size, page_size) + 1) * page_size
+}
+
 pub fn malloc_packed(size u64) voidptr {
 	$if xnu_zone ? {
 		return xnu_heap_alloc(size)

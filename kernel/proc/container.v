@@ -69,6 +69,10 @@ pub mut:
 	memfd_noexec u32
 	// Private rtnetlink loopback state. Route sockets serialize writes with lock.
 	net_loopback u32
+	// Bound private UDP sockets and their ephemeral port cursor. The inet
+	// module owns this list and protects it with its transport lock.
+	net_udp_bindings voidptr
+	net_udp_next_port u16
 	// A pid namespace other than the initial one numbers its members itself:
 	// `ids` maps each number it has handed out to the kernel's id for that
 	// process or thread. Changed with pid_lock held. Made on first use: as a

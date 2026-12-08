@@ -12,13 +12,21 @@ fn main() {
 		guest: 'tests/netns-loopback/guest.c.v'
 		scenarios: [hwhost.Scenario{
 			name: 'netns-loopback'
-			about: 'loopback configuration and route descriptor lifetime in private namespaces'
+			about: 'loopback configuration, UDP delivery and socket ownership in private namespaces'
 			arches: ['aarch64', 'x86_64']
 			qemu: ['-smp', '2', '-nic', 'none']
 			required: [
 				'HWTEST START netns-loopback',
 				'HWTEST CASE private loopback flags and addresses',
+				'HWTEST CASE UDP loopback datagrams and connected peer filtering',
+				'HWTEST CASE UDP ioctl changes loopback with namespace capability',
 				'HWTEST CASE route socket retains its network namespace',
+				'HWTEST CASE UDP sockets retain their network namespace and isolate ports',
+				'HWTEST CASE UDP maximum datagram and receive queue budget',
+				'HWTEST UDP SLABS BEFORE',
+				'HWTEST UDP SLABS AFTER',
+				'HWTEST UDP SLABS REPEAT',
+				'HWTEST CASE UDP open send and close over 200 cycles',
 				'HWTEST CASE loopback changes require opener and caller capability',
 				'HWTEST CASE a full reply queue leaves loopback unchanged',
 				'HWTEST PASS netns-loopback',

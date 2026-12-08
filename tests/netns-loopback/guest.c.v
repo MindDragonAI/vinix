@@ -6,9 +6,12 @@ module main
 import encoding.binary
 import os
 
+#include <alloca.h>
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <poll.h>
 #include <sched.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -20,6 +23,7 @@ import os
 #include <unistd.h>
 
 fn C.__errno_location() &i32
+fn C.alloca(u64) voidptr
 fn C._exit(i32)
 fn C.reboot(i32) i32
 fn C.setgroups(usize, voidptr) i32
@@ -32,8 +36,19 @@ fn C.prctl(i32, ...voidptr) i32
 fn C.syscall(i64, ...voidptr) i64
 fn C.ioctl(i32, u64, ...voidptr) i32
 fn C.socket(i32, i32, i32) i32
+fn C.bind(i32, voidptr, u32) i32
+fn C.connect(i32, voidptr, u32) i32
+fn C.getsockname(i32, voidptr, &u32) i32
+fn C.getpeername(i32, voidptr, &u32) i32
+fn C.htonl(u32) u32
+fn C.sendto(i32, voidptr, uint, i32, voidptr, u32) i64
+fn C.recvfrom(i32, voidptr, uint, i32, voidptr, voidptr) i64
+fn C.recvmsg(i32, &C.msghdr, i32) i64
+fn C.poll(&C.pollfd, uint, i32) i32
 fn C.send(i32, voidptr, usize, i32) i64
 fn C.recv(i32, voidptr, usize, i32) i64
+fn C.pread(i32, voidptr, uint, i64) i64
+fn C.sleep(u32) u32
 fn C.setsockopt(i32, i32, i32, voidptr, u32) i32
 fn C.waitpid(i32, &i32, i32) i32
 
@@ -47,6 +62,37 @@ const ack = u16(4)
 const seq = u32(41)
 const if_up = u32(1)
 const cap_net_admin = u32(1) << 12
+
+struct C.in_addr {
+mut:
+	s_addr u32
+}
+
+struct C.sockaddr_in {
+mut:
+	sin_family u16
+	sin_port   u16
+	sin_addr   C.in_addr
+}
+
+struct C.pollfd {
+mut:
+	fd      i32
+	events  i16
+	revents i16
+}
+
+struct C.iovec {
+	iov_base voidptr
+	iov_len  u64
+}
+
+struct C.msghdr {
+	msg_iov    &C.iovec
+	msg_iovlen u64
+mut:
+	msg_flags i32
+}
 
 struct IfQuery {
 	name [16]u8 = [u8(`l`), `o`, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]!
@@ -122,6 +168,17 @@ fn check_flags(fd i32, up bool) ! {
 		&& binary.little_endian_u32(result[8..]) == seq
 		&& (binary.little_endian_u32(result[24..]) & if_up != 0) == up
 		&& (u32(query.data[0]) & if_up != 0) == up, 'lo IFF_UP expected ${up}')!
+}
+
+fn set_udp_link(fd i32, up bool, expected_error i32) ! {
+	mut request := IfQuery{}
+	request.data[0] = if up { u8(if_up) } else { u8(0) }
+	result := unsafe { C.ioctl(fd, 0x8914, &request) } // SIOCSIFFLAGS
+	if expected_error != 0 {
+		require(result == -1 && errnum() == expected_error, 'SIOCSIFFLAGS requires namespace capability')!
+	} else {
+		require(result == 0, 'set lo IFF_UP on private UDP socket')!
+	}
 }
 
 fn ipv4_request(kind u16) []u8 {
@@ -223,11 +280,206 @@ fn check_reply_capacity(fd i32) ! {
 	check_flags(fd, true)!
 }
 
+fn udp_socket(protocol i32) !i32 {
+	fd := C.socket(C.AF_INET, C.SOCK_DGRAM | C.SOCK_CLOEXEC, protocol)
+	require(fd >= 0, 'IPv4 UDP socket')!
+	return fd
+}
+
+fn udp_loopback(port u16) C.sockaddr_in {
+	return C.sockaddr_in{
+		sin_family: u16(C.AF_INET)
+		sin_port:   port
+		sin_addr:   C.in_addr{ s_addr: C.htonl(0x7f000001) }
+	}
+}
+
+fn udp_name(fd i32, peer bool) !C.sockaddr_in {
+	mut address := C.sockaddr_in{}
+	mut size := u32(sizeof(C.sockaddr_in))
+	result := if peer {
+		C.getpeername(fd, voidptr(&address), &size)
+	} else {
+		C.getsockname(fd, voidptr(&address), &size)
+	}
+	require(result == 0 && size == sizeof(C.sockaddr_in) && address.sin_family == C.AF_INET,
+		'IPv4 socket name')!
+	return address
+}
+
+fn udp_send(fd i32, address &C.sockaddr_in, data string) i64 {
+	return C.sendto(fd, data.str, data.len, 0, voidptr(address), sizeof(C.sockaddr_in))
+}
+
+fn udp_readable(fd i32) ! {
+	mut pending := C.pollfd{ fd: fd, events: i16(C.POLLIN) }
+	require(C.poll(&pending, 1, 1000) == 1 && pending.revents & i16(C.POLLIN) != 0,
+		'queued UDP datagram is readable')!
+}
+
+fn udp_receive(fd i32, data string) !C.sockaddr_in {
+	udp_readable(fd)!
+	mut packet := [64]u8{}
+	mut source := C.sockaddr_in{}
+	mut size := u32(sizeof(C.sockaddr_in))
+	n := C.recvfrom(fd, &packet[0], packet.len, C.MSG_DONTWAIT, voidptr(&source), &size)
+	require(n == data.len && size == sizeof(C.sockaddr_in) && source.sin_family == C.AF_INET
+		&& source.sin_port != 0 && source.sin_addr.s_addr == C.htonl(0x7f000001),
+		'UDP datagram length and loopback source')!
+	for index, byte in data {
+		require(packet[index] == byte, 'UDP datagram bytes')!
+	}
+	return source
+}
+
+fn udp_empty(fd i32) ! {
+	mut byte := u8(0)
+	require(C.recv(fd, &byte, 1, C.MSG_DONTWAIT) == -1 && errnum() == C.EAGAIN,
+		'UDP receive queue is empty')!
+}
+
+fn check_udp_recvmsg(fd i32, message string) ! {
+	mut byte := u8(0)
+	vector := C.iovec{ iov_base: &byte, iov_len: 1 }
+	mut datagram := C.msghdr{ msg_iov: &vector, msg_iovlen: 1 }
+	flags := C.MSG_PEEK | C.MSG_DONTWAIT
+	require(C.recvmsg(fd, &datagram, flags) == 1 && datagram.msg_flags == C.MSG_TRUNC && byte == message[0],
+		'short UDP recvmsg reports bytes copied and output MSG_TRUNC')!
+	byte = 0
+	datagram.msg_flags = 0
+	require(C.recvmsg(fd, &datagram, flags | C.MSG_TRUNC) == message.len && datagram.msg_flags == C.MSG_TRUNC
+		&& byte == message[0], 'UDP recvmsg with input MSG_TRUNC reports datagram length')!
+}
+
+fn udp_datagrams(receiver i32, sender i32, address &C.sockaddr_in) ! {
+	message := 'first namespace'
+	require(udp_send(sender, address, message) == message.len, 'send UDP payload')!
+	require(udp_send(sender, address, '') == 0, 'send empty UDP datagram')!
+	udp_readable(receiver)!
+	mut byte := u8(0)
+	require(C.recvfrom(receiver, &byte, 1, C.MSG_PEEK | C.MSG_TRUNC | C.MSG_DONTWAIT,
+		unsafe { nil }, unsafe { nil }) == message.len && byte == message[0],
+		'peek at truncated UDP datagram without consuming it')!
+	check_udp_recvmsg(receiver, message)!
+	source := udp_receive(receiver, message)!
+	local := udp_name(sender, false)!
+	require(source.sin_port == local.sin_port, 'UDP sender autobinds to the reported source port')!
+	empty_source := udp_receive(receiver, '')!
+	require(empty_source.sin_port == local.sin_port, 'empty UDP datagram retains source port')!
+	udp_empty(receiver)!
+	// A UDP connection chooses a default destination and filters received peers.
+	require(C.connect(sender, voidptr(address), sizeof(C.sockaddr_in)) == 0, 'connect UDP sender')!
+	peer := udp_name(sender, true)!
+	require(peer.sin_port == address.sin_port && peer.sin_addr.s_addr == address.sin_addr.s_addr,
+		'connected UDP peer name')!
+	require(C.connect(receiver, voidptr(&source), sizeof(C.sockaddr_in)) == 0, 'connect UDP receiver')!
+	other := udp_socket(C.IPPROTO_UDP)!
+	defer { C.close(other) }
+	require(udp_send(other, address, 'wrong peer') == 10, 'send UDP from a different peer')!
+	udp_empty(receiver)!
+	require(C.write(sender, message.str, message.len) == message.len, 'write connected UDP payload')!
+	udp_readable(receiver)!
+	mut packet := [64]u8{}
+	require(C.read(receiver, &packet[0], packet.len) == message.len, 'read connected UDP payload')!
+	for index, expected in message {
+		require(packet[index] == expected, 'connected UDP datagram bytes')!
+	}
+	udp_empty(receiver)!
+}
+
+fn udp_queue_limit(receiver i32, sender i32, address &C.sockaddr_in, reference bool) ! {
+	maximum := 65507
+	buffer := C.alloca(u64(maximum + 1))
+	unsafe { C.memset(buffer, `q`, maximum + 1) }
+	peer := voidptr(address)
+	address_size := u32(sizeof(C.sockaddr_in))
+	read_flags := C.MSG_TRUNC | C.MSG_DONTWAIT
+	mut byte := u8(0)
+	require(C.sendto(sender, buffer, maximum + 1, 0, peer, address_size) == -1
+		&& errnum() == C.EMSGSIZE, 'reject a datagram above the IPv4 UDP size limit')!
+	require(C.sendto(sender, buffer, maximum, 0, peer, address_size) == maximum,
+		'send a maximum-sized UDP datagram')!
+	udp_readable(receiver)!
+	require(C.recvfrom(receiver, &byte, 1, read_flags, unsafe { nil }, unsafe { nil }) == maximum
+		&& byte == `q`, 'receive a maximum-sized UDP datagram')!
+	if reference { return }
+	// Each of these allocations crosses a small-object size boundary. With
+	// the metadata page counted the 128 KiB reservation fills first.
+	packet_size := $if arm64 { 13000 } $else { 2100 }
+	expected := $if arm64 { 4 } $else { 16 }
+	for _ in 0 .. 32 {
+		require(C.sendto(sender, buffer, packet_size, 0, peer, address_size) == packet_size,
+			'UDP send succeeds when a full receive queue drops the datagram')!
+	}
+	for _ in 0 .. expected {
+		require(C.recvfrom(receiver, &byte, 1, read_flags, unsafe { nil }, unsafe { nil }) == packet_size,
+			'read every admitted UDP datagram')!
+	}
+	udp_empty(receiver)!
+	require(udp_send(sender, address, 'space recovered') == 15, 'send after draining the queue')!
+	udp_receive(receiver, 'space recovered')!
+}
+
+fn udp_churn() ! {
+	receiver := udp_socket(0)!
+	defer { C.close(receiver) }
+	sender := udp_socket(0)!
+	defer { C.close(sender) }
+	// The syscalls copy their sockaddr immediately. Frame storage avoids
+	// user-heap growth that would appear in the kernel slab counters.
+	endpoint := unsafe { &C.sockaddr_in(C.alloca(sizeof(C.sockaddr_in))) }
+	unsafe { *endpoint = udp_loopback(0) }
+	require(C.bind(receiver, voidptr(endpoint), sizeof(C.sockaddr_in)) == 0,
+		'bind transient UDP receiver')!
+	address := udp_name(receiver, false)!
+	unsafe { *endpoint = address }
+	packet := 'release queued datagram on final close'
+	for _ in 0 .. 3 {
+		require(udp_send(sender, endpoint, packet) == packet.len, 'queue transient UDP packet')!
+	}
+	udp_receive(receiver, packet)!
+}
+
+fn report_udp_slabs(serial i32, fd i32, label string) ! {
+	// Let the kernel's five-second retirement grace period elapse equally
+	// before each observation.
+	require(C.sleep(6) == 0, 'settle deferred kernel releases before UDP slab snapshot')!
+	mut buffer := [4096]u8{}
+	count := C.pread(fd, &buffer[0], buffer.len, 0)
+	require(count > 0 && count < buffer.len, 'read complete UDP slab snapshot')!
+	report(serial, label)
+	require(C.write(serial, &buffer[0], count) == count, 'report UDP slab snapshot')!
+}
+
+fn exercise_udp_churn(serial i32, reference bool) ! {
+	if reference {
+		for _ in 0 .. 200 { udp_churn()! }
+	} else {
+		for _ in 0 .. 20 { udp_churn()! }
+		fd := C.open(c'/proc/slabinfo', C.O_RDONLY | C.O_CLOEXEC, 0)
+		require(fd >= 0, 'open slab counters for UDP churn')!
+		defer { C.close(fd) }
+		report_udp_slabs(serial, fd, 'HWTEST UDP SLABS BEFORE')!
+		for _ in 0 .. 200 { udp_churn()! }
+		report_udp_slabs(serial, fd, 'HWTEST UDP SLABS AFTER')!
+		for _ in 0 .. 200 { udp_churn()! }
+		report_udp_slabs(serial, fd, 'HWTEST UDP SLABS REPEAT')!
+	}
+	report(serial, 'HWTEST CASE UDP open send and close over 200 cycles')
+}
+
 fn exercise(serial i32, reference bool) ! {
 	require(C.setgroups(0, unsafe { nil }) == 0 && C.setgid(1000) == 0 && C.setuid(1000) == 0
 		&& C.getuid() == 1000 && C.getgid() == 1000, 'ordinary credentials')!
 	// Match an ordinary exec's procfs ownership after dropping credentials.
 	require(C.prctl(C.PR_SET_DUMPABLE, voidptr(1), voidptr(0), voidptr(0), voidptr(0)) == 0, 'ordinary process dumpability')!
+	host_udp := udp_socket(0)!
+	defer { C.close(host_udp) }
+	initial_address := udp_loopback(0)
+	require(C.bind(host_udp, voidptr(&initial_address), sizeof(C.sockaddr_in)) == 0, 'bind host UDP receiver')!
+	address := udp_name(host_udp, false)!
+	require(address.sin_port != 0 && address.sin_addr.s_addr == initial_address.sin_addr.s_addr,
+		'host UDP loopback address and ephemeral port')!
 	require(C.unshare(C.CLONE_NEWUSER | C.CLONE_NEWNET) == 0, 'create private user and network namespaces')!
 	first := route_socket()!
 	defer { C.close(first) }
@@ -254,17 +506,69 @@ fn exercise(serial i32, reference bool) ! {
 	check_address(first, 2, false)!
 	check_ack(first, ipv4_request(add_addr), 0)!
 	report(serial, 'HWTEST CASE private loopback flags and addresses')
+	first_udp := udp_socket(0)!
+	defer { C.close(first_udp) }
+	first_sender := udp_socket(C.IPPROTO_UDP)!
+	defer { C.close(first_sender) }
+	require(C.bind(first_udp, voidptr(&address), sizeof(C.sockaddr_in)) == 0, 'bind first private UDP receiver')!
+	udp_datagrams(first_udp, first_sender, &address)!
+	udp_empty(host_udp)!
+	report(serial, 'HWTEST CASE UDP loopback datagrams and connected peer filtering')
 
 	require(C.unshare(C.CLONE_NEWNET) == 0, 'create second private network namespace')!
 	second := route_socket()!
 	defer { C.close(second) }
 	check_flags(first, true)!
 	check_flags(second, false)!
-	check_ack(second, set_link(true), 0)!
+	second_udp := udp_socket(0)!
+	defer { C.close(second_udp) }
+	set_admin(false)!
+	set_udp_link(second_udp, true, C.EPERM)!
+	check_flags(second, false)!
+	set_admin(true)!
+	set_udp_link(second_udp, true, 0)!
+	check_flags(second, true)!
+	report(serial, 'HWTEST CASE UDP ioctl changes loopback with namespace capability')
 	check_ack(first, set_link(false), 0)!
 	check_flags(first, false)!
 	check_flags(second, true)!
 	report(serial, 'HWTEST CASE route socket retains its network namespace')
+	second_sender := udp_socket(0)!
+	defer { C.close(second_sender) }
+	require(C.bind(second_udp, voidptr(&address), sizeof(C.sockaddr_in)) == 0, 'bind second private UDP receiver at the same port')!
+	require(C.bind(second_sender, voidptr(&address), sizeof(C.sockaddr_in)) == -1 && errnum() == C.EADDRINUSE,
+		'duplicate UDP bind conflicts in the same namespace')!
+	require(udp_send(second_sender, &address, 'second') == 6, 'send in second network namespace')!
+	udp_receive(second_udp, 'second')!
+	udp_queue_limit(second_udp, second_sender, &address, reference)!
+	report(serial, 'HWTEST CASE UDP maximum datagram and receive queue budget')
+	udp_empty(first_udp)!
+	udp_empty(host_udp)!
+	if !reference {
+		require(udp_send(first_sender, &address, 'down') == -1 && errnum() == C.ENETUNREACH,
+			'first UDP descriptor follows its namespace link down')!
+	}
+	check_ack(first, set_link(true), 0)!
+	if !reference {
+		check_ack(first, ipv4_request(delete_addr), 0)!
+		require(udp_send(first_sender, &address, 'unassigned') == -1 && errnum() == C.ENETUNREACH,
+			'first UDP descriptor requires a configured IPv4 address')!
+		check_ack(first, ipv4_request(add_addr), 0)!
+	}
+	require(udp_send(first_sender, &address, 'first') == 5, 'first UDP descriptor follows its namespace link up')!
+	udp_receive(first_udp, 'first')!
+	udp_empty(second_udp)!
+	udp_empty(host_udp)!
+	mut outside := address
+	outside.sin_addr.s_addr = C.htonl(0xc0000201)
+	require(udp_send(second_sender, &outside, 'unroutable') == -1 && errnum() == C.ENETUNREACH,
+		'private UDP has no route to a non-loopback address')!
+	require(udp_send(host_udp, &address, 'host') == 4, 'inherited host descriptor sends to host loopback')!
+	udp_receive(host_udp, 'host')!
+	udp_empty(first_udp)!
+	udp_empty(second_udp)!
+	report(serial, 'HWTEST CASE UDP sockets retain their network namespace and isolate ports')
+	exercise_udp_churn(serial, reference)!
 
 	set_admin(false)!
 	check_ack(second, set_link(false), -C.EPERM)!
@@ -280,6 +584,12 @@ fn exercise(serial i32, reference bool) ! {
 	}
 }
 
+fn configure_reference_host() ! {
+	fd := route_socket()!
+	defer { C.close(fd) }
+	check_ack(fd, set_link(true), 0)!
+}
+
 fn main() {
 	reference := os.args.contains('--reference')
 	serial := if reference { i32(1) } else { C.open(serial_device, C.O_WRONLY, 0) }
@@ -289,6 +599,13 @@ fn main() {
 		report(serial, 'HWTEST FAIL could not mount procfs (${errnum()})')
 		C.reboot(C.RB_POWER_OFF)
 		return
+	}
+	if reference {
+		configure_reference_host() or {
+			report(serial, 'HWTEST FAIL initial Linux loopback ${err}')
+			C.reboot(C.RB_POWER_OFF)
+			return
+		}
 	}
 	child := i32(C.fork())
 	if child == 0 {

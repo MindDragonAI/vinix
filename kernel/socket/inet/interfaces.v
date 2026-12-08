@@ -93,6 +93,16 @@ pub fn loopback_state(namespace &proc.Namespace) u32 {
 	}
 }
 
+pub fn loopback_link_state(state u32, up bool) u32 {
+	if !up {
+		return state & ~iff_up
+	}
+	if state & iff_up == 0 {
+		return state | iff_up | loopback_ipv4_configured
+	}
+	return state
+}
+
 // Route netlink supplies its socket's namespace and the state staged by the
 // current datagram. Other interface readers use the published state.
 pub fn interfaces_in_namespace(namespace &proc.Namespace, state u32) []Interface {
@@ -149,6 +159,7 @@ pub fn prefix_length(netmask u32) u8 {
 const siocgifname = u64(0x8910)
 const siocgifconf = u64(0x8912)
 const siocgifflags = u64(0x8913)
+const siocsifflags = u64(0x8914)
 const siocgifaddr = u64(0x8915)
 const siocgifbrdaddr = u64(0x8919)
 const siocgifnetmask = u64(0x891b)
@@ -266,6 +277,37 @@ fn interface_list_ioctl(namespace &proc.Namespace, argp voidptr) ?int {
 // about one interface, named in the ifreq (or, for SIOCGIFNAME, numbered).
 pub fn interface_ioctl(request u64, argp voidptr) ?int {
 	return interface_ioctl_in_namespace(current_network_namespace(), request, argp)
+}
+
+// Called on a private UDP descriptor, which pins the interface's namespace.
+fn set_private_loopback_flags(mut namespace proc.Namespace, argp voidptr) ?int {
+	mut req := IfReq{}
+	if !usercopy.copy_from_user(unsafe { &req }, u64(argp), sizeof(IfReq)) {
+		errno.set(errno.efault)
+		return none
+	}
+	proc.lock_table()
+	admin := proc.has_namespace_capability(proc.current_thread().process, proc.cap_net_admin,
+		namespace.owner_user)
+	proc.unlock_table()
+	if !admin {
+		errno.set(errno.eperm)
+		return none
+	}
+	if !name_matches(&req, 'lo') {
+		errno.set(errno.enodev)
+		return none
+	}
+	flags := u32(req.value[0]) | (u32(req.value[1]) << 8)
+	if flags & ~lo_flags != 0 {
+		errno.set(errno.eopnotsupp)
+		return none
+	}
+	namespace.lock.acquire()
+	state := loopback_link_state(loopback_state(namespace), flags & iff_up != 0)
+	katomic.store(mut &namespace.net_loopback, state)
+	namespace.lock.release()
+	return 0
 }
 
 pub fn interface_ioctl_in_namespace(namespace &proc.Namespace, request u64, argp voidptr) ?int {

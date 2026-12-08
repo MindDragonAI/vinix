@@ -113,6 +113,10 @@ pub fn is_structured_ip_option(level int, option int) bool {
 }
 
 pub fn (mut this InetSocket) set_structured_ip_option(level int, option int, value u64, length u32) ? {
+	if this.private_udp != unsafe { nil } {
+		errno.set(errno.enoprotoopt)
+		return none
+	}
 	storage := C.vinix_stack_alloc(20)
 	unsafe { C.memset(storage, 0, 20) }
 	minimum := if level == 41 && (option == 20 || option == 21) {

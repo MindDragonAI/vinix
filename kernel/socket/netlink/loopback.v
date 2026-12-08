@@ -49,13 +49,8 @@ fn loopback_change(kind u16, flags u16, req voidptr, length u64, state &u32) i32
 	if is_link {
 		if index == 0 && !named { return -enodev }
 		if read_u32(req, 28) != inet.iff_up { return -eopnotsupp }
-		if read_u32(req, 24) & inet.iff_up != 0 {
-			if unsafe { *state } & inet.iff_up == 0 {
-				unsafe { *state = *state | inet.iff_up | inet.loopback_ipv4_configured }
-			}
-		} else {
-			unsafe { *state = *state & ~inet.iff_up }
-		}
+		up := read_u32(req, 24) & inet.iff_up != 0
+		unsafe { *state = inet.loopback_link_state(*state, up) }
 		return 0
 	}
 	if !addressed { return -i32(errno.einval) }

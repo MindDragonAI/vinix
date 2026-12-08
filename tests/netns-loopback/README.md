@@ -12,10 +12,21 @@ and a later `unshare`. Link and address changes require `CAP_NET_ADMIN`
 over the socket's namespace at both open and send. The operation works
 before the new user namespace's ID maps are written, as in bubblewrap.
 Vinix publishes the change only after any reply fits in the socket queue.
-Private IP packet I/O and veth remain open.
+
+A private network namespace supports IPv4 UDP through loopback after the
+link comes up and has an IPv4 address. Each namespace has its own port
+bindings and ephemeral ports. A UDP socket stays with the namespace
+where it opened, including across descriptor inheritance and `unshare`.
+`SIOCSIFFLAGS` on that socket can set loopback's up flag when the caller
+has `CAP_NET_ADMIN` over the socket's namespace.
+The receive queue accounts for both datagram bytes and allocator rounding.
+External routing, TCP, IPv6 packet delivery and veth remain open.
+
 [Linux loopback device initialization](https://codebrowser.dev/linux/linux/drivers/net/loopback.c.html#loopback_net_init)
 [Linux IPv4 loopback address configuration](https://codebrowser.dev/linux/linux/net/ipv4/devinet.c.html#L1610)
 [Linux netlink capabilities](https://codebrowser.dev/linux/linux/net/netlink/af_netlink.c.html#__netlink_ns_capable)
+[Linux UDP socket behavior](https://man7.org/linux/man-pages/man7/udp.7.html)
+[Linux interface ioctls](https://man7.org/linux/man-pages/man7/netdevice.7.html)
 
 Build each kernel in an isolated worktree. Run the native fixture with fresh
 state directories. It drops to UID/GID 1000 before creating the two private
@@ -30,6 +41,10 @@ v -cc cc -path '@vlib|@vmodules|tests/hardware-platform' run \
 v -cc cc -path '@vlib|@vmodules|tests/hardware-platform' run \
   tests/netns-loopback/run.v --arch x86_64 --kernel /path/to/x86/kernel/bin/vinix \
   --state-dir /external/loopback-x86
+
+v -cc cc run tests/netns-loopback/slab-retention.v \
+  /external/loopback-arm/netns-loopback/serial.log \
+  /external/loopback-x86/netns-loopback/serial.log
 ```
 
 ## 8 December 2026 qualification
@@ -54,3 +69,30 @@ and run on the same native kernels. Independent boot-media readback matched
 each kernel, runtime, fixture and OCI configuration. The eight-entry
 `OCI-SHA256SUMS` in the same audit directory has digest
 `9ee45c859b28063710ebd7b2b6562840819c618945ef4a2b1e3f37f041874701`.
+
+## Private IPv4 UDP qualification
+
+AArch64 HVF and x86-64 TCG verified same-port isolation among the host and
+two private namespaces, descriptor ownership, connected peer filtering,
+empty records, truncated reads and the 65,507-byte IPv4 UDP payload limit.
+Once the receive queue reached its allocation budget, it preserved the
+queued records and accepted new records after draining. Ubuntu Linux
+`6.8.0-147-generic` passed the common checks with the identical AArch64
+fixture ELF.
+
+Both native kernels passed two 200-cycle UDP open, send and close loops.
+Every slab class kept its live object count. Large allocation pages and
+the write-after-free counter also stayed flat. The 1,536-byte class kept
+one additional backing page after the first loop and stayed flat after the
+second. Both kernels passed the user-namespace regression, including its
+100-cycle check, and signed stock rootless `crun` passed create, state,
+forced delete and run. The allocation scan matched all 201 baseline counts
+and 164 pre-existing allowlist exceptions.
+
+Stopped media readback matched both native kernels, both UDP fixtures,
+the Linux fixture, the rootless `crun` configuration and runtime, and the
+user-namespace regression fixtures. The archive at
+`~/.local/state/vinix/section17-private-ipv4-udp.Wo42eI` records the tested
+patch against `7ae2dc479`. Extracting `qualification.tar.zst` reproduced all
+83 entries in `contents.sha256`. The `SHA256SUMS` digest is
+`d3e23a57f3127da7a0c6ddfb7f209b73834616958db932211439e459fe42158c`.
