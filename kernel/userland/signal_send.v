@@ -504,7 +504,8 @@ fn signal_thread(tgid int, tid int, signal int) (u64, u64) {
 		return 0, 0
 	}
 
-	source := sender_source(proc.si_tkill, target.process)
+	mut source := sender_source(proc.si_tkill, target.process)
+	source.self_directed = voidptr(target) == voidptr(proc.current_thread())
 	sendsig_from(target, u8(signal), unsafe { &source })
 
 	return 0, 0

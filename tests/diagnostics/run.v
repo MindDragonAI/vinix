@@ -217,6 +217,14 @@ fn main() {
 				'HWTEST SYSCALL POLICY CRASH EXPORT PASS', 'HWTEST PASS syscall-policy-crash']
 			ending:   .poweroff
 			timeout:  30
+		}, hwhost.Scenario{
+			name:     'self-abort-crash'
+			about:    'private crash stacks for fatal thread-directed self-aborts'
+			arches:   ['aarch64', 'x86_64']
+			required: ['HWTEST START self-abort-crash', 'HWTEST SELF ABORT CRASH PASS',
+				'HWTEST PASS self-abort-crash']
+			ending:   .poweroff
+			timeout:  55
 		}]
 	}
 	exit(hwhost.run_suite(suite, os.args[1..], @FILE))

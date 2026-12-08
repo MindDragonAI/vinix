@@ -50,7 +50,7 @@ struct CrashSummary {
 }
 
 fn validate_crash(record &CrashRecord) ! {
-	if record.pid <= 0 || record.accounting_id == 0 || record.signal !in [4, 5, 7, 8, 11, 31]!
+	if record.pid <= 0 || record.accounting_id == 0 || record.signal !in [4, 5, 6, 7, 8, 11, 31]!
 		|| record.frame_count == 0 || record.frame_count > task_stack_limit || record.reserved != 0 {
 		return error('invalid retained user crash record')
 	}

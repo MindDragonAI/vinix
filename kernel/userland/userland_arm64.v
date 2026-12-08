@@ -462,6 +462,9 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
 			if which == int(fault_signal) {
 				exit_with_hardware_fault(u8(which), context, fault_code, fault_address, esr)
 			}
+			if which == sigabrt && timer_info.self_directed {
+				exit_signal(u8(which), FaultFrame{pc: context.pc, sp: context.sp, fp: context.x29})
+			}
 			exit_with_fatal_signal(u8(which))
 		}
 		return

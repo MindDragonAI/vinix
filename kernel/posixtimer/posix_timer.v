@@ -77,6 +77,7 @@ pub:
 	overrun int
 	// Or a sender's (see proc.SignalSource): code, pid, uid and value.
 	sent bool
+	self_directed bool
 	pid  i32
 	uid  u32
 }
@@ -604,6 +605,7 @@ pub fn take_signal_info(mut thrd proc.Thread, signum int, shared bool) SignalInf
 	if thrd.claimed_sent {
 		return SignalInfo{
 			sent: true
+			self_directed: source.self_directed
 			code: int(source.code)
 			pid: source.pid
 			uid: source.uid

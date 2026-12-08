@@ -708,6 +708,7 @@ fn test_scenario(name string) ! {
 		'thread-page-faults' { test_thread_page_faults_guest()! }
 		'thread-security' { test_thread_security_guest()! }
 		'syscall-policy-crash' { test_syscall_policy_crash()! }
+		'self-abort-crash' { test_self_abort_crashes()! }
 		else { return error('unknown diagnostics scenario') }
 	}
 }

@@ -15,6 +15,7 @@ pub mut:
 	pid     i32
 	uid     u32
 	map_uid bool
+	self_directed bool // Kernel-set on tkill/tgkill from the target thread.
 	value   u64
 }
 

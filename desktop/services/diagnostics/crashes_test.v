@@ -20,11 +20,10 @@ fn test_retained_crash_abi_and_metadata() ! {
 	assert crash.accounting_id == '9007199254740993'
 	assert crash.uptime_ms == 9
 	assert crash.frames == ['0x10', '0x2345']
-	policy_record := CrashRecord{
-		...record
-		signal: 31
+	for signal in [6, 31] {
+		signal_record := CrashRecord{...record, signal: signal}
+		assert decode_crash(&signal_record)!.signal == signal
 	}
-	assert decode_crash(&policy_record)!.signal == 31
 }
 
 fn test_retained_crash_rejects_invalid_frame_count_and_stale_addresses() {

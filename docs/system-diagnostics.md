@@ -1666,6 +1666,11 @@ pointer. The readable frame chain can contribute up to 15 more validated
 executable addresses from resident pages. The kernel applies the dumpability
 requirement to every record, including those read by root.
 
+A fatal default `SIGABRT` also records a stack when a thread signals itself
+with `tkill` or `tgkill` and receives the signal on the way back to userspace.
+This covers libc `abort()` when it terminates through that signal. The initial
+address comes from the saved userspace context at delivery.
+
 The read-only command returns version 1 JSON. Each record contains the
 PID, signal, boot-local `accounting_id`, uptime in milliseconds, and the
 addresses. Use the accounting ID to match a record to the exit summary.
@@ -1695,6 +1700,15 @@ The export omits addresses, process identifiers and timestamps. An empty
 `signals` list means no accessible samples match the requested window.
 Use `export-failures` to include other retained signal deaths and nonzero
 exits.
+
+#### Self-abort crash qualification
+
+Run `--scenario self-abort-crash` with a kernel and diagnostics build that
+support self-abort stacks. The fixture checks libc `abort()`, both thread
+signal syscalls, the exact saved return address after `tkill`, and the
+matching retained exit identity. It also checks a handled signal, a
+process-directed signal, signals sent by another thread or process, and
+access restrictions for an ordinary account and a non-dumpable process.
 
 ## Verification
 
