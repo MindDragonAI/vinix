@@ -137,7 +137,7 @@ builders ignore legacy unpacked indexes. Missing inputs go into private
 storage and enter the cache after the selected packages verify. Remove a
 rejected cache file and rerun to fetch it again. Remove both compressed
 indexes together when selecting a newer Alpine snapshot.
-[Official Alpine 3.21 public keys](https://github.com/alpinelinux/aports/tree/3.21-stable/main/alpine-keys)
+[Official Alpine 3.21 public keys](https://github.com/alpinelinux/aports/tree/3.21-stable/main/alpine-keys) · [Qualification](#base-toolchain-and-utilities-authentication-qualification)
 
 ### Authenticate the network tools layer
 
@@ -919,6 +919,34 @@ The complete retained evidence is at
 `section18-alpine-userland.Pi9tSd.inventory.json` was recorded and verified
 with `tests/packages/wine-workspace-archive.v`. Its SHA-256 is
 `33a80a5939dbcc24605bd84e1004b1a7d2ab9bdd0d216d2c874aef3b4febaf60`.
+
+### Base toolchain and utilities authentication qualification
+
+Revision `9cbee1d014a6a0aea6db90d69f90fd0b99215e74` produced byte-identical
+archives in two independent offline runs per architecture. The fixtures
+varied source paths, input timestamps, time zones and umasks. AArch64's
+devtools archive contained 4,292 members and recorded 29 toolchain APKs.
+The AMD64 base contained 7,159 members and recorded 23 toolchain APKs and
+12 utility APKs. Both fixtures compared the receipt digests to the cached APKs.
+
+Both builders rejected an altered signed community index and an altered APK
+payload before extraction. The rejection preserved the prior archive,
+staging marker, toolchain receipt and package list and removed the private
+workspace. Both builders also preserved the previous archive when rejecting
+an invalid epoch. Five native resolver, provenance and archive test files
+passed. A separate AArch64 run verified 31 selected APKs and populated an
+empty index cache with byte-identical signed downloads from a local mirror.
+
+An additional AArch64 base-only initramfs carried the three staged Alpine
+receipts byte for byte. Its archive, verification logs and checksum list
+`arm-full.sha256` are beside the reproducibility evidence.
+
+The independent builds, signed inputs, source snapshots and logs are in
+`~/.local/state/vinix/section18-alpine-base-auth.2bkr46/alpine-base-authentication.tar.gz`.
+The archive SHA-256 is
+`24e606b39da7dd3f68ad8ae2802ca5cd21218dbf7106d9005e33885a1771b520`.
+The archive checker matched the complete typed inventory to the original
+evidence tree, and a fresh restoration reproduced every file.
 
 ### Base minirootfs verification
 
