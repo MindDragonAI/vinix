@@ -454,6 +454,33 @@ login phases. The 12-entry `TRACE-CONTROL-SHA256SUMS` in the same audit
 directory verified with SHA-256
 `4820adfe77e4703e155f0c215efc2583909c3de63a8029c0f67ae781d0f44d31`.
 
+#### Installed exact-modloop replay
+
+On 8 December 2026, signed QEMU 9.1.2 ran the same SATA fixture on
+installed x86-64 Vinix as UID/GID 1000 after the JIT approval check.
+Alpine Virt 3.22.2 booted Linux 6.12.51-0-virt from `/dev/sr0`, found
+the managed VirtIO disk and installed all 28 live-root packages. OpenRC
+0.62.6 verified and mounted `/media/cdrom/boot/modloop-virt` and started
+BusyBox `mdev`. The last serial line was the hardware-scan banner. That
+banner precedes USB sysfs discovery, USB uevent triggers and `mdev -s`.
+The first boot reached the 1,800-second login deadline, then QEMU stopped
+with exit code zero. Interactive login and the second cold boot remain
+open. [Alpine's `mdev` service](https://github.com/alpinelinux/aports/blob/3.22-stable/main/busybox/mdev.initd#L17-L26)
+
+Independent stopped VJFS readback recovered the ISO, qcow2, configuration,
+exit record and both logs. Both login completion markers were absent. The
+ISO matched the staged bytes, including the GRUB configuration and the
+original signed modloop. `qemu-img check` passed and two independent reads
+confirmed all 512 bytes of the marker sector were zero. The compressed
+outer fixture ISO and stopped Vinix disk restored byte for byte, and a
+fresh trace export from the restored disk matched all six recovered files
+and both inventories.
+
+The native fixture used `eafd50517` and the readback used `56693aa9a`.
+The 45-entry `NATIVE-SHA256SUMS` under
+`~/.local/state/vinix/section17-explicit-modloop.zwaG3S` verified with
+SHA-256 `21a5334a97d8cc3c279211673bcfb33115012b861e4c2970768c457e4b0216ad`.
+
 ## x86-64 direct Linux persistence
 
 Use the inputs from the x86-64 installed VM media check and pass
