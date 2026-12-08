@@ -3203,6 +3203,10 @@ records the native workflows and the remaining acceptance gates.
   allocation counts flat across 400 lifecycle cycles. The same kernels
   passed rootless `crun`, delegated PID limits with rootless `runc`, and
   the existing network-option suite.
+  [Private TCP procfs inventory](tests/netns-loopback/README.md#private-tcp-procfs-qualification)
+  keeps the opener's namespace across `dup`, `fork`, and `unshare`.
+  Both architectures matched listeners and connections to their live
+  inodes and verified row removal on final close and failed accept.
   The [OCI overlay workload](tests/development/oci.md#overlay-storage-qualification)
   verified copy-up, whiteouts, and retained upper-directory changes after
   deletion and remount on both Vinix architectures.
@@ -3336,6 +3340,10 @@ records the native workflows and the remaining acceptance gates.
   and finished the BusyBox device scan. OpenRC was loading hardware drivers
   when the 1,800-second login deadline expired. Stopped-disk checks confirmed
   a clean qcow2 and a zeroed marker sector.
+  The [explicit-driver diagnostic](tests/development/vm-installed-host.md#explicit-optical-drivers-control)
+  uses Alpine's `noautodetect` boot option after explicitly loading the
+  required modules. Two macOS-hosted boots reached login and verified the
+  same read-only ISO, clean shutdown and exact disk sector.
   The [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
