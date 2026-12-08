@@ -504,6 +504,22 @@ and an explicit modloop path. The 26-entry `COLDPLUG-HOST-SHA256SUMS` in
 the same audit directory verified with SHA-256
 `d364c29060c45bb9e0b878d4bb22bc54d235de534f5e4813dda448a09905f575`.
 
+#### Interrupted installed coldplug replay
+
+An installed x86-64 Vinix replay of the same diagnostic ISO was interrupted
+before its login deadline. The stopped disk retained 16 KiB of Alpine serial
+output, ending partway through the devtmpfs initialization line at kernel
+time 28.803 seconds. The manager exit record and both phase markers were
+absent. The persisted output gives no verdict for OpenRC or serial login.
+
+The recovered SATA ISO matched the staged diagnostic ISO byte for byte.
+The extracted qcow2 passed `qemu-img check`, and `qemu-img dd` and `qemu-io`
+independently confirmed that all 512 marker-sector bytes were zero. The
+compressed outer fixture ISO and interrupted Vinix disk restored with the
+same SHA-256 digests as the originals. The 38-entry `SHA256SUMS` under
+`~/.local/state/vinix/section17-coldplug-interrupted.1lFum9` verified with
+SHA-256 `7befa0f5e16e127dae9dce5f96bbba0118c10b176db29287e0d085a0dcb92acb`.
+
 ## x86-64 direct Linux persistence
 
 Use the inputs from the x86-64 installed VM media check and pass
