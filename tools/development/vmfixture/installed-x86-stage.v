@@ -9,7 +9,7 @@ import tools.development.devcore
 import tools.development.vmcore
 import tools.development.vmfixture.guestsetup
 
-const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256 | --direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT CLIENT_SHA256 | [--early-console [--debug-init]] [--sata-optical]]'
+const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256 | --direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT CLIENT_SHA256 | [--early-console [--debug-init]] [--explicit-modloop] [--sata-optical]]'
 const probe_cmdline = 'console=ttyS0,115200 earlycon=uart8250,io,0x3f8,115200n8 nokaslr rdinit=/init panic=1'
 
 fn checked(args []string, log string) ! {
@@ -193,13 +193,16 @@ fn stage_direct_probe(alpine string, root string, state string, agent_repo devco
 fn stage(args []string) ! {
 	if args.len < 9 { return error(usage) }
 	sata_optical := args.len > 9 && args.last() == '--sata-optical'
-	end := args.len - int(sata_optical)
+	optical_end := args.len - int(sata_optical)
+	explicit_modloop := optical_end > 9 && args[optical_end - 1] == '--explicit-modloop'
+	end := optical_end - int(explicit_modloop)
 	options := args[9..end]
-	network := !sata_optical && options.len == 5 && options[0] == '--direct-network'
-	agent := network || !sata_optical && options.len == 3 && options[0] == '--direct-agent'
+	optical := sata_optical || explicit_modloop
+	network := !optical && options.len == 5 && options[0] == '--direct-network'
+	agent := network || !optical && options.len == 3 && options[0] == '--direct-agent'
 	agent_repo := if agent { devcore.Pin{os.real_path(options[1]), options[2]} } else { devcore.Pin{} }
 	client := if network { devcore.Pin{os.real_path(options[3]), options[4]} } else { devcore.Pin{} }
-	direct := agent || options == ['--direct-probe'] && !sata_optical
+	direct := agent || options == ['--direct-probe'] && !optical
 	if !direct && options !in [[]string{}, ['--early-console'], ['--early-console', '--debug-init']] {
 		return error(usage)
 	}
@@ -254,8 +257,18 @@ fn stage(args []string) ! {
 		grub := state + '/grub.cfg'
 		kernel_log := if options.len > 0 { 'earlycon=uart8250,io,0x3f8,115200n8' } else { 'quiet' }
 		discovery := if options.len == 2 { ' debug_init' } else { '' }
+		modloop := if explicit_modloop { ' modloop=/boot/modloop-virt' } else { '' }
 		optical_driver := if sata_optical { 'ahci' } else { 'virtio_scsi' }
-		os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,${optical_driver} console=ttyS0,115200 ${kernel_log}${discovery}\n initrd /boot/initramfs-virt\n}\n')!
+		if explicit_modloop {
+			// OpenRC accepts a literal path relative to the mounted boot medium.
+			// Require the exact object on the pinned ISO before generating GRUB.
+			file := state + '/optical-modloop-virt'
+			checked(['xorriso', '-osirrox', 'on', '-indev', alpine.path, '-extract',
+				'/boot/modloop-virt', file], state + '/optical-modloop.log')!
+			if !os.is_file(file) || os.file_size(file) == 0 { return error('missing Alpine modloop image') }
+			inputs << devcore.Pin{file, devcore.file_hash(file)!}
+		}
+		os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,${optical_driver} console=ttyS0,115200 ${kernel_log}${discovery}${modloop}\n initrd /boot/initramfs-virt\n}\n')!
 		checked(['xorriso', '-return_with', 'FAILURE', '32', '-indev', alpine.path, '-outdev',
 			root + iso, '-map', grub, '/boot/grub/grub.cfg', '-boot_image', 'any', 'replay'],
 			state + '/media.log')!

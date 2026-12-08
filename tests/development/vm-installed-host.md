@@ -223,6 +223,12 @@ the Q35 AHCI controller and load Alpine's AHCI driver at boot. The target
 disk remains VirtIO. The fixture follows new serial output while waiting for
 markers, including markers split across reads.
 
+Use `--early-console --explicit-modloop --sata-optical` to give Alpine's
+OpenRC service the exact `/boot/modloop-virt` path on the read-only boot
+media. The stager requires that image on the pinned ISO and changes the
+GRUB command line. OpenRC then verifies and mounts the named image directly.
+[Alpine 3.22 modloop service](https://github.com/alpinelinux/aports/blob/3.22-stable/main/openrc/modloop.initd)
+
 Use `--readback STOPPED_STATE --x86-media` for a separate host readback
 after both media markers have been recorded and the Vinix host has shut
 down. Set `CC_X86_64`, `VINIX_DEBUGFS` or `VINIX_QEMU_IMG` when the
@@ -414,6 +420,27 @@ The replays used source revision `6c4df27d0`. The 161-entry
 SHA-256 `f795316e97104b9444b66159a80dbbb1b241544d2aed9debaf8e84fd6a3fa016`.
 It includes both host logins, both native timeout transcripts, the staged
 input pins, independent readbacks and exact stopped Vinix disk archives.
+
+#### Exact modloop path on the SATA optical fixture
+
+On 8 December 2026, both macOS QEMU 11.1.3 cold boots of the Alpine Virt
+3.22.2 SATA fixture passed with `--early-console --explicit-modloop
+--sata-optical`. OpenRC selected `/media/cdrom/boot/modloop-virt`, recorded
+signature verification and completed the mount on both boots. Both serial
+logins worked. Each guest verified that `/dev/sr0` was mounted read-only,
+and the second reproduced the exact VirtIO marker sector. `qemu-img check`
+passed after both shutdowns. Installed x86-64 Vinix still needs both
+interactive logins and cold disk verification.
+
+Stopped ISO readback matched the generated GRUB configuration and the
+original 20 MiB modloop image. The stager refused a correctly pinned ISO
+with the modloop removed and refused the option in direct-boot mode.
+The 28-entry `HOST-SHA256SUMS` under
+`~/.local/state/vinix/section17-explicit-modloop.zwaG3S` verified with
+SHA-256 `f020dffd198cd1cc5a345d00779c1cab19626c7ea77f0ca68855a5f79ea1b9cc`.
+The ISO patch in `media/installer.iso.zst.patch` reconstructs the exact
+transformed ISO with `zstd -d --patch-from=ORIGINAL` against the pinned
+Alpine ISO named in `media/inputs.json`.
 
 ## x86-64 direct Linux persistence
 
