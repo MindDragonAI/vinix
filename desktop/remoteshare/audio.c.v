@@ -28,6 +28,7 @@ pub enum AudioPhase {
 	playing
 	complete
 	failed
+	expired
 }
 
 struct AudioPlayback {
@@ -41,6 +42,11 @@ mut:
 }
 
 pub fn (s &Server) audio_phase() AudioPhase { return s.audio.phase }
+
+pub fn (s &Server) audio_remaining_ms(now i64) i64 {
+	if s.audio.phase != .waiting || now >= s.audio.transfer.deadline { return 0 }
+	return s.audio.transfer.deadline - now
+}
 
 // Consume the observed playback result independently of the upload reply.
 pub fn (mut s Server) take_audio_playback_completed() bool {
@@ -152,7 +158,7 @@ fn (mut a AudioPlayback) tick(viewer int, now i64) bool {
 	if now >= a.transfer.deadline {
 		expired := a.phase == .waiting && (a.transfer.peer < 0
 			|| sessionipc.desktop_peer_connected(a.transfer.peer))
-		a.finish(.failed)
+		a.finish(if expired { .expired } else { .failed })
 		return expired
 	}
 	if a.phase == .waiting {

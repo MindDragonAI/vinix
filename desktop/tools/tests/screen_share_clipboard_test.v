@@ -959,11 +959,13 @@ fn test_incoming_file_labels_are_translated_and_renderable() {
 			'tray.share.waiting_remaining', 'tray.share.confirm_remaining',
 			action_screen_share_pause_video, action_screen_share_resume_video, action_screen_share_stop,
 			'tray.share.video.paused', 'tray.share.video.paused_remaining',
-			'tray.share.audio.complete', 'tray.share.audio.failed']! {
+			'tray.share.audio.complete', 'tray.share.audio.failed', 'tray.share.audio.expired',
+			'tray.share.audio.waiting_remaining']! {
 			text := desktop_translation(language, key)
 			assert text.len > 0, '${language.code()} ${key} lacks a label'
 			if key in ['tray.share.control', 'tray.share.control_revoked', action_screen_share_approve_timed,
-				action_screen_share_limit_view, action_screen_share_shorten_view, 'tray.share.timed_active']! {
+				action_screen_share_limit_view, action_screen_share_shorten_view, 'tray.share.timed_active',
+				'tray.share.audio.expired']! {
 				for scale in [1, 2]! {
 					desktop := Desktop{fonts: fonts, canvas: Canvas{scale: scale}}
 					width := desktop.face_for(ui.TextStyle{size: 12}).text_width(text)
@@ -982,10 +984,11 @@ fn test_incoming_file_labels_are_translated_and_renderable() {
 			}
 		}
 		for index, key in ['tray.share.timed_remaining', 'tray.share.waiting_remaining',
-			'tray.share.confirm_remaining', 'tray.share.video.paused_remaining']! {
+			'tray.share.confirm_remaining', 'tray.share.video.paused_remaining',
+			'tray.share.audio.waiting_remaining']! {
 			text := desktop_translation(language, key)
 			assert text.contains('{0}')
-			timed := tr_substitute(text, ['15:00', '2:00', '0:30', '15:00']![index], '', '')
+			timed := tr_substitute(text, ['15:00', '2:00', '0:30', '15:00', '0:30']![index], '', '')
 			for scale in [1, 2]! {
 				desktop := Desktop{fonts: fonts, canvas: Canvas{scale: scale}}
 				assert desktop.face_for(ui.TextStyle{size: 12}).text_width(timed) <= tray_flyout_width - 28, '${language.code()} ${key} does not fit the panel'
@@ -1059,17 +1062,38 @@ fn test_audio_clip_needs_local_panel_action_and_revokes_on_close() ! {
 	require_screen_share_records(desktop.home, .screen_share_audio_receive_expired, 0, [])!
 
 	desktop.tray.flyout = .share
-	desktop.handle_tray_action(action_screen_share_allow_audio)
 	now := monotonic_millis()
+	desktop.handle_screen_share_action_at(action_screen_share_allow_audio, now)
+	desktop.update_screen_share_countdown(now)
+	assert desktop.screen_share_seconds == 0 && desktop.screen_share_audio_seconds == 30
+	assert desktop.screen_share_countdown_wait(5000, now + 1) == 999
+	desktop.dirty = false
+	desktop.update_screen_share_countdown(now + 1)
+	assert !desktop.dirty
+	mut waiting_controls := []ui.Element{}
+	_ = desktop.screen_share_audio_controls(mut waiting_controls, 14, 236, 40)
+	assert waiting_controls.any(it.text.contains('0:30') && it.id == frame_owned_text_id)
+	free_tree(ui.screen(0, waiting_controls))
 	mut incomplete := windowfb.connect(endpoint)!
 	defer { incomplete.close() }
 	request := 'POST /audio HTTP/1.0\r\nContent-Length: 32\r\n\r\nprivate audio bytes!'
 	assert desktop_write_all(incomplete.fd, request.str, u64(request.len))
 	desktop.tick_screen_share_at(false, now)
 	assert desktop.screen_share.audio_phase() == .waiting && !os.exists(endpoint)
+	desktop.update_screen_share_countdown(now + 29_999)
+	assert desktop.dirty && desktop.screen_share_audio_seconds == 1
+	assert desktop.screen_share_countdown_wait(5000, now + 29_999) == 1
 	desktop.tick_screen_share_at(false, now + 30_000)
 	desktop.tick_screen_share_at(false, now + 30_001)
-	assert desktop.screen_share.audio_phase() == .failed && desktop.screen_share.phase() == .sharing
+	desktop.update_screen_share_countdown(now + 30_001)
+	assert desktop.screen_share_audio_seconds == 0
+	assert desktop.screen_share.audio_phase() == .expired && desktop.screen_share.phase() == .sharing
+	mut expired_controls := []ui.Element{}
+	_ = desktop.screen_share_audio_controls(mut expired_controls, 14, 236, 40)
+	assert expired_controls.any(it.text == tr('tray.share.audio.expired'))
+	assert expired_controls.any(it.id == action_screen_share_allow_audio)
+	assert expired_controls.all(it.id != action_screen_share_cancel_audio)
+	free_tree(ui.screen(0, expired_controls))
 	mut byte := u8(0)
 	assert desktop_read(incomplete.fd, &byte, 1) == 0
 	require_screen_share_records(desktop.home, .screen_share_audio_receive_expired, 1,

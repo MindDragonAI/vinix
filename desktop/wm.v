@@ -199,6 +199,7 @@ mut:
 	screen_share_failed bool
 	screen_share_private_frame bool
 	screen_share_seconds int
+	screen_share_audio_seconds int
 	screen_share_input ScreenShareInput
 	screen_share_log_state ScreenShareLogState
 	// Cmd-Tab's session: which windows it is stepping through and whether it

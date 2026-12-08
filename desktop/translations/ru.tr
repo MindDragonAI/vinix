@@ -5656,6 +5656,9 @@ tray.share.audio.cancel
 tray.share.audio.waiting
 Ожидание звука от зрителя.
 -----
+tray.share.audio.waiting_remaining
+Ожидание аудио (ещё {0}).
+-----
 tray.share.audio.playing
 Воспроизводится звук от зрителя.
 -----
@@ -5663,4 +5666,7 @@ tray.share.audio.complete
 Аудиофрагмент воспроизведён.
 -----
 tray.share.audio.failed
-Ошибка звука или истекло время.
+Ошибка передачи звука.
+-----
+tray.share.audio.expired
+Время приёма звука истекло.

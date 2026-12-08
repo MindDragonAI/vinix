@@ -5656,6 +5656,9 @@ Cancelar audio del visor
 tray.share.audio.waiting
 Esperando el audio del visor.
 -----
+tray.share.audio.waiting_remaining
+Esperando audio (quedan {0}).
+-----
 tray.share.audio.playing
 Reproduciendo audio del visor.
 -----
@@ -5663,4 +5666,7 @@ tray.share.audio.complete
 Audio reproducido.
 -----
 tray.share.audio.failed
-El audio falló o caducó.
+Falló la transferencia de audio.
+-----
+tray.share.audio.expired
+Venció el permiso de audio.

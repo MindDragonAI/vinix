@@ -264,7 +264,7 @@ fn transfer_expiry_test(mut server remoteshare.Server, frame remoteshare.Frame) 
 	server.tick(frame, false, 60_700)
 	expired := server.take_transfer_expirations()
 	if !expired.clipboard_send || !expired.clipboard_receive || !expired.file_send || !expired.file_receive
-		|| !expired.audio_receive || server.audio_phase() != .failed || server.audio_poll_fd() != -1
+		|| !expired.audio_receive || server.audio_phase() != .expired || server.audio_poll_fd() != -1
 		|| server.phase() != .sharing || server.clipboard_phase() != .idle || server.clipboard_send_pending()
 		|| server.file_phase() != .failed || server.upload_phase() != .failed
 		|| server.take_transfer_expirations() != remoteshare.TransferExpirations{} {

@@ -5655,6 +5655,9 @@ Annuler l’audio du spectateur
 tray.share.audio.waiting
 En attente de l’extrait audio.
 -----
+tray.share.audio.waiting_remaining
+Audio en attente (reste {0}).
+-----
 tray.share.audio.playing
 Lecture de l’audio du spectateur.
 -----
@@ -5662,4 +5665,7 @@ tray.share.audio.complete
 Extrait audio lu.
 -----
 tray.share.audio.failed
-L’audio a échoué ou a expiré.
+Échec du transfert audio.
+-----
+tray.share.audio.expired
+Délai de réception audio écoulé.

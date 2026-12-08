@@ -5665,6 +5665,9 @@ Cancel viewer audio
 tray.share.audio.waiting
 Waiting for the viewer’s audio clip.
 -----
+tray.share.audio.waiting_remaining
+Waiting for audio ({0} left).
+-----
 tray.share.audio.playing
 Playing viewer audio.
 -----
@@ -5672,4 +5675,7 @@ tray.share.audio.complete
 Audio clip played.
 -----
 tray.share.audio.failed
-Audio failed or expired.
+Audio transfer failed.
+-----
+tray.share.audio.expired
+Audio approval expired.

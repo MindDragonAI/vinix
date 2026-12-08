@@ -5655,6 +5655,9 @@ tray.share.audio.cancel
 tray.share.audio.waiting
 音声を待っています。
 -----
+tray.share.audio.waiting_remaining
+音声を待っています（残り {0}）。
+-----
 tray.share.audio.playing
 音声を再生しています。
 -----
@@ -5662,4 +5665,7 @@ tray.share.audio.complete
 音声を再生しました。
 -----
 tray.share.audio.failed
-再生に失敗したか、時間切れです。
+音声の転送に失敗しました。
+-----
+tray.share.audio.expired
+音声の受信期限が切れました。

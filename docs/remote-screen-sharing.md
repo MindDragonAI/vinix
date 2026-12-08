@@ -299,9 +299,11 @@ the viewer, or stopping the share also discards the file.
 
 During a view-only share, open the red badge and select **Allow one audio
 clip**. Keep the panel and the viewer connection open. For 30 seconds, the
-desktop accepts one upload from the same SSH account. The clip plays through
-the active seat’s default sound output. It can contain up to two seconds
-(384,000 bytes) of signed 16-bit little-endian stereo PCM at 48,000 Hz.
+desktop accepts one upload from the same SSH account. The panel shows the
+remaining time until playback starts or the upload approval expires. Expiry
+closes the audio socket while the viewer stays connected. The clip plays
+through the active seat’s default sound output. It can contain up to two
+seconds (384,000 bytes) of signed 16-bit little-endian stereo PCM at 48,000 Hz.
 
 Prepare the raw clip on the viewer’s machine. For example, use FFmpeg to
 convert the first two seconds of an existing audio file.

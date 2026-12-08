@@ -5655,6 +5655,9 @@ tray.share.audio.cancel
 tray.share.audio.waiting
 正在等待查看者发送声音。
 -----
+tray.share.audio.waiting_remaining
+等待音频（剩余 {0}）。
+-----
 tray.share.audio.playing
 正在播放查看者的声音。
 -----
@@ -5662,4 +5665,7 @@ tray.share.audio.complete
 声音已播放。
 -----
 tray.share.audio.failed
-播放失败或已超时。
+音频传输失败。
+-----
+tray.share.audio.expired
+音频接收许可已过期。

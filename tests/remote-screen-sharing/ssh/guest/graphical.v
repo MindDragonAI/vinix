@@ -584,7 +584,7 @@ fn graphical_pause(active string, uid u32) ! {
 	report('GRAPHICAL SSH owner-only journal contains two pauses, one resume and one lock stop')
 }
 
-fn graphical_pause_audio(path string, active string, uid u32) ! {
+fn graphical_pause_audio(path string, active string, uid u32, expire_first bool) ! {
 	journal := '/home/${owner}/.vinix-diagnostics/events.jsonl'
 	audio := path + '-audio'
 	wait_sharing_record(journal, 'screen_share_video_paused', 1)!
@@ -593,14 +593,34 @@ fn graphical_pause_audio(path string, active string, uid u32) ! {
 	wait_path(audio, true, sessionipc.monotonic_millis() + 20000)!
 	wait_sharing_record(journal, 'screen_share_audio_receive_approved', 1)!
 	report('GRAPHICAL SSH local paused audio consent opened')
+	if expire_first {
+		wait_sharing_record_for(journal, 'screen_share_audio_receive_expired', 1, 40_000)!
+		if os.exists(audio) || os.read_file(active)!.trim_space() != uid.str() {
+			return error('audio expiry left the socket open or lost the active desktop')
+		}
+		report('GRAPHICAL SSH audio approval expired with the desktop seat active')
+		wait_path(audio, true, sessionipc.monotonic_millis() + 15_000)!
+		wait_sharing_record(journal, 'screen_share_audio_receive_approved', 2)!
+		report('GRAPHICAL SSH fresh audio approval opened')
+	}
 	wait_path(audio, false, sessionipc.monotonic_millis() + 15000)!
 	wait_sharing_record(journal, 'screen_share_audio_playback_completed', 1)!
 	report('GRAPHICAL SSH paused audio playback completed')
 	wait_sharing_record(journal, 'screen_share_video_resumed', 1)!
 	report('GRAPHICAL SSH local video resume recorded')
-	check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
-		'screen_share_video_paused', 'screen_share_audio_receive_approved', 'screen_share_audio_playback_completed',
-		'screen_share_video_resumed', 'screen_share_stopped', 'screen_share_stopped_session_switch'])!
+	mut expected := ['screen_share_started', 'screen_share_handshake_completed',
+		'screen_share_video_paused', 'screen_share_audio_receive_approved']
+	if expire_first { expected << ['screen_share_audio_receive_expired', 'screen_share_audio_receive_approved'] }
+	expected << ['screen_share_audio_playback_completed', 'screen_share_video_resumed',
+		'screen_share_stopped', 'screen_share_stopped_session_switch']
+	wait_path(active, false, sessionipc.monotonic_millis() + 15_000)!
+	wait_sharing_record(journal, 'screen_share_stopped_session_switch', 1)!
+	uptimes := check_sharing_records(journal, uid, expected)!
+	if expire_first {
+		elapsed := uptimes[4] - uptimes[3]
+		if elapsed < 29_900 || elapsed > 32_000 { return error('audio approval expired after ${elapsed} ms') }
+		report('GRAPHICAL SSH owner-only journal records audio expiry after ${elapsed} ms')
+	}
 	report('GRAPHICAL SSH owner-only journal contains one audio playback between pause and resume')
 }
 
@@ -860,7 +880,8 @@ fn graphical_share(uid u32) ! {
 		} $else $if graphical_ssh_pause ? {
 			graphical_pause(active, uid)!
 		} $else $if graphical_ssh_pause_audio ? {
-			graphical_pause_audio(path, active, uid)!
+			expire_first := $if graphical_ssh_expire_audio ? { true } $else { false }
+			graphical_pause_audio(path, active, uid, expire_first)!
 		} $else $if graphical_ssh_pause_clipboard ? {
 			graphical_pause_clipboard(active, uid)!
 		} $else $if graphical_ssh_pause_file ? {

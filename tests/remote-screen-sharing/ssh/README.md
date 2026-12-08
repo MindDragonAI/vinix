@@ -274,6 +274,13 @@ display pixel for pixel. Local lock closes the viewer while its SSH tunnel
 stays alive. The owner-only journal records one audio consent and playback
 completion between pause and resume, then the stop at lock.
 
+Use `--expire-audio` to observe the countdown in the sharing panel and let
+the first approval expire with video paused. The original audio forward
+refuses the retired socket, and the pending framebuffer request stays silent.
+A separate local approval permits one audible clip before the same viewer
+resumes. The guest checks the private expiry event against the 30-second
+deadline.
+
 ### Cancel all pending transfers
 
 Use `--cancel-transfers` with the graphical runner. The ordinary desktop

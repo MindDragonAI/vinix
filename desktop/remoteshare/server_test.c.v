@@ -1562,11 +1562,13 @@ fn test_audio_clip_consent_bounds_and_revoke() ! {
 	assert server.take_transfer_expirations() == TransferExpirations{}
 
 	assert server.arm_audio(230)
+	assert server.audio_remaining_ms(230) == audio_receive_ms
 	server.tick(frame, false, 229 + audio_receive_ms)
 	assert server.audio_phase() == .waiting && os.exists(endpoint)
+	assert server.audio_remaining_ms(229 + audio_receive_ms) == 1
 	assert server.take_transfer_expirations() == TransferExpirations{}
 	server.tick(frame, false, 230 + audio_receive_ms)
-	assert server.audio_phase() == .failed
+	assert server.audio_phase() == .expired && server.audio_remaining_ms(230 + audio_receive_ms) == 0
 	assert !os.exists(endpoint)
 	assert server.take_transfer_expirations() == TransferExpirations{audio_receive: true}
 	assert server.take_transfer_expirations() == TransferExpirations{}
@@ -1579,7 +1581,7 @@ fn test_audio_clip_consent_bounds_and_revoke() ! {
 	server.tick(frame, false, 31_001)
 	assert server.audio.transfer.received == 4
 	server.tick(frame, false, 31_000 + audio_receive_ms)
-	assert server.audio_phase() == .failed && server.audio.transfer.body.cap == 0
+	assert server.audio_phase() == .expired && server.audio.transfer.body.cap == 0
 	assert server.audio_poll_fd() == -1
 	mut byte := u8(0)
 	assert C.recv(incomplete.fd, &byte, 1, 0) == 0

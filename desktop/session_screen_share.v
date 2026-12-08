@@ -442,35 +442,44 @@ fn (d &Desktop) visible_screen_share_time(now i64) i64 {
 	return 0
 }
 
+fn (d &Desktop) visible_screen_share_audio_time(now i64) i64 {
+	return if d.tray.flyout == .share { d.screen_share.audio_remaining_ms(now) } else { 0 }
+}
+
 fn (mut d Desktop) update_screen_share_countdown(now i64) {
-	remaining := d.visible_screen_share_time(now)
-	seconds := int((remaining + 999) / 1000)
-	if seconds == d.screen_share_seconds { return }
+	seconds := int((d.visible_screen_share_time(now) + 999) / 1000)
+	audio_seconds := int((d.visible_screen_share_audio_time(now) + 999) / 1000)
+	share_changed := seconds != d.screen_share_seconds
+	if !share_changed && audio_seconds == d.screen_share_audio_seconds { return }
 	d.screen_share_seconds = seconds
+	d.screen_share_audio_seconds = audio_seconds
 	if d.tray.flyout == .share {
 		d.dirty = true
-	} else {
+	} else if share_changed {
 		d.damage_taskbar()
 	}
 }
 
 fn (d &Desktop) screen_share_countdown_wait(wait i64, now i64) i64 {
-	remaining := d.visible_screen_share_time(now)
-	if remaining == 0 { return wait }
-	until_next_second := (remaining - 1) % 1000 + 1
-	return if until_next_second < wait { until_next_second } else { wait }
+	mut next := wait
+	for remaining in [d.visible_screen_share_time(now), d.visible_screen_share_audio_time(now)]! {
+		if remaining == 0 { continue }
+		until_next_second := (remaining - 1) % 1000 + 1
+		if until_next_second < next { next = until_next_second }
+	}
+	return next
 }
 
 fn screen_share_duration(seconds int) string {
 	return '${seconds / 60}:${(seconds % 60):02}'
 }
 
-fn (d &Desktop) screen_share_countdown_line(label string, timed_label string, pad int, y int,
+fn screen_share_countdown_line(label string, timed_label string, seconds int, pad int, y int,
 	width int, muted bool) ui.Element {
-	if d.screen_share_seconds <= 0 {
+	if seconds <= 0 {
 		return tray_flyout_line(tr(label), pad, y, width, muted)
 	}
-	duration := screen_share_duration(d.screen_share_seconds)
+	duration := screen_share_duration(seconds)
 	text := tr_fill(timed_label, duration)
 	unsafe { duration.free() }
 	return ui.Element{
@@ -514,16 +523,16 @@ fn (d &Desktop) screen_share_controls(mut children []ui.Element, pad int, width 
 			return 108
 		}
 		.waiting {
-			children << d.screen_share_countdown_line('tray.share.waiting', 'tray.share.waiting_remaining',
-				pad, 40, width, true)
+			children << screen_share_countdown_line('tray.share.waiting', 'tray.share.waiting_remaining',
+				d.screen_share_seconds, pad, 40, width, true)
 			children << d.tray_flyout_button(action_screen_share_stop, tr('tray.share.cancel'), pad,
 				66, width)
 			return 108
 		}
 		.consent {
 			children << tray_flyout_line(tr('tray.share.viewer'), pad, 40, width, false)
-			children << d.screen_share_countdown_line('tray.share.confirm', 'tray.share.confirm_remaining',
-				pad, 58, width, true)
+			children << screen_share_countdown_line('tray.share.confirm', 'tray.share.confirm_remaining',
+				d.screen_share_seconds, pad, 58, width, true)
 			children << d.tray_flyout_button(action_screen_share_approve, tr('tray.share.approve'), pad,
 				84, width)
 			children << d.tray_flyout_button(action_screen_share_approve_timed, tr(action_screen_share_approve_timed), pad,
@@ -539,7 +548,8 @@ fn (d &Desktop) screen_share_controls(mut children []ui.Element, pad int, width 
 			if d.screen_share.timed_viewing() {
 				label := if paused { 'tray.share.video.paused' } else { 'tray.share.timed_active' }
 				remaining := if paused { 'tray.share.video.paused_remaining' } else { 'tray.share.timed_remaining' }
-				children << d.screen_share_countdown_line(label, remaining, pad, 40, width, false)
+				children << screen_share_countdown_line(label, remaining, d.screen_share_seconds,
+					pad, 40, width, false)
 			} else {
 				status := if d.screen_share.controlling() { tr('tray.share.control_active') }
 				else if paused { tr('tray.share.video.paused') }
@@ -670,13 +680,18 @@ fn (d &Desktop) screen_share_audio_controls(mut children []ui.Element, pad int, 
 			tr(action_screen_share_allow_audio), pad, y, width)
 	}
 	if phase == .idle { return y + 36 }
+	if phase == .waiting {
+		children << screen_share_countdown_line('tray.share.audio.waiting',
+			'tray.share.audio.waiting_remaining', d.screen_share_audio_seconds, pad, y + 42, width, true)
+		return y + 66
+	}
 	message := match phase {
-		.waiting { tr('tray.share.audio.waiting') }
 		.playing { tr('tray.share.audio.playing') }
 		.complete { tr('tray.share.audio.complete') }
 		.failed { tr('tray.share.audio.failed') }
-		.idle { '' }
+		.expired { tr('tray.share.audio.expired') }
+		.idle, .waiting { '' }
 	}
-	children << tray_flyout_line(message, pad, y + 42, width, phase == .failed)
+	children << tray_flyout_line(message, pad, y + 42, width, phase in [.failed, .expired]!)
 	return y + 66
 }
