@@ -3044,6 +3044,10 @@ records the native workflows and the remaining acceptance gates.
   resolved a local dependency, generated its autoloader, and reinstalled
   from the unchanged lockfile with networking disabled. All 11 project
   artifacts matched across four UID/GID 1000 workspaces on both architectures.
+  [Native GNU Fortran](tests/development/fortran.md#8-december-2026-qualification)
+  separately compiled, linked, and ran a Fortran 2018 module and program
+  in two offline UID/GID 1000 workspaces on each architecture. The module
+  interface and exact numerical readback matched across architectures.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
