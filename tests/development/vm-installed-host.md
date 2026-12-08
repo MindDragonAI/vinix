@@ -496,6 +496,9 @@ the exported qcow2, and the exact marker sector.
 The direct fixture qualifies an Alpine kernel and VirtIO disk persistence.
 The full x86-64 Alpine live-media login remains open.
 
+The same signed x86-64 QEMU runtime passed the installed
+[execution snapshot fixture](vm-live-snapshot/README.md#installed-x86-64-results-on-8-december-2026).
+
 ### Direct-boot guest-agent replay
 
 The x86-64 direct-boot fixture can also check Alpine's packaged `qemu-ga`.

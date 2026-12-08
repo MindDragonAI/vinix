@@ -38,27 +38,40 @@ for x86-64. The source base was `a8e24eebc`. The 52-entry manifest under
 `~/.local/state/vinix/section17-live-snapshot.rcC7AA` verified with SHA-256
 `49666a8b2ad8d6231620e294d2d4e4e648063c1b6450311362ccca54c8a56402`.
 
-## Running on installed ARM64 Vinix
+## Running on installed Vinix
 
 Use the qualified [installed-host inputs](../vm-installed-host.md), a fresh
-staging directory and the completed ARM64 run from the host fixture. Extract
-`/boot/initramfs.tar.gz` from the native nested fixture ISO and unpack it
-into `NATIVE_ROOT`. The stage command checks the signed QEMU binary, image
-utility and firmware against the pins in that root before copying the ARM64
-Linux kernel and initramfs from `ARM_RUN`.
+staging directory and a completed host run for the same architecture.
+Extract `/boot/initramfs.tar.gz` from the native nested fixture ISO and
+unpack it into `NATIVE_ROOT`. For x86-64, the
+[signed direct-boot fixture](../vm-installed-host.md#installed-x86-64-replay)
+provides the QEMU root. The stage command checks the signed QEMU binary,
+image utility and firmware against the pins in that root. It copies the Alpine
+kernel and fixture initramfs and verifies the copies against the host run's
+`config.json`. The staged VM uses an empty 64 MiB VirtIO disk and keeps
+networking and guest agent access disabled.
 
 ```sh
 /tmp/vinix-live-snapshot --stage-arm64 "$NATIVE_ROOT" "$ARM_RUN"
+/tmp/vinix-live-snapshot --stage-x86-64 "$NATIVE_ROOT" "$X86_RUN" 256 1 900 120
 ```
 
 The staged guest defaults to 256 MiB of RAM and two vCPUs. Append `128 1`
-to stage the smaller timing probe. Append `128 1 300 30` to set the
+to stage the smaller ARM64 timing probe. Append `128 1 300 30` to set its
 manager's snapshot and resume deadlines to 300 and 30 seconds as well.
 The interrupted-save fixture uses the configured snapshot deadline for
 its own QMP submission and records the submission and recovery separately.
+The x86-64 command selects one guest vCPU and opt-in deadlines of 900 and
+120 seconds. The installed x86-64 fixture allows up to 1,800 seconds for the
+first guest console marker under nested TCG. Its initialization, launch
+and image checks each have a five-minute deadline.
 
-Cross-link `run.v` and `native.v` as static Linux AArch64 executables. Build
-the current `vinix-vm` as described in the installed-host replay instructions.
+Cross-link `run.v` and `native.v` as static Linux executables for the Vinix host.
+For x86-64, generate C with `-os linux -arch amd64` and link with
+`x86_64-linux-musl-gcc`. For ARM64, use `-arch arm64` and
+`aarch64-linux-musl-gcc`. Include the V compiler's
+`vlib/os/execute_capture_nix.c` in both native links. Build the current
+`vinix-vm` as described in the installed-host replay instructions.
 Use `-enable-globals -gc none` and the module path
 `@vlib|@vmodules|.|tools|tools/development|tests/kernel-gaps` for both V
 sources. Install the resulting `run.v` binary as
@@ -67,7 +80,9 @@ sources. Install the resulting `run.v` binary as
 Pack the root as a root-owned `ustar` gzip archive and replace the base
 installer's `/boot/initramfs.tar.gz` with `xorriso -boot_image any replay`.
 Run the [partition installer gate](../../iso-partition-install/README.md)
-with the staged ISO and `--development` on a disposable sparse disk.
+with the staged ISO and `--development` on a disposable sparse disk. For the
+x86-64 nested TCG replay use `amd64` and
+`VINIX_PARTITION_DEVELOPMENT_TIMEOUT=5400`.
 
 The native driver requires an installed VJFS root. It verifies the pinned
 QEMU binary before approving its read-only JIT mount and drops to UID/GID
@@ -147,3 +162,33 @@ exact input pins, source patch, and native and host readbacks are retained at
 `~/.local/state/vinix/section17-execution-deadlines.XiqUbW`. Its 68-entry
 `SHA256SUMS` digest is
 `d1db15a9990a95a2cd987d4f6dc6c6db12828408549f624f921dffac844824a2`.
+
+### Installed x86-64 results on 8 December 2026
+
+An ordinary account on disk-installed x86-64 Vinix launched signed QEMU 9.1.2
+as UID/GID 1000. Both the Vinix host and its Alpine Virt 3.22.2 guest ran
+under TCG on ARM64 macOS. The guest used 256 MiB of RAM,
+one vCPU and the 900-second snapshot and 120-second resume deadlines.
+Alpine reached the console marker in 631.791 seconds. The baseline save
+took 123.485 seconds. The live restore took 3.985 seconds and resume took
+82 milliseconds. The fresh paused process restored in 4.215 seconds and
+resumed in 64 milliseconds. The guest reported `changed-memory 34` before
+rollback and `saved-memory 17` after both restores.
+
+The interrupted-save request was accepted after 146.186 seconds.
+The manager recovered the snapshot pair in 856 milliseconds after the QMP
+client disconnected. The test confirmed the pending job blocked resume.
+Both checkpoints were deleted and a cold Vinix boot read the verdict from
+VJFS. Independent readback matched the installed inputs, the full restored
+firmware and all 512 bytes of the saved disk sector. Both qcow2 images passed
+`qemu-img check` and their snapshot inventories were empty.
+
+The current fixture also passed on installed ARM64 and on macOS for both
+guest architectures. All seven `vmcore` and all three `qmpclient` test files
+passed with temporary state on a RAM volume.
+
+The replay used source `7ae2dc479` and the retained fixture patch. Exact
+input pins, the overlay, boot transcripts and stopped-image readbacks
+are retained at `~/.local/state/vinix/section17-x86-execution-snapshot.Z5mNbQ`.
+Its 90-entry `SHA256SUMS` digest is
+`a9d3cb6e47e7355ea632709c19f0bfc4a493adc387b7c4fe7bc201e1e807f3a5`.

@@ -17,6 +17,9 @@ struct Fixture {
 	cli string
 	image string
 	snapshot_timeout_seconds int = vmcore.default_execution_snapshot_timeout_seconds
+	setup_timeout_seconds int = 60
+	start_timeout_seconds int = 30
+	boot_timeout_seconds int = 45
 }
 
 const default_memory_mib = 256
@@ -33,6 +36,8 @@ fn pin(path string) !devcore.Pin {
 fn (f Fixture) capture(argv []string) !sourcecommand.Output {
 	timeout := if argv[0] == f.cli && argv[1].starts_with('live-snapshot-') {
 		f64(f.snapshot_timeout_seconds + 30)
+	} else if argv[0] == f.image || (argv[0] == f.cli && argv[1] == 'init') {
+		f64(f.setup_timeout_seconds)
 	} else {
 		60.0
 	}
@@ -94,7 +99,7 @@ fn (f Fixture) start() !&os.Process {
 	child.set_args(['start', f.state])
 	child.set_redirect_stdio()
 	child.run()
-	deadline := time.sys_mono_now() + u64(30 * time.second)
+	deadline := time.sys_mono_now() + u64(f.start_timeout_seconds) * u64(time.second)
 	for child.is_alive() && time.sys_mono_now() < deadline {
 		current := os.read_file(layout) or { '' }
 		if current != '' && current != previous { return child }
@@ -115,14 +120,14 @@ fn (f Fixture) cleanup(mut child os.Process) {
 	child.close()
 }
 
-fn (f Fixture) await_console(message string, offset int) ! {
-	deadline := time.sys_mono_now() + u64(45 * time.second)
+fn (f Fixture) await_console(message string, offset int, timeout_seconds int) ! {
+	deadline := time.sys_mono_now() + u64(timeout_seconds) * u64(time.second)
 	for time.sys_mono_now() < deadline {
 		log := os.read_file(f.state + '/serial.log') or { '' }
 		latest := if log.len >= offset { log[offset..] } else { '' }
 		if latest.contains(message) { return }
 		if latest.contains('EXECUTION-GUEST ERROR') { return error(latest) }
-		time.sleep(25 * time.millisecond)
+		time.sleep(100 * time.millisecond)
 	}
 	return error('console did not report ${message}; see ${f.state}/serial.log')
 }
@@ -132,7 +137,7 @@ fn (f Fixture) command(request string, response string) ! {
 	mut serial := serialtransport.connect(f.state + '/serial.sock')!
 	defer { serial.close() or {} }
 	serial.write_string(request + '\n')!
-	f.await_console(response, offset)!
+	f.await_console(response, offset, 45)!
 }
 
 fn (f Fixture) control(action string, phase string) !json2.Any {
@@ -247,7 +252,9 @@ fn (f Fixture) replay() ! {
 	mut first := f.start()!
 	defer { f.cleanup(mut first) }
 	f.control('resume', 'first boot')!
-	f.await_console('EXECUTION-GUEST READY', 0)!
+	boot_started := time.sys_mono_now()
+	f.await_console('EXECUTION-GUEST READY', 0, f.boot_timeout_seconds)!
+	f.record_operation('first guest boot', boot_started, 'ready')!
 	f.command('first', 'EXECUTION-GUEST SAVED')!
 	f.checkpoint('create', 'baseline')!
 	mut refused := f.capture([f.cli, 'live-snapshot-create', f.state, 'baseline'])!
@@ -299,10 +306,11 @@ fn (f Fixture) replay() ! {
 }
 
 fn run() ! {
-	if os.args.len > 1 && os.args[1] == '--stage-arm64' {
+	if os.args.len > 1 && os.args[1] in ['--stage-arm64', '--stage-x86-64'] {
 		if os.args.len !in [4, 6, 8] {
-			return error('usage: --stage-arm64 NATIVE_ROOT HOST_RUN [MEMORY_MIB VCPUS [SNAPSHOT_SECONDS RESUME_SECONDS]]')
+			return error('usage: --stage-arm64|--stage-x86-64 NATIVE_ROOT HOST_RUN [MEMORY_MIB VCPUS [SNAPSHOT_SECONDS RESUME_SECONDS]]')
 		}
+		architecture := if os.args[1] == '--stage-arm64' { 'aarch64' } else { 'x86_64' }
 		memory := if os.args.len >= 6 { stage_integer(os.args[4], 'memory_mib', 64, 65536)! } else { default_memory_mib }
 		cpus := if os.args.len >= 6 { stage_integer(os.args[5], 'cpus', 1, 64)! } else { default_vcpus }
 		mut snapshot_seconds := ?int(none)
@@ -313,7 +321,7 @@ fn run() ! {
 			resume_seconds = stage_integer(os.args[7], 'execution_resume_timeout_seconds', 1,
 				vmcore.max_execution_resume_timeout_seconds)!
 		}
-		stage_arm(os.real_path(os.args[2]), os.real_path(os.args[3]), memory, cpus,
+		stage_native(architecture, os.real_path(os.args[2]), os.real_path(os.args[3]), memory, cpus,
 			snapshot_seconds, resume_seconds)!
 		return
 	}
@@ -323,7 +331,10 @@ fn run() ! {
 		devcore.fresh_directory(os.args[3])!
 		work := os.real_path(os.args[3])
 		fixture := Fixture{work: work, state: work + '/vm', cli: '/usr/bin/vinix-vm',
-			image: config.qemu_img.path, snapshot_timeout_seconds: config.execution_snapshot_timeout()}
+			image: config.qemu_img.path, snapshot_timeout_seconds: config.execution_snapshot_timeout(),
+			setup_timeout_seconds: if config.architecture == 'x86_64' { 300 } else { 60 },
+			start_timeout_seconds: if config.architecture == 'x86_64' { 300 } else { 30 },
+			boot_timeout_seconds: if config.architecture == 'x86_64' { 1800 } else { 45 }}
 		fixture.checked([fixture.cli, 'init', os.args[2], fixture.state], 'initialise')!
 		fixture.replay()!
 		println('EXECUTION SNAPSHOT PASS ${config.architecture}: live and cold RAM restore, guest disk restore, exact firmware rollback and QMP job recovery')
@@ -379,28 +390,47 @@ fn stage_integer(text string, name string, minimum int, maximum int) !int {
 	return value
 }
 
-fn stage_arm(root string, host_run string, memory int, cpus int, snapshot_seconds ?int, resume_seconds ?int) ! {
+fn stage_native(architecture string, root string, host_run string, memory int, cpus int, snapshot_seconds ?int, resume_seconds ?int) ! {
 	pinned := json2.decode[vmcore.Config](os.read_file(root + '/opt/vm.json')!, strict: true)!
-	if pinned.architecture != 'aarch64' || pinned.qemu.path != '/opt/qemu/qemu-system-aarch64' {
-		return error('stage requires the qualified signed AArch64 QEMU root')
+	if pinned.architecture != architecture || pinned.qemu.path != '/opt/qemu/qemu-system-${architecture}' {
+		return error('stage requires the qualified signed ${architecture} QEMU root')
 	}
 	for input in [pinned.qemu, pinned.qemu_img, pinned.firmware_code, pinned.firmware_vars] {
 		devcore.verify(devcore.Pin{root + input.path, input.sha256})!
 	}
+	host := json2.decode[vmcore.Config](os.read_file(host_run + '/config.json')!, strict: true)!
+	if host.architecture != architecture {
+		return error('the completed host run must use ${architecture}')
+	}
 	mut boot := []devcore.Pin{}
-	for name in ['linux-kernel', 'linux-initrd'] {
-		path := '/opt/execution-${name}'
-		os.cp(host_run + '/' + name, root + path)!
-		boot << devcore.Pin{path, devcore.file_hash(root + path)!}
+	for index, input in [host.linux_kernel, host.linux_initrd] {
+		name := ['linux-kernel', 'linux-initrd'][index]
+		target := devcore.Pin{'/opt/execution-${name}', input.sha256}
+		source := devcore.Pin{host_run + '/' + name, input.sha256}
+		devcore.verify(source)!
+		os.cp(source.path, root + target.path)!
+		devcore.verify(devcore.Pin{root + target.path, target.sha256})!
+		boot << target
+	}
+	console := if architecture == 'aarch64' {
+		'rdinit=/init console=ttyAMA0,115200n8 loglevel=2'
+	} else {
+		'rdinit=/init console=ttyS0,115200n8 earlycon=uart8250,io,0x3f8,115200n8 nokaslr loglevel=4'
 	}
 	config := vmcore.Config{
-		...pinned
+		architecture: architecture
 		memory_mib: memory
 		cpus: cpus
+		qemu: pinned.qemu
+		qemu_img: pinned.qemu_img
+		disk_size_mib: 64
+		firmware_code: pinned.firmware_code
+		firmware_vars: pinned.firmware_vars
 		jit: true
 		linux_kernel: boot[0]
 		linux_initrd: boot[1]
-		linux_cmdline: 'rdinit=/init console=ttyAMA0,115200n8 loglevel=2'
+		linux_cmdline: console
+		serial_console: true
 		start_paused: true
 		execution_snapshots: true
 		execution_snapshot_timeout_seconds: snapshot_seconds

@@ -27,17 +27,24 @@ const prefix = 'VINIX INSTALLED DEVELOPMENT:'
 const home = '/home/developer'
 const work = home + '/execution-snapshot'
 const config = '/opt/execution.json'
+const installed = '/opt/execution-installed'
 const test_runner = '/usr/bin/vinix-execution-test'
 const manager = '/usr/bin/vinix-vm'
+const architecture = $if amd64 { 'x86_64' } $else { 'aarch64' }
+const qemu = '/opt/qemu/qemu-system-${architecture}'
+const verdict = 'EXECUTION SNAPSHOT PASS ${architecture}'
 
 struct Executable {
+	architecture string
 	qemu devcore.Pin
 }
 
 fn approve_qemu() ! {
-	input := json2.decode[Executable](os.read_file(config)!)!.qemu
-	if input.path != '/opt/qemu/qemu-system-aarch64' { return error('unexpected native QEMU path') }
-	devcore.verify(input)!
+	input := json2.decode[Executable](os.read_file(config)!)!
+	if input.architecture != architecture || input.qemu.path != qemu {
+		return error('unexpected native QEMU architecture or path')
+	}
+	devcore.verify(input.qemu)!
 	if C.mount(c'/opt/qemu', c'/opt/qemu', c'', u64(C.MS_BIND), unsafe { nil }) != 0
 		|| C.mount(c'none', c'/opt/qemu', c'', u64(C.MS_REMOUNT | C.MS_BIND | C.MS_RDONLY
 		| C.MS_NOSUID | C.MS_NODEV), c'wxallowed') != 0 {
@@ -52,12 +59,12 @@ fn workload() ! {
 	}
 	os.setenv('HOME', home, true)
 	os.setenv('PATH', '/usr/bin:/bin', true)
-	version := os.exec_opt(['/opt/qemu/qemu-system-aarch64', '--version'])!
+	version := os.exec_opt([qemu, '--version'])!
 	println('NATIVE EXECUTION SNAPSHOT UID/GID 1000: ${version.output.trim_space()}')
 	result := os.exec([test_runner, '--prepared', config, work])
 	os.write_file(home + '/execution-result.log', result.output)!
 	print(result.output)
-	if result.exit_code != 0 || !result.output.contains('EXECUTION SNAPSHOT PASS aarch64') {
+	if result.exit_code != 0 || !result.output.contains(verdict) {
 		return error('native execution snapshot checks failed: ${result.exit_code}')
 	}
 }
@@ -67,21 +74,22 @@ fn run() !string {
 	if mounts.len == 0 { return 'REFUSED LIVE ROOT' }
 	println('${prefix} MOUNT ${mounts[0]}')
 	device := (os.stat('/')!).dev
-	for path in [manager, test_runner, config, '/opt/execution-linux-kernel', '/opt/execution-linux-initrd'] {
+	for path in [manager, test_runner, config, qemu, '/opt/execution-linux-kernel', '/opt/execution-linux-initrd'] {
 		info := os.lstat(path)!
 		if info.dev != device || info.uid != 0 || info.get_filetype() != .regular || info.mode & 0o022 != 0 {
 			return error('expected a private installed test input: ${path}')
 		}
 	}
-	if !os.exists(home) {
+	if !os.exists(installed) {
 		os.mkdir_all(home)!
 		os.chown(home, 1000, 1000)!
 		os.chmod(home, 0o700)!
+		os.write_file(installed, architecture + '\n')!
 		return 'INSTALLED ROOT'
 	}
 	if os.exists(home + '/execution-result.log') {
 		result := os.read_file(home + '/execution-result.log')!
-		if !result.contains('EXECUTION SNAPSHOT PASS aarch64') { return error('missing native execution result') }
+		if !result.contains(verdict) { return error('missing native execution result') }
 		println('NATIVE EXECUTION SNAPSHOT: cold host readback preserved all guest verdicts')
 		return 'PASS'
 	}
