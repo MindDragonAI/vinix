@@ -3031,6 +3031,11 @@ records the native workflows and the remaining acceptance gates.
   [Native Perl and prove](tests/development/perl.md#8-december-2026-qualification)
   ran a local-module project and its TAP tests on both architectures. All
   four offline UID/GID 1000 workspaces produced matching readbacks.
+  [Native Autoconf and M4](tests/development/autoconf.md#8-december-2026-qualification)
+  generated and ran a configure script, detected the native C compiler
+  and headers, and built and ran the project with GNU Make on both
+  architectures. The generated files and exact output matched in all four
+  offline UID/GID 1000 workspaces.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
@@ -3057,6 +3062,10 @@ records the native workflows and the remaining acceptance gates.
   report exec through both wait interfaces and expose the former TID through
   `PTRACE_GETEVENTMSG`. Both architectures verified worker exec and matched
   Linux for leader exec.
+  [Opt-in child memory reads](tests/ptrace/README.md#8-december-2026-trace-memory-read-qualification)
+  read resident text and data words through `PTRACE_PEEKTEXT` and
+  `PTRACE_PEEKDATA`. Both native architectures matched the Linux raw
+  syscall for mapped reads and verified refusal after authorization changed.
   Both native architectures passed authorized
   [blocked-syscall snapshots](tests/process-inspection/README.md#blocked-syscall-snapshots)
   and [blocked user-stack samples](tests/process-inspection/README.md#blocked-user-stack-samples)
@@ -3116,6 +3125,11 @@ records the native workflows and the remaining acceptance gates.
   [Administrator-provisioned UID and GID maps](docs/linux-posix-qualification.md#administrator-provisioned-user-namespace-id-ranges)
   support up to five ranges. Both Vinix architectures and Linux verified
   ownership translation, nested maps and rejection of invalid writes.
+  [Signal sender UID translation](tests/signal-sender-uid/README.md#8-december-2026-qualification)
+  reports mapped and overflow UIDs in the receiving user namespace for
+  kernel-generated sender records. Both Vinix architectures passed the
+  dedicated signal and opt-in tracing fixtures. The Linux controls recorded
+  a separate message-queue notification result.
   [Rootful `crun`](tests/development/oci.md) created, inspected, deleted and
   ran offline OCI containers on both architectures. The payload observed
   PID 1, the container hostname, a separate root and `EROFS` on root writes.
@@ -3138,6 +3152,12 @@ records the native workflows and the remaining acceptance gates.
   and the request sender on both native architectures and Linux. Stock
   rootless `crun` passed create, state, forced delete and run on the same
   native kernels.
+  [Private IPv4 UDP](tests/netns-loopback/README.md#private-ipv4-udp-qualification)
+  isolated port bindings and datagram delivery across the host and two
+  private namespaces. Both native architectures passed the loopback ioctl,
+  descriptor ownership, datagram size and queue limits, and stock rootless
+  `crun` lifecycle checks. The same ARM64 fixture passed the common Linux
+  checks.
   The [OCI overlay workload](tests/development/oci.md#overlay-storage-qualification)
   verified copy-up, whiteouts, and retained upper-directory changes after
   deletion and remount on both Vinix architectures.
@@ -3210,6 +3230,10 @@ records the native workflows and the remaining acceptance gates.
   interrupted-save recovery and cold host readback. The configured snapshot
   budget covered a 222-second save and 34 seconds for QEMU to acknowledge
   the interrupted save request.
+  [Installed x86-64 Vinix](tests/development/vm-live-snapshot/README.md#installed-x86-64-results-on-8-december-2026)
+  passed live and fresh-process execution restores, exact RAM, disk and
+  firmware readback, interrupted-save recovery and a second cold host
+  boot with signed QEMU as UID/GID 1000 under opt-in deadlines.
   The [VM manager's installer workflow](tools/development/virtual-machines.md#install-from-an-iso)
   booted Alpine installers on both architectures in host QEMU and installed
   and rebooted the AArch64 guest from its provisioned disk. An ordinary account
