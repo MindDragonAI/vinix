@@ -3331,6 +3331,11 @@ records the native workflows and the remaining acceptance gates.
   found both devices and loaded Alpine's boot drivers. It reached the
   1,800-second deadline during boot-media mounting, before OpenRC produced
   serial output. Stopped-disk checks found a clean qcow2 and an empty marker.
+  The [installed serial-only replay](tests/development/vm-installed-host.md#installed-serial-only-sata-replay)
+  mounted the ISO and signed modloop, installed all 28 live-root packages,
+  and finished the BusyBox device scan. OpenRC was loading hardware drivers
+  when the 1,800-second login deadline expired. Stopped-disk checks confirmed
+  a clean qcow2 and a zeroed marker sector.
   The [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
