@@ -358,6 +358,79 @@ fn test_ruby_requires_the_pinned_rake_script_and_the_incremental_run() {
 	}
 }
 
+fn test_php_requires_an_executable_musl_loader_and_runtime_modules() {
+	root := sourcecommand.temporary('vinix-reference-php')!
+	defer { os.rmdir_all(root) or {} }
+	sdk_fixture(root)!
+	os.cp(root + '/bin/sqlite3', root + '/bin/php')!
+	os.chmod(root + '/bin/php', 0o755)!
+	os.cp(root + '/bin/php', root + '/bin/sh')!
+	os.chmod(root + '/bin/sh', 0o755)!
+	os.write_file(root + '/bin/composer', '#!/usr/bin/env php\n')!
+	os.chmod(root + '/bin/composer', 0o755)!
+	os.mkdir(root + '/lib/php')!
+	for name in php_runtime { os.cp(root + '/lib/libc.so', root + '/lib/' + name)! }
+	for name in php_modules { os.cp(root + '/lib/libc.so', root + '/lib/php/' + name + '.so')! }
+	assert options(root, 'php', 'aarch64')!.tools.len == 3
+	os.chmod(root + '/lib/libc.so', 0o644)!
+	if _ := options(root, 'php', 'aarch64') { assert false, 'non-executable musl loader accepted' }
+	os.chmod(root + '/lib/libc.so', 0o755)!
+	os.rm(root + '/lib/php/phar.so')!
+	if _ := options(root, 'php', 'aarch64') { assert false, 'missing PHAR extension accepted' }
+}
+
+fn test_php_requires_offline_composer_install_and_the_original_lock() {
+	work := '/home/developer/reference-a/work'
+	base := 'qualification/php/'
+	project := work + '/qualification/php'
+	bin := '/opt/reference/bin/'
+	profiles := ['php']
+	qualifier := 'a'.repeat(64)
+	tools := {'php': devcore.Pin{bin + 'php', 'b'.repeat(64)},
+		'composer': devcore.Pin{bin + 'composer', 'c'.repeat(64)},
+		'sh': devcore.Pin{bin + 'sh', 'e'.repeat(64)}}
+	mut receipts := []Command{}
+	for i, args in commands('php', project, 'aarch64') {
+		receipts << Command{argv: args, executable_sha256: tools['php'].sha256,
+			log: '${project}/command-${i}.log', environment_overrides: {'COMPOSER_DISABLE_NETWORK': '1'}}
+	}
+	assert receipts.len == 5
+	assert receipts[1].argv.contains(bin + 'composer')
+	assert receipts[3].argv.contains('install')
+	assert version_argv('composer')[0] == '{php}'
+	report := Report{schema: 1, kernel: 'Vinix', architecture: 'aarch64', uid: 1000,
+		context: 'vinix-native', runner_sha256: qualifier, requested: profiles,
+		command_timeout_seconds: 600, complete: true, all_selected_passed: true,
+		results: [Verdict{profile: 'php', status: 'passed', commands: receipts}]}
+	mut outputs := map[string]string{}
+	for name in artifacts(profiles) { outputs[name] = 'd'.repeat(64) }
+	for name in ['update.data', 'project.data'] { outputs[base + name] = sha256.hexhash('42') }
+	verify_report(json2.encode(report), 'aarch64', profiles, qualifier, tools, work, outputs)!
+	if _ := verify_report(json2.encode(report), 'aarch64', profiles, qualifier,
+		{'php': tools['php']}, work, outputs) {
+		assert false, 'an unpinned Composer entry point was accepted'
+	}
+	short := Report{...report, results: [Verdict{...report.results[0],
+		commands: [receipts[0], receipts[1], receipts[2], receipts[4]]}]}
+	if _ := verify_report(json2.encode(short), 'aarch64', profiles, qualifier, tools, work, outputs) {
+		assert false, 'missing install from lock was accepted'
+	}
+	mut network_receipts := receipts.clone()
+	network_receipts[3] = Command{...network_receipts[3], environment_overrides: map[string]string{}}
+	unrestricted := Report{...report, results: [Verdict{...report.results[0], commands: network_receipts}]}
+	if _ := verify_report(json2.encode(unrestricted), 'aarch64', profiles, qualifier, tools, work, outputs) {
+		assert false, 'an install without Composer network disablement was accepted'
+	}
+	for name in ['composer.lock', 'vendor/vinix/answer/src/Total.php', 'project.data'] {
+		saved := outputs[base + name]
+		outputs[base + name] = sha256.hexhash('tampered')
+		if _ := verify_report(json2.encode(report), 'aarch64', profiles, qualifier, tools, work, outputs) {
+			assert false, 'altered PHP evidence was accepted: ' + name
+		}
+		outputs[base + name] = saved
+	}
+}
+
 fn test_npm_receipt_requires_offline_pack_install_and_execution_of_the_project() {
 	work := '/home/developer/reference-a/work'
 	project := work + '/qualification/npm'

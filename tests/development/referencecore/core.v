@@ -8,12 +8,18 @@ import os
 import tools.development.devcore
 
 pub const catalog = ['make', 'make-pkgconfig', 'autoconf', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
-	'go', 'go-module', 'java', 'lua', 'perl', 'ruby', 'http']
+	'go', 'go-module', 'java', 'lua', 'perl', 'ruby', 'php', 'http']
 const perl_core_args = ['-I/opt/reference/share/perl5/arch', '-I/opt/reference/share/perl5/core']
 const ruby_core_args = ['--disable=gems', '-I/opt/reference/share/ruby/core',
 	'-I/opt/reference/share/ruby/arch', '-I/opt/reference/share/ruby/rake']
 pub const ruby_runtime = ['libruby.so.3.4', 'libgmp.so.10', 'libucontext.so.1',
 	'libgcc_s.so.1', 'libcrypto.so.3', 'libssl.so.3', 'libyaml-0.so.2', 'libffi.so.8', 'libz.so.1']
+pub const php_modules = ['curl', 'iconv', 'mbstring', 'openssl', 'phar', 'zip']
+pub const php_runtime = ['libargon2.so.1', 'libbrotlicommon.so.1', 'libbrotlidec.so.1', 'libbz2.so.1',
+	'libcares.so.2', 'libcrypto.so.3', 'libcurl.so.4', 'libedit.so.0', 'libgcc_s.so.1', 'libidn2.so.0',
+	'liblzma.so.5', 'libncursesw.so.6', 'libnghttp2.so.14', 'libonig.so.5', 'libpcre2-8.so.0',
+	'libpsl.so.5', 'libssl.so.3', 'libunistring.so.5', 'libxml2.so.2', 'libz.so.1', 'libzip.so.5',
+	'libzstd.so.1']
 const autoconf_macros = '/opt/reference/share/autoconf'
 pub const autoconf_applets = ['awk', 'basename', 'cat', 'chmod', 'cmp', 'cp', 'cut', 'dirname', 'expr',
 	'grep', 'head', 'ls', 'mkdir', 'mktemp', 'mv', 'rm', 'rmdir', 'sed', 'sort', 'tr', 'uname', 'wc']
@@ -45,6 +51,7 @@ pub fn required_tools(profiles []string) []string {
 			'lua' { ['lua', 'luac'] }
 			'perl' { ['perl', 'prove'] }
 			'ruby' { ['ruby', 'rake'] }
+			'php' { ['php', 'composer', 'sh'] }
 			'http' { ['busybox'] }
 			else { []string{} }
 		}
@@ -88,6 +95,10 @@ pub fn options(root string, selection string, arch string) !Settings {
 		} else if name == 'rake' {
 			if script_shebang(path)! != '#!/usr/bin/env ruby' {
 				return error('reference rake must be the packaged Ruby entry point: ' + path)
+			}
+		} else if name == 'composer' {
+			if script_shebang(path)! != '#!/usr/bin/env php' {
+				return error('reference composer must be the packaged PHP entry point: ' + path)
 			}
 		} else if name in ['autoconf', 'autom4te'] {
 			if script_shebang(path)! != '#! /usr/bin/perl' {
@@ -142,6 +153,13 @@ pub fn options(root string, selection string, arch string) !Settings {
 			sdk_file(base, 'share/ruby/' + name)!
 		}
 	}
+	if 'php' in profiles {
+		if !os.is_executable(base + '/lib/libc.so') {
+			return error('the PHP reference SDK requires an executable musl loader')
+		}
+		for name in php_runtime { elf(sdk_file(base, 'lib/' + name)!, arch)! }
+		for name in php_modules { elf(sdk_file(base, 'lib/php/' + name + '.so')!, arch)! }
+	}
 	if 'autoconf' in profiles {
 		for name in ['autom4te.cfg', 'Autom4te/General.pm', 'autoconf/autoconf.m4f', 'autoconf/trailer.m4'] {
 			sdk_file(base, 'share/autoconf/' + name)!
@@ -163,6 +181,8 @@ pub fn version_argv(name string) []string {
 		'lua', 'luac' { [tool, '-v'] }
 		'prove' { ['{perl}', ...perl_core_args, tool, '--version'] }
 		'rake' { ['{ruby}', ...ruby_core_args, tool, '--version'] }
+		'php' { [tool, '-n', '-d', 'pcre.jit=0', '--version'] }
+		'composer' { ['{php}', ...php_args(), tool, '--no-ansi', '--version'] }
 		'autoconf' { ['{perl}', ...perl_core_args, '-I' + autoconf_macros, tool, '--version'] }
 		'autom4te' { ['{busybox}', 'env', 'AC_MACRODIR=' + autoconf_macros, 'M4={m4}', '{perl}',
 			...perl_core_args, '-I' + autoconf_macros, tool, '--version'] }
@@ -170,6 +190,12 @@ pub fn version_argv(name string) []string {
 		'tsc', 'npm' { ['{node}', '--jitless', tool, '--version'] }
 		else { [tool, '--version'] }
 	}
+}
+
+fn php_args() []string {
+	mut args := ['-n', '-d', 'pcre.jit=0', '-d', 'extension_dir=/opt/reference/lib/php']
+	for name in php_modules { args << ['-d', 'extension=' + name] }
+	return args
 }
 
 pub fn command_timeout_seconds(arch string, profiles []string) int {
@@ -227,6 +253,11 @@ pub fn artifacts(profiles []string) []string {
 				base + 't/serialization.t', base + 'test-total.data', base + 'test-serialization.data', base + 'project.data'] }
 			'ruby' { paths << [base + 'lib/vinix_total.rb', base + 'project.rb', base + 'Rakefile',
 				base + 'input.txt', base + 'build.data', base + 'task-runs.data', base + 'project.data'] }
+			'php' { paths << [base + 'composer.json', base + 'project.php', base + 'composer.lock',
+				base + 'composer-update.lock', base + 'packages/answer/composer.json',
+				base + 'packages/answer/src/Total.php', base + 'vendor/vinix/answer/src/Total.php',
+				base + 'vendor/autoload.php', base + 'vendor/composer/autoload_psr4.php',
+				base + 'update.data', base + 'project.data'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
 			else { paths << [base + 'project', base + 'project.data'] }
 		}
@@ -348,6 +379,14 @@ fn commands(profile string, work string, arch string) [][]string {
 			return [[bin + 'ruby', ...ruby_core_args, '-Ilib', '-c', 'project.rb'], verify, verify,
 				[bin + 'ruby', ...ruby_core_args, '-Ilib', 'project.rb']]
 		}
+		'php' {
+			flags := ['--no-plugins', '--no-scripts', '--no-interaction', '--no-ansi', '--no-progress']
+			php := [bin + 'php', ...php_args()]
+			return [[...php, '-l', 'project.php'],
+				[...php, bin + 'composer', 'update', ...flags, '--no-audit'],
+				[...php, 'project.php', 'update.data'], [...php, bin + 'composer', 'install', ...flags],
+				[...php, 'project.php', 'project.data']]
+		}
 		'autoconf' { return [[bin + 'busybox', 'env',
 			'PERL5LIB=/opt/reference/share/perl5/arch:/opt/reference/share/perl5/core:' + autoconf_macros,
 			'AC_MACRODIR=' + autoconf_macros, 'AUTOM4TE=' + bin + 'perl ' + bin + 'autom4te',
@@ -415,7 +454,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl', 'ruby'] {
+		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl', 'ruby', 'php'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
@@ -444,10 +483,25 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 			|| outputs['qualification/ruby/task-runs.data'] != sha256.hexhash('built\n')) {
 			return error('Ruby project or Rake file task readback failed validation')
 		}
+		if profile == 'php' {
+			base := 'qualification/php/'
+			if outputs[base + 'project.data'] != sha256.hexhash('42')
+				|| outputs[base + 'update.data'] != sha256.hexhash('42')
+				|| outputs[base + 'composer.lock'] != outputs[base + 'composer-update.lock']
+				|| outputs[base + 'vendor/vinix/answer/src/Total.php'] !=
+				outputs[base + 'packages/answer/src/Total.php'] {
+				return error('PHP project, Composer lock or installed dependency failed validation')
+			}
+		}
 		project := work + '/qualification/' + profile
 		expected := commands(profile, project, arch)
 		if result.profile != profile || result.status != 'passed' || result.commands.len != expected.len {
 			return error('reference profile workflow is incomplete')
+		}
+		overrides := match true {
+			jit { {'VINIX_ALLOW_WX': '1'} }
+			profile == 'php' { {'COMPOSER_DISABLE_NETWORK': '1'} }
+			else { map[string]string{} }
 		}
 		for index, actual in result.commands {
 			argv := expected[index]
@@ -459,7 +513,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				hash = outputs[argv[0].all_after(work + '/')] or { return error('executed reference artifact is missing') }
 			}
 			if actual.argv != argv || actual.exit_code != 0 || actual.executable_sha256 != hash
-				|| actual.environment_overrides != if jit { {'VINIX_ALLOW_WX': '1'} } else { map[string]string{} }
+				|| actual.environment_overrides != overrides
 				|| hash.len != 64 || actual.log != project + '/command-' + index.str() + '.log' {
 				return error('reference executed argv, executable pin, status or log changed')
 			}

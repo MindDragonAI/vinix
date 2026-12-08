@@ -8,7 +8,7 @@ import os
 import time
 
 pub const catalog = ['c', 'cpp', 'v', 'v-module', 'node', 'typescript', 'rust', 'cargo', 'go', 'go-module', 'java', 'make', 'make-pkgconfig',
-	'cmake', 'ninja', 'autoconf', 'npm', 'gdb', 'sqlite', 'lua', 'perl', 'ruby', 'http']
+	'cmake', 'ninja', 'autoconf', 'npm', 'gdb', 'sqlite', 'lua', 'perl', 'ruby', 'php', 'http']
 const marker = 'VINIX-TOOLCHAIN:PASS'
 
 struct MissingTool {
@@ -73,7 +73,10 @@ fn (mut runner Runner) command(program string, arguments []string) !string {
 	argv := [executable, ...arguments]
 	log := runner.work + '/command-${runner.commands.len}.log'
 	hash := devcore.file_hash(executable)!
-	overrides := if runner.jit_requested { {'VINIX_ALLOW_WX': '1'} } else { map[string]string{} }
+	mut overrides := map[string]string{}
+	for name in ['VINIX_ALLOW_WX', 'COMPOSER_DISABLE_NETWORK'] {
+		if value := runner.env[name] { overrides[name] = value }
+	}
 	status := devcore.run(argv, runner.work, runner.env, runner.timeout_seconds, log) or {
 		runner.commands << CommandReceipt{argv, hash, -1, log, overrides}
 		return err
@@ -156,6 +159,7 @@ pub fn qualify(profiles []string, output_path string, require_vinix bool) !Repor
 			env['CGO_ENABLED'] = '0'
 		}
 		env['npm_config_cache'] = work + '/home/npm-cache'
+		if profile == 'php' { env['COMPOSER_DISABLE_NETWORK'] = '1' }
 		env['VJOBS'] = '1'
 		env['V_C_ERROR_BUG_REPORT_DISABLED'] = '1'
 		if jit { env['VINIX_ALLOW_WX'] = '1' }

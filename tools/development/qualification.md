@@ -43,6 +43,7 @@ uploads are disabled in project command environments.
 | Lua | Run a local-module project from source, compile both files with `luac`, and rerun from bytecode with the same readback. |
 | Perl | Check a local-module project with `perl -c`, run two test files through `prove` and read back the project and test outputs. |
 | Ruby / Rake | Check a local-module project, run a Rake file task with a native zlib round trip, and verify that an incremental invocation reuses the file. |
+| PHP / Composer | Resolve and copy a local path dependency offline, autoload it in a PHP project with a zlib round trip, and reinstall from the unchanged lockfile. |
 | npm | Pack a local dependency, install its archive offline with scripts disabled, and resolve it from a Node project that writes and reads the dependency's result. |
 | GDB | Compile a child with symbols, break at main, run, obtain a source-level backtrace and continue to the success marker. No attach to another user's process or permission override. |
 | SQLite | Commit and roll back transactions, reopen the database, check integrity and validate the retained row. |
@@ -79,7 +80,7 @@ qualify the complete catalog or IDE workflows.
 The guest controller also accepts a separate prepared reference prefix through
 `VINIX_DEVELOPMENT_REFERENCE_SDK`, with an explicit comma-separated
 `VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from
-`make,make-pkgconfig,autoconf,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,ruby,http`.
+`make,make-pkgconfig,autoconf,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,ruby,php,http`.
 Its [reference-mode instructions](../../tests/development/README.md) describe the
 flat prefix, required tool entries and native runtime closure. Each selected
 workflow runs twice as UID/GID 1000 through a pinned build plan. The controller
@@ -98,6 +99,10 @@ and checks the results of six offline tests across two fresh workspaces.
 The [native Ruby profile](../../tests/development/ruby.md) runs a local module
 and a Rake build with the signed Alpine interpreter, standard library and
 task runner. The qualifier verifies the task output and its incremental reuse.
+
+The [native PHP profile](../../tests/development/php.md) uses the signed Alpine
+interpreter, extensions and Composer. The project verifies PSR-4 autoloading,
+exact zlib and file readback, and a fresh dependency install from the lockfile.
 
 The [native Autoconf profile](../../tests/development/autoconf.md) adds the
 signed GNU Autoconf and GNU m4 packages to the Make/compiler and Perl inputs.

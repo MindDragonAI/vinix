@@ -32,7 +32,7 @@ fn reference_checks() {
 			check(C.stat(output, &st) == 0 && st.st_uid == 1000 && st.st_gid == 1000
 				&& st.st_mode & 0o777 == 0o700, 383)
 			mut path := [512]char{}
-			for name in [&char(c'cc'), &char(c'make'), &char(c'pkgconf'), &char(c'readelf'), &char(c'autoconf'), &char(c'autom4te'), &char(c'm4'), &char(c'ninja'), &char(c'cmake'), &char(c'sqlite3'), &char(c'node'), &char(c'tsc'), &char(c'npm'), &char(c'rustc'), &char(c'cargo'), &char(c'gcc'), &char(c'ld'), &char(c'go'), &char(c'java'), &char(c'javac'), &char(c'jar'), &char(c'lua'), &char(c'luac'), &char(c'perl'), &char(c'prove'), &char(c'ruby'), &char(c'rake'), &char(c'busybox')]! {
+			for name in [&char(c'cc'), &char(c'make'), &char(c'pkgconf'), &char(c'readelf'), &char(c'autoconf'), &char(c'autom4te'), &char(c'm4'), &char(c'ninja'), &char(c'cmake'), &char(c'sqlite3'), &char(c'node'), &char(c'tsc'), &char(c'npm'), &char(c'rustc'), &char(c'cargo'), &char(c'gcc'), &char(c'ld'), &char(c'go'), &char(c'java'), &char(c'javac'), &char(c'jar'), &char(c'lua'), &char(c'luac'), &char(c'perl'), &char(c'prove'), &char(c'ruby'), &char(c'rake'), &char(c'php'), &char(c'composer'), &char(c'busybox')]! {
 				C.snprintf(&path[0], path.len, c'%s/version-%s.log', output, name)
 				emit_command_log(&path[0])
 			}
@@ -53,7 +53,7 @@ fn reference_checks() {
 			if status != 0 {
 				C.snprintf(&path[0], path.len, c'%s/work/qualification/autoconf/config.log', output)
 				emit_command_log(&path[0])
-				for name in [&char(c'make'), &char(c'make-pkgconfig'), &char(c'autoconf'), &char(c'ninja'), &char(c'cmake'), &char(c'sqlite'), &char(c'node'), &char(c'typescript'), &char(c'npm'), &char(c'rust'), &char(c'cargo'), &char(c'go'), &char(c'java'), &char(c'lua'), &char(c'perl'), &char(c'ruby')]! {
+				for name in [&char(c'make'), &char(c'make-pkgconfig'), &char(c'autoconf'), &char(c'ninja'), &char(c'cmake'), &char(c'sqlite'), &char(c'node'), &char(c'typescript'), &char(c'npm'), &char(c'rust'), &char(c'cargo'), &char(c'go'), &char(c'java'), &char(c'lua'), &char(c'perl'), &char(c'ruby'), &char(c'php')]! {
 					for index in 0 .. 5 {
 						C.snprintf(&path[0], path.len, c'%s/work/qualification/%s/command-%d.log', output, name, index)
 						emit_command_log(&path[0])
