@@ -35,6 +35,14 @@ const serial_device = $if arm64 { c'/dev/console' } $else { c'/dev/com1' }
 const reg_count = $if arm64 { 34 } $else { 27 }
 const pc_index = $if arm64 { 32 } $else { 16 }
 const sp_index = $if arm64 { 31 } $else { 19 }
+const flags_index = $if arm64 { 33 } $else { 18 }
+const status_bit = $if arm64 { u64(0x2000_0000) } $else { u64(1) }
+const arg_index = $if arm64 { 0 } $else { 14 }
+const stack_arg_index = $if arm64 { 1 } $else { 13 }
+const length_arg_index = $if arm64 { 2 } $else { 12 }
+const stamp_arg_index = $if arm64 { 3 } $else { 11 }
+const edited_first_word = u64(0x5834_7265_6730_1122)
+const return_stamp = u64(0xdec0_de51_6e42_8b31)
 const trace_me = 0
 const trace_peektext = 1
 const trace_peekdata = 2
@@ -45,6 +53,7 @@ const trace_setoptions = 0x4200
 const trace_geteventmsg = 0x4201
 const trace_getsiginfo = 0x4202
 const trace_getregset = 0x4204
+const trace_setregset = 0x4205
 const trace_event_exec = 4
 const trace_o_traceexec = u64(1) << trace_event_exec
 const repeated_stops = 32
@@ -130,6 +139,113 @@ fn read_program_counter(pid i32) !u64 {
 	ptrace(trace_getregset, pid, 1, &iov, 0)!
 	require(iov.len == 8 && registers[0] == first, 'stable short register prefix')!
 	return registers[pc_index]
+}
+
+struct RegisterWords {
+mut:
+	values [reg_count]u64
+}
+
+fn read_register_words(pid i32) !RegisterWords {
+	mut words := RegisterWords{}
+	mut iov := RegisterIovec{base: unsafe { &words.values[0] }, len: sizeof(RegisterWords)}
+	ptrace(trace_getregset, pid, 1, &iov, 0)!
+	require(iov.len == sizeof(RegisterWords), 'read the complete stopped register set')!
+	return words
+}
+
+@[noinline]
+fn resumed_registers(exit_code i32, stack_base u64, length u64, stamp u64) {
+	mut stack := u64(0)
+	$if arm64 {
+		asm volatile arm64 {
+			mov stack, sp
+			; =r (stack)
+		}
+	} $else {
+		asm volatile amd64 {
+			mov stack, rsp
+			; =r (stack)
+		}
+	}
+	C._exit(if stamp == return_stamp && stack >= stack_base && stack - stack_base < length {
+		exit_code
+	} else {
+		119
+	})
+}
+
+fn write_register_words(pid i32, reference bool, stack_base u64, page u64) ! {
+	initial := read_register_words(pid)!
+	ptrace(trace_setregset, pid, 1, unsafe { nil }, C.EFAULT)!
+	mut iov := RegisterIovec{base: unsafe { nil }, len: 7}
+	ptrace(trace_setregset, pid, 1, &iov, C.EINVAL)!
+	iov.len = 8
+	ptrace(trace_setregset, pid, 1, &iov, C.EFAULT)!
+	require(read_register_words(pid)!.values == initial.values, 'bad register input keeps the stopped context')!
+	mut word := edited_first_word
+	iov.base = unsafe { &word }
+	ptrace(trace_setregset, pid, 1, &iov, 0)!
+	mut expected := initial
+	expected.values[0] = word
+	require(iov.len == 8 && read_register_words(pid)!.values == expected.values,
+		'short write changes only its prefix')!
+
+	mut next := expected
+	iov = RegisterIovec{base: unsafe { &next.values[0] }, len: sizeof(RegisterWords)}
+	if !reference {
+		next.values[pc_index] = u64(-1)
+		ptrace(trace_setregset, pid, 1, &iov, C.EINVAL)!
+		next = expected
+		next.values[sp_index] = 0
+		ptrace(trace_setregset, pid, 1, &iov, C.EINVAL)!
+		next = expected
+		$if arm64 { next.values[flags_index] |= 5 } $else { next.values[17] = 0x28 }
+		ptrace(trace_setregset, pid, 1, &iov, C.EINVAL)!
+		require(read_register_words(pid)!.values == expected.values,
+			'invalid return frames leave registers unchanged')!
+		next = expected
+	}
+	next.values[arg_index] = 52
+	next.values[stack_arg_index] = stack_base
+	next.values[length_arg_index] = page
+	next.values[stamp_arg_index] = return_stamp
+	next.values[pc_index] = u64(voidptr(resumed_registers))
+	next.values[sp_index] = stack_base + page - 64
+	$if amd64 { next.values[sp_index] -= 8 }
+	next.values[flags_index] ^= status_bit
+	expected = next
+	if !reference {
+		// Preserve the captured privileged bits when masking a requested edit.
+		$if arm64 { next.values[flags_index] ^= u64(1) << 7 } $else { next.values[flags_index] ^= u64(1) << 9 }
+	}
+	iov.len = sizeof(RegisterWords) + 8
+	ptrace(trace_setregset, pid, 1, &iov, 0)!
+	require(iov.len == sizeof(RegisterWords), 'oversized register iovec is clamped')!
+	require(read_register_words(pid)!.values == expected.values, 'full register write and status readback')!
+}
+
+fn edit_registers(serial i32, reference bool) ! {
+	page := u64(C.sysconf(C._SC_PAGESIZE))
+	require(page >= 4096 && page <= 65536, 'get the guest page size')!
+	stack := C.mmap(unsafe { nil }, page, C.PROT_READ | C.PROT_WRITE,
+		C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0)
+	require(u64(stack) != u64(-1), 'map a replacement child stack')!
+	defer { C.munmap(stack, page) }
+	pid := i32(C.fork())
+	require(pid >= 0, 'fork the register-write tracee')!
+	if pid == 0 {
+		trace_before_exec() or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(124)
+		}
+		C._exit(121)
+	}
+	process_status(pid, 0, stop_status(C.SIGSTOP))!
+	write_register_words(pid, reference, u64(stack), page)!
+	ptrace(trace_continue, pid, 0, unsafe { nil }, 0)!
+	process_status(pid, 0, 52 << 8)!
+	ptrace(trace_setregset, pid, 1, unsafe { nil }, C.ESRCH)!
 }
 
 fn trace_word_child(mapping &u8, page u64) ! {
@@ -255,6 +371,10 @@ fn launch_and_exec(serial i32, reference bool) ! {
 			report(serial, 'HWTEST FAIL ${err}')
 			C._exit(103)
 		}
+		ptrace(trace_setregset, pid, 1, unsafe { nil }, C.ESRCH) or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(103)
+		}
 		ptrace(trace_setoptions, pid, 0, voidptr(trace_o_traceexec), C.ESRCH) or {
 			report(serial, 'HWTEST FAIL ${err}')
 			C._exit(103)
@@ -374,6 +494,7 @@ fn reject_unavailable_child(serial i32, opt_in bool) ! {
 	}
 	process_status(pid, C.WUNTRACED, stop_status(C.SIGSTOP))!
 	ptrace(trace_getregset, pid, 1, unsafe { nil }, C.ESRCH)!
+	ptrace(trace_setregset, pid, 1, unsafe { nil }, C.ESRCH)!
 	ptrace(trace_getsiginfo, pid, 0, unsafe { nil }, C.ESRCH)!
 	ptrace(trace_peektext, pid, 0, unsafe { nil }, C.ESRCH)!
 	ptrace(trace_attach, pid, 0, unsafe { nil }, C.EIO)!
@@ -506,6 +627,8 @@ fn ordinary_suite(serial i32, reference bool) ! {
 	report(serial, 'HWTEST CASE TRACEEXEC reports the event code and former TID')
 	peek_words(serial)!
 	report(serial, 'HWTEST CASE PEEK reads resident tracee text and data')
+	edit_registers(serial, reference)!
+	report(serial, 'HWTEST CASE SETREGSET edits a stopped child and applies its return frame')
 	if reference { return }
 	reject_unavailable_child(serial, false)!
 	reject_unavailable_child(serial, true)!
@@ -540,7 +663,7 @@ fn main() {
 			return
 		}
 		if reference {
-			report(serial, 'LINUX PTRACE SUMMARY: SIGSTOP, legacy exec, signal information, TRACEEXEC and PEEK')
+			report(serial, 'LINUX PTRACE SUMMARY: signal and exec stops, PEEK and SETREGSET')
 			report(serial, 'LINUX PTRACE REFERENCE: PASS')
 		} else {
 			report(serial, 'HWTEST PASS ptrace')

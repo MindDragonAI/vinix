@@ -67,7 +67,6 @@ fn resume_sigreturn(context cpulocal.GPRState, old_mask u64) {
 		cli
 	}
 
-	t.gpr_state = context
 	t.masked_signals = old_mask & ~unblockable_mask()
 
 	// A signal the restored mask lets through runs now, as on arm64, whose
@@ -75,6 +74,7 @@ fn resume_sigreturn(context cpulocal.GPRState, old_mask u64) {
 	// for the handler to finish was otherwise left for the next syscall.
 	mut resumed := context
 	dispatch_a_signal(&resumed)
+	t.gpr_state = resumed
 
 	sched.resume_saved_context()
 

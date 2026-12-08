@@ -18,6 +18,7 @@ const ptrace_setoptions = u32(0x4200)
 const ptrace_geteventmsg = u32(0x4201)
 const ptrace_getsiginfo = u32(0x4202)
 const ptrace_getregset = u32(0x4204)
+const ptrace_setregset = u32(0x4205)
 const ptrace_event_exec = 4
 const ptrace_o_traceexec = u64(1) << ptrace_event_exec
 const ptrace_nt_prstatus = u64(1)
@@ -29,9 +30,15 @@ mut:
 	len  u64
 }
 
-struct TraceStop {
-	registers [core_register_count]u64
+struct TraceRegisters {
 mut:
+	words [core_register_count]u64
+}
+
+struct TraceStop {
+mut:
+	registers TraceRegisters
+	registers_edited bool
 	signal_info posixtimer.SignalInfo
 	event_message u64
 }
@@ -45,13 +52,14 @@ enum TraceStopRead {
 pub fn syscall_ptrace(_ voidptr, request_word u64, pid_word u64, address u64, data u64) (u64, u64) {
 	if request_word == ptrace_traceme { return trace_me() }
 	if request_word !in [ptrace_peektext, ptrace_peekdata, ptrace_getsiginfo, ptrace_getregset,
-		ptrace_setoptions, ptrace_geteventmsg, ptrace_cont, ptrace_detach]! {
+		ptrace_setregset, ptrace_setoptions, ptrace_geteventmsg, ptrace_cont, ptrace_detach]! {
 		return errno.err, errno.eio
 	}
 	pid := int(i32(pid_word))
 	if pid <= 0 { return errno.err, errno.esrch }
 	if request_word in [ptrace_peektext, ptrace_peekdata]! { return trace_peek(pid, address, data) }
 	if request_word == ptrace_getregset { return trace_getregset(pid, address, data) }
+	if request_word == ptrace_setregset { return trace_setregset(pid, address, data) }
 	if request_word == ptrace_getsiginfo { return trace_getsiginfo(pid, data) }
 	if request_word == ptrace_setoptions { return trace_setoptions(pid, data) }
 	if request_word == ptrace_geteventmsg { return trace_geteventmsg(pid, data) }
@@ -125,7 +133,7 @@ fn snapshot_trace_stop(pid int, destination voidptr, read TraceStopRead) (u64, i
 	stop := unsafe { &TraceStop(child.trace_stop) }
 	unsafe {
 		match read {
-			.registers { C.memcpy(destination, &stop.registers[0], sizeof(stop.registers)) }
+			.registers { C.memcpy(destination, &stop.registers.words[0], sizeof(TraceRegisters)) }
 			.signal_info { *&posixtimer.SignalInfo(destination) = stop.signal_info }
 			.event_message { *&u64(destination) = stop.event_message }
 		}
@@ -148,6 +156,67 @@ fn trace_getregset(pid int, note u64, data u64) (u64, u64) {
 	if iov.len != 0 && !usercopy.copy_to_user(iov.base, registers, iov.len) {
 		return errno.err, errno.efault
 	}
+	if !usercopy.copy_to_user(data + sizeof(u64), unsafe { &iov.len }, sizeof(u64)) {
+		return errno.err, errno.efault
+	}
+	return 0, 0
+}
+
+struct TraceStopIdentity {
+mut:
+	process_id u64
+	generation u64
+}
+
+// Capture the identity before potentially faulting in the tracer's buffer.
+// Submit only to the same authorized stop, even if a sibling tracer resumed
+// it or the PID was reused while the copy was in flight.
+fn trace_write_registers(pid int, mut identity TraceStopIdentity, input &TraceRegisters, size u64) u64 {
+	parent := proc.current_thread().process
+	proc.lock_table()
+	defer { proc.unlock_table() }
+	mut child := proc.process_at(proc.kernel_id_locked(pid))
+	if child == unsafe { nil } { return errno.esrch }
+	child.job_lock.acquire()
+	defer { child.job_lock.release() }
+	if !trace_owned_stop(parent, child) { return errno.esrch }
+	if !proc.may_trace_child_locked(parent, child) { return errno.eperm }
+	if input == unsafe { nil } {
+		identity.process_id = child.accounting_id
+		identity.generation = child.trace_generation
+		return 0
+	}
+	if identity.process_id != child.accounting_id || identity.generation != child.trace_generation {
+		return errno.esrch
+	}
+	if size == 0 { return 0 }
+	mut stop := unsafe { &TraceStop(child.trace_stop) }
+	mut updated := stop.registers
+	unsafe { C.memcpy(&updated.words[0], &input.words[0], size) }
+	if !validate_trace_registers(unsafe { &stop.registers }, mut updated) { return errno.einval }
+	stop.registers = updated
+	stop.registers_edited = true
+	return 0
+}
+
+fn trace_setregset(pid int, note u64, data u64) (u64, u64) {
+	if note != ptrace_nt_prstatus { return errno.err, errno.einval }
+	mut identity := TraceStopIdentity{}
+	code := trace_write_registers(pid, mut identity, unsafe { nil }, 0)
+	if code != 0 { return errno.err, code }
+	mut iov := TraceIovec{}
+	if !usercopy.copy_from_user(unsafe { &iov }, data, sizeof(TraceIovec)) {
+		return errno.err, errno.efault
+	}
+	if iov.len % sizeof(u64) != 0 { return errno.err, errno.einval }
+	register_size := sizeof(TraceRegisters)
+	if iov.len > register_size { iov.len = register_size }
+	mut input := TraceRegisters{}
+	if iov.len != 0 && !usercopy.copy_from_user(unsafe { &input }, iov.base, iov.len) {
+		return errno.err, errno.efault
+	}
+	result := trace_write_registers(pid, mut identity, unsafe { &input }, iov.len)
+	if result != 0 { return errno.err, result }
 	if !usercopy.copy_to_user(data + sizeof(u64), unsafe { &iov.len }, sizeof(u64)) {
 		return errno.err, errno.efault
 	}
@@ -272,7 +341,12 @@ fn trace_stop_at(address voidptr, sig int, signal_info posixtimer.SignalInfo, fo
 	child.job_lock.release()
 	if !tracing || proc.pending_signals(task) & trace_interrupt != 0 { return false }
 	mut stop := unsafe { &TraceStop(C.vinix_stack_alloc(sizeof(TraceStop))) }
-	unsafe { *stop = TraceStop{registers: fault_registers(address), signal_info: signal_info} }
+	unsafe {
+		*stop = TraceStop{
+			registers: TraceRegisters{words: fault_registers(address)}
+			signal_info: signal_info
+		}
+	}
 
 	proc.lock_table()
 	child.threads_lock.acquire()
@@ -320,7 +394,12 @@ fn trace_stop_at(address voidptr, sig int, signal_info posixtimer.SignalInfo, fo
 		child.job_lock.release()
 		if killed { exit_with_fatal_signal(u8(sigkill)) }
 		exit_if_told_to()
-		if !active { return true }
+		if !active {
+			// Once the borrow is cleared only this thread can access its
+			// stack snapshot. Apply the final edit to its own return frame.
+			if stop.registers_edited { apply_trace_registers(address, unsafe { &stop.registers }) }
+			return true
+		}
 		event.await_one_masked(mut &task.job_event, trace_interrupt) or {}
 	}
 	return true

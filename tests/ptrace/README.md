@@ -4,7 +4,7 @@ A dumpable, single-threaded child can register its parent as debugger with
 `PTRACE_TRACEME`. The parent and child must share their PID and user
 namespaces. The real-credential inspection check and MAC peer policy
 apply to every parent, including one holding `CAP_SYS_PTRACE`. The kernel
-authorizes each stop, register read and continue against that parent
+authorizes each stop, register operation and continue against that parent
 process identity.
 
 An opted-in child stops on `SIGSTOP` delivery and at the entry point of a
@@ -13,6 +13,14 @@ successful `execve`. The parent can wait with `waitpid` or `waitid`.
 returns the native Linux general-purpose register layout. Aligned shorter
 buffers receive a prefix and the iovec length records the bytes copied.
 [Linux ptrace ABI](https://man7.org/linux/man-pages/man2/ptrace.2.html)
+
+`PTRACE_SETREGSET` with `NT_PRSTATUS` writes an aligned register prefix.
+The next continue or detach applies the edited general registers, user
+program counter, stack pointer and permitted status bits. The write is
+bound to the same stopped child throughout the tracer-buffer copy. The
+kernel refuses invalid return addresses and ARM64 exception modes. On
+x86-64 it preserves the captured selectors, TLS and syscall metadata. The
+captured privileged status bits stay fixed on both architectures.
 
 `PTRACE_GETSIGINFO` returns 128 bytes for the current trace stop. For
 `SIGSTOP` it preserves the recorded sender code, PID and UID, plus the
@@ -44,8 +52,9 @@ change. Tracer exit also releases a stop. External `SIGKILL` can terminate
 the tracee while stopped. The kernel clears the registration if several
 threads are present when the child reaches a trace stop.
 
-Other signal stops, attaching by PID, demand-paged debugger reads, register
-and memory changes, single stepping and live GDB remain open.
+Other signal stops, attaching by PID, demand-paged debugger reads,
+floating-point and vector register writes, memory writes, single stepping
+and live GDB remain open.
 
 ## Run the native fixture
 
@@ -76,6 +85,10 @@ checks that a read crossing into an unmapped page leaves output intact. It
 also checks a wrapping source address, a missing tracer output pointer,
 refusal to a same-UID peer and tracee exit. Both Vinix kernels also check a
 nondumpable child.
+The register-write check verifies short and full iovecs, bad buffers and
+unchanged snapshot fields. The child then exits from a replacement entry
+point with the new stack and argument registers. Vinix also tests rejection
+of invalid return frames and preservation of captured privileged status bits.
 Use the [Linux reference controller](../linux-compat/README.md) with
 `--case ptrace` and the same fixture ELF from the native run to compare
 these memory reads and signal and leader exec stops against a supplied Linux
@@ -155,3 +168,25 @@ terminal regression logs. Its `SHA256SUMS` digest is
 `38016ae9b79fa1d8af8ecd986776acc043a4425c6e306a176a2c193980dd9a80`.
 Extracting `native-and-linux.tar.zst` reproduced all 32 entries in
 `media-raw.sha256`.
+
+## 8 December 2026 register-write qualification
+
+AArch64 HVF and x86-64 TCG passed the full ptrace fixture and terminal
+job-control regression. The same ptrace fixture ELFs passed the shared
+checks on Alpine Linux 6.12.51. Both architectures resumed the child at
+the replacement function, which verified the new stack and argument
+registers before exiting with the written status. On x86-64 this includes
+the argument in RCX, independent of the new instruction pointer.
+
+Stopped-media reads matched both kernels and both sets of native
+fixtures. Linux initramfs readback matched the respective Vinix ptrace
+fixture. The compiler kept the stop snapshot and both write buffers on
+the kernel stack. The allocation scan matched all 201 baseline file and
+allocation kind counts and the 164 existing allowlist exceptions.
+
+The replay used `293c64e1c` with the retained patch. The audit at
+`~/.local/state/vinix/section17-ptrace-registers.P1t5A4` includes the
+native boot media, Linux receipts and byte-checked readbacks. Extracting
+`qualification.tar.zst` reproduced all 71 entries in `contents.sha256`.
+The `SHA256SUMS` digest is
+`513b7feee891fbf946c4fc0d77f4f149323ac0756ba8919ebf2a0cbcbb9e1c77`.

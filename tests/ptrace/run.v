@@ -21,6 +21,7 @@ fn main() {
 					'HWTEST CASE trace stop reports the sender and queued value',
 					'HWTEST CASE TRACEEXEC reports the event code and former TID',
 					'HWTEST CASE PEEK reads resident tracee text and data',
+					'HWTEST CASE SETREGSET edits a stopped child and applies its return frame',
 					'HWTEST CASE trace access refuses peers and nondumpable children',
 					'HWTEST CASE repeated tracing, SIGKILL and tracer exit',
 					'HWTEST PASS ptrace',
