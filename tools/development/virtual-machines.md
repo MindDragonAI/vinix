@@ -40,6 +40,26 @@ query lease while retaining the VM lease. Cancellation, child failure and spawn
 errors also release the query lease. Startup can remove an abandoned socket
 after an explicit connection refusal.
 
+### Confirmed guest shutdown
+
+`vinix-vm shutdown-wait STATE` requests powerdown and waits up to 30 seconds
+for QEMU's guest-initiated shutdown event and release of the VM's run lease.
+Before returning success it verifies that the old VM's channels are inactive.
+A reset, host-forced quit, unresolved execution snapshot, or deadline expiry
+returns an error. Use this command before an offline disk operation that
+depends on the guest having powered off.
+
+On 8 December 2026, macOS QEMU 11.1.3 ran the command with AArch64 HVF and
+x86-64 TCG Vinix guests. Each guest powered off after its virtual power
+button press, the manager exited zero, and an offline snapshot succeeded
+and passed `qemu-img check`. The CLI regression checked guest and host
+shutdown events, cancellation while the VM lease was held, and refusal
+during execution-snapshot recovery. Both static Linux ELF64 targets staged
+successfully. The audit under
+`~/.local/state/vinix/section17-shutdown-wait.33pSIw` records the patch
+against `7a39c91ca` and all 52 verified entries. Its `SHA256SUMS` digest is
+`1fcec459fcd527c73c181b5de77ef54ce1bd81274e53f55c6a73de8571f96e8f`.
+
 ### Activate a reviewed OVMF template
 
 For an x86-64 VM with a [reviewed template selection](../../docs/iso-partition-install.md#verify-health-and-select-the-next-template),

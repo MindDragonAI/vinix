@@ -118,7 +118,7 @@ fn start_vm(path string, install bool, template ?TemplateLaunch) !int {
 	staged := if launch := template { launch.prepare(state, config)! } else { '' }
 	defer { if staged != '' { os.rm(staged) or {} } }
 	mut guard := if launch := template {
-		if launch.restart { shutdown_for_template(state)! } else { lease(state)! }
+		if launch.restart { shutdown_and_lease(state)! } else { lease(state)! }
 	} else { lease(state)! }
 	defer { guard.release() }
 	ensure_stopped(state)!
@@ -212,6 +212,38 @@ fn ensure_channel_stopped(path string, label string) ! {
 	if qmpclient.socket_in_use(path, time.sys_mono_now() + u64(time.second), unsafe { nil })! {
 		return error('QEMU is still running or its ${label} is occupied; inspect the existing VM before restarting')
 	}
+}
+
+pub fn shutdown_wait(path string) ! {
+	state, config := load(path)!
+	mut channels := guest_lease(state)!
+	defer { channels.release() }
+	if config.execution_snapshots { check_start_snapshot(state)! }
+	mut guard := shutdown_and_lease(state)!
+	defer { guard.release() }
+	ensure_stopped(state)!
+}
+
+// The caller holds the channel lease across shutdown and any subsequent
+// state changes. The QMP exchange confirms the guest initiated shutdown.
+fn shutdown_and_lease(state string) !filelock.FileLock {
+	socket := state + '/qmp.sock'
+	owned_channel(socket, 'monitor')!
+	deadline := time.sys_mono_now() + u64(30 * time.second)
+	mut monitor := qmpclient.connect_checked(socket,
+		u64_min(deadline, time.sys_mono_now() + u64(5 * time.second)), cancelled)!
+	defer { monitor.close() }
+	monitor.set_deadline(deadline)
+	monitor.powerdown()!
+	for !cancelled() && time.sys_mono_now() < deadline {
+		guard := lease(state) or {
+			time.sleep(20 * time.millisecond)
+			continue
+		}
+		return guard
+	}
+	if cancelled() { return error('VM shutdown wait interrupted') }
+	return error('VM owner did not release the run lease after guest shutdown')
 }
 
 pub fn control(action string, path string) !json2.Any {

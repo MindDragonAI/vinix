@@ -4,9 +4,6 @@ module vmcore
 
 import crypto.rand
 import os
-import os.filelock
-import qmpclient
-import time
 import tools.ovmfboot
 
 struct TemplateLaunch {
@@ -54,25 +51,4 @@ fn check_working_vars(path string, may_be_absent bool) ! {
 
 fn restore_working_vars(state string) ! {
 	os.rename(state + '/vars.previous.fd', state + '/vars.fd')!
-}
-
-// The startup/channel lease excludes competing starts while the prior owner
-// drains its child and releases run.lock. Never power off via a PID or use quit.
-fn shutdown_for_template(state string) !filelock.FileLock {
-	socket := state + '/qmp.sock'
-	owned_channel(socket, 'monitor')!
-	deadline := time.sys_mono_now() + u64(30 * time.second)
-	mut monitor := qmpclient.connect_checked(socket, time.sys_mono_now() + u64(5 * time.second),
-		cancelled)!
-	defer { monitor.close() }
-	monitor.set_deadline(deadline)
-	monitor.powerdown()!
-	for !cancelled() && time.sys_mono_now() < deadline {
-		guard := lease(state) or {
-			time.sleep(20 * time.millisecond)
-			continue
-		}
-		return guard
-	}
-	return error('VM owner did not release the run lease after guest shutdown')
 }

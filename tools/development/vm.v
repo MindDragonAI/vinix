@@ -9,7 +9,7 @@ import vmcore
 fn dispatch() ! {
 	args := os.args[1..]
 	if args.len == 0 || args == ['--help'] {
-		println('Usage: vinix-vm init CONFIG.json FRESH-STATE | start|start-install|status|pause|resume|reset|shutdown|stop|snapshot-recover STATE | guest-ping|guest-info|guest-osinfo|guest-network STATE | snapshot-create|snapshot-restore|snapshot-delete STATE NAME | start-template|restart-template STATE BANK EXPECTED_SHA256')
+		println('Usage: vinix-vm init CONFIG.json FRESH-STATE | start|start-install|status|pause|resume|reset|shutdown|shutdown-wait|stop|snapshot-recover STATE | guest-ping|guest-info|guest-osinfo|guest-network STATE | snapshot-create|snapshot-restore|snapshot-delete STATE NAME | start-template|restart-template STATE BANK EXPECTED_SHA256')
 		println('  vinix-vm trial-slot STATE FIRMWARE_FINGERPRINT CURRENT_ESP CANDIDATE_ESP PREVIOUS_BOOT_ID SECONDS [--slot-uuids DISK_UUID ROOT_PARTUUID]')
 		println('  vinix-vm live-snapshot-create|live-snapshot-restore|live-snapshot-delete STATE NAME | live-snapshot-recover STATE')
 		return
@@ -55,6 +55,12 @@ fn dispatch() ! {
 		os.signal_opt(.int, vmcore.request_stop)!
 		os.signal_opt(.term, vmcore.request_stop)!
 		vmcore.live_snapshot_recover(args[1])!
+		return
+	}
+	if args[0] == 'shutdown-wait' {
+		os.signal_opt(.int, vmcore.request_stop)!
+		os.signal_opt(.term, vmcore.request_stop)!
+		vmcore.shutdown_wait(args[1])!
 		return
 	}
 	if args[0] in ['start', 'start-install'] {
