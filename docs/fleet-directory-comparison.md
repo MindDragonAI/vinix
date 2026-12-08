@@ -455,3 +455,29 @@ count-only replay again on both retained inputs. The archive SHA-256 is
 `191275f0a77589858ea33e3b978f1eb5da0d4f96e629877ed11e1f15c5032068`.
 The inventory SHA-256 is
 `9fa8e0e1eb82442cad77f4ed6d50889f24390670852c560f4e46dbfed474dcbd`.
+
+### Fleet certificate renewal qualification
+
+Revision `4287b2c07` passed four native test files and 36 loopback TLS LDAP
+checks. The workstation replay ran with an empty executable search path in
+standard and AddressSanitizer and UndefinedBehaviorSanitizer builds.
+
+For the retained AArch64 and x86-64 OpenSSH and LDAP captures, the replay
+verified each original receipt and checked that its recorded authority refused
+a certificate from another CA. Isolated receipt copies pinned a fresh local
+fixture CA. Genuine OpenSSH certificates exercised a two-host report, a
+valid certificate outside the horizon, an expired certificate and a future
+certificate. The report used one timestamp, sorted rows by host and account,
+and omitted certificate data, certificate paths and principal names.
+
+Each capture passed 15 refusal cases with empty standard output, including a
+bad approval digest, an absent or drifted enrollment, a case-only principal
+change, a modified signature and a substituted certificate file. A failed
+second nomination withheld the first result. The receipts kept their original
+digests throughout the replay. [Review selected fleet certificate renewal](remote-organization.md#review-renewal-for-selected-fleet-certificates)
+
+The archive at
+`~/.local/state/vinix/section18-fleet-renewals.TM2zpL/fleet-renewals.tar.gz`
+restored all 614 typed entries. The restored executable and replay passed on
+both receipt captures. The archive SHA-256 is
+`9111b839a9bfbd59ffc1bb8d6fcd3367bd2becb7cbf7db49eb41976476b188c4`.
