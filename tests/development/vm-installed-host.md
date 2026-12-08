@@ -548,6 +548,31 @@ The fixture used `e1a81dc92`. The 48-entry `SHA256SUMS` under
 `~/.local/state/vinix/section17-coldplug-replay.3qsJcC` verified with SHA-256
 `af68c358195f6f31a91cea6b4d43da76d609724d52d94726766b9a1874150f0e`.
 
+### Serial-only SATA optical controls
+
+On 8 December 2026, pinned macOS QEMU 11.1.3 booted the exact diagnostic
+ISO twice with default VGA and twice with `-vga none`. Each boot reached
+Alpine's serial login and root shell, mounted `/dev/sr0` read-only as
+ISO 9660, and saw the 64 MiB VirtIO disk. Clean shutdown, qcow2 checks and
+full 512-byte marker readback passed on both paths. The VGA-enabled boots
+logged `simpledrm` and a framebuffer. The serial-only boots omitted both.
+
+| Configuration | First login | Second login |
+| --- | ---: | ---: |
+| Default Q35 VGA | 102.680 s | 70.668 s |
+| `-vga none` | 102.599 s | 69.175 s |
+
+The comparison ran the two configurations concurrently and showed similar
+login times. The production manager from `4c91e67e1` repeated the two
+serial-only boots with the same pinned QEMU and ISO, and the sector matched
+again. The VM manager suite passed all eight files, including a live QMP
+test for the serial socket, read-only installer and absence of a PCI
+display controller during both install and normal boot.
+
+The host `SHA256SUMS` under
+`~/.local/state/vinix/section17-serial-optical.I5CP7u/host` verified with
+SHA-256 `ce31c14d439baa8d5796638f6ea62845b949741eb5d180a3982a76648adae3ba`.
+
 ## x86-64 direct Linux persistence
 
 Use the inputs from the x86-64 installed VM media check and pass
