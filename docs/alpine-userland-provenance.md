@@ -87,11 +87,12 @@ manifests verified. The archive SHA-256 is
 
 ## Alpine APK closures
 
-The AArch64 and amd64 userland builders record the APK closures they resolve
-from Alpine for the toolchain and command-line utilities. The receipts contain
-each selected package's version, architecture, repository, archive SHA-256,
-declared license, and Alpine recipe and commit when present. They also record
-the path and SHA-256 of each regular file in the APK.
+The AArch64 and amd64 userland builders authenticate and record the APK
+closures they resolve from Alpine for the toolchain and command-line
+utilities. The receipts contain each selected package's version, architecture,
+repository, archive SHA-256, declared license, and Alpine recipe and commit
+when present. They also record the path and SHA-256 of each regular file in
+the APK.
 
 | Closure | Packages requested | Receipt under `/usr/share/vinix/provenance` | Image manifest field |
 | --- | --- | --- | --- |
@@ -118,8 +119,25 @@ The image verifier recomputes each receipt's digest and reports regular
 files whose paths and SHA-256 match the final boot archive. The same package
 can occur in both closures. The paths omitted from a match list include files
 trimmed for image size, files replaced by overlays or the rebuilt musl loader,
-and paths stored as links. Additional layer builders still need upstream
-signature verification. [Verify the ISO and its inventory](release-management.md#verify-an-image-and-its-inventory)
+and paths stored as links. [Verify the ISO and its inventory](release-management.md#verify-an-image-and-its-inventory)
+
+### Authenticate the base toolchain and utilities
+
+Both base userland builders verify the compressed `main` and `community`
+repository indexes with the pinned Alpine key for the target architecture.
+They resolve package identities from the authenticated `APKINDEX` bytes. Each
+selected archive must match that identity, pass RSA verification under the
+pinned key and match the SHA-256 of its payload. The builders extract only
+the verified data members and write receipts from the same private APK copies.
+Authentication finishes before replacing the previous stage or package list.
+
+For an offline replay, keep `main_APKINDEX.tar.gz`, `community_APKINDEX.tar.gz`
+and the selected `.apk` files in the builder's `downloads` directory. The
+builders ignore legacy unpacked indexes. Missing inputs go into private
+storage and enter the cache after the selected packages verify. Remove a
+rejected cache file and rerun to fetch it again. Remove both compressed
+indexes together when selecting a newer Alpine snapshot.
+[Official Alpine 3.21 public keys](https://github.com/alpinelinux/aports/tree/3.21-stable/main/alpine-keys)
 
 ### Authenticate the network tools layer
 

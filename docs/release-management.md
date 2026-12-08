@@ -103,9 +103,10 @@ Rebuild the AArch64 userland before preparing an ARM64 release so the cached
 base, developer-tools and sysroot inputs include the new receipts. The image
 verifier can still read earlier inventories. Release operators can authenticate
 a saved Alpine repository index against a pinned upstream key before resolving
-packages. Automatic checks in layer builders, per-APK signatures, coverage of
-remaining prebuilt layers, and external toolchain and layer pins remain open.
-[Offline Alpine index preflight](alpine-userland-provenance.md#check-a-signed-repository-index-offline)
+packages. Both base userland builders authenticate the indexes and the
+toolchain and utility APKs before extraction. Coverage of remaining prebuilt
+layers and external toolchain and layer pins remains open.
+[Base closure authentication](alpine-userland-provenance.md#authenticate-the-base-toolchain-and-utilities) · [Offline Alpine index preflight](alpine-userland-provenance.md#check-a-signed-repository-index-offline)
 
 Rebuilt X11 layers also ship the source archive pins and original license
 notices for X.Org Server and its fbdev driver. The desktop boot archive

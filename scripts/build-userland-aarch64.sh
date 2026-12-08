@@ -62,7 +62,7 @@ case "$BUILD_DIR" in
         ;;
 esac
 
-for tool in curl file tar; do
+for tool in curl file openssl tar; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "missing build tool: $tool" >&2
         exit 1
@@ -95,52 +95,23 @@ sha256_file() {
     fi
 }
 
-fetch_alpine_indexes() {
-    local repository archive index
-    for repository in main community; do
-        archive="$DOWNLOADS/${repository}_APKINDEX.tar.gz"
-        index="$DOWNLOADS/${repository}_APKINDEX"
-        if [ ! -f "$index" ]; then
-            echo "    fetching Alpine ${repository} index"
-            curl -fL --retry 3 \
-                "$REPOSITORY_ROOT/$repository/$ALPINE_ARCH/APKINDEX.tar.gz" \
-                -o "$archive"
-            tar xOf "$archive" APKINDEX > "$index"
-        fi
-    done
+prepare_alpine_packages() {
+    work=$(mktemp -d "$BUILD_DIR/.alpine-userland.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/prepare-alpine-userland.v" \
+        "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$DOWNLOADS" "$work" "$1"
 }
 
 stage_alpine_packages() {
-    local destination="$1" layer="$2" repository filename package_archive
-    shift 2
-
-    fetch_alpine_indexes
-    "$SCRIPT_DIR/build-support/alpine-resolve" \
-        --index main "$DOWNLOADS/main_APKINDEX" \
-        --index community "$DOWNLOADS/community_APKINDEX" \
-        "$@" > "$BUILD_DIR/packages"
-
-    while IFS=$'\t' read -r repository filename; do
-        [ -n "$filename" ] || continue
-        package_archive="$DOWNLOADS/$filename"
-        if [ ! -f "$package_archive" ]; then
-            echo "    downloading $filename"
-            curl -fL --retry 3 \
-                "$REPOSITORY_ROOT/$repository/$ALPINE_ARCH/$filename" \
-                -o "$package_archive"
-        fi
+    local destination="$1" layer="$2" filename
+    while IFS=$'\t' read -r _ filename; do
         echo "    extracting $filename"
-        # APK signatures, metadata, and payload are concatenated tar streams.
-        # bsdtar extracts the payload but can report the trailing stream. Do
-        # not use its short -i option here: unlike GNU tar's --ignore-zeros,
-        # that option can leave the payload unextracted on macOS.
-        tar -xzf "$package_archive" -C "$destination" 2>/dev/null || true
-        rm -f "$destination/.PKGINFO" "$destination/.SIGN"* \
-            "$destination/.trigger"* "$destination/.pre-"* "$destination/.post-"*
-    done < "$BUILD_DIR/packages"
-
+        tar xzf "$work/payloads/$filename.tar.gz" -C "$destination"
+    done < "$work/$layer.packages"
     "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" \
-        stage "$layer" "$destination" "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$BUILD_DIR/packages" "$DOWNLOADS"
+        stage "$layer" "$destination" "$ALPINE_ARCH" "$REPOSITORY_ROOT" \
+        "$work/$layer.packages" "$work/archives"
+    cp "$work/$layer.packages" "$BUILD_DIR/packages"
 }
 
 stage_devtools() (
@@ -151,9 +122,7 @@ stage_devtools() (
     echo "==> Staging Alpine's prebuilt C/C++ toolchain..."
     rm -rf "$DEVTOOLS_STAGING"
     mkdir -p "$DEVTOOLS_STAGING"
-    # The compact desktop extracts this archive instead of the complete base
-    # image, so include Vim and btop with their runtime dependencies.
-    stage_alpine_packages "$DEVTOOLS_STAGING" toolchain build-base vim btop
+    stage_alpine_packages "$DEVTOOLS_STAGING" toolchain
     temporary="$(mktemp "$BUILD_DIR/.alpine-devtools.tar.XXXXXX")"
     if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
         if ! "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/pack-devtools.v" \
@@ -170,6 +139,7 @@ stage_devtools() (
 
 mkdir -p "$DOWNLOADS"
 if [ "$DEVTOOLS_ONLY" = 1 ]; then
+    prepare_alpine_packages toolchain
     stage_devtools
     echo "    $DEVTOOLS_ARCHIVE"
     exit 0
@@ -189,6 +159,12 @@ if [ "$ARCHIVE_ACTUAL_SHA256" != "$ALPINE_SHA256" ]; then
     exit 1
 fi
 
+if [ "$ALPINE_DEVTOOLS" = 1 ]; then
+    prepare_alpine_packages all
+else
+    prepare_alpine_packages utilities
+fi
+
 echo "==> Staging the Alpine aarch64 userland..."
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
@@ -206,7 +182,9 @@ else
 fi
 
 echo "==> Staging Zsh, Vim, btop, and Oh My Zsh..."
-stage_alpine_packages "$STAGING" utilities zsh vim btop
+stage_alpine_packages "$STAGING" utilities
+rm -rf "$work"
+trap - EXIT
 "$SCRIPT_DIR/build-support/stage-oh-my-zsh.sh" "$STAGING" "$DOWNLOADS"
 install -m644 "$SCRIPT_DIR"/build-support/zshrc.d/*.zsh "$STAGING/etc/zsh/zshrc.d/"
 

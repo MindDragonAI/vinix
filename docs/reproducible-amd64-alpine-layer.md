@@ -8,9 +8,9 @@ includes the Alpine C and C++ toolchain used by the desktop build.
 
 Use the same source revision, host tools, cached inputs and epoch for
 both builds. Put the pinned minirootfs in the build directory. Put the
-Alpine indexes, their resolved APKs and the pinned Oh My Zsh archive in
-its `downloads` subdirectory. An ordinary build can fetch missing
-inputs from the configured sources.
+signed `main_APKINDEX.tar.gz` and `community_APKINDEX.tar.gz`, their resolved
+APKs and the pinned Oh My Zsh archive in its `downloads` subdirectory.
+An ordinary build can fetch missing inputs from the configured sources.
 
 ```sh
 revision=$(git rev-parse HEAD)
@@ -41,8 +41,10 @@ disables downloads and varies the workspace path, input timestamps,
 time zone and umask. It compares the archives byte for byte and checks
 the x86-64 executable headers, init and `/tmp` modes, GCC hard link,
 archive timestamps and ownership, and Alpine provenance receipts against
-the retained inputs. A rejected epoch must preserve the previous
-archive at the destination.
+the retained inputs. On revisions with signed inputs, it changes a cached
+index and a selected APK in separate runs and requires early refusal that
+preserves the prior archive, stage and package list. A rejected epoch must
+also preserve the previous archive at the destination.
 
 ## Qualification result
 

@@ -17,6 +17,9 @@ const amd64_inputs = ['build-support/init-amd64/alpine-init',
 	'build-support/userland-demo/hello-amd64.v', 'build-support/stage-oh-my-zsh.sh',
 	'tests/zsh/smoke.sh']
 const oh_my_zsh_source_inputs = ['build-support/stage-oh-my-zsh.v', 'build-support/ohmyzshprovenance']
+const signed_source_inputs = ['build-support/prepare-alpine-userland.v', 'build-support/alpine-keys']
+const raw_indexes = ['main_APKINDEX', 'community_APKINDEX']
+const signed_indexes = ['main_APKINDEX.tar.gz', 'community_APKINDEX.tar.gz']
 
 struct Profile {
 	architecture        string   = 'aarch64'
@@ -64,13 +67,14 @@ fn command(argv []string, env map[string]string, cwd string, log string, success
 	return output.trim_space()
 }
 
-fn seed_cache(cache string, output string, amd64_base bool) !map[string]string {
+fn seed_cache(cache string, output string, amd64_base bool, signed bool) !map[string]string {
 	os.mkdir(output)!
 	mut pins := map[string]string{}
 	downloads := if amd64_base { cache + '/downloads' } else { cache }
 	mut paths := []string{}
+	indexes := if signed { signed_indexes } else { raw_indexes }
 	for name in os.ls(downloads)! {
-		if name.ends_with('.apk') || name in ['main_APKINDEX', 'community_APKINDEX']
+		if name.ends_with('.apk') || name in indexes
 			|| (amd64_base && name.starts_with('oh-my-zsh-') && name.ends_with('.tar.gz')) {
 			paths << '${downloads}/${name}'
 		}
@@ -90,7 +94,7 @@ fn seed_cache(cache string, output string, amd64_base bool) !map[string]string {
 		os.cp(path, '${output}/${name}')!
 		pins[name] = digest('${output}/${name}')!
 	}
-	if pins.len < 3 || 'main_APKINDEX' !in pins || 'community_APKINDEX' !in pins {
+	if pins.len < 3 || indexes.any(it !in pins) {
 		return error('expected both Alpine indexes and their cached APKs')
 	}
 	mut names := pins.keys()
@@ -98,6 +102,33 @@ fn seed_cache(cache string, output string, amd64_base bool) !map[string]string {
 	lines := names.map('${pins[it]}  ${it}')
 	os.write_file(os.dir(output) + '/alpine-inputs.sha256', lines.join_lines() + '\n')!
 	return pins
+}
+
+fn check_refused_input(profile Profile, side string, evidence string, input string, reason string,
+	env map[string]string, preserve []string) ! {
+	path := input_destination(side, input)
+	mut bytes := os.read_bytes(path)!
+	if bytes.len < 16 { return error('incomplete Alpine input ${input}') }
+	bytes[bytes.len - 16] ^= 1
+	mut changed := true
+	defer {
+		if changed { os.cp(evidence + '/alpine-inputs/' + input, path) or {} }
+	}
+	os.write_file_array(path, bytes)!
+	before := preserve.map(digest(it)!)
+	refused := command([side + '/repo/' + profile.script, profile.option], env,
+		side + '/repo', evidence + '/' + input + '-refusal.log', false)!
+	if !refused.contains(reason) || refused.contains('extracting ') {
+		return error('the builder did not reject ${input} before extraction')
+	}
+	if before != preserve.map(digest(it)!) {
+		return error('rejecting ${input} changed published staging or output')
+	}
+	if (os.ls(side + '/out')!).any(it.starts_with('.alpine-userland.')) {
+		return error('the rejected Alpine preparation workspace was retained')
+	}
+	os.cp(evidence + '/alpine-inputs/' + input, path)!
+	changed = false
 }
 
 fn input_destination(side string, name string) string {
@@ -266,6 +297,17 @@ fn verify(profile Profile, state string, repo string, revision string, cache str
 	mut argv := ['git', 'archive', '--output=${evidence}/source.tar', commit]
 	argv << source_inputs
 	argv << profile.script
+	expected_signed_sources := signed_source_inputs.clone()
+	signed_inputs := command(['git', 'ls-tree', '--name-only', commit, '--',
+		...expected_signed_sources],
+		env, repo, evidence + '/signed-source.log', true)!.split_into_lines()
+	signed := signed_source_inputs[0] in signed_inputs
+	if signed {
+		if signed_inputs.len != expected_signed_sources.len {
+			return error('incomplete Alpine authentication source at ${commit}')
+		}
+		argv << expected_signed_sources
+	}
 	if profile.amd64_base {
 		argv << amd64_inputs
 		// Earlier qualified revisions used only the shell staging script.
@@ -277,10 +319,16 @@ fn verify(profile Profile, state string, repo string, revision string, cache str
 			}
 			argv << oh_my_zsh_source_inputs
 		}
+		zsh_configuration := command(['git', 'ls-tree', '--name-only', commit, '--',
+			'build-support/zshrc.d'],
+			env, repo, evidence + '/zsh-configuration.log', true)!
+		if zsh_configuration != '' { argv << 'build-support/zshrc.d' }
 	}
 	command(argv, env, repo, evidence + '/source.log', true)!
 	mut tool_pins := []string{}
-	for tool in [v, 'cc', 'tar', 'bash', 'cmp'] {
+	mut tools := [v, 'cc', 'tar', 'bash', 'cmp']
+	if signed { tools << 'openssl' }
+	for tool in tools {
 		path := os.find_abs_path_of_executable(tool)!
 		tool_pins << '${digest(path)!}  ${path}'
 	}
@@ -288,9 +336,12 @@ fn verify(profile Profile, state string, repo string, revision string, cache str
 	command([v, 'version'], env, repo, evidence + '/v-version.log', true)!
 	command(['cc', '--version'], env, repo, evidence + '/cc-version.log', true)!
 	command(['tar', '--version'], env, repo, evidence + '/tar-version.log', true)!
+	if signed {
+		command(['openssl', 'version'], env, repo, evidence + '/openssl-version.log', true)!
+	}
 	command(['uname', '-sm'], env, repo, evidence + '/host.log', true)!
 	os.write_file(evidence + '/source.txt', '${commit}\n${epoch}\n${digest(evidence + '/source.tar')!}\n')!
-	pins := seed_cache(cache, evidence + '/alpine-inputs', profile.amd64_base)!
+	pins := seed_cache(cache, evidence + '/alpine-inputs', profile.amd64_base, signed)!
 	first := state + '/first'
 	second := state + '/independent-second'
 	populate(profile, first, evidence, pins, epoch.i64() + 37, env)!
@@ -310,6 +361,19 @@ fn verify(profile Profile, state string, repo string, revision string, cache str
 	env['VTMP'] = first + '/tmp'
 	env['VCACHE'] = first + '/tmp/cache'
 	env['VTOOLS_CACHE_DIR'] = first + '/tmp/tool-cache'
+	if signed {
+		stage := first + '/out/' + if profile.amd64_base { 'staging' } else { 'alpine-devtools' }
+		canary := stage + '/qualification-canary'
+		os.write_file(canary, 'earlier stage\n')!
+		preserve := [prior, canary, first + '/out/packages',
+			stage + apkprovenance.toolchain_receipt_path]
+		check_refused_input(profile, first, evidence, signed_indexes[1],
+			'Alpine index RSA signature verification failed', env, preserve)!
+		last_selection := os.read_file(evidence + '/first-selection.tsv')!.split_into_lines()
+		archive_input := last_selection.last().all_after('\t')
+		check_refused_input(profile, first, evidence, archive_input, 'APK payload SHA-256 mismatch',
+			env, preserve)!
+	}
 	// This is a valid compiler timestamp beyond the ISO and USTAR policy range.
 	env['SOURCE_DATE_EPOCH'] = '4354819200'
 	refused := command([first + '/repo/' + profile.script, profile.option], env,

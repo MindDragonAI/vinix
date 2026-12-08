@@ -47,7 +47,7 @@ case "$BUILD_DIR" in
         ;;
 esac
 
-for tool in curl file tar; do
+for tool in curl file openssl tar; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "missing build tool: $tool" >&2
         exit 1
@@ -62,52 +62,16 @@ sha256_file() {
     fi
 }
 
-fetch_alpine_indexes() {
-    local repository archive index
-    for repository in main community; do
-        archive="$DOWNLOADS/${repository}_APKINDEX.tar.gz"
-        index="$DOWNLOADS/${repository}_APKINDEX"
-        if [ ! -s "$index" ]; then
-            echo "    fetching Alpine ${repository} index"
-            curl -fL --retry 3 \
-                "$REPOSITORY_ROOT/$repository/$ALPINE_ARCH/APKINDEX.tar.gz" \
-                -o "$archive"
-            tar xOf "$archive" APKINDEX > "$index"
-        fi
-    done
-}
-
 stage_alpine_packages() {
-    local layer="$1" repository filename package_archive
-    shift
-
-    fetch_alpine_indexes
-    "$SCRIPT_DIR/build-support/alpine-resolve" \
-        --index main "$DOWNLOADS/main_APKINDEX" \
-        --index community "$DOWNLOADS/community_APKINDEX" \
-        "$@" > "$BUILD_DIR/packages"
-
-    while IFS=$'\t' read -r repository filename; do
-        [ -n "$filename" ] || continue
-        package_archive="$DOWNLOADS/$filename"
-        if [ ! -s "$package_archive" ]; then
-            echo "    downloading $filename"
-            curl -fL --retry 3 \
-                "$REPOSITORY_ROOT/$repository/$ALPINE_ARCH/$filename" \
-                -o "$package_archive"
-        fi
+    local layer="$1" filename
+    while IFS=$'\t' read -r _ filename; do
         echo "    extracting $filename"
-        # APK signatures, metadata, and payload are concatenated tar streams.
-        # Extract the payload stream; BSD tar can report the trailing stream
-        # after it has done so. Its short -i option is not portable here: it
-        # can leave the payload unextracted on macOS.
-        tar -xzf "$package_archive" -C "$STAGING" 2>/dev/null || true
-        rm -f "$STAGING/.PKGINFO" "$STAGING/.SIGN"* \
-            "$STAGING/.trigger"* "$STAGING/.pre-"* "$STAGING/.post-"*
-    done < "$BUILD_DIR/packages"
-
+        tar xzf "$work/payloads/$filename.tar.gz" -C "$STAGING"
+    done < "$work/$layer.packages"
     "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" \
-        stage "$layer" "$STAGING" "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$BUILD_DIR/packages" "$DOWNLOADS"
+        stage "$layer" "$STAGING" "$ALPINE_ARCH" "$REPOSITORY_ROOT" \
+        "$work/$layer.packages" "$work/archives"
+    cp "$work/$layer.packages" "$BUILD_DIR/packages"
 }
 
 mkdir -p "$BUILD_DIR" "$DOWNLOADS"
@@ -125,6 +89,15 @@ if [ "$ARCHIVE_ACTUAL_SHA256" != "$ALPINE_SHA256" ]; then
     exit 1
 fi
 
+work=$(mktemp -d "$BUILD_DIR/.alpine-userland.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+mode=utilities
+if [ "$ALPINE_DEVTOOLS" = 1 ]; then
+    mode=all
+fi
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/prepare-alpine-userland.v" \
+    "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$DOWNLOADS" "$work" "$mode"
+
 echo "==> Staging the Alpine amd64 userland..."
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
@@ -134,16 +107,16 @@ tar -xzf "$ARCHIVE_PATH" -C "$STAGING"
 
 if [ "$ALPINE_DEVTOOLS" = 1 ]; then
     echo "==> Staging Alpine's prebuilt C/C++ toolchain..."
-    stage_alpine_packages toolchain build-base
+    stage_alpine_packages toolchain
 else
     echo "==> Skipping guest development tools (VINIX_ALPINE_DEVTOOLS=0)"
     : > "$BUILD_DIR/packages"
 fi
 
 echo "==> Staging Zsh, Vim, btop, and Oh My Zsh..."
-# libuuid is libSM's, which the X11 layer's clients link against; the arm64
-# userland gets it from its fuller package set.
-stage_alpine_packages utilities zsh vim btop libuuid
+stage_alpine_packages utilities
+rm -rf "$work"
+trap - EXIT
 "$SCRIPT_DIR/build-support/stage-oh-my-zsh.sh" "$STAGING" "$DOWNLOADS"
 install -m644 "$SCRIPT_DIR"/build-support/zshrc.d/*.zsh "$STAGING/etc/zsh/zshrc.d/"
 

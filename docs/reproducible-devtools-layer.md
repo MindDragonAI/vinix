@@ -12,12 +12,11 @@ VINIX_ALPINE_DEVTOOLS=1 VINIX_AARCH64_USERLAND_BUILD_DIR=/path/to/build \
     scripts/build-userland-aarch64.sh --devtools-only
 ```
 
-Place the two cached Alpine indexes and their referenced APKs in the
-build directory's `downloads` subdirectory. Record their SHA-256
-digests before relying on a replay. The builder resolves the packages
-against those indexes and embeds the package and file provenance
-receipt in the archive. A missing cache input can cause an ordinary
-build to fetch from the configured mirror.
+Place signed `main_APKINDEX.tar.gz` and `community_APKINDEX.tar.gz` and their
+referenced APKs in the build directory's `downloads` subdirectory. Record
+their SHA-256 digests for a replay. The builder authenticates the indexes and
+packages and embeds the package and file provenance receipt in the archive.
+An ordinary build can fetch missing inputs from the configured mirror.
 
 The same stage runs during the full userland build. In fixed-epoch mode,
 it uses a consistent umask, writes USTAR members in stable path order,
@@ -40,7 +39,10 @@ the cached APKs and indexes, disables downloads, and varies the source
 paths, input timestamps, time zone and caller umask. It compares the two
 complete archives byte for byte. It also checks the AArch64 executable
 headers, archive ownership and timestamps, and the embedded receipt's APK
-digests. An invalid epoch must leave the previous archive intact.
+digests. On revisions with signed inputs, it changes a cached index and a
+selected APK in separate runs and requires early refusal that preserves the
+prior archive, stage and package list. An invalid epoch must also leave the
+previous archive intact.
 
 On December 2, 2026 the fixture passed at production source revision
 `f3e0c6344c207cfc07589ba1199f330b14c33096` and epoch `1796189793`
