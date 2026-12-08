@@ -3048,6 +3048,10 @@ records the native workflows and the remaining acceptance gates.
   separately compiled, linked, and ran a Fortran 2018 module and program
   in two offline UID/GID 1000 workspaces on each architecture. The module
   interface and exact numerical readback matched across architectures.
+  [Native Universal Ctags and readtags](tests/development/ctags.md#8-december-2026-qualification)
+  indexed a two-file C project in JSON Lines and traditional tags and
+  resolved the exact function location. Five artifacts matched across
+  four offline UID/GID 1000 workspaces on both architectures.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
@@ -3193,6 +3197,12 @@ records the native workflows and the remaining acceptance gates.
   Both Vinix architectures and Linux verified bind conflicts, exact source
   addresses and namespace isolation. Both Vinix kernels passed stock rootless
   `crun` and retained-allocation checks.
+  [Private IPv4 loopback TCP](tests/netns-loopback/README.md#private-ipv4-tcp-qualification)
+  provides namespace-scoped listeners, byte streams, backpressure and
+  half-close. Both architectures matched the common Linux checks and kept
+  allocation counts flat across 400 lifecycle cycles. The same kernels
+  passed rootless `crun`, delegated PID limits with rootless `runc`, and
+  the existing network-option suite.
   The [OCI overlay workload](tests/development/oci.md#overlay-storage-qualification)
   verified copy-up, whiteouts, and retained upper-directory changes after
   deletion and remount on both Vinix architectures.
@@ -3205,6 +3215,10 @@ records the native workflows and the remaining acceptance gates.
   namespaces, and a read-only container root on both Vinix architectures and
   AArch64 Linux. Vinix accepts the counted map writes used by the runtime
   and resolves legacy UID/GID changes through the caller's user namespace.
+  [Stock rootless runc profiles](tests/development/oci.md#stock-rootless-runc-policy-and-storage-profiles)
+  also passed delegated PID limits, seccomp and capability checks across
+  exec, and copy-up and whiteout persistence on administrator-provisioned
+  overlay storage on AArch64 and x86-64 Vinix and Linux.
   [Delegated cgroup placement](tests/resource-groups/delegation/README.md#8-december-2026-qualification)
   passed ownership, PID migration and direct child placement checks on
   both architectures. [Stock rootless `crun` with `cgroupfs`](tests/development/oci.md#administrator-delegated-cgroup-with-rootless-crun)
@@ -3310,6 +3324,9 @@ records the native workflows and the remaining acceptance gates.
   matched the optical image and found the VirtIO marker sector still empty.
   The [SATA coldplug tracing controls](tests/development/vm-installed-host.md#sata-coldplug-tracing-controls)
   reached login and preserved the disk marker across two host QEMU boots.
+  The [serial-only Q35 option](tests/development/vm-installed-host.md#serial-only-sata-optical-controls)
+  omits VGA for x86-64 guests with a serial console. The managed installer
+  and persistence checks passed across two macOS-hosted QEMU boots.
   The [installed tracing replay](tests/development/vm-installed-host.md#installed-sata-coldplug-replay)
   found both devices and loaded Alpine's boot drivers. It reached the
   1,800-second deadline during boot-media mounting, before OpenRC produced
