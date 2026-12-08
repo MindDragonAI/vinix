@@ -3052,6 +3052,10 @@ records the native workflows and the remaining acceptance gates.
   recovered saved registers and the faulting signal, resolved V DWARF symbols
   and source, and handled GDB/MI2 symbol queries as UID/GID 1000 on both
   architectures.
+  The [AArch64 live-target replay](tests/development/native-gdb.md#replay-with-wall-accepted)
+  collected the inferior's exec trap once `__WALL` was available. It reached
+  the breakpoint address and stopped when it could not read the original
+  instruction. The same debugger reached the breakpoint on Alpine Linux.
 - [ ] Complete tracing/debugging interfaces, core dumps, symbols, profiling,
   process stack sampling and hang/crash reports without bypassing authorization.
   [Opt-in child tracing](tests/ptrace/README.md#8-december-2026-native-qualification)
@@ -3074,6 +3078,9 @@ records the native workflows and the remaining acceptance gates.
   edit general-purpose registers through `PTRACE_SETREGSET`. Both native
   architectures and Linux resumed the stopped child with the new program
   counter, stack and arguments.
+  [Linux `__WALL` waits](tests/ptrace/README.md#8-december-2026-wait-option-qualification)
+  delivered opt-in child stops through `waitid` and `waitpid` on both native
+  architectures and Linux. Empty polls and subsequent exit reports matched.
   Both native architectures passed authorized
   [blocked-syscall snapshots](tests/process-inspection/README.md#blocked-syscall-snapshots)
   and [blocked user-stack samples](tests/process-inspection/README.md#blocked-user-stack-samples)
