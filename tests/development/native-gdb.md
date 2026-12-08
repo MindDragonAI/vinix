@@ -160,3 +160,18 @@ verified the candidate kernel and unchanged GDB and inferior. All four
 archived boot and firmware files restored byte for byte. The 19-entry
 `SHA256SUMS` digest is
 `29b42478243533b02359e8962ea0d4f39925209bc0b04a1a22b9eb70d1e3df7f`.
+
+#### Executable page residency at the exec stop
+
+An independent AArch64 replay on `9c066de12` stopped the exact retained
+inferior at its exec trap. The raw debugger read at the planned breakpoint
+returned `EIO` and left the output word unchanged. The inferior's `smaps`
+listed a readable and executable 160 KiB mapping for that address with
+only 16 KiB resident. The result is consistent with Vinix's resident-page
+restriction on debugger reads. Live breakpoint qualification remains open.
+
+Stopped media yielded the same kernel and inferior bytes. The exact boot
+image, firmware and transcript are recorded under
+`~/.local/state/vinix/section17-gdb-resident-read.6DW0M6`. The compressed boot
+image and firmware restored byte for byte. The `SHA256SUMS` digest is
+`8b44a14ea02cc4cefa13f5faef7dc54fc32050a6505385e94746da79856c0e8d`.
