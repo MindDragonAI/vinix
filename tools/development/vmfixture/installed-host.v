@@ -10,7 +10,7 @@ import tools.development.vmfixture.guestsetup
 
 const usage = 'Usage: installed-host BASE_INSTALLER_ISO BASE_SHA256 NESTED_FIXTURE_ISO NESTED_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE [--guest-integration APK_REPO REPO_SHA256 SSH_ROOT SSH_ROOT_SHA256]\n       installed-host --readback STOPPED_STATE [--guest-integration]'
 const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct | --x86-direct-agent | --x86-direct-network] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct | --x86-direct-agent | --x86-direct-network]'
-const trace_usage = '       installed-host --ssh-traces STOPPED_STATE'
+const trace_usage = '       installed-host --ssh-traces STOPPED_STATE\n       installed-host --optical-traces STOPPED_STATE'
 const modules = ['initramfs.tar.gz', 'nested-install-overlay.tar.gz', 'nested-install-openssl.tar.gz']
 const nested_logs = ['VM_DISK_INSTALLED', 'VM_DISK_BOOTED', 'VM_DISK_PERSISTED']
 const x86_logs = ['VM_X86_MEDIA_BOOTED', 'VM_X86_MEDIA_PERSISTED']
@@ -216,18 +216,12 @@ fn dump_vm_file(debugfs string, partition string, name string, target string) ! 
 	run([debugfs, '-R', 'dump "${from}" "${target}"', partition], target + '.readback.log')!
 }
 
-fn export_network_traces(state string) ! {
-	paths := state + '/ssh-traces'
+fn export_partial(state string, directory string, files []string) ! {
+	paths := state + '/' + directory
 	new_export_directory(paths)!
 	partition := view_installed_partition(state, paths)!
 	defer { os.rm(partition) or {} }
 	debugfs := executable('debugfs', 'VINIX_DEBUGFS')!
-	mut files := ['serial.log', 'qemu.log']
-	for marker in direct_logs {
-		files << marker + '.log'
-		files << ['ssh-no-key.trace', 'ssh-signed.trace', 'ssh-wrong-host.trace',
-			'ssh-signed-error.log', 'ssh-readback.txt'].map('${marker}-${it}')
-	}
 	mut digests := map[string]string{}
 	mut missing := []string{}
 	for name in files {
@@ -244,6 +238,22 @@ fn export_network_traces(state string) ! {
 	os.write_file(paths + '/sha256.json', json2.encode(digests, prettify: true) + '\n')!
 	os.write_file(paths + '/missing.json', json2.encode(missing, prettify: true) + '\n')!
 	println('Exported ${digests.len} trace files and recorded ${missing.len} absent files in ${paths}.')
+}
+
+fn export_network_traces(state string) ! {
+	mut files := ['serial.log', 'qemu.log']
+	for marker in direct_logs {
+		files << marker + '.log'
+		files << ['ssh-no-key.trace', 'ssh-signed.trace', 'ssh-wrong-host.trace',
+			'ssh-signed-error.log', 'ssh-readback.txt'].map('${marker}-${it}')
+	}
+	export_partial(state, 'ssh-traces', files)!
+}
+
+fn export_optical_traces(state string) ! {
+	files := ['serial.log', 'qemu.log', 'exit.json', 'config.json', 'installer.iso', 'disk.qcow2',
+		...x86_logs.map(it + '.log')]
+	export_partial(state, 'optical-traces', files)!
 }
 
 fn export(state string, integration bool, boot GuestBoot) ! {
@@ -352,10 +362,14 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 }
 
 fn qualify(arguments []string) ! {
-	if arguments.len == 2 && arguments[0] == '--ssh-traces' {
+	if arguments.len == 2 && arguments[0] in ['--ssh-traces', '--optical-traces'] {
 		state := os.abs_path(arguments[1])
 		devcore.private_directory(state)!
-		export_network_traces(state)!
+		if arguments[0] == '--ssh-traces' {
+			export_network_traces(state)!
+		} else {
+			export_optical_traces(state)!
+		}
 		return
 	}
 	mut args := arguments.clone()

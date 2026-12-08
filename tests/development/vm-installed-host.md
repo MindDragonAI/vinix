@@ -234,6 +234,11 @@ after both media markers have been recorded and the Vinix host has shut
 down. Set `CC_X86_64`, `VINIX_DEBUGFS` or `VINIX_QEMU_IMG` when the
 corresponding tool lives outside `PATH`.
 
+After a timed-out replay has shut down, use `installed-host --optical-traces
+STOPPED_STATE`. It exports the serial logs, manager exit record, VM
+configuration, ISO and qcow2 to `STOPPED_STATE/optical-traces/`. The export
+records hashes for recovered files and names any absent files.
+
 Use `--x86-media --extended-login` for a replay with up to 1,800 seconds
 for each nested login. The outer 2,400-second allowance covers VM startup,
 the guest checks and shutdown.
@@ -441,6 +446,13 @@ SHA-256 `f020dffd198cd1cc5a345d00779c1cab19626c7ea77f0ca68855a5f79ea1b9cc`.
 The ISO patch in `media/installer.iso.zst.patch` reconstructs the exact
 transformed ISO with `zstd -d --patch-from=ORIGINAL` against the pinned
 Alpine ISO named in `media/inputs.json`.
+
+The `--optical-traces` control on the earlier stopped SATA timeout disk
+recovered the serial log, QEMU log, exit record, configuration, ISO and
+qcow2 byte for byte. Its missing-file list identified both incomplete
+login phases. The 12-entry `TRACE-CONTROL-SHA256SUMS` in the same audit
+directory verified with SHA-256
+`4820adfe77e4703e155f0c215efc2583909c3de63a8029c0f67ae781d0f44d31`.
 
 ## x86-64 direct Linux persistence
 
