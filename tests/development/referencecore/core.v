@@ -8,7 +8,7 @@ import os
 import tools.development.devcore
 
 pub const catalog = ['make', 'make-pkgconfig', 'autoconf', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
-	'go', 'go-module', 'java', 'lua', 'perl', 'ruby', 'php', 'http']
+	'go', 'go-module', 'java', 'lua', 'perl', 'ruby', 'php', 'fortran', 'http']
 const perl_core_args = ['-I/opt/reference/share/perl5/arch', '-I/opt/reference/share/perl5/core']
 const ruby_core_args = ['--disable=gems', '-I/opt/reference/share/ruby/core',
 	'-I/opt/reference/share/ruby/arch', '-I/opt/reference/share/ruby/rake']
@@ -52,6 +52,7 @@ pub fn required_tools(profiles []string) []string {
 			'perl' { ['perl', 'prove'] }
 			'ruby' { ['ruby', 'rake'] }
 			'php' { ['php', 'composer', 'sh'] }
+			'fortran' { ['gfortran', 'as', 'ld', 'readelf'] }
 			'http' { ['busybox'] }
 			else { []string{} }
 		}
@@ -160,6 +161,24 @@ pub fn options(root string, selection string, arch string) !Settings {
 		for name in php_runtime { elf(sdk_file(base, 'lib/' + name)!, arch)! }
 		for name in php_modules { elf(sdk_file(base, 'lib/php/' + name + '.so')!, arch)! }
 	}
+	if 'fortran' in profiles {
+		for name in ['compiler/f951', 'compiler/collect2'] {
+			path := sdk_file(base, name)!
+			if !os.is_executable(path) || os.stat(path)!.mode & 0o6000 != 0 {
+				return error('Fortran SDK requires an executable compiler tool without set-ID bits: ' + name)
+			}
+			elf(path, arch)!
+		}
+		for name in ['compiler/liblto_plugin.so', 'compiler/crtbeginS.o', 'compiler/crtendS.o',
+			'sysroot/usr/lib/Scrt1.o', 'sysroot/usr/lib/crti.o', 'sysroot/usr/lib/crtn.o', 'lib/libgfortran.so.5'] {
+			elf(sdk_file(base, name)!, arch)!
+		}
+		sdk_file(base, 'compiler/libgcc.a')!
+		if !os.is_executable(base + '/lib/libc.so')
+			|| os.real_path(base + '/lib/libgfortran.so') != base + '/lib/libgfortran.so.5' {
+			return error('Fortran SDK requires a musl loader and matching GNU Fortran linker library')
+		}
+	}
 	if 'autoconf' in profiles {
 		for name in ['autom4te.cfg', 'Autom4te/General.pm', 'autoconf/autoconf.m4f', 'autoconf/trailer.m4'] {
 			sdk_file(base, 'share/autoconf/' + name)!
@@ -258,6 +277,8 @@ pub fn artifacts(profiles []string) []string {
 				base + 'packages/answer/src/Total.php', base + 'vendor/vinix/answer/src/Total.php',
 				base + 'vendor/autoload.php', base + 'vendor/composer/autoload_psr4.php',
 				base + 'update.data', base + 'project.data'] }
+			'fortran' { paths << [base + 'vector_ops.f90', base + 'project.f90', base + 'vector_ops.mod',
+				base + 'vector_ops.o', base + 'project', base + 'project.data'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
 			else { paths << [base + 'project', base + 'project.data'] }
 		}
@@ -387,6 +408,14 @@ fn commands(profile string, work string, arch string) [][]string {
 				[...php, 'project.php', 'update.data'], [...php, bin + 'composer', 'install', ...flags],
 				[...php, 'project.php', 'project.data']]
 		}
+		'fortran' {
+			compiler := [bin + 'gfortran', '-std=f2018', '-Wall', '-Wextra', '-Werror', '-fcheck=all',
+				'-O2', '-J.', '-B/opt/reference/compiler/', '-B/opt/reference/bin/',
+				'--sysroot=/opt/reference/sysroot', '-L/opt/reference/lib']
+			return [[...compiler, '-c', 'vector_ops.f90', '-o', 'vector_ops.o'],
+				[...compiler, 'project.f90', 'vector_ops.o', '-o', 'project'],
+				[bin + 'readelf', '-d', 'project'], [work + '/project']]
+		}
 		'autoconf' { return [[bin + 'busybox', 'env',
 			'PERL5LIB=/opt/reference/share/perl5/arch:/opt/reference/share/perl5/core:' + autoconf_macros,
 			'AC_MACRODIR=' + autoconf_macros, 'AUTOM4TE=' + bin + 'perl ' + bin + 'autom4te',
@@ -454,7 +483,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl', 'ruby', 'php'] {
+		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl', 'ruby', 'php', 'fortran'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
@@ -492,6 +521,9 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				outputs[base + 'packages/answer/src/Total.php'] {
 				return error('PHP project, Composer lock or installed dependency failed validation')
 			}
+		}
+		if profile == 'fortran' && outputs['qualification/fortran/project.data'] != sha256.hexhash('42') {
+			return error('GNU Fortran numerical readback failed validation')
 		}
 		project := work + '/qualification/' + profile
 		expected := commands(profile, project, arch)

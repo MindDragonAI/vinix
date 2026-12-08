@@ -170,6 +170,7 @@ fn (mut runner Runner) profile(name string) ! {
 		'perl' { runner.perl_project()! }
 		'ruby' { runner.ruby_project()! }
 		'php' { runner.php_project()! }
+		'fortran' { runner.fortran_project()! }
 		'npm' { runner.npm_project()! }
 		'gdb' {
 			runner.write('main.c', c_source)!

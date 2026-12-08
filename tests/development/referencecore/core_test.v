@@ -379,6 +379,58 @@ fn test_php_requires_an_executable_musl_loader_and_runtime_modules() {
 	if _ := options(root, 'php', 'aarch64') { assert false, 'missing PHAR extension accepted' }
 }
 
+fn test_fortran_requires_the_module_and_a_matching_numerical_readback() {
+	work := '/home/developer/reference-a/work'
+	project := work + '/qualification/fortran'
+	tool_hash := 'b'.repeat(64)
+	elf_hash := 'c'.repeat(64)
+	qualifier := 'a'.repeat(64)
+	mut tools := map[string]devcore.Pin{}
+	for name in ['gfortran', 'as', 'ld', 'readelf'] {
+		tools[name] = devcore.Pin{'/opt/reference/bin/' + name, tool_hash}
+	}
+	argv := commands('fortran', project, 'aarch64')
+	assert argv[0].last() == 'vector_ops.o'
+	assert argv[1].contains('vector_ops.o')
+	assert argv[2] == ['/opt/reference/bin/readelf', '-d', 'project']
+	mut receipts := []Command{}
+	for i, args in argv {
+		receipts << Command{
+			argv: args
+			executable_sha256: if i == 3 { elf_hash } else { tool_hash }
+			log: project + '/command-${i}.log'
+		}
+	}
+	report := Report{
+		schema: 1
+		kernel: 'Vinix'
+		architecture: 'aarch64'
+		uid: 1000
+		context: 'vinix-native'
+		runner_sha256: qualifier
+		requested: ['fortran']
+		command_timeout_seconds: 600
+		complete: true
+		all_selected_passed: true
+		results: [Verdict{profile: 'fortran', status: 'passed', commands: receipts}]
+	}
+	mut outputs := map[string]string{}
+	for name in artifacts(['fortran']) { outputs[name] = 'd'.repeat(64) }
+	outputs['qualification/fortran/project'] = elf_hash
+	outputs['qualification/fortran/project.data'] = sha256.hexhash('42')
+	text := json2.encode(report)
+	verify_report(text, 'aarch64', ['fortran'], qualifier, tools, work, outputs)!
+	outputs['qualification/fortran/project.data'] = sha256.hexhash('24')
+	if _ := verify_report(text, 'aarch64', ['fortran'], qualifier, tools, work, outputs) {
+		assert false, 'incorrect numerical readback accepted'
+	}
+	outputs['qualification/fortran/project.data'] = sha256.hexhash('42')
+	outputs.delete('qualification/fortran/vector_ops.mod')
+	if _ := verify_report(text, 'aarch64', ['fortran'], qualifier, tools, work, outputs) {
+		assert false, 'missing compiled module accepted'
+	}
+}
+
 fn test_php_requires_offline_composer_install_and_the_original_lock() {
 	work := '/home/developer/reference-a/work'
 	base := 'qualification/php/'
