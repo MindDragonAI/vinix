@@ -12,7 +12,7 @@ fn test_process_group_memory_reports_verified_values_and_independent_absence() !
 	defer { os.rmdir_all(root) or {} }
 	pressure := 'memory_current 8192\nmemory_peak 16384\nmemory_high 32768\nmemory_max ${max_u64}\nmemory_high_events 4\nmemory_max_events 0\nswap_max_events 2\n'
 	os.write_file(root + '/resource.pressure', pressure)!
-	os.write_file(root + '/memory.stat', 'anon 4096\nkernel 4096\n')!
+	os.write_file(root + '/memory.stat', 'anon 4096\nkernel 4096\nanon_paged 0\n')!
 	os.write_file(root + '/memory.swap.current', '0\n')!
 	os.write_file(root + '/memory.swap.max', '0\n')!
 	os.write_file(root + '/memory.events', 'oom 3\noom_kill 5\n')!
@@ -29,6 +29,7 @@ fn test_process_group_memory_reports_verified_values_and_independent_absence() !
 		current_bytes:      8192
 		peak_bytes:         16384
 		anonymous_bytes:    4096
+		paged_anonymous_bytes: 0
 		kernel_bytes:       4096
 		memory_high:        GroupMemoryLimit{ bytes: 32768 }
 		memory_max:         GroupMemoryLimit{ unlimited: true }
@@ -48,14 +49,16 @@ fn test_process_group_memory_reports_verified_values_and_independent_absence() !
 	assert swapped.swap_bytes == ?u64(1048576)
 	assert swapped.swap_max == ?GroupMemoryLimit(GroupMemoryLimit{ unlimited: true })
 	os.write_file(root + '/memory.swap.current', '0\n')!
+	os.write_file(root + '/memory.stat', 'anon 4096\nkernel 4096\n')!
 	os.rm(root + '/memory.swap.max')!
 	os.write_file(root + '/memory.oom.group', '2\n')!
 	missing := process_group_memory_at(42, directory, binding)
 	defer { unsafe { missing.cgroup.free() } }
-	assert missing == ProcessGroupMemory{ ...memory, swap_max: none, oom_policy: none }
+	assert missing == ProcessGroupMemory{ ...memory, paged_anonymous_bytes: none, swap_max: none, oom_policy: none }
 	encoded := json2.encode(missing)
 	defer { unsafe { encoded.free() } }
 	assert !encoded.contains('"swap_max":') && !encoded.contains('"oom_policy":')
+	assert !encoded.contains('"paged_anonymous_bytes":')
 	assert encoded.contains('"swap_bytes":0')
 	assert encoded.contains('"memory_max":{"unlimited":true}')
 	assert !encoded.contains(max_u64.str())

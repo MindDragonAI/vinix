@@ -1089,7 +1089,10 @@ vinix-diagnostics process-group-memory-json PID
 The version 1 report includes `pid` and the caller-relative `cgroup` path.
 `current_bytes` and `peak_bytes` are hierarchical memory charges from the
 verified pressure snapshot. `anonymous_bytes` and `kernel_bytes` are the
-separately measured breakdown. `swap_bytes` is the group's logical swap charge.
+separately measured breakdown. `paged_anonymous_bytes` is the portion of the
+anonymous charge with nonresident backing, from the same verified `memory.stat`
+read. `swap_bytes` is the group's logical swap charge from the separate swap
+controller. A kernel without `anon_paged` leaves `paged_anonymous_bytes` absent.
 The report also includes cumulative memory high, memory max, and swap max
 events, plus `oom_events`, `oom_kill_targets`, and the verified `oom_policy`
 of `largest_process` or `whole_group`.
@@ -1145,9 +1148,10 @@ vinix-diagnostics process-group-memory-delta-json PID SECONDS
 
 Use a whole number from 1 to 10 seconds. The version 1 report includes the
 process ID, the caller-relative `cgroup` path, and the measured `elapsed_ms`.
-`current_bytes_delta`, `anonymous_bytes_delta`, `kernel_bytes_delta`, and
-`swap_bytes_delta` are signed changes. Negative values indicate that the
-group released charge. `memory_high_events`, `memory_max_events`,
+`current_bytes_delta`, `anonymous_bytes_delta`, `paged_anonymous_bytes_delta`,
+`kernel_bytes_delta`, and `swap_bytes_delta` are signed changes. A negative
+paged-anonymous change indicates that fewer charged bytes have nonresident
+backing. `memory_high_events`, `memory_max_events`,
 `swap_max_events`, `oom_events`, and `oom_kill_targets` are the event count
 increases for the interval. One OOM enforcement decision can select several
 targets. The kernel charges the event to the group whose limit triggered it.

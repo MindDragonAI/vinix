@@ -21,6 +21,7 @@ struct ObservedGroupMemory {
 	current_bytes      ?u64
 	peak_bytes         ?u64
 	anonymous_bytes    ?u64
+	paged_anonymous_bytes ?u64
 	kernel_bytes       ?u64
 	memory_high        ?ObservedMemoryLimit
 	memory_max         ?ObservedMemoryLimit
@@ -40,7 +41,7 @@ fn verify_group_memory(result os.Result, pid int, substituted string) !ObservedG
 	}
 	view := json2.decode[ObservedGroupMemory](result.output, strict: true)!
 	if view.version != 1 || view.pid != pid || view.cgroup != '/batch'
-		|| view.anonymous_bytes == none || view.kernel_bytes == none || view.swap_bytes != ?u64(0)
+		|| view.swap_bytes != ?u64(0)
 		|| view.oom_events != ?u64(0) || view.oom_kill_targets != ?u64(0) {
 		return error('process group memory output missed independently verified values: ${result.output}')
 	}
@@ -52,6 +53,13 @@ fn verify_group_memory(result os.Result, pid int, substituted string) !ObservedG
 	policy := if substituted == 'memory.oom.group' { ?string(none) } else { ?string('whole_group') }
 	if view.swap_max != swap_max || view.oom_policy != policy {
 		return error('process group memory output included a substituted or incorrect control: ${result.output}')
+	}
+	if substituted == 'memory.stat' {
+		if view.anonymous_bytes != none || view.paged_anonymous_bytes != none || view.kernel_bytes != none {
+			return error('process group memory report trusted a replacement memory.stat')
+		}
+	} else if view.anonymous_bytes == none || view.kernel_bytes == none {
+		return error('process group memory report missed the verified breakdown: ${result.output}')
 	}
 	if substituted == 'resource.pressure' {
 		if view.current_bytes != none || view.peak_bytes != none || view.memory_high != none
@@ -85,13 +93,20 @@ fn check_group_memory(target int) ! {
 	pressure := os.read_file(report_batch + '/resource.pressure')!.split_into_lines()
 	stat := os.read_file(report_batch + '/memory.stat')!.split_into_lines()
 	peak_lines := pressure.filter(it.starts_with('memory_peak '))
+	paged_lines := stat.filter(it.starts_with('anon_paged '))
 	expected_peak := if peak_lines.len == 1 {
 		?u64(peak_lines[0].all_after(' ').u64())
 	} else {
 		none
 	}
+	expected_paged := if paged_lines.len == 1 {
+		?u64(paged_lines[0].all_after(' ').parse_uint(10, 64)!)
+	} else {
+		none
+	}
 	if peak_lines.len > 1 || view.peak_bytes != expected_peak || 'memory_current ${current}' !in pressure
-		|| 'anon ${anonymous}' !in stat || 'kernel ${kernel}' !in stat {
+		|| 'anon ${anonymous}' !in stat || 'kernel ${kernel}' !in stat
+		|| paged_lines.len > 1 || view.paged_anonymous_bytes != expected_paged {
 		return error('process group memory output ${json2.encode(view)} disagrees with pressure ${pressure} or memory.stat ${stat}')
 	}
 	if peak := expected_peak {
@@ -99,7 +114,7 @@ fn check_group_memory(target int) ! {
 	} else {
 		report('HWTEST INFO process-group-memory omitted the unavailable peak')
 	}
-	for control in ['resource.pressure', 'memory.swap.max', 'memory.oom.group']! {
+	for control in ['resource.pressure', 'memory.stat', 'memory.swap.max', 'memory.oom.group']! {
 		source := report_batch + '/nested/' + control
 		destination := report_batch + '/' + control
 		if C.mount(source.str, destination.str, unsafe { nil }, u64(C.MS_BIND), unsafe { nil }) != 0 {

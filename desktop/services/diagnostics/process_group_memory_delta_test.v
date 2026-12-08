@@ -16,6 +16,7 @@ fn memory_interval_sample() ProcessGroupMemorySample {
 			cgroup: '/batch'
 			current_bytes: 4096
 			anonymous_bytes: 8192
+			paged_anonymous_bytes: 4096
 			kernel_bytes: 0
 			memory_high_events: 4
 			memory_max_events: 0
@@ -34,6 +35,7 @@ fn test_group_memory_interval_keeps_signed_and_zero_changes_and_omits_unverified
 			...before.report
 			current_bytes: 8192
 			anonymous_bytes: 0
+			paged_anonymous_bytes: 0
 			kernel_bytes: 0
 			swap_bytes: 1
 			memory_high_events: 7
@@ -49,6 +51,7 @@ fn test_group_memory_interval_keeps_signed_and_zero_changes_and_omits_unverified
 		elapsed_ms: 3000
 		current_bytes_delta: 4096
 		anonymous_bytes_delta: -8192
+		paged_anonymous_bytes_delta: -4096
 		kernel_bytes_delta: 0
 		memory_high_events: 3
 		memory_max_events: 0
@@ -58,6 +61,12 @@ fn test_group_memory_interval_keeps_signed_and_zero_changes_and_omits_unverified
 	defer { unsafe { encoded.free() } }
 	assert !encoded.contains('swap_bytes_delta') && !encoded.contains('oom_kill_targets')
 	assert encoded.contains('"kernel_bytes_delta":0') && encoded.contains('"memory_max_events":0')
+	assert encoded.contains('"paged_anonymous_bytes_delta":-4096')
+	old_kernel := ProcessGroupMemorySample{
+		...after
+		report: ProcessGroupMemory{ ...after.report, paged_anonymous_bytes: none }
+	}
+	assert process_group_memory_delta(before, old_kernel)!.paged_anonymous_bytes_delta == none
 }
 
 fn test_group_memory_interval_rejects_bad_identity_clock_or_rollback() {

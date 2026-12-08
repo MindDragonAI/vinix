@@ -14,6 +14,7 @@ struct ProcessGroupMemory {
 	current_bytes      ?u64
 	peak_bytes         ?u64
 	anonymous_bytes    ?u64
+	paged_anonymous_bytes ?u64
 	kernel_bytes       ?u64
 	memory_high        ?GroupMemoryLimit
 	memory_max         ?GroupMemoryLimit
@@ -72,6 +73,7 @@ fn process_group_memory_at(pid int, directory int, binding ProcessGroupBinding) 
 		current_bytes:      pressure.memory_bytes
 		peak_bytes:         pressure.memory_peak_bytes
 		anonymous_bytes:    breakdown.anonymous_bytes
+		paged_anonymous_bytes: breakdown.paged_anonymous_bytes
 		kernel_bytes:       breakdown.kernel_bytes
 		memory_high:        group_memory_limit(pressure.memory.high_bytes)
 		memory_max:         group_memory_limit(pressure.memory.max_bytes)

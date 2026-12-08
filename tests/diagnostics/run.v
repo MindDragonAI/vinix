@@ -137,7 +137,8 @@ fn main() {
 			about:    'signed memory and OOM event changes in a verified process group'
 			arches:   ['aarch64', 'x86_64']
 			required: ['HWTEST START process-group-memory-interval', 'HWTEST GROUP MEMORY DELTA PASS',
-				'HWTEST GROUP MEMORY OOM DELTA PASS', 'HWTEST PASS process-group-memory-interval']
+				'HWTEST GROUP PAGED CHARGE PASS', 'HWTEST GROUP MEMORY OOM DELTA PASS',
+				'HWTEST PASS process-group-memory-interval']
 			ending:   .poweroff
 			timeout:  55
 		}, hwhost.Scenario{

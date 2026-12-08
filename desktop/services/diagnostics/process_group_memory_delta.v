@@ -13,6 +13,7 @@ struct ProcessGroupMemoryDelta {
 	elapsed_ms            u64
 	current_bytes_delta   ?i64
 	anonymous_bytes_delta ?i64
+	paged_anonymous_bytes_delta ?i64
 	kernel_bytes_delta    ?i64
 	swap_bytes_delta      ?i64
 	memory_high_events    ?u64
@@ -22,8 +23,9 @@ struct ProcessGroupMemoryDelta {
 	oom_kill_targets      ?u64
 }
 
-fn (report ProcessGroupMemory) byte_totals() [4]?u64 {
-	return [report.current_bytes, report.anonymous_bytes, report.kernel_bytes, report.swap_bytes]!
+fn (report ProcessGroupMemory) byte_totals() [5]?u64 {
+	return [report.current_bytes, report.anonymous_bytes, report.paged_anonymous_bytes,
+		report.kernel_bytes, report.swap_bytes]!
 }
 
 fn (report ProcessGroupMemory) event_totals() [5]?u64 {
@@ -45,7 +47,7 @@ fn process_group_memory_delta(before ProcessGroupMemorySample, after ProcessGrou
 	}
 	old_bytes := old.byte_totals()
 	new_bytes := new.byte_totals()
-	mut bytes := [4]?i64{}
+	mut bytes := [5]?i64{}
 	for index in 0 .. bytes.len {
 		prior := old_bytes[index] or { continue }
 		current := new_bytes[index] or { continue }
@@ -68,8 +70,9 @@ fn process_group_memory_delta(before ProcessGroupMemorySample, after ProcessGrou
 		elapsed_ms:            (after.at_ns - before.at_ns) / u64(time.millisecond)
 		current_bytes_delta:   bytes[0]
 		anonymous_bytes_delta: bytes[1]
-		kernel_bytes_delta:    bytes[2]
-		swap_bytes_delta:      bytes[3]
+		paged_anonymous_bytes_delta: bytes[2]
+		kernel_bytes_delta:    bytes[3]
+		swap_bytes_delta:      bytes[4]
 		memory_high_events:    events[0]
 		memory_max_events:     events[1]
 		swap_max_events:       events[2]

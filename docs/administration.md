@@ -518,8 +518,12 @@ the process's resource group under the caller's inspection permissions.
 configured and effective CPU and memory-node lists and its controllers.
 [Process group placement](system-diagnostics.md#read-a-process-groups-cpu-and-memory-node-placement)
 `vinix-admin diagnostics process-group-memory-json PID` reads charged and
-peak memory, swap, configured limits, and OOM policy for the verified group.
+peak memory, paged anonymous charge, swap, configured limits, and OOM policy
+for the verified group.
 [Process group memory and swap](system-diagnostics.md#read-a-process-groups-memory-and-swap)
+`vinix-admin diagnostics process-group-memory-delta-json PID SECONDS` measures
+signed changes in those charges and counts new limit and OOM events.
+[Process group memory interval](system-diagnostics.md#measure-a-process-groups-memory-over-an-interval)
 `vinix-admin diagnostics process-group-topology-json PID` reads descendant
 counts, topology limits, subtree population, and local and effective freeze.
 [Process group topology and freeze state](system-diagnostics.md#read-a-process-groups-topology-and-freeze-state)

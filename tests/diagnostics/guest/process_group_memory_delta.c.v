@@ -6,9 +6,13 @@ import json2
 import os
 
 #include <sys/mount.h>
+#include <sys/mman.h>
+
+fn C.madvise(voidptr, usize, i32) i32
 
 const group_memory_delta_verb = 'process-group-memory-delta-json'
 const group_memory_fixture_bytes = usize(8 * 1024 * 1024)
+const group_pageout_bytes = usize(256 * 1024)
 
 struct ObservedGroupMemoryDelta {
 	version               int    @[required]
@@ -17,6 +21,7 @@ struct ObservedGroupMemoryDelta {
 	elapsed_ms            u64    @[required]
 	current_bytes_delta   ?i64
 	anonymous_bytes_delta ?i64
+	paged_anonymous_bytes_delta ?i64
 	kernel_bytes_delta    ?i64
 	swap_bytes_delta      ?i64
 	memory_high_events    ?u64
@@ -29,6 +34,7 @@ struct ObservedGroupMemoryDelta {
 struct GroupMemoryControlTotals {
 	current   i64
 	anonymous i64
+	paged     i64
 	kernel    i64
 	swap      i64
 	high      u64
@@ -53,6 +59,7 @@ fn group_memory_control_totals() !GroupMemoryControlTotals {
 	return GroupMemoryControlTotals{
 		current:   i64(group_memory_control_counter(pressure, 'memory_current')!)
 		anonymous: i64(group_memory_control_counter(stat, 'anon')!)
+		paged:     i64(group_memory_control_counter(stat, 'anon_paged')!)
 		kernel:    i64(group_memory_control_counter(stat, 'kernel')!)
 		swap:      i64(swap)
 		high:      group_memory_control_counter(events, 'high')!
@@ -75,6 +82,7 @@ fn read_group_memory_delta(result os.Result, pid int, minimum_ms u64) !ObservedG
 fn verify_group_memory_delta(view ObservedGroupMemoryDelta, before GroupMemoryControlTotals, after GroupMemoryControlTotals) ! {
 	if view.current_bytes_delta != ?i64(after.current - before.current)
 		|| view.anonymous_bytes_delta != ?i64(after.anonymous - before.anonymous)
+		|| view.paged_anonymous_bytes_delta != ?i64(after.paged - before.paged)
 		|| view.kernel_bytes_delta != ?i64(after.kernel - before.kernel)
 		|| view.swap_bytes_delta != ?i64(after.swap - before.swap)
 		|| view.memory_high_events != ?u64(after.high - before.high)
@@ -90,6 +98,81 @@ fn await_group_memory_delta(mut observer os.Process, pid int, minimum_ms u64) !O
 	observer.wait()
 	return read_group_memory_delta(os.Result{exit_code: observer.code,
 		output: observer.stdout_slurp() + observer.stderr_slurp()}, pid, minimum_ms)
+}
+
+fn pageout_group_worker(commands int, replies int) ! {
+	region := C.mmap(unsafe { nil }, group_pageout_bytes, C.PROT_READ | C.PROT_WRITE,
+		C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0)
+	if region == voidptr(-1) { return error('cannot map group pageout workload') }
+	unsafe { C.memset(region, 0xa5, group_pageout_bytes) }
+	mut command := u8(0)
+	if C.read(commands, &command, 1) != 1 || command != `p`
+		|| C.madvise(region, group_pageout_bytes, C.MADV_PAGEOUT) != 0 {
+		return error('cannot page out group workload: errno ${C.errno}')
+	}
+	release_wait(replies, `p`)!
+	if C.read(commands, &command, 1) != 1 || command != `u`
+		|| C.munmap(region, group_pageout_bytes) != 0 {
+		return error('cannot unmap paged group workload: errno ${C.errno}')
+	}
+	release_wait(replies, `u`)!
+}
+
+fn measure_group_pageout(target int, commands int, replies int, command u8, expected i64) ! {
+	before := group_memory_control_totals()!
+	mut observer := start_observer([group_memory_delta_verb, target.str(), '3'])
+	defer { close_observer(mut observer) }
+	wait_for_diagnostics_sleep(mut observer)!
+	release_wait(commands, command)!
+	mut reply := u8(0)
+	if C.read(replies, &reply, 1) != 1 || reply != command {
+		return error('group pageout worker did not complete ${command.ascii_str()}')
+	}
+	view := await_group_memory_delta(mut observer, target, 2900)!
+	after := group_memory_control_totals()!
+	snapshot := run(program, ['process-group-memory-json', target.str()])
+	current := json2.decode[ObservedGroupMemory](snapshot.output, strict: true)!
+	if snapshot.exit_code != 0 || current.pid != target || current.cgroup != '/batch'
+		|| current.paged_anonymous_bytes != ?u64(u64(after.paged))
+		|| view.paged_anonymous_bytes_delta != ?i64(expected) || after.paged - before.paged != expected {
+		return error('paged charge mismatch: ${snapshot.output}, ${view}, kernel ${before.paged} -> ${after.paged}')
+	}
+}
+
+fn check_group_pageout(target int) ! {
+	mut commands := [2]i32{}
+	if C.pipe(&commands[0]) != 0 { return error('cannot open group pageout command pipe') }
+	mut replies := [2]i32{}
+	if C.pipe(&replies[0]) != 0 {
+		C.close(commands[0])
+		C.close(commands[1])
+		return error('cannot open group pageout reply pipe')
+	}
+	worker := C.fork()
+	if worker == 0 {
+		C.close(commands[1])
+		C.close(replies[0])
+		pageout_group_worker(commands[0], replies[1]) or {
+			report(err.msg())
+			C._exit(1)
+			return
+		}
+		C._exit(0)
+		return
+	}
+	C.close(commands[0])
+	C.close(replies[1])
+	defer { C.close(commands[1]); C.close(replies[0]) }
+	if worker < 0 { return error('cannot start group pageout worker') }
+	mut reaped := false
+	defer { if !reaped { stop_group_worker(worker) } }
+	group_control(report_batch + '/nested/cgroup.procs', worker.str())!
+	measure_group_pageout(target, commands[1], replies[0], `p`, i64(group_pageout_bytes))!
+	measure_group_pageout(target, commands[1], replies[0], `u`, -i64(group_pageout_bytes))!
+	mut status := 0
+	reaped = C.waitpid(worker, &status, 0) == worker
+	if !reaped || status != 0 { return error('group pageout worker did not exit successfully') }
+	report('HWTEST GROUP PAGED CHARGE PASS cumulative and signed interval readings match memory.stat across pageout and unmap')
 }
 
 fn measure_group_memory_move(target int, worker int, destination string) !i64 {
@@ -142,6 +225,7 @@ fn check_ordinary_group_memory_delta(target int) ! {
 	view := read_group_memory_delta(run(admin_program, ['diagnostics', group_memory_delta_verb,
 		target.str(), '1']), target, 900)!
 	if view.anonymous_bytes_delta != ?i64(0) || view.swap_bytes_delta != ?i64(0)
+		|| view.paged_anonymous_bytes_delta != ?i64(0)
 		|| view.oom_events != ?u64(0) || view.oom_kill_targets != ?u64(0) {
 		return error('idle ordinary group report did not preserve measured zeroes: ${view}')
 	}
@@ -161,6 +245,7 @@ fn test_process_group_memory_interval_guest() ! {
 	if growth < i64(group_memory_fixture_bytes) || release != -growth {
 		return error('moving a worker did not add and remove its anonymous charge: ${growth}, ${release}')
 	}
+	check_group_pageout(target)!
 	check_group_memory_delta_substitution(target)!
 	check_group_interval_move(target, group_memory_delta_verb, 'group changed')!
 	observer := C.fork()
