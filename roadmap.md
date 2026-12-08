@@ -3235,6 +3235,10 @@ records the native workflows and the remaining acceptance gates.
   requires guest entry on a VT-x host.
 - [ ] Provide a maintained QEMU/backend integration or compatible host API,
   guest tools, snapshots, networking, shared folders and VM lifecycle management.
+  [Confirmed guest shutdown](tools/development/virtual-machines.md#confirmed-guest-shutdown)
+  supports waiting for guest poweroff and release of the VM lease before
+  taking an offline snapshot. AArch64 and x86-64 Vinix guests under host
+  QEMU both passed shutdown, offline snapshot creation, and image checks.
   [Offline snapshot recovery](tools/development/virtual-machines.md#offline-snapshot-flush-qualification)
   flushes the journal, disk and firmware in transaction order. Installed
   ARM64 and x86-64 Vinix passed create, restore, cold readback and delete
