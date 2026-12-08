@@ -180,6 +180,16 @@ SHA-256 values. The audit is under
 Its 150-entry `SHA256SUMS` verified with SHA-256
 `1d9dfa61c98c7fc08f5830ea7ea00b49bb5b79d99d577d69512cd2b95669758c`.
 
+All three profiles also passed on x86-64 Alpine Linux `6.12.51-0-virt`
+with the exact x86-64 Vinix probe and bundles. The ext4 control used the
+existing `/boot-oci` initramfs entry and supplied the standard character
+devices expected by rootless `runc`. The storage control loaded the matching
+overlay module before executing the probe. Stopped-disk readback matched the
+test executables, configurations, signed runtime and libraries. All 36 entries
+in `~/.local/state/vinix/section17-runc-linux-x86.7O4AVV/SHA256SUMS` verified.
+Its SHA-256 is
+`431410a9ea0f197616932f4eefa39003b2072df19fa52ca995fb3d8b8a0eae25`.
+
 ## 2 December 2026 AArch64 qualification
 
 Alpine `crun` 1.31, upstream revision `a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b`,
