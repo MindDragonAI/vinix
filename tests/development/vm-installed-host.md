@@ -229,6 +229,13 @@ media. The stager requires that image on the pinned ISO and changes the
 GRUB command line. OpenRC then verifies and mounts the named image directly.
 [Alpine 3.22 modloop service](https://github.com/alpinelinux/aports/blob/3.22-stable/main/openrc/modloop.initd)
 
+Use `--early-console --explicit-modloop --trace-coldplug --sata-optical`
+to record the commands run by Alpine's `mdev` service. Alpine discovers
+the local configuration archive on the optical image. It enables shell
+tracing for `mdev` and retains the default OpenRC runlevels. The trace
+shows USB sysfs discovery, any per-device triggers and `mdev -s`.
+[Alpine configuration archive discovery](https://github.com/alpinelinux/mkinitfs/blob/3.12.0/initramfs-init.in#L796-L834)
+
 Use `--readback STOPPED_STATE --x86-media` for a separate host readback
 after both media markers have been recorded and the Vinix host has shut
 down. Set `CC_X86_64`, `VINIX_DEBUGFS` or `VINIX_QEMU_IMG` when the
@@ -480,6 +487,22 @@ The native fixture used `eafd50517` and the readback used `56693aa9a`.
 The 45-entry `NATIVE-SHA256SUMS` under
 `~/.local/state/vinix/section17-explicit-modloop.zwaG3S` verified with
 SHA-256 `21a5334a97d8cc3c279211673bcfb33115012b861e4c2970768c457e4b0216ad`.
+
+#### SATA coldplug tracing controls
+
+The first macOS QEMU 11.1.3 diagnostic boot completed `mdev` but reached a
+90-second deadline while loading hardware drivers. With a 210-second host
+control deadline, both cold boots recorded the USB sysfs scan and
+`mdev -s` before reaching serial login. Both used the SATA ISO read-only
+and powered off normally. The second reproduced the full VirtIO marker
+sector, and `qemu-img check` passed after each boot.
+
+Readback matched the pinned ISO's APKs, kernel, initramfs and modloop
+byte for byte. The GRUB configuration matched the prior exact-modloop
+control. The stager refused tracing with direct boot or without SATA
+and an explicit modloop path. The 26-entry `COLDPLUG-HOST-SHA256SUMS` in
+the same audit directory verified with SHA-256
+`d364c29060c45bb9e0b878d4bb22bc54d235de534f5e4813dda448a09905f575`.
 
 ## x86-64 direct Linux persistence
 
