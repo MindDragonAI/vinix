@@ -6,6 +6,7 @@ module inet
 import errno
 import file
 import kbudget
+import lib
 import memory
 import proc
 import resource
@@ -31,6 +32,8 @@ mut:
 	local         TcpName
 	remote        TcpName
 	next_bound    &PrivateTcp = unsafe { nil }
+	inventory_prev &PrivateTcp = unsafe { nil }
+	inventory_next &PrivateTcp = unsafe { nil }
 	peer          &PrivateTcp = unsafe { nil }
 	first_pending &PrivateTcp = unsafe { nil }
 	last_pending  &PrivateTcp = unsafe { nil }
@@ -41,6 +44,7 @@ mut:
 	start         u64
 	queued        u64
 	error_code    int
+	reset_received bool
 	no_read       bool
 	no_write      bool
 }
@@ -68,8 +72,55 @@ fn new_private_tcp(mut network proc.Namespace) ?&InetSocket {
 	socket_inode_counter++
 	sockets_lock.release()
 	socket.stat.mode = stat.ifsock | 0o777
+	owner := proc.current_thread().process
+	socket.stat.uid = owner.euid
+	socket.stat.gid = owner.egid
 	socket.box = &resource.Resource(socket) @[freed]
 	return socket
+}
+
+// The list borrows only live, reportable endpoints. Socket accounting
+// already bounds its storage. All changes are made under net_lock.
+fn (mut tcp PrivateTcp) add_inventory() {
+	tcp.inventory_next = unsafe { &PrivateTcp(tcp.network.net_tcp_inventory) }
+	if tcp.inventory_next != unsafe { nil } {
+		tcp.inventory_next.inventory_prev = unsafe { &tcp }
+	}
+	tcp.network.net_tcp_inventory = unsafe { voidptr(&tcp) }
+}
+
+fn (mut tcp PrivateTcp) remove_inventory() {
+	if tcp.inventory_prev != unsafe { nil } {
+		tcp.inventory_prev.inventory_next = tcp.inventory_next
+	} else if tcp.network.net_tcp_inventory == voidptr(&tcp) {
+		tcp.network.net_tcp_inventory = voidptr(tcp.inventory_next)
+	} else {
+		return
+	}
+	if tcp.inventory_next != unsafe { nil } {
+		tcp.inventory_next.inventory_prev = tcp.inventory_prev
+	}
+}
+
+fn (tcp &PrivateTcp) inventory_state() u8 {
+	if tcp.socket.listening { return 0x0a }
+	peer_write_closed := tcp.peer == unsafe { nil } || tcp.peer.no_write
+	if tcp.reset_received || (tcp.no_write && peer_write_closed) { return 0x07 }
+	if peer_write_closed { return 0x08 }
+	if tcp.no_write { return 0x05 }
+	return 0x01
+}
+
+fn append_private_tcp_inventory(mut text lib.Text, network &proc.Namespace, user &proc.Namespace) {
+	mut entry := unsafe { &PrivateTcp(network.net_tcp_inventory) }
+	mut row := 0
+	for entry != unsafe { nil } {
+		uid := proc.visible_id(user, entry.socket.stat.uid, false)
+		add_tcp_row(mut text, row, entry.local, entry.remote, entry.inventory_state(), entry.queued, uid,
+			entry.socket.stat.ino)
+		row++
+		entry = entry.inventory_next
+	}
 }
 
 fn (tcp &PrivateTcp) find_binding(name TcpName, listening bool) &PrivateTcp {
@@ -136,7 +187,10 @@ fn (mut tcp PrivateTcp) listen(backlog int) int {
 	} else {
 		backlog + 1
 	}
-	tcp.socket.listening = true
+	if !tcp.socket.listening {
+		tcp.socket.listening = true
+		tcp.add_inventory()
+	}
 	return 0
 }
 
@@ -172,6 +226,7 @@ fn (mut tcp PrivateTcp) connect(endpoint &C.vinix_net_endpoint) int {
 	child.local = destination
 	child.remote = tcp.local
 	child.peer = unsafe { &tcp }
+	tcp.add_inventory()
 	if listener.last_pending == unsafe { nil } {
 		listener.first_pending = child
 	} else {
@@ -191,6 +246,12 @@ fn (mut tcp PrivateTcp) accept() &InetSocket {
 	if tcp.first_pending == unsafe { nil } { tcp.last_pending = unsafe { nil } }
 	child.next_pending = unsafe { nil }
 	tcp.pending--
+	// The queue does not own a published server-side socket. Report the
+	// child's inode once it is taken for an accepted open description.
+	owner := proc.current_thread().process
+	child.socket.stat.uid = owner.euid
+	child.socket.stat.gid = owner.egid
+	child.add_inventory()
 	return child.socket
 }
 
@@ -293,6 +354,7 @@ fn (mut tcp PrivateTcp) shutdown(how int) int {
 // Retire one endpoint with net_lock held. The caller owns all pending
 // children it detaches and frees them without going through fd teardown.
 fn (mut tcp PrivateTcp) retire(reset bool) {
+	tcp.remove_inventory()
 	if tcp.bound.port != 0 {
 		mut previous := unsafe { &PrivateTcp(nil) }
 		mut entry := unsafe { &PrivateTcp(tcp.network.net_tcp_bindings) }
@@ -308,7 +370,10 @@ fn (mut tcp PrivateTcp) retire(reset bool) {
 	}
 	if tcp.peer != unsafe { nil } {
 		tcp.peer.peer = unsafe { nil }
-		if reset || tcp.queued != 0 { tcp.peer.error_code = int(errno.econnreset) }
+		if reset || tcp.queued != 0 {
+			tcp.peer.error_code = int(errno.econnreset)
+			tcp.peer.reset_received = true
+		}
 		tcp.peer.socket.refresh_status()
 	}
 	if tcp.buffer != unsafe { nil } { unsafe { free(tcp.buffer) } }

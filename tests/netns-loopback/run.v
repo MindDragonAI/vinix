@@ -28,6 +28,7 @@ fn main() {
 				'HWTEST CASE dual-stack UDP source names, payload limits and namespace isolation',
 				'HWTEST CASE UDP maximum datagram and receive queue budget',
 				'HWTEST CASE private IPv4 TCP byte streams, half close and namespace isolation',
+				'HWTEST CASE TCP procfs inventory captures namespaces, socket inodes, receive queues and final close',
 				'HWTEST CASE blocked TCP read allows writes through the same file',
 				'HWTEST UDP SLABS BEFORE',
 				'HWTEST UDP SLABS AFTER',

@@ -76,6 +76,8 @@ pub mut:
 	// TCP binds have independent port ownership and an ephemeral cursor.
 	net_tcp_bindings voidptr
 	net_tcp_next_port u16
+	// The inet transport owns these intrusive links under net_lock.
+	net_tcp_inventory voidptr
 	// A pid namespace other than the initial one numbers its members itself:
 	// `ids` maps each number it has handed out to the kernel's id for that
 	// process or thread. Changed with pid_lock held. Made on first use: as a

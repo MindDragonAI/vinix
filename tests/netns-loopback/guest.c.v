@@ -5,6 +5,7 @@ module main
 
 import encoding.binary
 import os
+import strconv
 
 #include <alloca.h>
 #include <arpa/inet.h>
@@ -19,6 +20,7 @@ import os
 #include <sys/reboot.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -47,6 +49,7 @@ fn C.getsockname(i32, voidptr, &u32) i32
 fn C.getpeername(i32, voidptr, &u32) i32
 fn C.htonl(u32) u32
 fn C.htons(u16) u16
+fn C.ntohs(u16) u16
 fn C.sendto(i32, voidptr, uint, i32, voidptr, u32) i64
 fn C.recvfrom(i32, voidptr, uint, i32, voidptr, voidptr) i64
 fn C.recvmsg(i32, &C.msghdr, i32) i64
@@ -62,6 +65,7 @@ fn C.fcntl(i32, i32, ...voidptr) i32
 fn C.pipe(voidptr) i32
 fn C.getrlimit(i32, &C.rlimit) i32
 fn C.setrlimit(i32, &C.rlimit) i32
+fn C.fstat(i32, &C.stat) i32
 
 const serial_device = $if arm64 { c'/dev/console' } $else { c'/dev/com1' }
 const change_link = u16(16)
@@ -115,6 +119,17 @@ struct C.rlimit {
 mut:
 	rlim_cur u64
 	rlim_max u64
+}
+
+struct C.stat {
+mut:
+	st_ino u64
+	st_uid u32
+}
+
+struct TcpInventory {
+	host  i32
+	first i32
 }
 
 struct C.iovec {
@@ -851,9 +866,109 @@ fn tcp_duplex(listener i32, target &C.sockaddr_in) ! {
 	require(reaped && status == 0, 'blocked child received exact TCP reply')!
 }
 
-fn tcp_isolation(serial i32, host i32, first i32, first_client i32, target &C.sockaddr_in, host_only &C.sockaddr_in, reference bool) ! {
+fn tcp_inventory_open() !i32 {
+	fd := C.open(c'/proc/net/tcp', C.O_RDONLY | C.O_CLOEXEC, 0)
+	require(fd >= 0, 'open IPv4 TCP inventory')!
+	return fd
+}
+
+fn tcp_inventory_rows(fd i32) !map[u64][]string {
+	mut part := [53]u8{}
+	mut bytes := []u8{cap: 1024}
+	for bytes.len < 65536 {
+		count := C.pread(fd, &part[0], part.len, bytes.len)
+		require(count >= 0 && count <= part.len, 'read TCP inventory in pieces')!
+		if count == 0 { break }
+		for index in 0 .. count { bytes << part[index] }
+	}
+	text := bytes.bytestr()
+	require(text.starts_with('  sl') && text.contains('local_address') && text.contains('inode')
+		&& text.ends_with('\n') && bytes.len < 65536, 'read complete TCP inventory')!
+	mut rows := map[u64][]string{}
+	for line in text.split_into_lines()[1..] {
+		fields := line.fields()
+		require(fields.len >= 10, 'complete TCP inventory row')!
+		inode := strconv.parse_uint(fields[9], 10, 64)!
+		// Linux can list TCP states whose sockets have no file inode.
+		if inode != 0 {
+			require(inode !in rows, 'unique socket inode in TCP inventory')!
+			rows[inode] = fields
+		}
+	}
+	return rows
+}
+
+fn tcp_inventory_stat(fd i32) !C.stat {
+	mut snapshot := C.stat{}
+	require(C.fstat(fd, &snapshot) == 0 && snapshot.st_ino != 0, 'stat TCP socket inode')!
+	return snapshot
+}
+
+fn tcp_inventory_name(name C.sockaddr_in) string {
+	port := C.ntohs(name.sin_port)
+	return '${name.sin_addr.s_addr:08x}:${port:04x}'
+}
+
+fn tcp_inventory_entry(rows map[u64][]string, fd i32, state string, received int, owner bool) !u64 {
+	snapshot := tcp_inventory_stat(fd)!
+	entry := rows[snapshot.st_ino] or { return error('TCP inventory misses socket inode ${snapshot.st_ino}') }
+	expected_local := tcp_inventory_name(udp_name(fd, false)!)
+	expected_remote := if state == '0a' { '00000000:0000' } else { tcp_inventory_name(udp_name(fd, true)!) }
+	require(entry[1].to_lower() == expected_local && entry[2].to_lower() == expected_remote
+		&& entry[3].to_lower() == state, 'TCP inventory reports exact addresses, ports and state')!
+	require(entry[4].to_lower() == '00000000:${received:08x}', 'TCP inventory reports receive queue size')!
+	if owner {
+		require(entry[7].u32() == snapshot.st_uid, 'TCP inventory uid matches the socket inode owner')!
+	}
+	return snapshot.st_ino
+}
+
+fn tcp_inventory_fork(view i32, inode u64) ! {
+	duplicate := C.dup(view)
+	require(duplicate >= 0, 'duplicate inherited TCP inventory file')!
+	defer { C.close(duplicate) }
+	child := i32(C.fork())
+	require(child >= 0, 'fork with duplicated TCP inventory file')!
+	if child == 0 {
+		rows := tcp_inventory_rows(duplicate) or {
+			C._exit(1)
+			return
+		}
+		C._exit(if inode in rows { 0 } else { 1 })
+	}
+	mut status := i32(-1)
+	require(C.waitpid(child, &status, 0) == child && status == 0,
+		'duplicated file retains its opener view across fork')!
+}
+
+fn tcp_inventory_closed(view i32) ! {
+	address := udp_loopback(0)
+	socket := tcp_listener(&address, 4)!
+	duplicate := C.dup(socket)
+	require(duplicate >= 0 && C.close(socket) == 0, 'retain temporary listener through duplicate')!
+	rows := tcp_inventory_rows(view)!
+	inode := tcp_inventory_entry(rows, duplicate, '0a', 0, true)!
+	require(C.close(duplicate) == 0, 'close final descriptor for temporary listener')!
+	remaining := tcp_inventory_rows(view)!
+	require(inode !in remaining, 'closed socket leaves TCP inventory after fresh read')!
+}
+
+fn tcp_isolation(serial i32, host i32, first i32, first_client i32, target &C.sockaddr_in, host_only &C.sockaddr_in, reference bool, inventory TcpInventory) ! {
 	second := tcp_listener(target, 4)!
 	defer { C.close(second) }
+	second_view := tcp_inventory_open()!
+	defer { C.close(second_view) }
+	host_rows := tcp_inventory_rows(inventory.host)!
+	first_rows := tcp_inventory_rows(inventory.first)!
+	second_rows := tcp_inventory_rows(second_view)!
+	host_inode := tcp_inventory_entry(host_rows, host, '0a', 0, false)!
+	first_inode := tcp_inventory_entry(first_rows, first, '0a', 0, true)!
+	second_inode := tcp_inventory_entry(second_rows, second, '0a', 0, true)!
+	require(first_inode !in host_rows && second_inode !in host_rows && host_inode !in first_rows
+		&& second_inode !in first_rows && first_inode !in second_rows && host_inode !in second_rows,
+		'each open TCP inventory shows only its creation namespace')!
+	tcp_inventory_fork(inventory.first, first_inode)!
+	tcp_inventory_closed(second_view)!
 	second_client := tcp_socket()!
 	defer { C.close(second_client) }
 	mut alias := udp_loopback(0)
@@ -873,6 +988,19 @@ fn tcp_isolation(serial i32, host i32, first i32, first_client i32, target &C.so
 	tcp_poll(host, i16(C.POLLIN), 0, false)!
 	second_peer := tcp_accept(second)!
 	defer { C.close(second_peer) }
+	new_first_rows := tcp_inventory_rows(inventory.first)!
+	new_second_rows := tcp_inventory_rows(second_view)!
+	first_client_inode := tcp_inventory_entry(new_first_rows, first_client, '01', 0, true)!
+	second_client_inode := tcp_inventory_entry(new_second_rows, second_client, '01', 0, true)!
+	tcp_inventory_entry(new_second_rows, second_peer, '01', 0, true)!
+	require(first_client_inode !in new_second_rows && second_client_inode !in new_first_rows,
+		'connected socket inodes stay in their creation namespace')!
+	require(C.send(first_client, c'inventory', 9, 0) == 9, 'queue nine bytes for TCP inventory')!
+	tcp_poll(first_peer, i16(C.POLLIN), 1000, true)!
+	queued := tcp_inventory_rows(inventory.first)!
+	tcp_inventory_entry(queued, first_peer, '01', 9, true)!
+	tcp_receive(first_peer, 'inventory', 0)!
+	report(serial, 'HWTEST CASE TCP procfs inventory captures namespaces, socket inodes, receive queues and final close')
 	tcp_exchange(first_client, first_peer, target, reference)!
 	tcp_exchange(second_client, second_peer, target, reference)!
 	probe := tcp_socket()!
@@ -937,12 +1065,17 @@ fn tcp_churn() ! {
 fn tcp_failed_accept(serial i32) ! {
 	address := unsafe { &C.sockaddr_in(C.alloca(sizeof(C.sockaddr_in))) }
 	unsafe { *address = udp_loopback(C.htons(28742)) }
+	view := tcp_inventory_open()!
+	defer { C.close(view) }
 	listener := tcp_listener(address, 0)!
 	defer { C.close(listener) }
 	client := tcp_socket()!
 	defer { C.close(client) }
 	tcp_connect(client, address)!
 	require(C.send(client, c'unread', 6, 0) == 6, 'queue input before descriptor allocation failure')!
+	before := tcp_inventory_rows(view)!
+	tcp_inventory_entry(before, listener, '0a', 0, true)!
+	tcp_inventory_entry(before, client, '01', 0, true)!
 	mut saved := C.rlimit{}
 	require(C.getrlimit(C.RLIMIT_NOFILE, &saved) == 0, 'read descriptor limit')!
 	limited := C.rlimit{ rlim_max: saved.rlim_max }
@@ -957,6 +1090,12 @@ fn tcp_failed_accept(serial i32) ! {
 	mut byte := u8(0)
 	require(C.recv(client, &byte, 1, 0) == -1 && errnum() == C.ECONNRESET,
 		'failed accept retires the dequeued peer and its unread input')!
+	after := tcp_inventory_rows(view)!
+	require(after.len == before.len, 'failed accept leaves no extra inventory row')!
+	for inode, _ in after {
+		require(inode in before, 'failed accept leaves only the original socket inodes')!
+	}
+	tcp_inventory_entry(after, client, '07', 0, true)!
 	report(serial, 'HWTEST CASE TCP descriptor allocation failure retires accepted peer')
 }
 
@@ -1076,6 +1215,8 @@ fn exercise(serial i32, reference bool) ! {
 	require(C.bind(host_only, voidptr(&host_only_target), sizeof(C.sockaddr_in)) == 0, 'bind host-only IPv4 receiver')!
 	host_tcp := tcp_listener(&initial_address, 4)!
 	defer { C.close(host_tcp) }
+	host_tcp_view := tcp_inventory_open()!
+	defer { C.close(host_tcp_view) }
 	tcp_target := udp_name(host_tcp, false)!
 	host_tcp_only := tcp_listener(&initial_address, 4)!
 	defer { C.close(host_tcp_only) }
@@ -1137,6 +1278,8 @@ fn exercise(serial i32, reference bool) ! {
 	defer { C.close(first_dual) }
 	first_tcp := tcp_listener(&tcp_target, 4)!
 	defer { C.close(first_tcp) }
+	first_tcp_view := tcp_inventory_open()!
+	defer { C.close(first_tcp_view) }
 	first_tcp_client := tcp_socket()!
 	defer { C.close(first_tcp_client) }
 	mut tcp_alias := udp_loopback(0)
@@ -1238,7 +1381,8 @@ fn exercise(serial i32, reference bool) ! {
 	udp_empty(host_dual_slot)!
 	udp_empty(host_only)!
 	report(serial, 'HWTEST CASE dual-stack UDP source names, payload limits and namespace isolation')
-	tcp_isolation(serial, host_tcp, first_tcp, first_tcp_client, &tcp_target, &tcp_host_only, reference)!
+	tcp_isolation(serial, host_tcp, first_tcp, first_tcp_client, &tcp_target, &tcp_host_only, reference,
+		TcpInventory{host: host_tcp_view, first: first_tcp_view})!
 	exercise_udp_churn(serial, reference)!
 	if !reference { exercise_tcp_churn(serial)! }
 

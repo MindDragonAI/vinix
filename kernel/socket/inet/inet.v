@@ -177,11 +177,16 @@ pub fn initialise() {
 
 // Linux tools match the inode in /proc/net/tcp with /proc/<pid>/fd links.
 // Both views must describe the same live Vinix socket.
-fn proc_net_tcp_text() string {
+fn proc_net_tcp_text(network &proc.Namespace, user &proc.Namespace) string {
 	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
 	unsafe { *text = lib.new_text(4096) }
 	text.add('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n')
 	net_lock.acquire()
+	if !proc.is_initial_namespace(network) {
+		append_private_tcp_inventory(mut text, network, user)
+		net_lock.release()
+		return text.str()
+	}
 	sockets_lock.acquire()
 	mut row := 0
 	for i := 0; i < max_sockets; i++ {
@@ -203,24 +208,36 @@ fn proc_net_tcp_text() string {
 		if !connected && !socket.listening {
 			continue
 		}
-		text.add_unsigned(u64(row))
-		text.add(': ')
-		text.add_radix(u64(local_address), 16, 8)
-		text.add_byte(`:`)
-		text.add_radix(u64((local_port >> 8) | (local_port << 8)), 16, 4)
-		text.add_byte(` `)
-		text.add_radix(u64(remote_address), 16, 8)
-		text.add_byte(`:`)
-		text.add_radix(u64((remote_port >> 8) | (remote_port << 8)), 16, 4)
-		text.add(if connected { ' 01 ' } else { ' 0a ' })
-		text.add('00000000:00000000 00:00000000 00000000 0 0 ')
-		text.add_unsigned(socket.stat.ino)
-		text.add_byte(`\n`)
+		add_tcp_row(mut text, row, TcpName{address: local_address, port: local_port},
+			TcpName{address: remote_address, port: remote_port}, if connected { u8(1) } else { u8(0x0a) },
+			0, 0, socket.stat.ino)
 		row++
 	}
 	sockets_lock.release()
 	net_lock.release()
 	return text.str()
+}
+
+fn add_tcp_row(mut text lib.Text, row int, local TcpName, remote TcpName, state u8, received u64,
+	uid u32, inode u64) {
+	text.add_unsigned(u64(row))
+	text.add(': ')
+	text.add_radix(u64(local.address), 16, 8)
+	text.add_byte(`:`)
+	text.add_radix(u64(udp_net_port(local.port)), 16, 4)
+	text.add_byte(` `)
+	text.add_radix(u64(remote.address), 16, 8)
+	text.add_byte(`:`)
+	text.add_radix(u64(udp_net_port(remote.port)), 16, 4)
+	text.add_byte(` `)
+	text.add_radix(u64(state), 16, 2)
+	text.add(' 00000000:')
+	text.add_radix(received, 16, 8)
+	text.add(' 00:00000000 00000000 ')
+	text.add_unsigned(u64(uid))
+	text.add(' 0 ')
+	text.add_unsigned(inode)
+	text.add_byte(`\n`)
 }
 
 fn register(mut socket InetSocket) bool {

@@ -1027,6 +1027,8 @@ fn fd_create_from_node(mut node VFSNode, flags int, identity &lib.MountContext, 
 	if flags & resource.o_path == 0 {
 		if mut node_resource is SysFSResource {
 			node_resource.capture_user_namespace(mut fd.handle, current_process)
+		} else if mut node_resource is ProcFSResource {
+			node_resource.capture_tcp_view(mut fd.handle, current_process)
 		}
 	}
 	fd.handle.created = created

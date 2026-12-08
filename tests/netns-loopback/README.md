@@ -45,9 +45,15 @@ them and releases their storage. Receives support `MSG_DONTWAIT`,
 `MSG_PEEK` and `MSG_WAITALL`. A wait-all peek is limited to the available
 buffer capacity.
 
+`/proc/net/tcp` captures its network view when opened. Duplicated and
+inherited descriptions retain the same view after `unshare`. Reads from
+the beginning refresh the rows in that view. Private rows report
+listeners and connected sockets with their inode, owner, endpoints,
+state and queued receive bytes. Queued server endpoints enter the
+inventory when taken by accept.
+
 Private IPv6 TCP, `SO_REUSEADDR`, `TCP_NODELAY`, port sharing, TCP
-TIME_WAIT, `/proc/net/tcp` reporting, external routing, multicast and veth
-remain open.
+TIME_WAIT, external routing, multicast and veth remain open.
 
 [Linux loopback device initialization](https://codebrowser.dev/linux/linux/drivers/net/loopback.c.html#loopback_net_init)
 [Linux IPv4 loopback address configuration](https://codebrowser.dev/linux/linux/net/ipv4/devinet.c.html#L1610)
@@ -210,3 +216,27 @@ ELFs. The archive under
 patch against `78a874f18`. Extracting `qualification.tar.zst` reproduced
 all 60 entries in `contents.sha256`. The `SHA256SUMS` digest is
 `de665c0af6f368802a41da53d290b52d6a1939297fab3c8151d98ca324eaa2f6`.
+
+## Private TCP procfs qualification
+
+On both Vinix architectures, initial and private listeners used one port
+while each open `/proc/net/tcp` showed only its opener's namespace. The
+fixture read the files in 53-byte pieces, inherited a private view across
+`unshare`, and retained it through `dup` and `fork`. It matched listener
+and connected rows to live socket inode numbers, mapped owners, endpoint
+names and receive queue sizes. A listener remained visible until its last
+descriptor closed. A rejected accept left only the original inode set
+and reported the surviving client as closed after the reset was consumed.
+
+The exact fixture ELFs passed the common checks on Alpine Linux
+6.12.51-0-lts and 6.12.51-0-virt. Native UDP and TCP regression checks
+left all measured live slab classes, large pages and writes after free
+flat. The kernel allocation scan retained the prior 201 counts and 164
+exceptions.
+
+Stopped boot media matched both kernels and native fixture ELFs. The Linux
+initramfs readbacks matched those same fixture ELFs. The archive under
+`~/.local/state/vinix/section17-private-tcp-inventory.AlnOsV` records the
+source patch against `2a5532edf`. Extracting `qualification.tar.zst`
+reproduced all 60 entries in `contents.sha256`. The `SHA256SUMS` digest is
+`8a43e346651ff35961e3098b4df415aed57970bd3e490fb888c51b6a787e38a5`.

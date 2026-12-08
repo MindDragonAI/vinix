@@ -102,6 +102,10 @@ pub mut:
 	// Owned by a sysfs attribute that presents IDs in its opener's namespace.
 	// Nil represents the initial user namespace.
 	sysfs_user_namespace &proc.Namespace = unsafe { nil }
+	// One view belongs to the shared /proc/net/tcp description. Nil denotes
+	// the initial namespace for either identity.
+	proc_tcp_net_namespace &proc.Namespace = unsafe { nil }
+	proc_tcp_user_namespace &proc.Namespace = unsafe { nil }
 	node          voidptr
 	// Identity of the mount traversed at open, rather than the inode's aliases.
 	// Mount entries are permanent; fs resolves namespace copies by mount id.

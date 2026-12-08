@@ -40,6 +40,7 @@ import kprint
 import slabreport
 
 pub type NetTcpSnapshot = fn () string
+pub type NetTcpNamespaceSnapshot = fn (&proc.Namespace, &proc.Namespace) string
 
 // Matches what uname(2) reports, so a program that compares the two agrees
 // with itself.
@@ -182,14 +183,39 @@ __global (
 	// can run from the middle of path resolution, which does not hold that lock
 	// and must not start to.
 	procfs_lock klock.Lock
-	net_tcp_snapshot NetTcpSnapshot = unsafe { nil }
+	net_tcp_snapshot NetTcpNamespaceSnapshot = unsafe { nil }
 	net_dev_snapshot NetTcpSnapshot = unsafe { nil }
 	net_tcp6_snapshot NetTcpSnapshot = unsafe { nil }
 	net_if_inet6_snapshot NetTcpSnapshot = unsafe { nil }
 )
 
-pub fn register_net_tcp_snapshot(snapshot NetTcpSnapshot) {
+pub fn register_net_tcp_snapshot(snapshot NetTcpNamespaceSnapshot) {
 	net_tcp_snapshot = snapshot
+}
+
+fn (this &ProcFSResource) capture_tcp_view(mut description file.Handle, opener &proc.Process) {
+	if this.kind != .net_tcp { return }
+	proc.lock_table()
+	mut network := opener.ns.net
+	mut user := opener.ns.user
+	if !proc.is_initial_namespace(network) {
+		description.proc_tcp_net_namespace = proc.get_namespace(mut network)
+		if !proc.is_initial_namespace(user) {
+			description.proc_tcp_user_namespace = proc.get_namespace(mut user)
+		}
+	}
+	proc.unlock_table()
+}
+
+fn tcp_view_text(handle voidptr) string {
+	if net_tcp_snapshot == unsafe { nil } {
+		return '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+	}
+	if handle == unsafe { nil } {
+		return net_tcp_snapshot(unsafe { nil }, unsafe { nil })
+	}
+	description := unsafe { &file.Handle(handle) }
+	return net_tcp_snapshot(description.proc_tcp_net_namespace, description.proc_tcp_user_namespace)
 }
 
 pub fn register_net_dev_snapshot(snapshot NetTcpSnapshot) {
@@ -789,10 +815,7 @@ fn (this &ProcFSResource) contents() string {
 			return 'Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n'
 		}
 		.net_tcp {
-			if net_tcp_snapshot != unsafe { nil } {
-				return net_tcp_snapshot()
-			}
-			return '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n'
+			return tcp_view_text(unsafe { nil })
 		}
 		.net_tcp6 {
 			if net_tcp6_snapshot != unsafe { nil } { return net_tcp6_snapshot() }
@@ -1253,7 +1276,7 @@ fn (mut this ProcFSResource) snapshot_read(handle voidptr, buf voidptr, loc u64,
 	mut index := this.snapshot_index(handle)
 	if index < 0 || loc == 0 {
 		this.l.release()
-		fresh := this.contents()
+		fresh := if this.kind == .net_tcp { tcp_view_text(handle) } else { this.contents() }
 		this.l.acquire()
 		index = this.snapshot_index(handle)
 		if index < 0 {
@@ -1292,6 +1315,13 @@ fn (this &ProcFSResource) snapshot_index(handle voidptr) int {
 }
 
 fn (mut this ProcFSResource) unref(_handle voidptr) ? {
+	if this.kind == .net_tcp && _handle != unsafe { nil } {
+		description := unsafe { &file.Handle(_handle) }
+		mut network := description.proc_tcp_net_namespace
+		mut user := description.proc_tcp_user_namespace
+		if network != unsafe { nil } { release_namespace(mut network) }
+		if user != unsafe { nil } { release_namespace(mut user) }
+	}
 	// A closed file's text goes with it.
 	if _handle != unsafe { nil } && this.snapshots.len > 0 {
 		this.l.acquire()
