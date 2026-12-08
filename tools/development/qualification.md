@@ -42,6 +42,7 @@ uploads are disabled in project command environments.
 | GNU Autoconf | Generate `configure` with Autoconf and GNU m4, probe the C compiler and headers, then build and run the configured project with GNU Make. |
 | Lua | Run a local-module project from source, compile both files with `luac`, and rerun from bytecode with the same readback. |
 | Perl | Check a local-module project with `perl -c`, run two test files through `prove` and read back the project and test outputs. |
+| Ruby / Rake | Check a local-module project, run a Rake file task with a native zlib round trip, and verify that an incremental invocation reuses the file. |
 | npm | Pack a local dependency, install its archive offline with scripts disabled, and resolve it from a Node project that writes and reads the dependency's result. |
 | GDB | Compile a child with symbols, break at main, run, obtain a source-level backtrace and continue to the success marker. No attach to another user's process or permission override. |
 | SQLite | Commit and roll back transactions, reopen the database, check integrity and validate the retained row. |
@@ -78,7 +79,7 @@ qualify the complete catalog or IDE workflows.
 The guest controller also accepts a separate prepared reference prefix through
 `VINIX_DEVELOPMENT_REFERENCE_SDK`, with an explicit comma-separated
 `VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from
-`make,make-pkgconfig,autoconf,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,http`.
+`make,make-pkgconfig,autoconf,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,ruby,http`.
 Its [reference-mode instructions](../../tests/development/README.md) describe the
 flat prefix, required tool entries and native runtime closure. Each selected
 workflow runs twice as UID/GID 1000 through a pinned build plan. The controller
@@ -93,6 +94,10 @@ and bytecode execution with a local module passed on both architectures.
 The [native Perl profile](../../tests/development/perl.md) stages the matching
 signed Perl and `perl-utils` packages, binds `prove` to the pinned interpreter
 and checks the results of six offline tests across two fresh workspaces.
+
+The [native Ruby profile](../../tests/development/ruby.md) runs a local module
+and a Rake build with the signed Alpine interpreter, standard library and
+task runner. The qualifier verifies the task output and its incremental reuse.
 
 The [native Autoconf profile](../../tests/development/autoconf.md) adds the
 signed GNU Autoconf and GNU m4 packages to the Make/compiler and Perl inputs.

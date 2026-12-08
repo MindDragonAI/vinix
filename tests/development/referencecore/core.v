@@ -8,8 +8,12 @@ import os
 import tools.development.devcore
 
 pub const catalog = ['make', 'make-pkgconfig', 'autoconf', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
-	'go', 'go-module', 'java', 'lua', 'perl', 'http']
+	'go', 'go-module', 'java', 'lua', 'perl', 'ruby', 'http']
 const perl_core_args = ['-I/opt/reference/share/perl5/arch', '-I/opt/reference/share/perl5/core']
+const ruby_core_args = ['--disable=gems', '-I/opt/reference/share/ruby/core',
+	'-I/opt/reference/share/ruby/arch', '-I/opt/reference/share/ruby/rake']
+pub const ruby_runtime = ['libruby.so.3.4', 'libgmp.so.10', 'libucontext.so.1',
+	'libgcc_s.so.1', 'libcrypto.so.3', 'libssl.so.3', 'libyaml-0.so.2', 'libffi.so.8', 'libz.so.1']
 const autoconf_macros = '/opt/reference/share/autoconf'
 pub const autoconf_applets = ['awk', 'basename', 'cat', 'chmod', 'cmp', 'cp', 'cut', 'dirname', 'expr',
 	'grep', 'head', 'ls', 'mkdir', 'mktemp', 'mv', 'rm', 'rmdir', 'sed', 'sort', 'tr', 'uname', 'wc']
@@ -40,6 +44,7 @@ pub fn required_tools(profiles []string) []string {
 			'java' { ['java', 'javac', 'jar'] }
 			'lua' { ['lua', 'luac'] }
 			'perl' { ['perl', 'prove'] }
+			'ruby' { ['ruby', 'rake'] }
 			'http' { ['busybox'] }
 			else { []string{} }
 		}
@@ -79,6 +84,10 @@ pub fn options(root string, selection string, arch string) !Settings {
 		} else if name == 'prove' {
 			if script_shebang(path)! != '#!/usr/bin/perl' {
 				return error('reference prove must be a packaged Perl script: ' + path)
+			}
+		} else if name == 'rake' {
+			if script_shebang(path)! != '#!/usr/bin/env ruby' {
+				return error('reference rake must be the packaged Ruby entry point: ' + path)
 			}
 		} else if name in ['autoconf', 'autom4te'] {
 			if script_shebang(path)! != '#! /usr/bin/perl' {
@@ -126,6 +135,13 @@ pub fn options(root string, selection string, arch string) !Settings {
 			sdk_file(base, name)!
 		}
 	}
+	if 'ruby' in profiles {
+		for name in ruby_runtime { elf(sdk_file(base, 'lib/' + name)!, arch)! }
+		elf(sdk_file(base, 'share/ruby/arch/zlib.so')!, arch)!
+		for name in ['core/fileutils.rb', 'arch/rbconfig.rb', 'rake/rake.rb'] {
+			sdk_file(base, 'share/ruby/' + name)!
+		}
+	}
 	if 'autoconf' in profiles {
 		for name in ['autom4te.cfg', 'Autom4te/General.pm', 'autoconf/autoconf.m4f', 'autoconf/trailer.m4'] {
 			sdk_file(base, 'share/autoconf/' + name)!
@@ -146,6 +162,7 @@ pub fn version_argv(name string) []string {
 		'go' { [tool, 'version'] }
 		'lua', 'luac' { [tool, '-v'] }
 		'prove' { ['{perl}', ...perl_core_args, tool, '--version'] }
+		'rake' { ['{ruby}', ...ruby_core_args, tool, '--version'] }
 		'autoconf' { ['{perl}', ...perl_core_args, '-I' + autoconf_macros, tool, '--version'] }
 		'autom4te' { ['{busybox}', 'env', 'AC_MACRODIR=' + autoconf_macros, 'M4={m4}', '{perl}',
 			...perl_core_args, '-I' + autoconf_macros, tool, '--version'] }
@@ -208,6 +225,8 @@ pub fn artifacts(profiles []string) []string {
 				base + 'bytecode/project.luac', base + 'bytecode/answer.luac', base + 'project.data'] }
 			'perl' { paths << [base + 'lib/Vinix/Total.pm', base + 'project.pl', base + 't/total.t',
 				base + 't/serialization.t', base + 'test-total.data', base + 'test-serialization.data', base + 'project.data'] }
+			'ruby' { paths << [base + 'lib/vinix_total.rb', base + 'project.rb', base + 'Rakefile',
+				base + 'input.txt', base + 'build.data', base + 'task-runs.data', base + 'project.data'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
 			else { paths << [base + 'project', base + 'project.data'] }
 		}
@@ -323,6 +342,12 @@ fn commands(profile string, work string, arch string) [][]string {
 		'perl' { return [[bin + 'perl', ...perl_core_args, '-Ilib', '-c', 'project.pl'],
 			[bin + 'perl', ...perl_core_args, bin + 'prove', '--norc', '--nocolor', '--verbose', ...perl_core_args,
 				'-Ilib', 't/total.t', 't/serialization.t'], [bin + 'perl', ...perl_core_args, '-Ilib', 'project.pl']] }
+		'ruby' {
+			verify := [bin + 'ruby', ...ruby_core_args, '-Ilib', bin + 'rake', '--no-system',
+				'--rakefile', 'Rakefile', 'verify']
+			return [[bin + 'ruby', ...ruby_core_args, '-Ilib', '-c', 'project.rb'], verify, verify,
+				[bin + 'ruby', ...ruby_core_args, '-Ilib', 'project.rb']]
+		}
 		'autoconf' { return [[bin + 'busybox', 'env',
 			'PERL5LIB=/opt/reference/share/perl5/arch:/opt/reference/share/perl5/core:' + autoconf_macros,
 			'AC_MACRODIR=' + autoconf_macros, 'AUTOM4TE=' + bin + 'perl ' + bin + 'autom4te',
@@ -390,7 +415,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl'] {
+		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl', 'ruby'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
@@ -413,6 +438,11 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 			|| outputs['qualification/perl/test-total.data'] != sha256.hexhash('42')
 			|| outputs['qualification/perl/test-serialization.data'] != sha256.hexhash('[42]')) {
 			return error('Perl project and harness readbacks failed validation')
+		}
+		if profile == 'ruby' && (outputs['qualification/ruby/project.data'] != sha256.hexhash('42')
+			|| outputs['qualification/ruby/build.data'] != sha256.hexhash('42')
+			|| outputs['qualification/ruby/task-runs.data'] != sha256.hexhash('built\n')) {
+			return error('Ruby project or Rake file task readback failed validation')
 		}
 		project := work + '/qualification/' + profile
 		expected := commands(profile, project, arch)

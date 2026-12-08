@@ -336,7 +336,7 @@ compiler/modules/data closure needed by the selected tools. `lib/libc.so` must
 be an ordinary file. Internal relative tool aliases are preserved. Selected
 executables must be native ELF64 without set-ID bits. The pinned `tsc` and
 `npm` scripts run through `node`. The pinned `prove`, `autoconf` and `autom4te`
-scripts run through `perl`. Escaped aliases,
+scripts run through `perl`, and the pinned `rake` script runs through `ruby`. Escaped aliases,
 wrong architectures, duplicate/unknown profiles and incomplete option pairs
 are refused before creating state. The reference catalog is:
 
@@ -356,6 +356,7 @@ are refused before creating state. The reference catalog is:
 | `java` | `java`, `javac`, `jar`, with a complete matching JDK |
 | [`lua`](lua.md) | `lua`, `luac`, with their packaged Lua 5.4 and terminal libraries |
 | [`perl`](perl.md) | `perl`, `prove`, with matching Perl core modules and shared libraries |
+| [`ruby`](ruby.md) | `ruby`, `rake`, with the packaged Ruby standard library, shared libraries and Rake modules |
 | `http` | `busybox`, with the HTTP applet, Basic authentication and CGI support |
 
 The controller imports the prefix as `/opt/reference`, excludes Python helpers,

@@ -318,6 +318,46 @@ fn test_perl_requires_both_local_tests_and_the_pinned_harness() {
 	}
 }
 
+fn test_ruby_requires_the_pinned_rake_script_and_the_incremental_run() {
+	work := '/home/developer/reference-a/work'
+	bin := '/opt/reference/bin/'
+	qualifier := 'a'.repeat(64)
+	tools := {'ruby': devcore.Pin{bin + 'ruby', 'b'.repeat(64)},
+		'rake': devcore.Pin{bin + 'rake', 'c'.repeat(64)}}
+	mut receipts := []Command{}
+	for i, args in commands('ruby', work + '/qualification/ruby', 'aarch64') {
+		receipts << Command{argv: args, executable_sha256: tools['ruby'].sha256,
+			log: work + '/qualification/ruby/command-${i}.log'}
+	}
+	assert receipts.len == 4
+	assert receipts[1].argv == receipts[2].argv
+	assert receipts[1].argv.contains(bin + 'rake')
+	assert version_argv('rake')[0] == '{ruby}'
+	report := Report{schema: 1, kernel: 'Vinix', architecture: 'aarch64', uid: 1000,
+		context: 'vinix-native', runner_sha256: qualifier, requested: ['ruby'],
+		command_timeout_seconds: 600, complete: true, all_selected_passed: true,
+		results: [Verdict{profile: 'ruby', status: 'passed', commands: receipts}]}
+	mut outputs := map[string]string{}
+	for name in artifacts(['ruby']) { outputs[name] = 'd'.repeat(64) }
+	for name, payload in {'build.data': '42', 'project.data': '42', 'task-runs.data': 'built\n'} {
+		outputs['qualification/ruby/' + name] = sha256.hexhash(payload)
+	}
+	verify_report(json2.encode(report), 'aarch64', ['ruby'], qualifier, tools, work, outputs)!
+	if _ := verify_report(json2.encode(report), 'aarch64', ['ruby'], qualifier,
+		{'ruby': tools['ruby']}, work, outputs) {
+		assert false, 'an unpinned Rake entry point was accepted'
+	}
+	short := Report{...report, results: [Verdict{...report.results[0],
+		commands: [receipts[0], receipts[1], receipts[3]]}]}
+	if _ := verify_report(json2.encode(short), 'aarch64', ['ruby'], qualifier, tools, work, outputs) {
+		assert false, 'missing incremental Rake invocation was accepted'
+	}
+	outputs['qualification/ruby/task-runs.data'] = sha256.hexhash('built\nbuilt\n')
+	if _ := verify_report(json2.encode(report), 'aarch64', ['ruby'], qualifier, tools, work, outputs) {
+		assert false, 'a repeated file task was accepted'
+	}
+}
+
 fn test_npm_receipt_requires_offline_pack_install_and_execution_of_the_project() {
 	work := '/home/developer/reference-a/work'
 	project := work + '/qualification/npm'
