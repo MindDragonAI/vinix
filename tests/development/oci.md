@@ -110,6 +110,41 @@ from `53efe0dba`. The archive and restoration instructions are under
 in `SHA256SUMS` verified. Its SHA-256 is
 `00e433053ef4ff1c93f9e463ddbaf34a464b38973cf82449be56962d57e5e72c`.
 
+### Stock rootless runc qualification
+
+Set `VINIX_OCI_RUNTIME=runc VINIX_OCI_ROOTLESS=1` with the signed Alpine
+`runc` overlay. The runner invokes `runc --rootless=true` as ordinary guest
+UID/GID 1000 and uses the [one-ID bundle](oci/rootless-config.json). Use
+`VINIX_OCI_ARCH=x86_64` for the matching x86-64 kernel and overlay.
+
+On 8 December 2026, stock Alpine `runc` 1.2.2-r5 passed `create`, `state`,
+forced `delete`, `run` and state cleanup on AArch64 Vinix under HVF and
+x86-64 Vinix under TCG with guest networking disabled. The process saw
+UID/GID 0 through exact `0 1000 1` maps, PID 1, its private hostname and
+an absent outer-guest file. Writing to the root returned `EROFS`. The
+same AArch64 runtime, fixture and bundle passed on Ubuntu Linux
+`6.8.0-147-generic`. The existing rootful `runc` device profile and default
+`crun` lifecycle also passed on AArch64 Vinix with the updated runner.
+
+The original kernels from `9ddd15080` rejected the terminating NUL that
+stock `runc` includes in the `uid_map` write count. Accepting the terminator
+advanced both architectures to `setuid(0)`, which failed with `EPERM`
+because the syscall compared the local ID against the outer account ID.
+The final kernels used the same base with the two kernel changes from
+`d93f25bf1`. Both passed the full user-namespace fixture, including exact
+write counts for both maps, rejection of surplus bytes after an interior
+NUL, mapped and unmapped legacy credential IDs, and 100 storage cycles with
+zero growth in big slab pages. The Linux reference passed all 60 shared
+sandbox checks.
+
+The evidence under `/Users/alex/.local/state/vinix/section17-rootless-runc.8HAgNy`
+includes exact final native boot media and the Linux OCI control disk.
+Independent extraction matched the staged kernels, fixture executables,
+configurations and signed executables. The signed Alpine indexes and
+packages are recorded in the cgroup device qualification above. All 68
+archived files restored byte for byte. The seven-entry `SHA256SUMS` verified
+with SHA-256 `0a566bd554c89b0fa68549d08f90ee81426c84d69043cd580f61abbb1b944597`.
+
 ## 2 December 2026 AArch64 qualification
 
 Alpine `crun` 1.31, upstream revision `a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b`,

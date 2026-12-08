@@ -36,8 +36,8 @@ fn run() ! {
 		|| seccomp || devices) {
 		return error('VINIX_OCI_DELEGATED_PIDS requires crun without other feature profiles')
 	}
-	if runtime_name == 'runc' && (rootless || pids || memory || cpu || namespaces || storage || seccomp) {
-		return error('VINIX_OCI_RUNTIME=runc requires the baseline rootful bundle')
+	if runtime_name == 'runc' && (pids || memory || cpu || namespaces || storage || seccomp) {
+		return error('VINIX_OCI_RUNTIME=runc requires a baseline bundle or the rootful device profile')
 	}
 	if seccomp && (!rootless || storage) {
 		return error('VINIX_OCI_SECCOMP requires the rootless fixture without storage')

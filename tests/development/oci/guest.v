@@ -570,7 +570,9 @@ fn verify_namespace() ! {
 
 fn runtime_command(root string, arguments []string) !os.Result {
 	mut argv := ['/usr/bin/' + runtime_name, '--debug', '--root', root]
-	$if !oci_runc ? {
+	$if oci_runc ? {
+		$if oci_rootless ? { argv << '--rootless=true' }
+	} $else {
 		manager := $if oci_pids ?|| oci_delegated_pids ?|| oci_memory ?|| oci_cpu ? {
 			'cgroupfs'
 		} $else {
@@ -635,7 +637,7 @@ fn become_developer() ! {
 		return error('could not become ordinary UID/GID 1000: errno ${C.errno}')
 	}
 	if C.getuid() != 1000 || C.geteuid() != 1000 || C.getgid() != 1000 || C.getegid() != 1000 {
-		return error('rootless crun did not start as the ordinary guest account')
+		return error('rootless ${runtime_name} did not start as the ordinary guest account')
 	}
 	println('OCI ROOTLESS HOST uid=1000 euid=1000 gid=1000 egid=1000')
 }
