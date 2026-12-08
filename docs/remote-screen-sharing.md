@@ -289,8 +289,11 @@ that only they can write to and enters a new filename. Vinix publishes the
 file with owner-only permissions and refuses existing destinations. The
 remote side supplies the bytes. The local picker supplies the path and name.
 
-An unsaved file expires after 60 more seconds. Canceling the incoming file or
-save picker, locking, disconnecting the viewer, or stopping the share discards it.
+An unsaved file expires 60 seconds after upload acknowledgement. Expiry
+discards the bytes and closes the private Save picker if it is open. The
+approved viewer stays connected and can receive the desktop once the picker
+is gone. Canceling the incoming file or save picker, locking, disconnecting
+the viewer, or stopping the share also discards the file.
 
 ## Play one audio clip
 
@@ -1851,3 +1854,36 @@ The archive restored all 265 typed entries and verified eight fixture
 executables and three approved downloads. It is at
 `~/.local/state/vinix/section18-graphical-file-expiry.s8JcDT/outgoing-file-expiry.tar.gz`
 with SHA-256 `d5f689fb04678fddc67d3815d8d50f4fcb4bc683b887a4aa4de5ffaf2265ff7a`.
+
+### Graphical OpenSSH incoming file expiry qualification
+
+Fixture revision `48df49c14` passed with packaged OpenSSH on AArch64
+QEMU HVF and x86-64 QEMU TCG. The first upload received HTTP 204. The
+local user typed a destination in the Save picker and left it open. The
+pending framebuffer request stayed silent while the picker was visible.
+The 60-second save deadline discarded the unsaved upload and dismissed
+the picker. The same request then received all 307,200 pixels of the
+picker-free desktop.
+
+| QEMU guest | Compositor revision | Complete frame after HTTP 204 |
+| --- | --- | ---: |
+| AArch64 HVF | `2618a06c5` | 60.174 seconds |
+| AArch64 HVF | `40d321669` | 60.226 seconds |
+| x86-64 TCG | `2618a06c5` | 60.733 seconds |
+| x86-64 TCG | `1b3143227` | 61.613 seconds |
+
+A stale Enter left the destination absent, and replay got no HTTP
+response. A second, separately approved upload was saved with exact
+bytes and owner-only permissions. Each owner-only journal contained one
+expiry and one save without file names, paths or payloads. Lock closed the
+viewer while SSH stayed connected. The client and both guest architectures
+ran on the same physical host. [Graphical incoming file expiry fixture](../tests/remote-screen-sharing/ssh/README.md#expire-an-unsaved-incoming-file)
+
+The initial attempts used the previous sharing panel button positions and
+timed out before opening an upload grant. The corrected fixture passed all
+four graphical runs. All 38 native RFB cases passed in standard and
+combined AddressSanitizer and UndefinedBehaviorSanitizer builds.
+
+The archive restored all 187 typed entries and verified eight executables.
+It is at `~/.local/state/vinix/section18-graphical-receive-expiry.hzvinm/incoming-file-expiry.tar.gz`
+with SHA-256 `30f507af3fc3d07bac2341469efe984172a8964038e0abb6e9550bde8b9e1ecc`.
