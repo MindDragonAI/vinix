@@ -27,8 +27,7 @@ fn build_dwarf(host hwhost.Host, dir string, output string, state string) ! {
 	referencecore.elf(output, host.arch)!
 }
 
-fn verify_media(arch string, vm string, state string, kernel devcore.Pin, init string,
-	overlay string) ! {
+fn verify_media(arch string, vm string, state string, kernel devcore.Pin, pairs map[string]string) ! {
 	readback := state + '/readback'
 	os.mkdir_all(readback + '/boot')!
 	if arch == 'aarch64' {
@@ -43,30 +42,131 @@ fn verify_media(arch string, vm string, state string, kernel devcore.Pin, init s
 			state + '/media-gzip.log')!
 	}
 	boot := readback + '/boot'
-	pairs := {
-		'./debug/core':          overlay + '/debug/core'
-		'./debug/core-inferior': overlay + '/debug/core-inferior'
-		'./debug/dwarf-probe':   overlay + '/debug/dwarf-probe'
-		'./debug/source/dwarf.v': overlay + '/debug/source/dwarf.v'
-		'./sbin/init':           init
-		'./usr/bin/gdb':         overlay + '/usr/bin/gdb'
-	}
 	archive := boot + '/initramfs.tar'
-	checked(['bsdtar', '-xf', archive, '-C', readback, ...pairs.keys()], state,
-		state + '/media-initramfs.log')!
 	mut boot_pins := [devcore.Pin{boot + '/vinix', kernel.sha256}]
 	if arch == 'aarch64' {
 		boot_pins << devcore.Pin{archive, devcore.file_hash(vm + '/initramfs.tar')!}
 	}
-	for path, original in pairs {
-		boot_pins << devcore.Pin{readback + path[1..], devcore.file_hash(original)!}
-	}
+	boot_pins << verify_archive(archive, readback, state, pairs)!
 	for pin in boot_pins { devcore.verify(pin)! }
 	os.write_file(state + '/boot-pins.json', json2.encode(boot_pins, prettify: true) + '\n')!
 	println('Verified the boot media kernel, initramfs, debugger and probe inputs')
 }
 
+fn verify_archive(archive string, readback string, state string, pairs map[string]string) ![]devcore.Pin {
+	os.mkdir_all(readback)!
+	checked(['bsdtar', '--no-same-owner', '-xpf', archive, '-C', readback, ...pairs.keys()],
+		state, state + '/media-initramfs.log')!
+	mut pins := []devcore.Pin{cap: pairs.len}
+	for path, original in pairs {
+		hash := if os.is_dir(original) { devcore.tree_hash(original)! } else { devcore.file_hash(original)! }
+		pin := devcore.Pin{readback + path[1..], hash}
+		devcore.verify(pin)!
+		pins << pin
+	}
+	return pins
+}
+
+const live_pass = 'NATIVE GDB LIVE PASS own child breakpoint, argument and normal exit'
+const live_blocked = 'NATIVE GDB LIVE BLOCKED waitpid(-1, __WALL | WNOHANG) returned EINVAL'
+const live_account = 'NATIVE GDB LIVE UID/GID 1000 GNU GDB 16.3'
+const live_end = 'HWTEST END native-gdb-live'
+const live_failures = ['NATIVE GDB LIVE FAIL', 'KERNEL PANIC', 'FATAL EXCEPTION']
+
+fn run_linux_live(host hwhost.Host, state string, input devcore.Pin, guest string, overlay string,
+	pairs map[string]string) ! {
+	vm := state + '/vm'
+	os.mkdir(vm)!
+	hwhost.build_initramfs(guest, 'native-gdb-live', vm, overlay)!
+	archive := vm + '/initramfs.cpio'
+	checked(['bsdtar', '--format', 'newc', '--uid', '0', '--gid', '0', '-cf', archive,
+		'-C', vm + '/rootfs', '.'], state, state + '/linux-archive.log')!
+	kernel := vm + '/linux'
+	os.cp(input.path, kernel)!
+	devcore.verify(devcore.Pin{kernel, input.sha256})!
+	command := [host.qemu, '-machine', 'virt', ...host.accelerator(), '-m', '768', '-smp', '2',
+		'-kernel', kernel, '-initrd', archive, '-append', 'console=ttyAMA0 rdinit=/sbin/init panic=-1',
+		'-display', 'none', '-serial', 'stdio', '-monitor', 'none', '-nic', 'none', '-no-reboot']
+	os.write_file(vm + '/qemu-0.argv.json', json2.encode(command) + '\n')!
+	result := sourcecommand.capture_full(command, os.environ(), 240, 2097152, unsafe { nil })!
+	serial := vm + '/serial.log'
+	os.write_file(serial, result.stdout + result.stderr)!
+	if result.status != 0 || [live_account, live_pass, live_end].any(!result.stdout.contains(it))
+		|| live_failures.any(result.stdout.contains(it) || result.stderr.contains(it)) {
+		return error('Linux control did not reach the breakpoint and normal exit; see ${serial}')
+	}
+	mut pins := [devcore.Pin{kernel, input.sha256}, devcore.Pin{archive, devcore.file_hash(archive)!}]
+	pins << verify_archive(archive, state + '/readback', state, pairs)!
+	os.write_file(state + '/boot-pins.json', json2.encode(pins, prettify: true) + '\n')!
+	println(live_pass)
+}
+
+fn live() ! {
+	if os.args.len != 10 || os.args[2] != 'aarch64' {
+		return error('Usage: run.v --live aarch64 VINIX VINIX_SHA256 LINUX LINUX_SHA256 STAGE STAGE_SHA256 NEW_STATE')
+	}
+	arch := os.args[2]
+	kernel := devcore.Pin{os.real_path(os.args[3]), os.args[4]}
+	linux := devcore.Pin{os.real_path(os.args[5]), os.args[6]}
+	stage := devcore.Pin{os.real_path(os.args[7]), os.args[8]}
+	if !os.is_file(kernel.path) || !os.is_file(linux.path) || !os.is_dir(stage.path) {
+		return error('expected the Vinix kernel, the Linux control kernel and debugger stage')
+	}
+	for pin in [kernel, linux, stage] { devcore.verify(pin)! }
+	referencecore.elf(kernel.path, arch)!
+	referencecore.elf(stage.path + '/usr/bin/gdb', arch)!
+	state := os.abs_path(os.args[9])
+	devcore.fresh_directory(state)!
+	os.write_file(state + '/input-pins.json', json2.encode([kernel, linux, stage], prettify: true) + '\n')!
+	overlay := state + '/overlay'
+	devcore.copy_tree(stage.path, overlay)!
+	devcore.verify(devcore.Pin{overlay, stage.sha256})!
+	os.mkdir_all(overlay + '/debug/source')!
+	root := hwhost.find_root(@FILE)!
+	host := hwhost.find_host(root, arch, '')!
+	dir := root + '/tests/development/native-gdb'
+	os.cp(dir + '/dwarf.v', overlay + '/debug/source/dwarf.v')!
+	guest := hwhost.build_program(host, dir + '/live.v', state + '/program', 'init', ['tools'])!
+	build_dwarf(host, dir, overlay + '/debug/dwarf-probe', state)!
+	pairs := {
+		'./sbin/init':           guest
+		'./debug':               overlay + '/debug'
+		'./usr/bin/gdb':         overlay + '/usr/bin/gdb'
+		'./usr/lib':             overlay + '/usr/lib'
+		'./lib':                 overlay + '/lib'
+	}
+	linux_state := state + '/linux'
+	os.mkdir(linux_state)!
+	run_linux_live(host, linux_state, linux, guest, overlay, pairs)!
+	vm := state + '/vinix'
+	outcome := hwhost.run_scenario(host, hwhost.Scenario{
+		name:      'native-gdb-live'
+		about:     'observe live debugger progress on a child launched by an ordinary account'
+		arches:    [arch]
+		qemu:      ['-nic', 'none']
+		required:  [live_account, live_end]
+		forbidden: live_failures
+		ending:    .poweroff
+	}, hwhost.Run{
+		kernel:     kernel.path
+		guest:      guest
+		extras:     overlay
+		state:      vm
+		timeout:    240
+		memory_mib: 768
+		keep:       true
+	})
+	if !outcome.passed { return error(outcome.reason) }
+	serial := os.read_file(vm + '/serial.log')!
+	if !serial.contains(live_pass) && !serial.contains(live_blocked) {
+		return error('Vinix debugger run ended without an observed outcome')
+	}
+	verify_media(arch, vm, state, kernel, pairs)!
+	println('Vinix: ' + if serial.contains(live_pass) { live_pass } else { live_blocked })
+}
+
 fn run() ! {
+	if os.args.len > 1 && os.args[1] == '--live' { return live() }
 	if os.args.len != 11 || os.args[1] !in ['aarch64', 'x86_64'] {
 		return error('Usage: run.v ARCH KERNEL KERNEL_SHA256 STAGE STAGE_SHA256 CORE CORE_SHA256 INFERIOR INFERIOR_SHA256 NEW_STATE')
 	}
@@ -123,7 +223,14 @@ fn run() ! {
 	})
 	println(outcome.tail.join('\n'))
 	if !outcome.passed { return error(outcome.reason) }
-	verify_media(arch, vm, state, kernel, guest, overlay)!
+	verify_media(arch, vm, state, kernel, {
+		'./debug/core':          overlay + '/debug/core'
+		'./debug/core-inferior': overlay + '/debug/core-inferior'
+		'./debug/dwarf-probe':   overlay + '/debug/dwarf-probe'
+		'./debug/source/dwarf.v': overlay + '/debug/source/dwarf.v'
+		'./sbin/init':           guest
+		'./usr/bin/gdb':         overlay + '/usr/bin/gdb'
+	})!
 }
 
 fn main() {

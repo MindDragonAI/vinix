@@ -24,7 +24,7 @@ fn checked(args []string, env map[string]string, directory string, log string) !
 	if result.status != 0 { return error('${args[0]} exited ${result.status}. See ${log}') }
 }
 
-fn packages(arch string, source string, state string, env map[string]string) ![]devcore.Pin {
+fn packages(arch string, source string, state string, env map[string]string, native_target bool) ![]devcore.Pin {
 	key_id, key_sha := if arch == 'aarch64' {
 		'616ae350', 'd11f6b21c61b4274e182eb888883a8ba8acdbf820dcc7a6d82a7d9fc2fd2836d'
 	} else {
@@ -37,8 +37,9 @@ fn packages(arch string, source string, state string, env map[string]string) ![]
 	index := archives + '/APKINDEX.tar.gz'
 	os.cp(source + '/APKINDEX.tar.gz', index)!
 	contents := apkprovenance.read_signed_index(index, key, key_sha)!
-	selected := alpinecore.select_exact(alpinecore.parse_text(contents, 'main')!,
-		[...runtime_packages, ...development_packages])!
+	mut names := [...runtime_packages, ...development_packages]
+	if native_target { names << 'linux-headers' }
+	selected := alpinecore.select_exact(alpinecore.parse_text(contents, 'main')!, names)!
 	mut pins := [devcore.Pin{index, devcore.file_hash(index)!}, devcore.Pin{key, key_sha}]
 	mut rows := []string{cap: selected.len}
 	for package in selected {
@@ -76,10 +77,13 @@ fn packages(arch string, source string, state string, env map[string]string) ![]
 }
 
 fn build() ! {
-	if os.args.len != 7 || os.args[1] !in ['aarch64', 'x86_64'] {
-		return error('Usage: build.v ARCH GNU_SOURCE ALPINE_MUSL_PATCH PACKAGE_DIR NEW_STATE JOBS')
+	if os.args.len !in [7, 8] || os.args[1] !in ['aarch64', 'x86_64']
+		|| (os.args.len == 8 && os.args[7] != '--native-target') {
+		return error('Usage: build.v ARCH GNU_SOURCE ALPINE_MUSL_PATCH PACKAGE_DIR NEW_STATE JOBS [--native-target]')
 	}
 	arch := os.args[1]
+	native_target := os.args.len == 8
+	if native_target && arch != 'aarch64' { return error('the native-target probe currently uses AArch64') }
 	bash := os.find_abs_path_of_executable('bash')!
 	gdb_source := devcore.Pin{os.real_path(os.args[2]), release_sha}
 	musl_patch := devcore.Pin{os.real_path(os.args[3]), musl_patch_sha}
@@ -99,7 +103,7 @@ fn build() ! {
 		'PYTHON_FOR_BUILD': '/usr/bin/false'
 	} { env[key] = value }
 	mut pins := [gdb_source, musl_patch]
-	pins << packages(arch, package_dir, state, env)!
+	pins << packages(arch, package_dir, state, env, native_target)!
 	target := '${arch}-linux-musl'
 	for tool in ['gcc', 'g++', 'ar', 'ranlib', 'strip', 'readelf'] {
 		file := os.find_abs_path_of_executable('${target}-${tool}')!
@@ -123,10 +127,11 @@ fn build() ! {
 		'LDFLAGS':  '-L${deps}/lib -Wl,-rpath-link,${deps}/lib -Wl,-rpath-link,${state}/deps/lib'
 	} { env[key] = value }
 	output := state + '/build'
-	// Distinct canonical triplets select the ELF core/symbol reader without
-	// compiling live Linux ptrace support into the offline fixture.
+	// A matching host and target triplet includes GDB's Linux process target.
+	// The default keeps a distinct target for the offline fixture.
+	gdb_target := if native_target { target } else { '${arch}-vinix-linux-musl' }
 	configure := [bash, source + '/configure', '--build=' + guess.stdout.trim_space(), '--host=' + target,
-		'--target=${arch}-vinix-linux-musl', '--prefix=/usr', '--without-python', '--without-guile',
+		'--target=' + gdb_target, '--prefix=/usr', '--without-python', '--without-guile',
 		'--without-debuginfod', '--without-expat', '--without-lzma', '--without-zstd',
 		'--without-babeltrace', '--disable-source-highlight', '--disable-gdbserver', '--disable-sim',
 		'--disable-binutils', '--disable-ld', '--disable-gold', '--disable-gprof', '--disable-gprofng',

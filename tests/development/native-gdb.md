@@ -1,4 +1,4 @@
-# Native GDB offline analysis
+# Native GDB qualification
 
 GNU GDB runs inside Vinix as UID/GID 1000. Its command line reads a saved
 ELF register core paired with the original executable and checks the signal,
@@ -9,11 +9,9 @@ then loads the same executable and requests the source line table using
 tokenized input and responses.
 [GDB/MI symbol commands](https://sourceware.org/gdb/current/onlinedocs/gdb.html/GDB_002fMI-Symbol-Query.html)
 
-The fixture boots with no network adapter and disables debugger startup
-files and auto-loading. The GDB build omits scripting extensions,
-debuginfod and the local process target. The [development debugger
-profile](../../tools/development/qualification.md) covers the separate live
-debugging workflow on the host control.
+The offline fixture boots with no network adapter and disables debugger
+startup files and auto-loading. Its GDB build omits scripting extensions,
+debuginfod and the local process target.
 
 ## Reproduce
 
@@ -51,6 +49,37 @@ The test checks exact registers and offsets for these inputs.
 After poweroff the controller reads back the kernel, init, debugger,
 core, inferior, DWARF executable and source directly from the boot medium.
 
+## AArch64 live-process probe
+
+Pass `--native-target` to the builder after the job count to select the
+Linux process target. Supply the matching signed Alpine `linux-headers` APK
+with the other AArch64 inputs. Its AArch64 ptrace declarations use a separate
+SVE header, which avoids the duplicate signal-context declarations in the
+cross compiler's older headers. The offline build keeps its original target
+and inputs.
+
+The controller uses identical GDB, runtime and inferior bytes in both guests.
+Each guest runs the debugger as UID/GID 1000 with networking disabled. GDB
+starts its child directly with its normal address randomization. The Linux
+control requires a breakpoint, the expected function argument and a normal
+exit. The Vinix run records the live result or the observed wait failure.
+Both serial traces include GDB's Linux native and inferior-run diagnostics.
+[GNU GDB native process startup](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Starting.html)
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|tools|tools/development|build-support' \
+  run tests/development/native-gdb/build.v aarch64 GNU_SOURCE MUSL_PATCH PACKAGE_DIR BUILD 8 --native-target
+
+v -cc cc -path '@vlib|@vmodules|.|tools|tools/development|tests/hardware-platform' \
+  run tests/development/native-gdb/run.v --live aarch64 VINIX VINIX_SHA256 \
+  LINUX LINUX_SHA256 BUILD/stage STAGE_SHA256 RUN
+```
+
+Use a fresh build and run directory. The Linux input is the AArch64 Alpine
+kernel from the [ptrace reference](../ptrace/README.md#8-december-2026-trace-memory-read-qualification).
+The controller retains both serial transcripts and independently reads back
+the debugger, guest and inferior from each boot medium.
+
 ## 8 December 2026 qualification
 
 GNU GDB 16.3 passed on AArch64 HVF and x86-64 TCG under QEMU 11.1.3.
@@ -74,3 +103,27 @@ Alpine APKs per architecture, exact boot media and firmware, and serial
 transcripts. All six restored boot and firmware files matched the saved
 SHA-256 values. The 80-entry manifest verified with SHA-256
 `2b8c9ca1864ac297cad9b397ed832ddaff1314abf162c13c491af12fa9e22da0`.
+
+## 8 December 2026 live-process diagnostic
+
+Native GNU GDB 16.3 reached the V breakpoint on AArch64 Alpine Linux
+`6.12.51-0-lts`, read `value=20` and continued the child to normal exit.
+On the combined Vinix kernel from `2ad66c1dd`, GDB launched the same
+inferior and repeatedly received `EINVAL` from
+`waitpid(-1, ..., __WALL | WNOHANG)` before reaching the breakpoint. The
+kernel's `wait4` option mask rejected `__WALL`. At the 30-second deadline
+the debugger's syscall sample showed `rt_sigsuspend` (AArch64 syscall 133),
+matching GDB's trace while it waited for another child event.
+
+Both guests ran under QEMU 11.1.3 with HVF and no network adapter. The
+native debugger used the signed Alpine `linux-headers` 7.0.0-r1 package.
+Independent boot-media readback matched the two kernels and the common
+GDB, runtime libraries, guest init and V inferior. The controller rejected
+a substituted stage hash before creating run state. The original offline
+core, source DWARF and MI2 fixtures passed again on both architectures.
+
+The audit at `~/.local/state/vinix/section17-native-gdb-live.vpBgIh` retains
+the source patch against `2ad66c1dd`, authenticated input pins, both serial
+logs and the stopped boot media. All four media files restored byte for
+byte. The 32-entry `SHA256SUMS` digest is
+`6e6619b243f0c55dd986267c5af1a667b73c47168520c0e3098351b7a088ce4d`.
