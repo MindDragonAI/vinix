@@ -3200,6 +3200,11 @@ records the native workflows and the remaining acceptance gates.
   passed create, state, forced deletion, and run as UID/GID 1000 on both
   Vinix architectures. It verified one-ID user namespace maps, filesystem
   isolation and runtime state retirement with cgroup management disabled.
+  [Stock rootless runc](tests/development/oci.md#stock-rootless-runc-qualification)
+  passed the same lifecycle with one-ID user namespaces, private PID and UTS
+  namespaces, and a read-only container root on both Vinix architectures and
+  AArch64 Linux. Vinix accepts the counted map writes used by the runtime
+  and resolves legacy UID/GID changes through the caller's user namespace.
   [Delegated cgroup placement](tests/resource-groups/delegation/README.md#8-december-2026-qualification)
   passed ownership, PID migration and direct child placement checks on
   both architectures. [Stock rootless `crun` with `cgroupfs`](tests/development/oci.md#administrator-delegated-cgroup-with-rootless-crun)
@@ -3303,6 +3308,12 @@ records the native workflows and the remaining acceptance gates.
   verified and mounted the signed modloop and reached BusyBox's hardware
   scan before the first serial login timed out. Stopped-disk readback
   matched the optical image and found the VirtIO marker sector still empty.
+  The [SATA coldplug tracing controls](tests/development/vm-installed-host.md#sata-coldplug-tracing-controls)
+  reached login and preserved the disk marker across two host QEMU boots.
+  The [installed tracing replay](tests/development/vm-installed-host.md#installed-sata-coldplug-replay)
+  found both devices and loaded Alpine's boot drivers. It reached the
+  1,800-second deadline during boot-media mounting, before OpenRC produced
+  serial output. Stopped-disk checks found a clean qcow2 and an empty marker.
   The [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
