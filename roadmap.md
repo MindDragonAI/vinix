@@ -3117,6 +3117,9 @@ records the native workflows and the remaining acceptance gates.
   [Software task-clock counters](tests/perf-task-clock/README.md) measure
   the calling thread's CPU time on both architectures, with enable, disable,
   reset and a retained count across exec and exit. The
+  [per-thread CPU clock](tests/perf-task-clock/README.md#8-december-2026-per-thread-cpu-clock)
+  passed CPU work, sleep, counter controls and shared-descriptor checks on
+  both Vinix architectures and AArch64 Linux. The
   [read format qualification](tests/perf-task-clock/README.md#read-format-and-event-id-qualification)
   verified enabled and running times and stable event IDs on both architectures
   and on Linux. The
