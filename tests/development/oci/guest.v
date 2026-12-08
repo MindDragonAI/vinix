@@ -706,19 +706,31 @@ fn container_lifecycle() ! {
 		return error('${runtime_name} create did not publish created state')
 	}
 	$if oci_pids ?|| oci_delegated_pids ? {
-		if created.pid <= 0 || os.read_file(pids_group + '/pids.max')!.trim_space() != '2'
-			|| os.read_file(pids_group + '/pids.current')!.trim_space() != '1'
-			|| os.read_file(pids_group + '/cgroup.procs')!.fields() != [created.pid.str()] {
-			return error('runtime did not assign the created process and PID limit')
+		limit := os.read_file(pids_group + '/pids.max')!.trim_space()
+		tasks := os.read_file(pids_group + '/pids.current')!.trim_space()
+		members := os.read_file(pids_group + '/cgroup.procs')!.fields()
+		if created.pid <= 0 || limit != '2' || members != [created.pid.str()] {
+			return error('${runtime_name} PID cgroup mismatch: pid=${created.pid}, pids.max=${limit}, cgroup.procs=${members}')
+		}
+		// Runc's init waits for exec with Go runtime threads still present.
+		// Match the task count to that process's threads. The single-threaded
+		// payload independently checks the actual fork ceiling after exec.
+		threads := $if oci_runc ? {
+			os.ls('/proc/${created.pid}/task')!.len
+		} $else {
+			1
+		}
+		if threads < 1 || tasks != threads.str() {
+			return error('${runtime_name} PID cgroup counted ${tasks} tasks for ${threads} container threads')
 		}
 		$if oci_delegated_pids ? {
 			control := os.stat(pids_group + '/pids.max')!
 			if control.uid != 1000 || control.gid != 1000 {
 				return error('the new PID limit control is not owned by the delegate')
 			}
-			println('OCI DELEGATED CREATED PASS owner=1000:1000 pids.max=2 pids.current=1 member=container')
+			println('OCI DELEGATED CREATED PASS owner=1000:1000 pids.max=2 pids.current=${tasks} member=container')
 		}
-		println('OCI PIDS CREATED PASS pids.max=2 pids.current=1 member=container')
+		println('OCI PIDS CREATED PASS pids.max=2 pids.current=${tasks} member=container')
 	}
 	$if oci_memory ? {
 		if created.pid <= 0 || memory_amount('memory.max')! != memory_limit
@@ -740,7 +752,7 @@ fn container_lifecycle() ! {
 		return error('${runtime_name} delete did not retire created state')
 	}
 	$if oci_pids ?|| oci_delegated_pids ? {
-		if os.exists(pids_group) { return error('crun left its PID cgroup after delete') }
+		if os.exists(pids_group) { return error('${runtime_name} left its PID cgroup after delete') }
 	}
 	$if oci_memory ? {
 		if os.exists(limit_group) { return error('crun left its memory cgroup after delete') }
@@ -762,7 +774,7 @@ fn container_lifecycle() ! {
 		return error('${runtime_name} run left container state')
 	}
 	$if oci_pids ?|| oci_delegated_pids ? {
-		if os.exists(pids_group) { return error('crun left its PID cgroup after run') }
+		if os.exists(pids_group) { return error('${runtime_name} left its PID cgroup after run') }
 		println('OCI PIDS CLEANUP PASS delete=absent run=absent')
 	}
 	$if oci_memory ? {

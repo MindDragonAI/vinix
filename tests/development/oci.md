@@ -145,6 +145,41 @@ packages are recorded in the cgroup device qualification above. All 68
 archived files restored byte for byte. The seven-entry `SHA256SUMS` verified
 with SHA-256 `0a566bd554c89b0fa68549d08f90ee81426c84d69043cd580f61abbb1b944597`.
 
+### Stock rootless runc policy and storage profiles
+
+Keep `VINIX_OCI_RUNTIME=runc` and the matching signed runtime overlay. Run
+each profile with its own state directory. All three passed `create`, `state`,
+forced `delete`, `run`, and state cleanup as UID/GID 1000 on AArch64 Vinix
+under HVF, x86-64 Vinix under TCG, and AArch64 Ubuntu Linux `6.8.0-147-generic`.
+The tests used stock Alpine `runc` 1.2.2-r5 and the one-ID namespace maps.
+
+| Runner options | Verified behavior |
+| --- | --- |
+| `VINIX_OCI_DELEGATED_PIDS=1` | Runc placed the created process in a UID/GID 1000-owned cgroup with `pids.max=2`. After exec, the payload forked once, received `EAGAIN` on a second fork, and forked again after reaping. Both teardown paths removed their workload group. The administrator retired the empty delegated subtree. |
+| `VINIX_OCI_ROOTLESS=1 VINIX_OCI_SECCOMP=1` | The signed runtime applied the requested filter. The payload saw `no_new_privs=1`, five empty capability sets and `EACCES` on raw `getppid` both at entry and after fork and exec. The outer developer account remained unfiltered. |
+| `VINIX_OCI_ROOTLESS=1 VINIX_OCI_STORAGE=1` | The runtime bind-mounted administrator-provisioned overlay storage with `nodev`, `nosuid`, and `noexec`. The probe copied up a lower file, hid another, and created an upper file. Remount verified all three changes and the original lower files. The outer developer could neither write the lower layer nor mount its own filesystem in the outer namespace. |
+
+Runc's created init held six Go tasks on AArch64 Vinix and five on x86-64
+Vinix and Linux before exec. The fixture's initial single-task check failed
+on AArch64 Vinix and Linux. The revised check matches the sole member PID
+against `state` and compares `pids.current` with the same process's thread
+inventory. The single-threaded payload checks the enforced quota after exec.
+The existing AArch64 `crun` delegated profile still counted one task.
+
+The Ubuntu storage control reproduced `ENODEV` without its overlay module
+and passed after loading it. The AArch64 rootful `runc` device profile also
+passed. The runner rejected incompatible profiles before staging, and all
+14 hardware harness test files passed.
+
+The Vinix kernels use `9ddd15080` with the ABI changes from `d93f25bf1`.
+Stopped-media readback matched the kernel, fixture executables, bundle and
+signed runtime on both architectures. Linux ext4 readback matched the
+corresponding AArch64 payloads. The restored media matched the original
+SHA-256 values. The audit is under
+`/Users/alex/.local/state/vinix/section17-runc-profiles.10O56L`.
+Its 150-entry `SHA256SUMS` verified with SHA-256
+`1d9dfa61c98c7fc08f5830ea7ea00b49bb5b79d99d577d69512cd2b95669758c`.
+
 ## 2 December 2026 AArch64 qualification
 
 Alpine `crun` 1.31, upstream revision `a84965e1278d08d6c75d5b8a41a3e72a7a11fa5b`,
