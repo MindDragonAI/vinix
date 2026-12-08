@@ -3036,6 +3036,10 @@ records the native workflows and the remaining acceptance gates.
   and headers, and built and ran the project with GNU Make on both
   architectures. The generated files and exact output matched in all four
   offline UID/GID 1000 workspaces.
+  [Native Ruby and Rake](tests/development/ruby.md#8-december-2026-qualification)
+  built and ran a local-module project and exercised native zlib in two
+  offline workspaces per architecture. The second Rake invocation reused
+  its completed target, and the build artifacts matched.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
@@ -3066,6 +3070,10 @@ records the native workflows and the remaining acceptance gates.
   read resident text and data words through `PTRACE_PEEKTEXT` and
   `PTRACE_PEEKDATA`. Both native architectures matched the Linux raw
   syscall for mapped reads and verified refusal after authorization changed.
+  [Opt-in register writes](tests/ptrace/README.md#8-december-2026-register-write-qualification)
+  edit general-purpose registers through `PTRACE_SETREGSET`. Both native
+  architectures and Linux resumed the stopped child with the new program
+  counter, stack and arguments.
   Both native architectures passed authorized
   [blocked-syscall snapshots](tests/process-inspection/README.md#blocked-syscall-snapshots)
   and [blocked user-stack samples](tests/process-inspection/README.md#blocked-user-stack-samples)
@@ -3158,6 +3166,10 @@ records the native workflows and the remaining acceptance gates.
   descriptor ownership, datagram size and queue limits, and stock rootless
   `crun` lifecycle checks. The same ARM64 fixture passed the common Linux
   checks.
+  [Private IPv6 UDP](tests/netns-loopback/README.md#private-ipv6-udp-qualification)
+  supports IPv6-only sockets on `::1`. Both native architectures and Linux
+  verified same-port isolation across namespaces and address families. Both
+  Vinix kernels passed stock rootless `crun` and mixed IPv4/IPv6 churn.
   The [OCI overlay workload](tests/development/oci.md#overlay-storage-qualification)
   verified copy-up, whiteouts, and retained upper-directory changes after
   deletion and remount on both Vinix architectures.
@@ -3257,7 +3269,9 @@ records the native workflows and the remaining acceptance gates.
   live-root packages. The
   [later SATA replay](tests/development/vm-installed-host.md#sata-login-replays-without-shell-tracing)
   reached OpenRC's modloop mount and timed out at the 1,800-second login
-  deadline. The
+  deadline. The [exact-path SATA fixture](tests/development/vm-installed-host.md#exact-modloop-path-on-the-sata-optical-fixture)
+  passed two macOS QEMU boots with signature verification, read-only
+  optical media, serial login and exact VirtIO disk persistence. The
   [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
