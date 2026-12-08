@@ -57,11 +57,9 @@ normalized counts and 164 existing allowlist exceptions matched the
 baseline. The sender record remains 24 bytes on both architectures.
 
 The tested source is `7ae2dc479` plus the retained `tested-source.patch`.
-Checksums, receipts, and native serial logs are in
+The complete media archive, checksums, receipts, and native serial logs are in
 `~/.local/state/vinix/section17-signal-sender-uid.dus2nx`. The
 `SHA256SUMS` digest is
 `9daf8ba49d3a9d58c32a1c6e1da4be803bc19a018e2a5d2fcf7615ae5a33aa42`.
-Extracting the complete archive verified all 64 payload hashes. The host
-disk ran out of space when saving the 28 MiB archive, so the verified
-archive remains on the mounted RAM volume at
-`/Volumes/V17SenderUid/audit/native-and-linux.tar.zst`.
+Extracting the retained `native-and-linux.tar.zst` archive verified all 64
+payload hashes.
