@@ -360,6 +360,7 @@ are refused before creating state. The reference catalog is:
 | [`ruby`](ruby.md) | `ruby`, `rake`, with the packaged Ruby standard library, shared libraries and Rake modules |
 | [`php`](php.md) | `php`, `composer`, `sh`, with their packaged PHP extensions and shared libraries |
 | [`fortran`](fortran.md) | `gfortran`, `as`, `ld`, `readelf`, with the compiler front end, GNU Fortran runtime and musl startup files |
+| [`ctags`](ctags.md) | `ctags`, `readtags`, with the packaged Jansson and LibYAML libraries |
 | `http` | `busybox`, with the HTTP applet, Basic authentication and CGI support |
 
 The controller imports the prefix as `/opt/reference`, excludes Python helpers,

@@ -80,7 +80,7 @@ qualify the complete catalog or IDE workflows.
 The guest controller also accepts a separate prepared reference prefix through
 `VINIX_DEVELOPMENT_REFERENCE_SDK`, with an explicit comma-separated
 `VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from
-`make,make-pkgconfig,autoconf,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,ruby,php,fortran,http`.
+`make,make-pkgconfig,autoconf,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,ruby,php,fortran,ctags,http`.
 Its [reference-mode instructions](../../tests/development/README.md) describe the
 flat prefix, required tool entries and native runtime closure. Each selected
 workflow runs twice as UID/GID 1000 through a pinned build plan. The controller
@@ -107,6 +107,10 @@ exact zlib and file readback, and a fresh dependency install from the lockfile.
 The [native GNU Fortran profile](../../tests/development/fortran.md) compiles
 a Fortran module and links a separate program against it. It checks that the
 ELF requires the packaged runtime and verifies the program's numerical readback.
+
+The [native Universal Ctags profile](../../tests/development/ctags.md) indexes
+local C definitions in JSON Lines and vi-compatible formats. The qualifier
+checks exact symbol locations and looks up a definition with packaged `readtags`.
 
 The [native Autoconf profile](../../tests/development/autoconf.md) adds the
 signed GNU Autoconf and GNU m4 packages to the Make/compiler and Perl inputs.

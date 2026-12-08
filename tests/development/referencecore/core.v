@@ -8,7 +8,8 @@ import os
 import tools.development.devcore
 
 pub const catalog = ['make', 'make-pkgconfig', 'autoconf', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
-	'go', 'go-module', 'java', 'lua', 'perl', 'ruby', 'php', 'fortran', 'http']
+	'go', 'go-module', 'java', 'lua', 'perl', 'ruby', 'php', 'fortran', 'ctags', 'http']
+pub const ctags_runtime = ['libjansson.so.4', 'libyaml-0.so.2']
 const perl_core_args = ['-I/opt/reference/share/perl5/arch', '-I/opt/reference/share/perl5/core']
 const ruby_core_args = ['--disable=gems', '-I/opt/reference/share/ruby/core',
 	'-I/opt/reference/share/ruby/arch', '-I/opt/reference/share/ruby/rake']
@@ -53,6 +54,7 @@ pub fn required_tools(profiles []string) []string {
 			'ruby' { ['ruby', 'rake'] }
 			'php' { ['php', 'composer', 'sh'] }
 			'fortran' { ['gfortran', 'as', 'ld', 'readelf'] }
+			'ctags' { ['ctags', 'readtags'] }
 			'http' { ['busybox'] }
 			else { []string{} }
 		}
@@ -179,6 +181,9 @@ pub fn options(root string, selection string, arch string) !Settings {
 			return error('Fortran SDK requires a musl loader and matching GNU Fortran linker library')
 		}
 	}
+	if 'ctags' in profiles {
+		for name in ctags_runtime { elf(sdk_file(base, 'lib/' + name)!, arch)! }
+	}
 	if 'autoconf' in profiles {
 		for name in ['autom4te.cfg', 'Autom4te/General.pm', 'autoconf/autoconf.m4f', 'autoconf/trailer.m4'] {
 			sdk_file(base, 'share/autoconf/' + name)!
@@ -279,6 +284,8 @@ pub fn artifacts(profiles []string) []string {
 				base + 'update.data', base + 'project.data'] }
 			'fortran' { paths << [base + 'vector_ops.f90', base + 'project.f90', base + 'vector_ops.mod',
 				base + 'vector_ops.o', base + 'project', base + 'project.data'] }
+			'ctags' { paths << [base + 'src/main.c', base + 'src/arithmetic.c', base + 'symbols.jsonl',
+				base + 'tags', base + 'lookup.txt'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
 			else { paths << [base + 'project', base + 'project.data'] }
 		}
@@ -416,6 +423,13 @@ fn commands(profile string, work string, arch string) [][]string {
 				[...compiler, 'project.f90', 'vector_ops.o', '-o', 'project'],
 				[bin + 'readelf', '-d', 'project'], [work + '/project']]
 		}
+		'ctags' {
+			ctags := [bin + 'ctags', '--options=NONE', '--sort=yes', '--kinds-C=f']
+			sources := ['src/main.c', 'src/arithmetic.c']
+			return [[...ctags, '--output-format=json', '--fields=+nl', '--extras=-p', '-o',
+				'symbols.jsonl', ...sources], [...ctags, '--format=1', '--excmd=number', '--extras=-p',
+				'-f', 'tags', ...sources], [bin + 'readtags', '-t', 'tags', '-s1', '-', 'add_values']]
+		}
 		'autoconf' { return [[bin + 'busybox', 'env',
 			'PERL5LIB=/opt/reference/share/perl5/arch:/opt/reference/share/perl5/core:' + autoconf_macros,
 			'AC_MACRODIR=' + autoconf_macros, 'AUTOM4TE=' + bin + 'perl ' + bin + 'autom4te',
@@ -483,7 +497,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl', 'ruby', 'php', 'fortran'] {
+		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl', 'ruby', 'php', 'fortran', 'ctags'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
@@ -524,6 +538,14 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 		}
 		if profile == 'fortran' && outputs['qualification/fortran/project.data'] != sha256.hexhash('42') {
 			return error('GNU Fortran numerical readback failed validation')
+		}
+		if profile == 'ctags' {
+			base := 'qualification/ctags/'
+			lookup := 'add_values\tsrc/arithmetic.c\t3\n'
+			if outputs[base + 'lookup.txt'] != sha256.hexhash(lookup)
+				|| outputs[base + 'tags'] != sha256.hexhash(lookup + 'main\tsrc/main.c\t3\n') {
+				return error('traditional tags or readtags function lookup failed validation')
+			}
 		}
 		project := work + '/qualification/' + profile
 		expected := commands(profile, project, arch)

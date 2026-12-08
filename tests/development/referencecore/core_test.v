@@ -431,6 +431,62 @@ fn test_fortran_requires_the_module_and_a_matching_numerical_readback() {
 	}
 }
 
+fn test_ctags_requires_a_pinned_lookup_and_the_exact_location() {
+	work := '/home/developer/reference-a/work'
+	project := work + '/qualification/ctags'
+	qualifier := 'a'.repeat(64)
+	mut tools := {
+		'ctags': devcore.Pin{'/opt/reference/bin/ctags', 'b'.repeat(64)}
+		'readtags': devcore.Pin{'/opt/reference/bin/readtags', 'c'.repeat(64)}
+	}
+	argv := commands('ctags', project, 'aarch64')
+	assert argv[0].contains('--output-format=json')
+	assert argv[1].contains('--excmd=number')
+	assert argv[2] == ['/opt/reference/bin/readtags', '-t', 'tags', '-s1', '-', 'add_values']
+	mut receipts := []Command{cap: argv.len}
+	for i, args in argv {
+		receipts << Command{
+			argv: args
+			executable_sha256: tools[os.base(args[0])].sha256
+			log: project + '/command-${i}.log'
+		}
+	}
+	report := json2.encode(Report{
+		schema: 1
+		kernel: 'Vinix'
+		architecture: 'aarch64'
+		uid: 1000
+		context: 'vinix-native'
+		runner_sha256: qualifier
+		requested: ['ctags']
+		command_timeout_seconds: 600
+		complete: true
+		all_selected_passed: true
+		results: [Verdict{profile: 'ctags', status: 'passed', commands: receipts}]
+	})
+	mut outputs := map[string]string{}
+	for name in artifacts(['ctags']) { outputs[name] = 'd'.repeat(64) }
+	lookup := 'qualification/ctags/lookup.txt'
+	outputs[lookup] = sha256.hexhash('add_values\tsrc/arithmetic.c\t3\n')
+	tags := 'qualification/ctags/tags'
+	outputs[tags] = sha256.hexhash('add_values\tsrc/arithmetic.c\t3\nmain\tsrc/main.c\t3\n')
+	verify_report(report, 'aarch64', ['ctags'], qualifier, tools, work, outputs)!
+	outputs[lookup] = sha256.hexhash('add_values\tsrc/main.c\t1\n')
+	if _ := verify_report(report, 'aarch64', ['ctags'], qualifier, tools, work, outputs) {
+		assert false, 'accepted the prototype in place of the definition'
+	}
+	outputs[lookup] = sha256.hexhash('add_values\tsrc/arithmetic.c\t3\n')
+	outputs[tags] = sha256.hexhash('main\tsrc/main.c\t3\nadd_values\tsrc/arithmetic.c\t3\n')
+	if _ := verify_report(report, 'aarch64', ['ctags'], qualifier, tools, work, outputs) {
+		assert false, 'accepted unsorted tags'
+	}
+	outputs[tags] = sha256.hexhash('add_values\tsrc/arithmetic.c\t3\nmain\tsrc/main.c\t3\n')
+	tools.delete('readtags')
+	if _ := verify_report(report, 'aarch64', ['ctags'], qualifier, tools, work, outputs) {
+		assert false, 'accepted the run without a pinned readtags executable'
+	}
+}
+
 fn test_php_requires_offline_composer_install_and_the_original_lock() {
 	work := '/home/developer/reference-a/work'
 	base := 'qualification/php/'
