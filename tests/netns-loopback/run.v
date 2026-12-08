@@ -12,7 +12,7 @@ fn main() {
 		guest: 'tests/netns-loopback/guest.c.v'
 		scenarios: [hwhost.Scenario{
 			name: 'netns-loopback'
-			about: 'loopback configuration, UDP delivery and socket ownership in private namespaces'
+			about: 'loopback configuration, UDP delivery, TCP streams and socket ownership in private namespaces'
 			arches: ['aarch64', 'x86_64']
 			qemu: ['-smp', '2', '-nic', 'none']
 			required: [
@@ -27,10 +27,17 @@ fn main() {
 				'HWTEST CASE dual-stack UDP wildcard and specific bind conflicts',
 				'HWTEST CASE dual-stack UDP source names, payload limits and namespace isolation',
 				'HWTEST CASE UDP maximum datagram and receive queue budget',
+				'HWTEST CASE private IPv4 TCP byte streams, half close and namespace isolation',
+				'HWTEST CASE blocked TCP read allows writes through the same file',
 				'HWTEST UDP SLABS BEFORE',
 				'HWTEST UDP SLABS AFTER',
 				'HWTEST UDP SLABS REPEAT',
 				'HWTEST CASE UDP open send and close over 200 cycles',
+				'HWTEST CASE TCP descriptor allocation failure retires accepted peer',
+				'HWTEST TCP SLABS BEFORE',
+				'HWTEST TCP SLABS AFTER',
+				'HWTEST TCP SLABS REPEAT',
+				'HWTEST CASE TCP listener, pending and accepted sockets retire over 400 cycles',
 				'HWTEST CASE loopback changes require opener and caller capability',
 				'HWTEST CASE a full reply queue leaves loopback unchanged',
 				'HWTEST PASS netns-loopback',

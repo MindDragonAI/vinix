@@ -62,6 +62,12 @@ pub fn create_user_socket(@type int, protocol int, family int) ?&InetSocket {
 		proc.unlock_table()
 		return create_family(@type, protocol, family)
 	}
+	if family == sock_pub.af_inet && @type & sock_pub.sock_type_mask == sock_pub.sock_stream
+		&& (protocol == 0 || protocol == ipproto_tcp) {
+		proc.get_namespace(mut network)
+		proc.unlock_table()
+		return new_private_tcp(mut network)
+	}
 	if family !in [sock_pub.af_inet, sock_pub.af_inet6]! || @type & sock_pub.sock_type_mask != sock_pub.sock_dgram
 		|| (protocol != 0 && protocol != ipproto_udp) {
 		proc.unlock_table()
@@ -200,12 +206,12 @@ fn (mut udp PrivateUdp) bind_address(address UdpAddress) int {
 	return 0
 }
 
-fn (mut udp PrivateUdp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
-	port := udp_net_port(endpoint.port)
+fn authorize_private_bind(network &proc.Namespace, network_port u16) ? {
+	port := udp_net_port(network_port)
 	if port != 0 && port < 1024 {
 		proc.lock_table()
 		allowed := proc.has_namespace_capability(proc.current_thread().process,
-			proc.cap_net_bind_service, udp.network.owner_user)
+			proc.cap_net_bind_service, network.owner_user)
 		proc.unlock_table()
 		if !allowed {
 			security.event(security.event_network, true, u64(port), 'bind')
@@ -213,6 +219,10 @@ fn (mut udp PrivateUdp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
 			return none
 		}
 	}
+}
+
+fn (mut udp PrivateUdp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
+	authorize_private_bind(udp.network, endpoint.port)?
 	net_lock.acquire()
 	address := udp.endpoint_address(endpoint) or {
 		net_lock.release()

@@ -27,7 +27,27 @@ and `unshare`.
 `SIOCSIFFLAGS` on that socket can set loopback's up flag when the caller
 has `CAP_NET_ADMIN` over the socket's namespace.
 The receive queue accounts for both datagram bytes and allocator rounding.
-External routing, TCP, multicast and veth remain open.
+
+Private IPv4 TCP supports loopback binds, listeners, byte streams and
+per-direction shutdown. New connections require the loopback link up and
+an IPv4 address. TCP sockets retain their creation namespace through
+descriptor inheritance and `unshare`. The same local listening port can
+serve independently in the initial namespace and in separate private
+namespaces.
+
+Each direction has a 16 KiB buffer allocated on the first write. The
+listener queues at most 32 connections. A connection attempt to a full
+listener returns `ECONNREFUSED`. A nonblocking write to a full stream
+returns `EAGAIN`, and a read that frees space restores writable readiness.
+Write shutdown preserves queued bytes through EOF and keeps the reverse
+direction open. Closing a listener with unaccepted connections resets
+them and releases their storage. Receives support `MSG_DONTWAIT`,
+`MSG_PEEK` and `MSG_WAITALL`. A wait-all peek is limited to the available
+buffer capacity.
+
+Private IPv6 TCP, `SO_REUSEADDR`, `TCP_NODELAY`, port sharing, TCP
+TIME_WAIT, `/proc/net/tcp` reporting, external routing, multicast and veth
+remain open.
 
 [Linux loopback device initialization](https://codebrowser.dev/linux/linux/drivers/net/loopback.c.html#loopback_net_init)
 [Linux IPv4 loopback address configuration](https://codebrowser.dev/linux/linux/net/ipv4/devinet.c.html#L1610)
@@ -161,3 +181,32 @@ under `~/.local/state/vinix/section17-dual-stack-udp.1ZjGdz` records the
 tested source patch against `9c066de12`. Extracting `qualification.tar.zst`
 reproduced all 50 entries in `contents.sha256`. The `SHA256SUMS` digest is
 `6f0360739d6800cafdb875e879bd992804ec64f22a948aecf789f2e07de00410`.
+
+## Private IPv4 TCP qualification
+
+AArch64 HVF and x86-64 TCG verified private listeners on the same port as
+the host and as each other, creation-namespace ownership across `unshare`,
+exact local and peer names, and isolation from the host-only listener.
+Both kernels passed half-close and EOF, file reads and writes, and a
+blocking `MSG_WAITALL` read concurrent with a write through the same open
+file. The exact fixture ELFs passed these common cases on AArch64 Alpine
+Linux 6.12.51-0-lts and x86-64 Alpine Linux 6.12.51-0-virt.
+
+Both Vinix kernels verified queue wraparound, backpressure and writable
+poll recovery. They refused a connection when the listener was full,
+reported EOF to an accepted socket after the connecting descriptor closed,
+and reset the connecting endpoint when the listener closed with an
+unaccepted child or when accept failed with `EMFILE`. Both measured
+200-cycle batches left live slab counts, large allocation pages and
+writes after free flat on each architecture. The UDP regression and its
+retention checks passed. The allocation scan matched 201 baseline counts
+and 164 existing exceptions.
+
+Stopped boot media readbacks matched each kernel and fixture ELF. The
+x86-64 ISO initramfs preserved the original tar entries and appended its
+image marker. Both Linux initramfs readbacks matched the native fixture
+ELFs. The archive under
+`~/.local/state/vinix/section17-private-ipv4-tcp.X2cjPt` records the source
+patch against `78a874f18`. Extracting `qualification.tar.zst` reproduced
+all 60 entries in `contents.sha256`. The `SHA256SUMS` digest is
+`de665c0af6f368802a41da53d290b52d6a1939297fab3c8151d98ca324eaa2f6`.

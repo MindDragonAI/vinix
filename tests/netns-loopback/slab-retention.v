@@ -13,8 +13,8 @@ mut:
 	poisoned u64
 }
 
-fn sample(log string, phase string) !Sample {
-	marker := 'HWTEST UDP SLABS ${phase}'
+fn sample(log string, transport string, phase string) !Sample {
+	marker := 'HWTEST ${transport} SLABS ${phase}'
 	mut result := Sample{}
 	mut started := false
 	for raw in log.split_into_lines() {
@@ -55,14 +55,21 @@ fn compare(before Sample, after Sample, phase string) ! {
 	}
 }
 
-fn check(path string) ! {
-	log := os.read_file(path)!
-	before := sample(log, 'BEFORE')!
-	after := sample(log, 'AFTER')!
-	repeat := sample(log, 'REPEAT')!
+fn check_transport(path string, log string, transport string) ! {
+	before := sample(log, transport, 'BEFORE')!
+	after := sample(log, transport, 'AFTER')!
+	repeat := sample(log, transport, 'REPEAT')!
 	compare(before, after, 'first 200 cycles')!
 	compare(after, repeat, 'second 200 cycles')!
-	println('${path}: live objects, large allocation pages and writes after free stayed flat')
+	println('${path} (${transport}): live objects, large allocation pages and writes after free stayed flat')
+}
+
+fn check(path string) ! {
+	log := os.read_file(path)!
+	check_transport(path, log, 'UDP')!
+	if log.contains('HWTEST TCP ') || log.contains('HWTEST CASE private IPv4 TCP ') {
+		check_transport(path, log, 'TCP')!
+	}
 }
 
 fn main() {

@@ -17,8 +17,10 @@ import os
 #include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/reboot.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -38,6 +40,9 @@ fn C.ioctl(i32, u64, ...voidptr) i32
 fn C.socket(i32, i32, i32) i32
 fn C.bind(i32, voidptr, u32) i32
 fn C.connect(i32, voidptr, u32) i32
+fn C.listen(i32, i32) i32
+fn C.accept4(i32, voidptr, voidptr, i32) i32
+fn C.shutdown(i32, i32) i32
 fn C.getsockname(i32, voidptr, &u32) i32
 fn C.getpeername(i32, voidptr, &u32) i32
 fn C.htonl(u32) u32
@@ -53,6 +58,10 @@ fn C.sleep(u32) u32
 fn C.getsockopt(i32, i32, i32, voidptr, &u32) i32
 fn C.setsockopt(i32, i32, i32, voidptr, u32) i32
 fn C.waitpid(i32, &i32, i32) i32
+fn C.fcntl(i32, i32, ...voidptr) i32
+fn C.pipe(voidptr) i32
+fn C.getrlimit(i32, &C.rlimit) i32
+fn C.setrlimit(i32, &C.rlimit) i32
 
 const serial_device = $if arm64 { c'/dev/console' } $else { c'/dev/com1' }
 const change_link = u16(16)
@@ -95,6 +104,17 @@ mut:
 	fd      i32
 	events  i16
 	revents i16
+}
+
+struct C.timeval {
+	tv_sec i64
+	tv_usec i64
+}
+
+struct C.rlimit {
+mut:
+	rlim_cur u64
+	rlim_max u64
 }
 
 struct C.iovec {
@@ -678,6 +698,282 @@ fn udp_dual_exchange(receiver i32, v4 i32, port u16, host_only u16) ! {
 	udp6_receive_from(receiver, 'connected', true)!
 }
 
+fn tcp_socket() !i32 {
+	fd := C.socket(C.AF_INET, C.SOCK_STREAM | C.SOCK_NONBLOCK | C.SOCK_CLOEXEC, C.IPPROTO_TCP)
+	require(fd >= 0, 'open IPv4 TCP socket')!
+	return fd
+}
+
+fn tcp_listener(address &C.sockaddr_in, backlog int) !i32 {
+	fd := tcp_socket()!
+	if C.bind(fd, voidptr(address), sizeof(C.sockaddr_in)) != 0 || C.listen(fd, backlog) != 0 {
+		code := errnum()
+		C.close(fd)
+		return error('bind and listen on IPv4 TCP socket (errno=${code})')
+	}
+	return fd
+}
+
+fn tcp_poll(fd i32, flags i16, timeout int, want bool) ! {
+	mut pending := C.pollfd{ fd: fd, events: flags }
+	result := C.poll(&pending, 1, timeout)
+	require(if want { result == 1 && pending.revents & flags == flags } else { result == 0 },
+		'TCP poll readiness')!
+}
+
+fn tcp_connect(fd i32, destination &C.sockaddr_in) ! {
+	if C.connect(fd, voidptr(destination), sizeof(C.sockaddr_in)) != 0 {
+		require(errnum() == C.EINPROGRESS, 'start TCP connection')!
+	}
+	tcp_poll(fd, i16(C.POLLOUT), 1000, true)!
+	mut status := i32(-1)
+	mut size := u32(sizeof(i32))
+	require(C.getsockopt(fd, C.SOL_SOCKET, C.SO_ERROR, &status, &size) == 0 && status == 0,
+		'finish TCP connection')!
+}
+
+fn tcp_accept(fd i32) !i32 {
+	tcp_poll(fd, i16(C.POLLIN), 1000, true)!
+	child := C.accept4(fd, unsafe { nil }, unsafe { nil }, C.SOCK_NONBLOCK | C.SOCK_CLOEXEC)
+	require(child >= 0, 'accept queued TCP connection')!
+	return child
+}
+
+fn tcp_receive(fd i32, data string, flags i32) ! {
+	tcp_poll(fd, i16(C.POLLIN), 1000, true)!
+	mut packet := [64]u8{}
+	require(data.len <= packet.len && C.recv(fd, &packet[0], data.len, flags) == data.len,
+		'receive expected TCP byte count')!
+	for index, byte in data {
+		require(packet[index] == byte, 'receive expected TCP byte sequence')!
+	}
+}
+
+fn tcp_backpressure(client i32, peer i32) ! {
+	mut packet := [16384]u8{}
+	for index in 0 .. packet.len {
+		packet[index] = u8(index % 251)
+	}
+	require(C.send(client, &packet[0], packet.len, C.MSG_DONTWAIT) == packet.len,
+		'fill bounded TCP stream queue')!
+	tcp_poll(client, i16(C.POLLOUT), 0, false)!
+	require(C.send(client, &packet[0], 1, C.MSG_DONTWAIT) == -1 && errnum() == C.EAGAIN,
+		'full stream refuses nonblocking write')!
+	mut received := [16384]u8{}
+	offset := 8193
+	require(C.recv(peer, &received[0], offset, C.MSG_DONTWAIT) == offset,
+		'drain partial TCP queue')!
+	for index in 0 .. offset {
+		require(received[index] == packet[index], 'TCP byte order before wrap')!
+	}
+	tcp_poll(client, i16(C.POLLOUT), 0, true)!
+	require(C.send(client, &packet[0], offset, C.MSG_DONTWAIT) == offset, 'reuse freed stream capacity')!
+	require(C.recv(peer, &received[0], received.len, C.MSG_DONTWAIT) == received.len,
+		'read TCP queue across the wrap')!
+	for index in 0 .. received.len {
+		require(received[index] == packet[(index + offset) % packet.len], 'TCP byte order across wrap')!
+	}
+}
+
+fn tcp_exchange(client i32, peer i32, target &C.sockaddr_in, reference bool) ! {
+	client_local := udp_name(client, false)!
+	client_remote := udp_name(client, true)!
+	peer_local := udp_name(peer, false)!
+	peer_remote := udp_name(peer, true)!
+	require(client_local.sin_addr.s_addr == C.htonl(0x7f000002) && client_local.sin_port != 0
+		&& client_remote.sin_addr.s_addr == target.sin_addr.s_addr && client_remote.sin_port == target.sin_port
+		&& peer_local.sin_addr.s_addr == target.sin_addr.s_addr && peer_local.sin_port == target.sin_port
+		&& peer_remote.sin_addr.s_addr == client_local.sin_addr.s_addr && peer_remote.sin_port == client_local.sin_port,
+		'connected TCP endpoint names in both directions')!
+	mut byte := u8(0)
+	result := C.recv(peer, &byte, 1, C.MSG_DONTWAIT)
+	if result != -1 || errnum() != C.EAGAIN {
+		return error('empty connected TCP receive returned ${result} (errno=${errnum()})')
+	}
+	if !reference { tcp_backpressure(client, peer)! }
+	require(C.send(client, c'first ', 6, 0) == 6 && C.send(client, c'second', 6, 0) == 6,
+		'write two TCP stream fragments')!
+	require(C.shutdown(client, C.SHUT_WR) == 0, 'half close client send direction')!
+	// Reaching read-half-close proves both fragments arrived even with delayed
+	// acknowledgments on the Linux reference.
+	tcp_poll(peer, i16(C.POLLRDHUP), 1000, true)!
+	tcp_receive(peer, 'first', C.MSG_PEEK)!
+	require(C.read(peer, &byte, 1) == 1 && byte == `f`, 'read TCP stream through file descriptor')!
+	tcp_receive(peer, 'irst second', C.MSG_WAITALL)!
+	require(C.recv(peer, &byte, 1, 0) == 0, 'TCP drains queued data before EOF')!
+	require(C.send(client, c'x', 1, C.MSG_NOSIGNAL) == -1 && errnum() == C.EPIPE,
+		'shut-down sender rejects later writes')!
+	require(C.send(peer, c'reply', 5, 0) == 5 && C.shutdown(peer, C.SHUT_WR) == 0,
+		'other direction remains writable until its own shutdown')!
+	tcp_receive(client, 'reply', C.MSG_WAITALL)!
+	tcp_poll(client, i16(C.POLLRDHUP), 1000, true)!
+	require(C.recv(client, &byte, 1, 0) == 0, 'client observes reverse EOF')!
+}
+
+fn tcp_duplex(listener i32, target &C.sockaddr_in) ! {
+	client := tcp_socket()!
+	defer { C.close(client) }
+	tcp_connect(client, target)!
+	server := tcp_accept(listener)!
+	defer { C.close(server) }
+	timeout := C.timeval{ tv_sec: 2 }
+	require(C.setsockopt(client, C.SOL_SOCKET, C.SO_RCVTIMEO, &timeout, sizeof(C.timeval)) == 0
+		&& C.fcntl(client, C.F_SETFL, 0) == 0, 'use bounded blocking TCP receive on shared descriptor')!
+	mut ready := [2]i32{}
+	require(C.pipe(&ready[0]) == 0, 'create TCP reader barrier')!
+	defer {
+		C.close(ready[0])
+		C.close(ready[1])
+	}
+	child := i32(C.fork())
+	require(child >= 0, 'fork TCP reader sharing the client file')!
+	if child == 0 {
+		C.close(ready[0])
+		mut response := [2]u8{}
+		ok := C.write(ready[1], c'x', 1) == 1
+			&& C.recv(client, &response[0], response.len, C.MSG_WAITALL) == response.len
+			&& response[0] == `r` && response[1] == `s`
+		C._exit(if ok { 0 } else { 1 })
+	}
+	C.close(ready[1])
+	ready[1] = -1
+	mut status := i32(-1)
+	mut reaped := false
+	defer { if !reaped { C.waitpid(child, &status, 0) } }
+	mut byte := u8(0)
+	require(C.read(ready[0], &byte, 1) == 1 && C.usleep(100000) == 0,
+		'allow child to block in TCP receive')!
+	require(C.write(client, c'q', 1) == 1, 'write through the same descriptor while child receives')!
+	tcp_receive(server, 'q', 0)!
+	require(C.send(server, c'r', 1, 0) == 1 && C.usleep(100000) == 0 && C.send(server, c's', 1, 0) == 1,
+		'reply in two writes to the blocked wait-all read')!
+	reaped = C.waitpid(child, &status, 0) == child
+	require(reaped && status == 0, 'blocked child received exact TCP reply')!
+}
+
+fn tcp_isolation(serial i32, host i32, first i32, first_client i32, target &C.sockaddr_in, host_only &C.sockaddr_in, reference bool) ! {
+	second := tcp_listener(target, 4)!
+	defer { C.close(second) }
+	second_client := tcp_socket()!
+	defer { C.close(second_client) }
+	mut alias := udp_loopback(0)
+	alias.sin_addr.s_addr = C.htonl(0x7f000002)
+	require(C.bind(second_client, voidptr(&alias), sizeof(C.sockaddr_in)) == 0, 'bind TCP client alias')!
+	conflict := tcp_socket()!
+	defer { C.close(conflict) }
+	require(C.bind(conflict, voidptr(target), sizeof(C.sockaddr_in)) == -1 && errnum() == C.EADDRINUSE,
+		'IPv4 TCP listener reserves its address in the same namespace')!
+	tcp_connect(first_client, target)!
+	tcp_poll(host, i16(C.POLLIN), 0, false)!
+	tcp_poll(second, i16(C.POLLIN), 0, false)!
+	first_peer := tcp_accept(first)!
+	defer { C.close(first_peer) }
+	tcp_connect(second_client, target)!
+	tcp_poll(first, i16(C.POLLIN), 0, false)!
+	tcp_poll(host, i16(C.POLLIN), 0, false)!
+	second_peer := tcp_accept(second)!
+	defer { C.close(second_peer) }
+	tcp_exchange(first_client, first_peer, target, reference)!
+	tcp_exchange(second_client, second_peer, target, reference)!
+	probe := tcp_socket()!
+	defer { C.close(probe) }
+	result := C.connect(probe, voidptr(host_only), sizeof(C.sockaddr_in))
+	if reference && result == -1 && errnum() == C.EINPROGRESS {
+		mut pending := C.pollfd{ fd: probe, events: i16(C.POLLOUT) }
+		mut status := i32(0)
+		mut size := u32(sizeof(i32))
+		require(C.poll(&pending, 1, 1000) == 1 && C.getsockopt(probe, C.SOL_SOCKET, C.SO_ERROR, &status, &size) == 0
+			&& status == C.ECONNREFUSED, 'private namespace cannot reach host-only TCP listener')!
+	} else {
+		require(result == -1 && errnum() == C.ECONNREFUSED, 'private namespace cannot reach host-only TCP listener')!
+	}
+	if !reference {
+		mut external := udp_loopback(target.sin_port)
+		external.sin_addr.s_addr = C.htonl(0xc0000201)
+		require(C.connect(probe, voidptr(&external), sizeof(C.sockaddr_in)) == -1 && errnum() == C.ENETUNREACH,
+			'private TCP has no external route')!
+	}
+	report(serial, 'HWTEST CASE private IPv4 TCP byte streams, half close and namespace isolation')
+	tcp_duplex(second, target)!
+	report(serial, 'HWTEST CASE blocked TCP read allows writes through the same file')
+}
+
+fn tcp_churn() ! {
+	address := unsafe { &C.sockaddr_in(C.alloca(sizeof(C.sockaddr_in))) }
+	unsafe { *address = udp_loopback(C.htons(28741)) }
+	listener := tcp_listener(address, 0)!
+	client := tcp_socket()!
+	defer { C.close(client) }
+	pending := tcp_socket()!
+	defer { C.close(pending) }
+	tcp_connect(client, address)!
+	require(C.connect(pending, voidptr(address), sizeof(C.sockaddr_in)) == -1 && errnum() == C.ECONNREFUSED,
+		'full listener queue refuses extra connection')!
+	peer := tcp_accept(listener)!
+	defer { C.close(peer) }
+	departed := tcp_socket()!
+	tcp_connect(departed, address) or {
+		C.close(departed)
+		return err
+	}
+	require(C.close(departed) == 0, 'close client before accept')!
+	from_departed := tcp_accept(listener)!
+	// The byte is output-only. Keep it out of the fixture's libc heap so
+	// mapping more heap pages cannot affect the kernel allocation sample.
+	byte := unsafe { &u8(C.alloca(sizeof(u8))) }
+	closed_read := C.recv(from_departed, byte, 1, 0)
+	C.close(from_departed)
+	require(closed_read == 0, 'accept child after client departure and read EOF')!
+	tcp_connect(pending, address)!
+	require(C.send(client, c'outgoing', 8, 0) == 8 && C.send(peer, c'incoming', 8, 0) == 8,
+		'queue unread bytes in both stream rings')!
+	require(C.send(pending, c'unaccepted', 10, 0) == 10, 'queue unread bytes before accept')!
+	require(C.close(listener) == 0, 'retire listener with pending connection')!
+	tcp_poll(pending, i16(C.POLLERR), 0, true)!
+	require(C.recv(pending, byte, 1, 0) == -1 && errnum() == C.ECONNRESET,
+		'retiring listener resets its unaccepted connection')!
+}
+
+fn tcp_failed_accept(serial i32) ! {
+	address := unsafe { &C.sockaddr_in(C.alloca(sizeof(C.sockaddr_in))) }
+	unsafe { *address = udp_loopback(C.htons(28742)) }
+	listener := tcp_listener(address, 0)!
+	defer { C.close(listener) }
+	client := tcp_socket()!
+	defer { C.close(client) }
+	tcp_connect(client, address)!
+	require(C.send(client, c'unread', 6, 0) == 6, 'queue input before descriptor allocation failure')!
+	mut saved := C.rlimit{}
+	require(C.getrlimit(C.RLIMIT_NOFILE, &saved) == 0, 'read descriptor limit')!
+	limited := C.rlimit{ rlim_max: saved.rlim_max }
+	require(C.setrlimit(C.RLIMIT_NOFILE, &limited) == 0, 'prevent descriptor allocation during accept')!
+	accepted := C.accept4(listener, unsafe { nil }, unsafe { nil }, C.SOCK_NONBLOCK)
+	code := errnum()
+	require(C.setrlimit(C.RLIMIT_NOFILE, &saved) == 0, 'restore descriptor limit')!
+	if accepted >= 0 { C.close(accepted) }
+	require(accepted == -1 && code == C.EMFILE, 'accept reports descriptor allocation failure')!
+	tcp_poll(listener, i16(C.POLLIN), 0, false)!
+	tcp_poll(client, i16(C.POLLERR), 0, true)!
+	mut byte := u8(0)
+	require(C.recv(client, &byte, 1, 0) == -1 && errnum() == C.ECONNRESET,
+		'failed accept retires the dequeued peer and its unread input')!
+	report(serial, 'HWTEST CASE TCP descriptor allocation failure retires accepted peer')
+}
+
+fn exercise_tcp_churn(serial i32) ! {
+	tcp_failed_accept(serial)!
+	for _ in 0 .. 10 { tcp_churn()! }
+	fd := C.open(c'/proc/slabinfo', C.O_RDONLY | C.O_CLOEXEC, 0)
+	require(fd >= 0, 'open slab counters for TCP churn')!
+	defer { C.close(fd) }
+	report_slabs(serial, fd, 'HWTEST TCP SLABS BEFORE')!
+	for _ in 0 .. 200 { tcp_churn()! }
+	report_slabs(serial, fd, 'HWTEST TCP SLABS AFTER')!
+	for _ in 0 .. 200 { tcp_churn()! }
+	report_slabs(serial, fd, 'HWTEST TCP SLABS REPEAT')!
+	report(serial, 'HWTEST CASE TCP listener, pending and accepted sockets retire over 400 cycles')
+}
+
 fn udp_churn() ! {
 	receiver := udp_socket(0)!
 	defer { C.close(receiver) }
@@ -725,15 +1021,15 @@ fn udp_churn_batch(pairs int) ! {
 	}
 }
 
-fn report_udp_slabs(serial i32, fd i32, label string) ! {
+fn report_slabs(serial i32, fd i32, label string) ! {
 	// Let the kernel's five-second retirement grace period elapse equally
 	// before each observation.
-	require(C.sleep(6) == 0, 'settle deferred kernel releases before UDP slab snapshot')!
+	require(C.sleep(6) == 0, 'settle deferred kernel releases before slab snapshot')!
 	mut buffer := [4096]u8{}
 	count := C.pread(fd, &buffer[0], buffer.len, 0)
-	require(count > 0 && count < buffer.len, 'read complete UDP slab snapshot')!
+	require(count > 0 && count < buffer.len, 'read complete slab snapshot')!
 	report(serial, label)
-	require(C.write(serial, &buffer[0], count) == count, 'report UDP slab snapshot')!
+	require(C.write(serial, &buffer[0], count) == count, 'report slab snapshot')!
 }
 
 fn exercise_udp_churn(serial i32, reference bool) ! {
@@ -744,11 +1040,11 @@ fn exercise_udp_churn(serial i32, reference bool) ! {
 		fd := C.open(c'/proc/slabinfo', C.O_RDONLY | C.O_CLOEXEC, 0)
 		require(fd >= 0, 'open slab counters for UDP churn')!
 		defer { C.close(fd) }
-		report_udp_slabs(serial, fd, 'HWTEST UDP SLABS BEFORE')!
+		report_slabs(serial, fd, 'HWTEST UDP SLABS BEFORE')!
 		udp_churn_batch(100)!
-		report_udp_slabs(serial, fd, 'HWTEST UDP SLABS AFTER')!
+		report_slabs(serial, fd, 'HWTEST UDP SLABS AFTER')!
 		udp_churn_batch(100)!
-		report_udp_slabs(serial, fd, 'HWTEST UDP SLABS REPEAT')!
+		report_slabs(serial, fd, 'HWTEST UDP SLABS REPEAT')!
 	}
 	report(serial, 'HWTEST CASE UDP open send and close over 200 cycles')
 }
@@ -778,6 +1074,12 @@ fn exercise(serial i32, reference bool) ! {
 	defer { C.close(host_only) }
 	host_only_target := udp_loopback(C.htons(23456))
 	require(C.bind(host_only, voidptr(&host_only_target), sizeof(C.sockaddr_in)) == 0, 'bind host-only IPv4 receiver')!
+	host_tcp := tcp_listener(&initial_address, 4)!
+	defer { C.close(host_tcp) }
+	tcp_target := udp_name(host_tcp, false)!
+	host_tcp_only := tcp_listener(&initial_address, 4)!
+	defer { C.close(host_tcp_only) }
+	tcp_host_only := udp_name(host_tcp_only, false)!
 	require(C.unshare(C.CLONE_NEWUSER | C.CLONE_NEWNET) == 0, 'create private user and network namespaces')!
 	first := route_socket()!
 	defer { C.close(first) }
@@ -833,6 +1135,14 @@ fn exercise(serial i32, reference bool) ! {
 	report(serial, 'HWTEST CASE UDP loopback datagrams and connected peer filtering')
 	first_dual := bind_dual_wildcard(dual_port)!
 	defer { C.close(first_dual) }
+	first_tcp := tcp_listener(&tcp_target, 4)!
+	defer { C.close(first_tcp) }
+	first_tcp_client := tcp_socket()!
+	defer { C.close(first_tcp_client) }
+	mut tcp_alias := udp_loopback(0)
+	tcp_alias.sin_addr.s_addr = C.htonl(0x7f000002)
+	require(C.bind(first_tcp_client, voidptr(&tcp_alias), sizeof(C.sockaddr_in)) == 0,
+		'bind inherited TCP client loopback alias')!
 
 	require(C.unshare(C.CLONE_NEWNET) == 0, 'create second private network namespace')!
 	second := route_socket()!
@@ -928,7 +1238,9 @@ fn exercise(serial i32, reference bool) ! {
 	udp_empty(host_dual_slot)!
 	udp_empty(host_only)!
 	report(serial, 'HWTEST CASE dual-stack UDP source names, payload limits and namespace isolation')
+	tcp_isolation(serial, host_tcp, first_tcp, first_tcp_client, &tcp_target, &tcp_host_only, reference)!
 	exercise_udp_churn(serial, reference)!
+	if !reference { exercise_tcp_churn(serial)! }
 
 	set_admin(false)!
 	check_ack(second, set_link(false), -C.EPERM)!

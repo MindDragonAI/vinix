@@ -10,8 +10,8 @@
 // can be killed together when that init dies, as Linux does.
 // System V message queues have separate IPC registries; existing semaphores
 // and shared-memory segments still use global registries. A network
-// namespace other than the initial one has only loopback and no IP sockets
-// (socket/socket.v); abstract Unix socket names are per network namespace.
+// namespace other than the initial one has only loopback IP sockets;
+// abstract Unix socket names are also per network namespace.
 // A user namespace gives its creator capabilities that act only on the
 // namespaces it owns (has_namespace_capability). Cgroup and time namespace
 // identities do not alone separate their subsystems.
@@ -73,6 +73,9 @@ pub mut:
 	// module owns this list and protects it with its transport lock.
 	net_udp_bindings voidptr
 	net_udp_next_port u16
+	// TCP binds have independent port ownership and an ephemeral cursor.
+	net_tcp_bindings voidptr
+	net_tcp_next_port u16
 	// A pid namespace other than the initial one numbers its members itself:
 	// `ids` maps each number it has handed out to the kernel's id for that
 	// process or thread. Changed with pid_lock held. Made on first use: as a
