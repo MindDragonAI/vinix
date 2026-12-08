@@ -58,10 +58,12 @@ pub fn syscall_getegid(_ voidptr) (u64, u64) {
 // setuid(2). Privileged callers set all three ids; everyone else may only move
 // the effective id between the real and the saved one, which is what lets a
 // program drop privilege temporarily and take it back.
-pub fn syscall_setuid(_ voidptr, uid u32) (u64, u64) {
+pub fn syscall_setuid(_ voidptr, id u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	uid := proc.global_id(process.ns.user, id, false) or { return errno.err, errno.einval }
+	if unchanged(uid) { return errno.err, errno.einval }
 	old_ruid, old_euid, old_suid := process.uid, process.euid, process.suid
 
 	if may_set_uids(process) {
@@ -83,10 +85,12 @@ pub fn syscall_setuid(_ voidptr, uid u32) (u64, u64) {
 	return 0, 0
 }
 
-pub fn syscall_setgid(_ voidptr, gid u32) (u64, u64) {
+pub fn syscall_setgid(_ voidptr, id u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	gid := proc.global_id(process.ns.user, id, true) or { return errno.err, errno.einval }
+	if unchanged(gid) { return errno.err, errno.einval }
 	old_egid := process.egid
 	defer {
 		if process.egid != old_egid {

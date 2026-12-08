@@ -204,7 +204,14 @@ fn id_extents_overlap(start u32, length u32, other u32, other_length u32) bool {
 	return start < other + other_length && other < start + length
 }
 
-pub fn write_id_map(pid int, group bool, text string) ? {
+pub fn write_id_map(pid int, group bool, bytes string) ? {
+	// Some Linux runtimes include the string terminator in the write count.
+	// The remaining bytes still have to form a complete, valid mapping.
+	text := if bytes.len > 0 && bytes[bytes.len - 1] == 0 {
+		unsafe { tos(bytes.str, bytes.len - 1) }
+	} else {
+		bytes
+	}
 	mut extents := [user_id_map_extents]UserIDExtent{}
 	mut count := 0
 	mut start := 0

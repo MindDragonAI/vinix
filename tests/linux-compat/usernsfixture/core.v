@@ -136,15 +136,19 @@ fn failure(result i64) i64 {
 	return if result < 0 { -i64(errno_value()) } else { result }
 }
 
-fn write_file(path &char, text &char) i64 {
+fn write_file_bytes(path &char, text &char, count usize) i64 {
 	fd := C.open(path, C.O_WRONLY)
 	if fd < 0 {
 		return -i64(errno_value())
 	}
-	written := C.write(fd, text, C.strlen(text))
+	written := C.write(fd, text, count)
 	code := errno_value()
 	C.close(fd)
 	return if written < 0 { -i64(code) } else { i64(written) }
+}
+
+fn write_file(path &char, text &char) i64 {
+	return write_file_bytes(path, text, C.strlen(text))
 }
 
 // Whether the file holds exactly `expected`.
@@ -289,14 +293,36 @@ fn sandboxed(reference bool) i32 {
 		check(mut s, c'gid map needs setgroups deny', denied == -C.EPERM, denied)
 		other := write_file(c'/proc/self/uid_map', c'0 0 1')
 		check(mut s, c'only its own id', other == -C.EPERM, other)
+		mapping := c'0 1000 1\n'
+		mapping_size := C.strlen(mapping) + 1
+		if !reference {
+			bad_size := mapping_size + C.strlen(c'surplus')
+			bad := write_file_bytes(c'/proc/self/uid_map', c'0 1000 1\n\0surplus', bad_size)
+			check(mut s, c'uid map rejects bytes after an interior NUL', bad == -C.EINVAL, bad)
+			check(mut s, c'rejected write leaves the uid map empty', file_is(c'/proc/self/uid_map', c''), 0)
+		}
 		// bubblewrap maps itself to root first, to mount devpts.
-		check(mut s, c'own uid map', write_file(c'/proc/self/uid_map', c'0 1000 1') > 0, 0)
+		uid_write := write_file_bytes(c'/proc/self/uid_map', mapping, mapping_size)
+		check(mut s, c'own uid map counts its trailing NUL', uid_write == i64(mapping_size), uid_write)
 		again := write_file(c'/proc/self/uid_map', c'0 1000 1')
 		check(mut s, c'uid map written once', again == -C.EPERM, again)
 		check(mut s, c'setgroups deny', write_file(c'/proc/self/setgroups', c'deny') > 0, 0)
-		check(mut s, c'own gid map', write_file(c'/proc/self/gid_map', c'0 1000 1') > 0, 0)
+		gid_write := write_file_bytes(c'/proc/self/gid_map', mapping, mapping_size)
+		check(mut s, c'own gid map counts its trailing NUL', gid_write == i64(mapping_size), gid_write)
 		check(mut s, c'uid map text', file_is(c'/proc/self/uid_map', c'         0       1000          1\n'), 0)
 		check(mut s, c'setgroups now deny', file_is(c'/proc/self/setgroups', c'deny\n'), 0)
+		local_uid := i64(C.syscall(isize(C.SYS_setuid), 0))
+		check(mut s, c'setuid accepts the mapped uid', local_uid == 0, local_uid)
+		local_gid := i64(C.syscall(isize(C.SYS_setgid), 0))
+		check(mut s, c'setgid accepts the mapped gid', local_gid == 0, local_gid)
+		unmapped_uid := failure(i64(C.syscall(isize(C.SYS_setuid), 1000)))
+		check(mut s, c'setuid rejects an unmapped uid', unmapped_uid == -C.EINVAL, unmapped_uid)
+		unmapped_gid := failure(i64(C.syscall(isize(C.SYS_setgid), 1000)))
+		check(mut s, c'setgid rejects an unmapped gid', unmapped_gid == -C.EINVAL, unmapped_gid)
+		invalid_uid := failure(i64(C.syscall(isize(C.SYS_setuid), unchanged_owner)))
+		check(mut s, c'setuid rejects the all-ones uid', invalid_uid == -C.EINVAL, invalid_uid)
+		invalid_gid := failure(i64(C.syscall(isize(C.SYS_setgid), unchanged_owner)))
+		check(mut s, c'setgid rejects the all-ones gid', invalid_gid == -C.EINVAL, invalid_gid)
 		check(mut s, c'root in its namespace', C.getuid() == 0 && C.geteuid() == 0 && C.getgid() == 0, i64(C.getuid()))
 		check(mut s, c'namespace CAP_SYS_ADMIN', capability_effective_has(21), 0)
 		mut ownership := State{}
