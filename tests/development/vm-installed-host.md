@@ -260,6 +260,12 @@ Use `--x86-media --extended-login` for a replay with up to 1,800 seconds
 for each nested login. The outer 2,400-second allowance covers VM startup,
 the guest checks and shutdown.
 
+Use `--x86-media --slow-login` for a replay with a 2,400-second login
+deadline per nested boot and a 3,000-second outer allowance per Vinix boot.
+The guest records the selected login deadline in its serial log. The
+ordinary-account, media, persistence and shutdown checks use their existing
+limits.
+
 ### x86-64 native qualification on 2 December 2026
 
 All 49 APKs in the Alpine 3.21 dependency closure passed their RSA

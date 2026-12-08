@@ -9,7 +9,7 @@ import tools.development.vmcore
 import tools.development.vmfixture.guestsetup
 
 const usage = 'Usage: installed-host BASE_INSTALLER_ISO BASE_SHA256 NESTED_FIXTURE_ISO NESTED_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE [--guest-integration APK_REPO REPO_SHA256 SSH_ROOT SSH_ROOT_SHA256]\n       installed-host --readback STOPPED_STATE [--guest-integration]'
-const x86_usage = '       installed-host [--x86-media [--extended-login] | --x86-direct | --x86-direct-agent | --x86-direct-network] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct | --x86-direct-agent | --x86-direct-network]'
+const x86_usage = '       installed-host [--x86-media [--extended-login | --slow-login] | --x86-direct | --x86-direct-agent | --x86-direct-network] BASE_INSTALLER_ISO BASE_SHA256 X86_ROOT ROOT_SHA256 NATIVE_MANAGER MANAGER_SHA256 QMP_CLIENT NEW_STATE\n       installed-host --readback STOPPED_STATE [--x86-media | --x86-direct | --x86-direct-agent | --x86-direct-network]'
 const trace_usage = '       installed-host --ssh-traces STOPPED_STATE\n       installed-host --optical-traces STOPPED_STATE'
 const modules = ['initramfs.tar.gz', 'nested-install-overlay.tar.gz', 'nested-install-openssl.tar.gz']
 const nested_logs = ['VM_DISK_INSTALLED', 'VM_DISK_BOOTED', 'VM_DISK_PERSISTED']
@@ -22,6 +22,12 @@ enum GuestBoot {
 	x86_direct
 	x86_direct_agent
 	x86_direct_network
+}
+
+enum OpticalLogin {
+	standard
+	extended
+	slow
 }
 
 fn (boot GuestBoot) direct() bool {
@@ -83,7 +89,7 @@ fn prepare_integration(root string, state string, apk_repo devcore.Pin, ssh_root
 	os.write_file(root + '/opt/vm-known-hosts', '[127.0.0.1]:${guestsetup.installed_port} ${public_key}\n')!
 }
 
-fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, manager devcore.Pin, qmp string, integration []devcore.Pin, boot GuestBoot, extended_login bool) ! {
+fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, manager devcore.Pin, qmp string, integration []devcore.Pin, boot GuestBoot, login OpticalLogin) ! {
 	for pin in [base, nested, manager, ...integration] { devcore.verify(pin)! }
 	x86 := boot != .arm64
 	v := executable('v', 'VEXE')!
@@ -133,7 +139,11 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 		'-path', '@vlib|@vmodules|${repo}|${repo}/tests/kernel-gaps', '-d', 'no_backtrace', '-d', 'no_segfault_handler',
 		'-d', 'installed_host']
 	if integration.len != 0 { generate << ['-d', 'vm_guest_integration'] }
-	if extended_login { generate << ['-d', 'vm_x86_extended_login'] }
+	match login {
+		.standard {}
+		.extended { generate << ['-d', 'vm_x86_extended_login'] }
+		.slow { generate << ['-d', 'vm_x86_slow_login'] }
+	}
 	if boot.direct() { generate << ['-d', 'vm_x86_direct'] }
 	if boot.agent() { generate << ['-d', 'vm_x86_direct_agent'] }
 	if boot == .x86_direct_network { generate << ['-d', 'vm_x86_direct_network'] }
@@ -172,7 +182,7 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 		}
 	}
 	os.write_file(state + '/inputs.json', json2.encode(pins, prettify: true) + '\n')!
-	os.setenv('VINIX_PARTITION_DEVELOPMENT_TIMEOUT', '2400', true)
+	os.setenv('VINIX_PARTITION_DEVELOPMENT_TIMEOUT', if login == .slow { '3000' } else { '2400' }, true)
 	println('Installing the nested QEMU fixture and booting the Vinix disk twice')
 	run([runner, arch, fixture, qmp, state + '/vm', '--development'], state + '/run.log')!
 }
@@ -376,8 +386,16 @@ fn qualify(arguments []string) ! {
 	boot := parse_guest_boot(args[0] or { '' })
 	x86 := boot != .arm64
 	if x86 { args = args[1..] }
-	extended_login := boot == .x86_media && args.len > 0 && args[0] == '--extended-login'
-	if extended_login { args = args[1..] }
+	login := if boot == .x86_media {
+		match args[0] or { '' } {
+			'--extended-login' { OpticalLogin.extended }
+			'--slow-login' { OpticalLogin.slow }
+			else { OpticalLogin.standard }
+		}
+	} else {
+		OpticalLogin.standard
+	}
+	if login != .standard { args = args[1..] }
 	if args.len in [2, 3] && args[0] == '--readback' {
 		if x86 || args.len == 3 && args[2] != '--guest-integration' && parse_guest_boot(args[2]) == .arm64 {
 			return error(usage + '\n' + x86_usage + '\n' + trace_usage)
@@ -402,7 +420,7 @@ fn qualify(arguments []string) ! {
 	repo := os.dir(os.dir(os.dir(os.dir(@FILE))))
 	prepare(repo, state, devcore.Pin{os.real_path(args[0]), args[1]},
 		devcore.Pin{os.real_path(args[2]), args[3]}, devcore.Pin{os.real_path(args[4]), args[5]},
-		os.real_path(args[6]), integration, boot, extended_login)!
+		os.real_path(args[6]), integration, boot, login)!
 	export(state, integration.len != 0, boot)!
 	if boot == .x86_direct_network {
 		println('Installed x86-64 Vinix verified the Alpine agent, pinned-key loopback SSH and managed disk persistence on both cold boots.')

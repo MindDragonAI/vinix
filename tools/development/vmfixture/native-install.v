@@ -126,13 +126,14 @@ fn guest_session(action string, command string, marker string, timeout int, powe
 	}
 	login_timeout := if check != none { 1200 } else {
 		$if amd64 {
-			$if vm_x86_extended_login ? { 1800 } $else { 1200 }
+			$if vm_x86_slow_login ? { 2400 } $else $if vm_x86_extended_login ? { 1800 } $else { 1200 }
 		} $else {
 			$if installed_host ? { 480 } $else { 180 }
 		}
 	}
 	interaction_timeout := $if installed_host ? { 60 } $else { 15 }
 	mut serial := unix.StreamConn{}
+	println('NATIVE VM SERIAL LOGIN WAIT: ${action}, ${login_timeout} seconds')
 	wait_serial(mut manager, mut serial, false, 'localhost login:', login_timeout)!
 	println('NATIVE VM SERIAL LOGIN: ${action}')
 	serial = serialtransport.connect(state + '/serial.sock')!
