@@ -9,7 +9,11 @@ import tools.development.devcore
 import tools.development.vmcore
 import tools.development.vmfixture.guestsetup
 
-const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256 | --direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT CLIENT_SHA256 | [--early-console [--debug-init]] [--explicit-modloop] [--sata-optical] [--no-vga] | --early-console --explicit-modloop --trace-coldplug --sata-optical [--no-vga]]'
+const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE'
+	+ '\n  [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256'
+	+ '\n   | --direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT CLIENT_SHA256'
+	+ '\n   | [--early-console [--debug-init]] [--explicit-modloop] [--sata-optical] [--no-vga] [--no-autodetect]'
+	+ '\n   | --early-console --explicit-modloop --trace-coldplug --sata-optical [--no-vga] [--no-autodetect]]'
 const probe_cmdline = 'console=ttyS0,115200 earlycon=uart8250,io,0x3f8,115200n8 nokaslr rdinit=/init panic=1'
 const coldplug_overlay_name = 'vinix-coldplug.apkovl.tar.gz'
 
@@ -193,8 +197,10 @@ fn stage_direct_probe(alpine string, root string, state string, agent_repo devco
 
 fn stage(args []string) ! {
 	if args.len < 9 { return error(usage) }
-	disable_vga := args.len > 9 && args.last() == '--no-vga'
-	vga_end := args.len - int(disable_vga)
+	no_autodetect := args.len > 9 && args.last() == '--no-autodetect'
+	autodetect_end := args.len - int(no_autodetect)
+	disable_vga := autodetect_end > 9 && args[autodetect_end - 1] == '--no-vga'
+	vga_end := autodetect_end - int(disable_vga)
 	sata_optical := vga_end > 9 && args[vga_end - 1] == '--sata-optical'
 	sata_end := vga_end - int(sata_optical)
 	trace_coldplug := sata_end > 9 && args[sata_end - 1] == '--trace-coldplug'
@@ -211,7 +217,7 @@ fn stage(args []string) ! {
 	agent_repo := if agent { devcore.Pin{os.real_path(options[1]), options[2]} } else { devcore.Pin{} }
 	client := if network { devcore.Pin{os.real_path(options[3]), options[4]} } else { devcore.Pin{} }
 	direct := agent || options == ['--direct-probe'] && !optical
-	if (direct && disable_vga) || (!direct && options !in [[]string{}, ['--early-console'],
+	if (direct && (disable_vga || no_autodetect)) || (!direct && options !in [[]string{}, ['--early-console'],
 		['--early-console', '--debug-init']]) {
 		return error(usage)
 	}
@@ -268,6 +274,9 @@ fn stage(args []string) ! {
 		discovery := if options.len == 2 { ' debug_init' } else { '' }
 		modloop := if explicit_modloop { ' modloop=/boot/modloop-virt' } else { '' }
 		optical_driver := if sata_optical { 'ahci' } else { 'virtio_scsi' }
+		// Alpine's OpenRC hwdrivers service accepts this boot argument. The
+		// required storage drivers remain explicit in the initramfs command line.
+		autodetect := if no_autodetect { ' noautodetect' } else { '' }
 		if explicit_modloop {
 			// OpenRC accepts a literal path relative to the mounted boot medium.
 			// Require the exact object on the pinned ISO before generating GRUB.
@@ -293,7 +302,7 @@ fn stage(args []string) ! {
 			// Alpine's initramfs discovers the local overlay alongside its boot repository.
 			media << ['-map', archive, '/' + coldplug_overlay_name]
 		}
-		os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,${optical_driver} console=ttyS0,115200 ${kernel_log}${discovery}${modloop}\n initrd /boot/initramfs-virt\n}\n')!
+		os.write_file(grub, 'serial --unit=0 --speed=115200\nterminal_input serial\nterminal_output serial\nset timeout=0\nmenuentry "Alpine virt" {\n linux /boot/vmlinuz-virt modules=loop,squashfs,sd-mod,sr_mod,virtio_blk,${optical_driver} console=ttyS0,115200 ${kernel_log}${discovery}${modloop}${autodetect}\n initrd /boot/initramfs-virt\n}\n')!
 		checked([...media, '-boot_image', 'any', 'replay'], state + '/media.log')!
 		os.chmod(root + iso, 0o644)!
 	}

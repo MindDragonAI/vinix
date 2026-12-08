@@ -223,9 +223,15 @@ the Q35 AHCI controller and load Alpine's AHCI driver at boot. The target
 disk remains VirtIO. The fixture follows new serial output while waiting for
 markers, including markers split across reads.
 
-Append `--no-vga` at the end of the optical stager command to omit the
+Use `--no-vga` after the optical profile flags to omit the
 x86-64 guest's VGA device. Its GRUB terminal and Linux UART continue to use
 the managed serial socket.
+
+Append `--no-autodetect` after the other optical flags to pass Alpine's
+`noautodetect` boot argument. OpenRC bypasses its general hardware-driver
+scan. The initramfs still loads the specified optical, VirtIO, loop and
+SquashFS drivers, and the fixture still checks serial login, read-only
+media, disk persistence and poweroff.
 
 Use `--early-console --explicit-modloop --sata-optical` to give Alpine's
 OpenRC service the exact `/boot/modloop-virt` path on the read-only boot
@@ -599,6 +605,26 @@ recovered files and both trace inventories.
 The 50-entry `SHA256SUMS` under
 `~/.local/state/vinix/section17-serial-optical.I5CP7u/native` verified with
 SHA-256 `06333c9b904150f4b7ce522ae6d2c44accf66fbb81030caceef9b6b2c5bd60d7`.
+
+#### Explicit optical drivers control
+
+The pinned Alpine OpenRC 0.62.6 package accepts the `noautodetect` boot
+argument. The new diagnostic adds only that argument to the preceding
+serial-only ISO. Both extracted optical trees matched after normalizing
+that one GRUB change, including the kernel, initramfs, modloop, local
+configuration archive and APKs. The stager reproduced the exact GRUB
+configuration and refused the option for direct boot.
+
+Both macOS QEMU 11.1.3 boots recorded OpenRC bypassing autodetection after
+the BusyBox hardware scan. They reached serial login in 20.022 and 17.694
+seconds, found the read-only SATA ISO and the 64 MiB VirtIO disk, and
+powered off cleanly. The stopped qcow2 passed both integrity checks, and
+the full marker sector matched the serial-only control.
+
+The 21-entry `SHA256SUMS` under
+`~/.local/state/vinix/section17-serial-optical.I5CP7u/noautodetect-host`
+verified with SHA-256
+`4f46b5c79de7c71ca6a5a55f6e994b577ae8c9657351968dcf8b6e257785b74c`.
 
 ## x86-64 direct Linux persistence
 
