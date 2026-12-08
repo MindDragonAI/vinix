@@ -3040,6 +3040,10 @@ records the native workflows and the remaining acceptance gates.
   built and ran a local-module project and exercised native zlib in two
   offline workspaces per architecture. The second Rake invocation reused
   its completed target, and the build artifacts matched.
+  [Native PHP and Composer](tests/development/php.md#8-december-2026-qualification)
+  resolved a local dependency, generated its autoloader, and reinstalled
+  from the unchanged lockfile with networking disabled. All 11 project
+  artifacts matched across four UID/GID 1000 workspaces on both architectures.
   [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
   compiled, packaged and ran a Java project twice on x86-64 with matching
   artifacts and administrator-scoped JIT approval and revocation.
@@ -3177,6 +3181,11 @@ records the native workflows and the remaining acceptance gates.
   supports IPv6-only sockets on `::1`. Both native architectures and Linux
   verified same-port isolation across namespaces and address families. Both
   Vinix kernels passed stock rootless `crun` and mixed IPv4/IPv6 churn.
+  [Opt-in private dual-stack UDP](tests/netns-loopback/README.md#private-dual-stack-udp-qualification)
+  adds mapped IPv4 loopback traffic for sockets that clear `IPV6_V6ONLY`.
+  Both Vinix architectures and Linux verified bind conflicts, exact source
+  addresses and namespace isolation. Both Vinix kernels passed stock rootless
+  `crun` and retained-allocation checks.
   The [OCI overlay workload](tests/development/oci.md#overlay-storage-qualification)
   verified copy-up, whiteouts, and retained upper-directory changes after
   deletion and remount on both Vinix architectures.
