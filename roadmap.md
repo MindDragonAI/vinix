@@ -3279,7 +3279,11 @@ records the native workflows and the remaining acceptance gates.
   deadline. The [exact-path SATA fixture](tests/development/vm-installed-host.md#exact-modloop-path-on-the-sata-optical-fixture)
   passed two macOS QEMU boots with signature verification, read-only
   optical media, serial login and exact VirtIO disk persistence. The
-  [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
+  [installed exact-path replay](tests/development/vm-installed-host.md#installed-exact-modloop-replay)
+  verified and mounted the signed modloop and reached BusyBox's hardware
+  scan before the first serial login timed out. Stopped-disk readback
+  matched the optical image and found the VirtIO marker sector still empty.
+  The [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
   [direct-boot guest-agent replay](tests/development/vm-installed-host.md#direct-boot-guest-agent-replay)
