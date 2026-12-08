@@ -520,6 +520,30 @@ same SHA-256 digests as the originals. The 38-entry `SHA256SUMS` under
 `~/.local/state/vinix/section17-coldplug-interrupted.1lFum9` verified with
 SHA-256 `7befa0f5e16e127dae9dce5f96bbba0118c10b176db29287e0d085a0dcb92acb`.
 
+#### Installed SATA coldplug replay
+
+On 8 December 2026, the fresh installed x86-64 Vinix replay refused the
+occupied target and booted from the installed disk. It denied unapproved JIT
+execution and ran signed QEMU 9.1.2 as UID/GID 1000. Alpine Linux
+6.12.51-0-virt ran `/init`, found `/dev/sr0` and the 64 MiB VirtIO disk, and
+loaded its boot drivers.
+The transcript recorded `Mounting boot media...` at kernel time 752.470
+seconds. It ended with the HPET/TSC watchdog skipping a clock-skew check
+at 760.470 seconds. The first boot reached the 1,800-second serial login
+deadline and QEMU stopped with exit code zero. Boot-media mount completion,
+the OpenRC coldplug trace, serial login and the second boot remain open.
+
+Stopped-disk readback matched the pinned diagnostic ISO. It recovered both
+logs, the VM configuration and the manager exit record. Both phase markers
+were absent. The extracted qcow2 passed `qemu-img check`, and both marker
+reads confirmed 512 zero bytes. The compressed outer fixture and stopped
+Vinix disk restored with the original digests. A fresh export from the
+restored disk matched all six recovered files and both inventories.
+
+The fixture used `e1a81dc92`. The 48-entry `SHA256SUMS` under
+`~/.local/state/vinix/section17-coldplug-replay.3qsJcC` verified with SHA-256
+`af68c358195f6f31a91cea6b4d43da76d609724d52d94726766b9a1874150f0e`.
+
 ## x86-64 direct Linux persistence
 
 Use the inputs from the x86-64 installed VM media check and pass
