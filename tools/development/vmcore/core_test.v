@@ -150,6 +150,29 @@ fn pin(path string) !devcore.Pin {
 	return devcore.Pin{os.real_path(path), devcore.file_hash(path)!}
 }
 
+fn wait_for_lifecycle_vm(state string, mut manager os.Process) ! {
+	deadline := time.sys_mono_now() + u64(30 * time.second)
+	for manager.is_alive() && time.sys_mono_now() < deadline {
+		if os.exists(state + '/qmp.sock') {
+			// QEMU can already answer status while the manager is still
+			// validating its channels. Wait for the manager's startup lease.
+			mut channels := guest_lease(state) or {
+				time.sleep(20 * time.millisecond)
+				continue
+			}
+			channels.release()
+			control('status', state) or {
+				time.sleep(20 * time.millisecond)
+				continue
+			}
+			return
+		}
+		time.sleep(20 * time.millisecond)
+	}
+	log := os.read_file(state + '/qemu.log') or { '' }
+	return error('VM manager did not finish starting: ${manager.stdout_read()}${manager.stderr_read()}${log}')
+}
+
 fn check_orphaned_vm(cli string, state string, image_tool string) ! {
 	mut manager := os.new_process(cli)
 	manager.set_args(['start', state])
@@ -161,15 +184,7 @@ fn check_orphaned_vm(cli string, state string, image_tool string) ! {
 		manager.wait()
 		manager.close()
 	}
-	deadline := time.sys_mono_now() + u64(30 * time.second)
-	for {
-		control('status', state) or {
-			assert time.sys_mono_now() < deadline, err.msg()
-			time.sleep(20 * time.millisecond)
-			continue
-		}
-		break
-	}
+	wait_for_lifecycle_vm(state, mut manager)!
 	// Kill only the process we own. The surviving VM must remain controllable
 	// through its existing monitor after the manager's record lock disappears.
 	manager.signal_kill()
@@ -186,7 +201,10 @@ fn check_orphaned_vm(cli string, state string, image_tool string) ! {
 		refused := sourcecommand.capture([cli, ...args], os.environ(), 10, 4096, unsafe { nil })!
 		assert refused.status != 0 && refused.stderr.contains('still running'), refused.stderr
 		assert os.lstat(state + '/qmp.sock')!.inode == inode
-		assert !control('status', state)!.as_map()['running']!.bool()
+		status := control('status', state) or {
+			return error('cannot query orphaned VM after ${args[0]}: ${err.msg()}')
+		}
+		assert !status.as_map()['running']!.bool()
 	}
 	assert devcore.file_hash(state + '/disk.qcow2')! == disk
 	assert devcore.file_hash(state + '/vars.fd')! == vars
@@ -252,15 +270,7 @@ fn test_real_qemu_lifecycle_isolated_state_offline_snapshots_and_locking() {
 		owner.wait()
 		owner.close()
 	}
-	deadline := time.sys_mono_now() + u64(30 * time.second)
-	for {
-		control('status', state) or {
-			assert time.sys_mono_now() < deadline, owner.stdout_read() + owner.stderr_read() + (os.read_file(state + '/qemu.log') or { '' })
-			time.sleep(20 * time.millisecond)
-			continue
-		}
-		break
-	}
+	wait_for_lifecycle_vm(state, mut owner)!
 	assert !control('status', state)!.as_map()['running']!.bool()
 	assert os.lstat(state + '/agent.sock')!.get_filetype() == .socket
 	control('resume', state)!

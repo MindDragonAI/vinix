@@ -603,6 +603,17 @@ The updated CLI also builds as static Linux ELF64 for AArch64 and x86_64,
 with both machine IDs checked. Source/compiler/binary hashes, logs and the
 receipt are retained locally in `/tmp/vinix-vm-channels-build-29279`.
 
+## Lifecycle startup qualification
+
+On 8 December 2026, QEMU 11.1.3 answered the host's status query before the
+manager released its startup channel lease in 11 of 30 disposable orphan
+replays. The lifecycle fixture now waits for lease release before sending
+control commands or killing the manager. All 30 lease-gated replays kept QMP
+status available after each of the five refused offline actions.
+The earlier isolated connection refusal did not recur. The test patch against
+`8e78321c9`, commands and logs are in
+`~/.local/state/vinix/section17-vm-lifecycle-ready.0lXOXQ`.
+
 ## Offline snapshot flush qualification
 
 On 2 December 2026 all seven `vmcore` test files passed on Darwin ARM64 with
