@@ -81,6 +81,9 @@ Set `VINIX_AARCH64_SYSROOT` if the ARM64 musl SDK is outside the repository's
 default build directory. To share the exact ARM64 ELF with Linux for the
 control below, follow the archive's fixture build commands and pass that ELF
 with `--prebuilt-init` in place of `--source`.
+On x86-64, use `--source` so the runner links the
+[serial bridge](../kernel-gaps/serialcore/core.v) into PID 1. A prebuilt ELF
+must include the bridge to emit its verdict on the runner's serial console.
 
 ```sh
 tests/kernel-gaps/run-native --arch aarch64 --no-network \
@@ -365,10 +368,18 @@ AArch64 Vinix and the same fixture ELF on AArch64 Linux passed as
 UID/GID 1000. The CPU clock increased during CPU work, stayed within
 the specified tolerance across sleeps, froze when disabled, and
 shared state through dup and fork. The earlier AArch64 kernel returned
-`ENOENT` on the new event. The x86-64 kernel built and stopped-media
-readback matched the compiled kernel and fixture. Its QEMU replay
-reached the deadline after initramfs extraction, before `/sbin/init`
-started. The x86-64 counter verdict remains open.
+`ENOENT` on the new event.
+
+The first x86-64 replay had no serial verdict because its prebuilt fixture
+omitted the serial bridge. QMP register observations confirmed userspace
+syscall activity after initramfs extraction. The replay using the native
+runner's source build passed the full suite as UID/GID 1000 and showed flat
+live counts in every slab class. The exact same fixture on the earlier
+x86-64 kernel returned `ENOENT` on CPU-clock open. Independent stopped-ISO
+readback matched both x86-64 kernels and the shared fixture. The archive at
+`~/.local/state/vinix/section17-cpu-clock-x86.ibqncn` restored and verified all
+26 entries. Its `SHA256SUMS` digest is
+`cadc1a337c6aefb2645345376cfe5a8deca5846b74159fc85ae8ef03aaecac6a`.
 
 The allocation scan matched all 201 baseline counts and the 164 existing
 allowlist exceptions. Independent readback matched the native media and the
