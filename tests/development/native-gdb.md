@@ -127,3 +127,36 @@ the source patch against `2ad66c1dd`, authenticated input pins, both serial
 logs and the stopped boot media. All four media files restored byte for
 byte. The 32-entry `SHA256SUMS` digest is
 `6e6619b243f0c55dd986267c5af1a667b73c47168520c0e3098351b7a088ce4d`.
+
+### Replay with `__WALL` accepted
+
+With the retained wait-option patch applied to `2ad66c1dd`, GDB collected the
+inferior's exec `SIGTRAP` and read PC `0x40019c`. It then failed to read the
+original instruction for its software breakpoint at `0x409a60`. GDB target
+tracing showed a four-byte read with a null write buffer returning zero bytes.
+Opening `/proc/self/mem` and `/proc/PID/mem` returned `ENOENT`, so GDB used
+its `PTRACE_PEEKTEXT` fallback. The failed instruction read stopped insertion
+before the breakpoint write. The Linux replay still reached the breakpoint,
+read argument `20` and continued the child to normal exit.
+
+To reproduce the exact comparison, restore the [first live probe's](#8-december-2026-live-process-diagnostic)
+`vinix/boot.img`, `vinix/vars.fd`, `linux/vm/linux` and `linux/vm/initramfs.cpio`
+from its media archive. Use the recorded QEMU arguments with fresh state paths.
+Copy the Vinix boot image and replace only its kernel file as shown below.
+Replay the original Linux kernel and cpio unchanged. The diagnostic trace
+uses the same pinned GDB and inferior with `set debug target 1` in the guest
+command list. The retained `target-trace.patch` contains that change.
+
+```sh
+cp BASELINE/vinix/boot.img REPLAY/boot.img
+mcopy -o -i REPLAY/boot.img VINIX_WAIT_FLAGS_KERNEL ::/boot/vinix
+mcopy -i REPLAY/boot.img ::/boot/initramfs.tar REPLAY/initramfs.tar
+```
+
+The audit at `~/.local/state/vinix/section17-native-gdb-wall.lioeos` retains
+the kernel patch, both Vinix serial logs, the Linux control and the stopped
+boot media for the exact and diagnostic Vinix runs. Stopped-image readback
+verified the candidate kernel and unchanged GDB and inferior. All four
+archived boot and firmware files restored byte for byte. The 19-entry
+`SHA256SUMS` digest is
+`29b42478243533b02359e8962ea0d4f39925209bc0b04a1a22b9eb70d1e3df7f`.
