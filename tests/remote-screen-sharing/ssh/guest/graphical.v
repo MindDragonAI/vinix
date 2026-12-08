@@ -214,6 +214,53 @@ fn graphical_file(path string, active string, uid u32, paused bool) ! {
 	report('GRAPHICAL SSH lock retired the share with the second upload unsaved')
 }
 
+fn graphical_file_receive_expiry(path string, active string, uid u32) ! {
+	upload := path + '-upload'
+	home := '/home/${owner}'
+	journal := home + '/.vinix-diagnostics/events.jsonl'
+	saved := home + '/new'
+	entries := visible_file_entries(home)!
+	if os.exists(upload) || os.exists(saved) || os.exists(home + '/stale') {
+		return error('incoming expiry fixture began with an existing endpoint or destination')
+	}
+	wait_path(upload, true, sessionipc.monotonic_millis() + 25_000)!
+	report('GRAPHICAL SSH local file consent opened')
+	wait_path(upload, false, sessionipc.monotonic_millis() + 15_000)!
+	consumed := sessionipc.monotonic_millis()
+	if visible_file_entries(home)! != entries { return error('an upload changed the home before local approval') }
+	report('GRAPHICAL SSH file socket consumed with no local save')
+	// The save deadline starts at acknowledgement, shortly after the listener closes.
+	time.sleep(55 * time.second)
+	wait_sharing_record_for(journal, 'screen_share_file_receive_expired', 1, 15_000)!
+	elapsed := sessionipc.monotonic_millis() - consumed
+	if elapsed < 58_000 || elapsed > 70_000 || os.exists(upload)
+		|| os.read_file(active)!.trim_space() != uid.str() || visible_file_entries(home)! != entries {
+		return error('expiry did not preserve the active desktop and unchanged home at ${elapsed} ms')
+	}
+	report('GRAPHICAL SSH acknowledged upload expired with the desktop seat active')
+	wait_path(upload, true, sessionipc.monotonic_millis() + 15_000)!
+	if visible_file_entries(home)! != entries { return error('a stale acceptance published the expired file') }
+	report('GRAPHICAL SSH local file consent opened again')
+	wait_path(saved, true, sessionipc.monotonic_millis() + 20_000)!
+	info := os.lstat(saved)!
+	if info.uid != uid || info.mode & 0o777 != 0o600
+		|| os.read_file(saved)! != '\x00replacement incoming file\xff\n' {
+		return error('the saved upload did not match the independently approved bytes or permissions')
+	}
+	report('GRAPHICAL SSH saved only the separately approved replacement bytes')
+	check_sharing_journal(active, uid, journal, ['screen_share_started', 'screen_share_handshake_completed',
+		'screen_share_file_receive_approved', 'screen_share_file_receive_expired',
+		'screen_share_file_receive_approved', 'screen_share_file_receive_saved', 'screen_share_stopped',
+		'screen_share_stopped_session_switch'])!
+	mut expected_entries := entries.clone()
+	expected_entries << 'new'
+	expected_entries.sort()
+	if os.exists(upload) || visible_file_entries(home)! != expected_entries {
+		return error('file expiry and lock left an upload endpoint or unexpected destination')
+	}
+	report('GRAPHICAL SSH owner-only journal contains one file expiry and one separate save')
+}
+
 fn sharing_records(journal string) ![]string {
 	contents := os.read_file(journal)!
 	// Ignore a line that was still being appended when the polling read ran.
@@ -740,7 +787,7 @@ fn graphical_local_stop(path string, active string, manager int, uid u32) ! {
 
 fn graphical_share(uid u32) ! {
 	configure_graphical_password()!
-	$if graphical_ssh_file_send ? || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? || graphical_ssh_reload ? || graphical_ssh_stop_paused ? {
+	$if graphical_ssh_file_send ? || graphical_ssh_cancel_transfers ? || graphical_ssh_pause_audio ? || graphical_ssh_pause_clipboard ? || graphical_ssh_pause_file ? || graphical_ssh_expire_file_receive ? || graphical_ssh_expire_view ? || graphical_ssh_expire_control ? || graphical_ssh_reinvite_pending ? || graphical_ssh_reload ? || graphical_ssh_stop_paused ? {
 		// QMP captures the desktop after RFB sends the frame. Hide clock
 		// seconds in fixtures that compare every pixel across those captures.
 		preferences := '/home/${owner}/.vinix-desktop-settings'
@@ -788,6 +835,8 @@ fn graphical_share(uid u32) ! {
 			graphical_expire_control(active, uid)!
 		} $else $if graphical_ssh_file ? {
 			graphical_file(path, active, uid, false)!
+		} $else $if graphical_ssh_expire_file_receive ? {
+			graphical_file_receive_expiry(path, active, uid)!
 		} $else $if graphical_ssh_file_send ? {
 			mode := $if graphical_ssh_pause_file_send ? { GraphicalOutgoingFileMode.paused }
 				$else $if graphical_ssh_expire_file_send ? { GraphicalOutgoingFileMode.expiring }

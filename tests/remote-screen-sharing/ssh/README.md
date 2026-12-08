@@ -379,6 +379,22 @@ exact. Local lock closes the viewer while OpenSSH stays connected and
 discards the second upload without saving it. The owner-only journal records
 two approvals and one save between pause and resume, followed by the stop.
 
+### Expire an unsaved incoming file
+
+Use `--expire-file-receive` with packaged OpenSSH, host curl, and a current
+desktop. The ordinary account approves one upload, receives HTTP 204, and
+opens **Save received file**. It types a destination and leaves the picker
+open through the 60-second save deadline. The pending RFB request stays
+silent while the picker is visible. Expiry dismisses the picker, keeps the
+seat and SSH viewer connected, and answers the same request with the
+picker-free desktop. A stale Enter and a replay leave the destination absent.
+
+A fresh **Receive a file** approval accepts a different upload. The guest
+checks that the replacement alone reached the locally chosen destination
+with mode `0600`, then verifies viewer EOF at local lock while the pinned
+SSH forwards stay connected. The owner-only journal has exactly two file
+approvals, one expiry, and one save, with fixed fields.
+
 ### One-shot outgoing file
 
 Use `--file-send` with host curl and a desktop build that supports outgoing
