@@ -40,6 +40,7 @@ pub:
 	guest_agent      bool
 	guest_agent_timeout_seconds int = 5
 	serial_console   bool
+	disable_vga      bool @[omitempty]
 	start_paused     bool
 	execution_snapshots bool
 	execution_snapshot_timeout_seconds ?int
@@ -94,6 +95,9 @@ fn validate_settings(config Config) ! {
 	}
 	if config.guest_agent_timeout_seconds < 1 || config.guest_agent_timeout_seconds > 120 {
 		return error('guest_agent_timeout_seconds must be between 1 and 120')
+	}
+	if config.disable_vga && (config.architecture != 'x86_64' || !config.serial_console) {
+		return error('disable_vga requires x86_64 with serial_console enabled')
 	}
 	if config.disk_bus != 'virtio' && (config.disk_bus != 'sata' || config.architecture != 'x86_64') {
 		return error('disk bus must be virtio or x86_64 SATA')
@@ -265,6 +269,7 @@ fn boot_arguments_files(config Config, state string, install bool, vars string, 
 	} else {
 		result << ['-serial', 'file:${serial_log}']
 	}
+	if config.disable_vga { result << ['-vga', 'none'] }
 	if config.architecture == 'aarch64' { result << ['-device', 'ramfb'] }
 	if config.start_paused { result << '-S' }
 	if config.network {

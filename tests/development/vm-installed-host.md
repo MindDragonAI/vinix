@@ -223,6 +223,10 @@ the Q35 AHCI controller and load Alpine's AHCI driver at boot. The target
 disk remains VirtIO. The fixture follows new serial output while waiting for
 markers, including markers split across reads.
 
+Append `--no-vga` at the end of the optical stager command to omit the
+x86-64 guest's VGA device. Its GRUB terminal and Linux UART continue to use
+the managed serial socket.
+
 Use `--early-console --explicit-modloop --sata-optical` to give Alpine's
 OpenRC service the exact `/boot/modloop-virt` path on the read-only boot
 media. The stager requires that image on the pinned ISO and changes the

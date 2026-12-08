@@ -9,7 +9,7 @@ import tools.development.devcore
 import tools.development.vmcore
 import tools.development.vmfixture.guestsetup
 
-const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256 | --direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT CLIENT_SHA256 | [--early-console [--debug-init]] [--explicit-modloop] [--sata-optical] | --early-console --explicit-modloop --trace-coldplug --sata-optical]'
+const usage = 'Usage: installed-x86-stage VERIFIED_APKS APK_TREE_SHA256 ALPINE_VIRT_ISO ISO_SHA256 OVMF_CODE CODE_SHA256 OVMF_VARS VARS_SHA256 NEW_STATE [--direct-probe | --direct-agent VERIFIED_AGENT_REPO REPO_SHA256 | --direct-network VERIFIED_GUEST_REPO REPO_SHA256 VERIFIED_SSH_CLIENT CLIENT_SHA256 | [--early-console [--debug-init]] [--explicit-modloop] [--sata-optical] [--no-vga] | --early-console --explicit-modloop --trace-coldplug --sata-optical [--no-vga]]'
 const probe_cmdline = 'console=ttyS0,115200 earlycon=uart8250,io,0x3f8,115200n8 nokaslr rdinit=/init panic=1'
 const coldplug_overlay_name = 'vinix-coldplug.apkovl.tar.gz'
 
@@ -193,8 +193,10 @@ fn stage_direct_probe(alpine string, root string, state string, agent_repo devco
 
 fn stage(args []string) ! {
 	if args.len < 9 { return error(usage) }
-	sata_optical := args.len > 9 && args.last() == '--sata-optical'
-	sata_end := args.len - int(sata_optical)
+	disable_vga := args.len > 9 && args.last() == '--no-vga'
+	vga_end := args.len - int(disable_vga)
+	sata_optical := vga_end > 9 && args[vga_end - 1] == '--sata-optical'
+	sata_end := vga_end - int(sata_optical)
 	trace_coldplug := sata_end > 9 && args[sata_end - 1] == '--trace-coldplug'
 	optical_end := sata_end - int(trace_coldplug)
 	explicit_modloop := optical_end > 9 && args[optical_end - 1] == '--explicit-modloop'
@@ -209,7 +211,8 @@ fn stage(args []string) ! {
 	agent_repo := if agent { devcore.Pin{os.real_path(options[1]), options[2]} } else { devcore.Pin{} }
 	client := if network { devcore.Pin{os.real_path(options[3]), options[4]} } else { devcore.Pin{} }
 	direct := agent || options == ['--direct-probe'] && !optical
-	if !direct && options !in [[]string{}, ['--early-console'], ['--early-console', '--debug-init']] {
+	if (direct && disable_vga) || (!direct && options !in [[]string{}, ['--early-console'],
+		['--early-console', '--debug-init']]) {
 		return error(usage)
 	}
 	apks := devcore.Pin{os.real_path(args[0]), args[1]}
@@ -310,6 +313,7 @@ fn stage(args []string) ! {
 		firmware_vars:  devcore.Pin{'/opt/vars.fd', vars.sha256}
 		jit:            true
 		serial_console: !direct || agent
+		disable_vga:    disable_vga
 		guest_agent:    agent
 		network:        network
 		ssh_port:       if network { guestsetup.installed_port } else { 0 }

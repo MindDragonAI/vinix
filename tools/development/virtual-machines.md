@@ -202,7 +202,9 @@ managed disk. The default `installer_bus` is `virtio-scsi`. For x86-64 installer
 that need AHCI, set `"installer_bus": "sata"`. The optical bus is independent of
 `disk_bus`, so the managed disk can use VirtIO or a separate SATA port.
 For a serial install, select media with the chosen guest storage drivers and
-serial support in its bootloader and installer.
+serial support in its bootloader and installer. For an x86-64 VM with
+`"serial_console": true`, set `"disable_vga": true` to omit Q35's default VGA
+device. This setting is part of the execution snapshot hardware layout.
 [QEMU device boot order](https://www.qemu.org/docs/master/system/bootindex.html)
 
 ```

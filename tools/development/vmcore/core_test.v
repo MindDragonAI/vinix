@@ -44,6 +44,32 @@ fn test_vm_disk_bus_defaults_to_virtio_and_supports_x86_sata() ! {
 	assert false, 'AArch64 VM accepted a Q35 SATA device'
 }
 
+fn test_x86_serial_console_can_omit_the_default_vga_device() ! {
+	legacy := json2.decode[Config]('{"architecture":"x86_64","serial_console":true,'
+		+ '"execution_snapshots":true}', strict: true)!
+	serial_only := Config{...legacy, disable_vga: true}
+	validate_settings(serial_only)!
+	assert !json2.encode(legacy).contains('disable_vga')
+	assert json2.decode[Config](json2.encode(serial_only), strict: true)!.disable_vga
+	assert vm_layout(serial_only) != vm_layout(legacy)
+	for install in [false, true] {
+		default_args := boot_arguments(legacy, '/tmp/vinix-vm', install)!
+		args := boot_arguments(serial_only, '/tmp/vinix-vm', install)!
+		index := args.index('-vga')
+		assert index >= 0 && args[index + 1] == 'none'
+		assert args[..index] == default_args[..index]
+		assert args[index + 2..] == default_args[index..]
+	}
+	for invalid in [Config{...serial_only, architecture: 'aarch64'},
+		Config{...serial_only, serial_console: false}] {
+		validate_settings(invalid) or {
+			assert err.msg().contains('disable_vga')
+			continue
+		}
+		return error('accepted disable_vga without an x86 serial console')
+	}
+}
+
 fn test_execution_snapshot_deadlines_validate_and_keep_existing_layouts() ! {
 	legacy := json2.decode[Config]('{"architecture":"aarch64","execution_snapshots":true}', strict: true)!
 	assert legacy.execution_snapshot_timeout() == 120

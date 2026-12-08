@@ -50,7 +50,7 @@ fn installer_cli(root string) !string {
 	return cli
 }
 
-fn check_install_media(state string, attached bool) ! {
+fn check_install_devices(state string, attached bool, disable_vga bool) ! {
 	mut monitor := qmpclient.connect_checked(os.real_path(state) + '/qmp.sock',
 		time.sys_mono_now() + u64(5 * time.second), unsafe { nil })!
 	defer { monitor.close() }
@@ -67,6 +67,15 @@ fn check_install_media(state string, attached bool) ! {
 		}
 	}
 	assert present == attached, blocks.str()
+	if disable_vga {
+		buses := monitor.request('query-pci', {})!.as_array()
+		for bus in buses {
+			for device in bus.as_map()['devices']!.as_array() {
+				class := device.as_map()['class_info']!.as_map()['class']!.i64()
+				assert class >> 8 != 3, 'unexpected PCI display controller: ${device}'
+			}
+		}
+	}
 }
 
 fn wait_for_install_vm(state string) ! {
@@ -123,6 +132,7 @@ fn check_install_boot(architecture string, disk_bus string, installer_bus string
 		installer_iso:  installer_pin(iso)!
 		installer_bus:  installer_bus
 		serial_console: true
+		disable_vga:    architecture == 'x86_64'
 		start_paused:   true
 		qemu:           installer_pin(qemu)!
 		qemu_img:       installer_pin(image_tool)!
@@ -169,7 +179,7 @@ fn check_install_boot(architecture string, disk_bus string, installer_bus string
 			owner.close()
 		}
 		wait_for_install_vm(state)!
-		check_install_media(state, action == 'start-install')!
+		check_install_devices(state, action == 'start-install', config.disable_vga)!
 		assert os.lstat(state + '/serial.sock')!.get_filetype() == .socket
 		control('stop', state)!
 		owner.wait()
