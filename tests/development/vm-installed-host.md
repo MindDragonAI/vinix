@@ -573,6 +573,33 @@ The host `SHA256SUMS` under
 `~/.local/state/vinix/section17-serial-optical.I5CP7u/host` verified with
 SHA-256 `ce31c14d439baa8d5796638f6ea62845b949741eb5d180a3982a76648adae3ba`.
 
+#### Installed serial-only SATA replay
+
+On 8 December 2026, the manager from `4c91e67e1` used `disable_vga` and
+the exact diagnostic ISO from the installed coldplug replay. The fixture
+refused the occupied target, booted the installed disk and checked that
+UID/GID 1000 needed administrator JIT approval to launch signed QEMU
+9.1.2. Alpine Virt 3.22.2 found the SATA CD-ROM and 64 MiB VirtIO disk.
+Its PCI list contained no VGA controller.
+
+Alpine mounted the boot media at kernel time 590.114 seconds and finished
+installing all 28 live-root packages at 717.020 seconds. OpenRC verified
+and mounted the named modloop. The trace showed the USB sysfs search and
+successful `mdev -s`. The first boot reached the 1,800-second login deadline
+at OpenRC's `Loading hardware drivers ...` line. QEMU stopped with exit
+code zero. Serial login and the second cold boot remain open.
+
+Stopped VJFS readback matched the pinned ISO and recorded `disable_vga`.
+Both phase markers were absent. The qcow2 passed `qemu-img check`, and
+`qemu-img dd` and `qemu-io` both confirmed the 512-byte marker sector was
+zero. The compressed outer fixture and stopped disk restored with matching
+SHA-256 digests. A fresh export from the restored disk matched all six
+recovered files and both trace inventories.
+
+The 50-entry `SHA256SUMS` under
+`~/.local/state/vinix/section17-serial-optical.I5CP7u/native` verified with
+SHA-256 `06333c9b904150f4b7ce522ae6d2c44accf66fbb81030caceef9b6b2c5bd60d7`.
+
 ## x86-64 direct Linux persistence
 
 Use the inputs from the x86-64 installed VM media check and pass
