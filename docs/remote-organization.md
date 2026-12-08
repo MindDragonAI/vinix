@@ -290,6 +290,36 @@ Malformed or untrusted certificates and accounts without enrollment exit
 with an error. The command leaves enrollment intact and emits no certificate
 or public-key bytes.
 
+### Review renewal for selected fleet certificates
+
+On the workstation, use an [approved fleet directory receipt](#review-ssh-enrollment-across-pinned-hosts)
+and nominate the public certificates you want to review. Supply a horizon in
+seconds and one to 128 `HOST_ALIAS ACCOUNT CERTIFICATE` triples. Each host
+and account pair may appear once.
+
+```sh
+umask 077
+/tmp/vinix-ssh-directory --review-fleet-renewals nightly-ssh-review \
+    "$approved_receipt_sha256" 3600 \
+    lab-one alice alice.work-cert.pub lab-two bob bob.work-cert.pub > renewals.json
+```
+
+Each nomination must have a matching directory principal in the approved
+receipt. The command checks the Ed25519 signature, the recorded user CA
+fingerprint and the exact enrolled principal in each public certificate.
+It uses one workstation timestamp for the entire review and the same
+validity rules and seven-day maximum horizon as the host renewal check.
+
+The private JSON report includes `format`, `receipt_sha256`, and a
+`certificates` array sorted by host and account. Each row has `host`,
+`account` and a `status` object with the fields from the host renewal check.
+The report omits public certificate bytes, certificate paths and principal
+names. An absent or drifted account, unapproved receipt, malformed file or
+invalid signature makes the command exit with status 1 and empty standard
+output. The review runs offline against the recorded enrollment. Verify the
+live enrollment on the pinned host when preflighting a renewed certificate.
+[Fleet certificate renewal qualification](fleet-directory-comparison.md#fleet-certificate-renewal-qualification)
+
 ### Issue and renew on a workstation
 
 Build the workstation command from this checkout. It uses the local

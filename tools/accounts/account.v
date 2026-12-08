@@ -58,7 +58,6 @@ const home_folders = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 
 // Where the desktop kept the one registered person's record and folders.
 const registration_record = '/root/.vinix-user'
 const legacy_homes = '/root/home'
-const max_ssh_renewal_horizon_seconds = u64(7 * 24 * 60 * 60)
 
 struct Tool {
 	root  string
@@ -411,18 +410,6 @@ fn (t Tool) organization_ssh_inventory(fingerprint string) !string {
 	return t.store.organization_ssh_inventory(&db, fingerprint)
 }
 
-fn ssh_renewal_horizon(value string) !u32 {
-	message := 'SSH renewal horizon must be a whole number from 0 to ${max_ssh_renewal_horizon_seconds} seconds'
-	if value.len == 0 || !value.bytes().all(it >= `0` && it <= `9`) {
-		return error(message)
-	}
-	seconds := strconv.parse_uint(value, 10, 32) or { return error(message) }
-	if seconds > max_ssh_renewal_horizon_seconds {
-		return error(message)
-	}
-	return u32(seconds)
-}
-
 fn (t Tool) organization_ssh(command string, args []string) ! {
 	expected := match command {
 		'ssh-enroll' { 3 }
@@ -432,7 +419,11 @@ fn (t Tool) organization_ssh(command string, args []string) ! {
 	if args.len != expected {
 		usage()
 	}
-	horizon := if command == 'ssh-renewal-status-json' { ssh_renewal_horizon(args[1])! } else { u32(0) }
+	horizon := if command == 'ssh-renewal-status-json' {
+		accountcore.parse_ssh_renewal_horizon(args[1])!
+	} else {
+		u32(0)
+	}
 	public_input := match command {
 		'ssh-enroll' { accountcore.read_ssh_ca_fd(0)! }
 		'ssh-check-certificate', 'ssh-renewal-status-json' { accountcore.read_ssh_certificate_fd(0)! }

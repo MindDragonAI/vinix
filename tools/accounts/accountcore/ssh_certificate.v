@@ -4,11 +4,13 @@ module accountcore
 
 import encoding.base64
 import encoding.binary
+import strconv
 import tools.packages.signing
 
 const ssh_user_certificate_algorithm = 'ssh-ed25519-cert-v01@openssh.com'
 const ssh_user_certificate_type = u32(1)
 const max_ssh_certificate_input = 4096
+const max_ssh_renewal_horizon_seconds = u64(7 * 24 * 60 * 60)
 
 pub struct SshCertificateValidity {
 pub:
@@ -29,6 +31,18 @@ pub:
 	horizon_seconds   u32
 	remaining_seconds u64
 	renewal_due       bool
+}
+
+pub fn parse_ssh_renewal_horizon(value string) !u32 {
+	message := 'SSH renewal horizon must be a whole number from 0 to ${max_ssh_renewal_horizon_seconds} seconds'
+	if value.len == 0 || !value.bytes().all(it >= `0` && it <= `9`) {
+		return error(message)
+	}
+	seconds := strconv.parse_uint(value, 10, 32) or { return error(message) }
+	if seconds > max_ssh_renewal_horizon_seconds {
+		return error(message)
+	}
+	return u32(seconds)
 }
 
 enum SshCertificateTimeState {
