@@ -338,6 +338,13 @@ payload to a new owner-only file, and revoked a separate pending upload on
 lock. The other authenticated UID was denied, and locking closed RFB while
 SSH remained connected. [Graphical incoming file qualification](../tests/remote-screen-sharing/ssh/README.md#graphical-incoming-file-qualification)
 
+An acknowledged incoming file has 60 seconds for local saving. Four graphical
+OpenSSH runs across both guest architectures verified that expiry dismisses
+the private Save picker, discards the pending bytes, and resumes the same
+viewer with a picker-free frame. Saving a replacement required fresh local
+approval.
+[Graphical incoming file expiry qualification](remote-screen-sharing.md#graphical-openssh-incoming-file-expiry-qualification)
+
 Graphical guests on both architectures also staged one outgoing file through
 the local picker and fetched its exact bytes through pinned OpenSSH. They
 refused requests before consent, from another UID, on replay and after
@@ -564,6 +571,12 @@ when a thread exits or permission changes. The report contains no task
 identifiers or syscall numbers.
 [Count-only thread group observation qualification](system-diagnostics.md#count-only-thread-group-observation-qualification)
 
+`vinix-admin diagnostics hang-report PID SECONDS` identifies threads that
+were sleeping in the same known syscall at every sample. Both QEMU guests
+matched the private report to the boot, process, and blocked thread identities.
+Thread exit and revoked access produced no report.
+[Persistent syscall wait qualification](user-stack-symbolization.md#8-december-2026-hang-report-qualification)
+
 `vinix-admin diagnostics process-page-faults-json PID` and
 `process-page-faults-delta-json PID SECONDS` report minor and major faults
 for the same verified live process. Both guest architectures matched the
@@ -699,6 +712,12 @@ signed memory and swap changes and counts new memory limit and OOM events for
 the verified group. The report preserves measured zeroes and omits fields
 whose controls could not be verified at both samples.
 [Process group memory interval qualification](system-diagnostics.md#process-group-memory-interval-qualification)
+
+The two group memory commands also report the charged bytes with nonresident
+anonymous backing. Both QEMU guests matched the cumulative and signed interval
+readings to `memory.stat` through pageout and unmap. A substituted control
+withheld the breakdown, and kernels that lack the field omit it.
+[Paged anonymous diagnostics qualification](system-diagnostics.md#paged-anonymous-diagnostics-qualification)
 
 `vinix-admin diagnostics process-group-topology-json PID` reports descendant
 groups, topology limits, subtree population, and the local and effective
@@ -2229,6 +2248,14 @@ Retained OpenSSH and TLS LDAP captures from both architectures passed.
 [Repeated directory count qualification](fleet-directory-comparison.md#repeated-directory-count-export-qualification)
 
 ## Release verification
+
+The AArch64 and AMD64 base userland builders verify the Alpine repository
+indexes with the pinned key for the target architecture. They authenticate
+every selected toolchain and utilities APK before replacing the staged
+userland and use the same verified archives for the provenance receipt.
+Independent offline replays produced byte-identical output on each architecture
+and refused a changed index or APK before extraction.
+[Base toolchain and utilities authentication qualification](alpine-userland-provenance.md#base-toolchain-and-utilities-authentication-qualification)
 
 `vinix-system-update compare-bootloader` compares Limine source and archive
 pins, EFI loader origin, license and notice files, and shipped file hashes

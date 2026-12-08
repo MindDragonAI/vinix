@@ -1183,6 +1183,25 @@ all 139 typed entries, including six verified guest executables. It is at
 `~/.local/state/vinix/section18-group-memory-interval.OAAdvV/process-group-memory-interval.tar.gz`
 with SHA-256 `2f67fef885f1e90872ad7097cc2e13c60c2b55d99fc40474a96cf67686be6c93`.
 
+#### Paged anonymous diagnostics qualification
+
+Revision `5ec1df0aa` passed all 34 native diagnostics, administrative CLI,
+and cgroup reader test files. Three focused files also passed AddressSanitizer
+and UndefinedBehaviorSanitizer. The tests distinguished measured zeroes from
+an unavailable `anon_paged` field.
+
+Both AArch64 HVF and x86-64 TCG guests matched the cumulative report and
+the signed interval increases and decreases to `memory.stat` through pageout
+and unmap of a 256 KiB mapping in a descendant group. Both checked a same-device
+bind over `memory.stat`, ordinary-account access, and the existing group report,
+OOM and pressure checks. All six runs recorded guest-initiated QMP shutdowns.
+Initial AArch64 builds lacked Linux headers or compiler runtime files. The
+successful replay used the retained native musl sysroot and Homebrew Clang.
+
+The archive and a fresh restoration matched all 119 typed entries. The archive
+is at `~/.local/state/vinix/section18-paged-diagnostics.Ecqv5O/paged-anonymous-diagnostics.tar.gz`
+with SHA-256 `41c969a62a59c35bc591a066d7e543fa4bdfc3613c58297d696f71d1e57647b1`.
+
 ### Read a process group's topology and freeze state
 
 ```sh
