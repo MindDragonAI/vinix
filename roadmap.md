@@ -3344,6 +3344,10 @@ records the native workflows and the remaining acceptance gates.
   uses Alpine's `noautodetect` boot option after explicitly loading the
   required modules. Two macOS-hosted boots reached login and verified the
   same read-only ISO, clean shutdown and exact disk sector.
+  The [installed explicit-driver replay](tests/development/vm-installed-host.md#installed-explicit-optical-drivers-replay)
+  completed the local filesystem mounts after skipping hardware autodetection.
+  The first boot timed out before serial login. Stopped-disk checks found a
+  clean qcow2 and an empty marker sector.
   The [direct Linux boot](tests/development/vm-installed-host.md#installed-x86-64-replay)
   started Alpine through signed QEMU as UID/GID 1000 on installed x86-64
   Vinix and verified a VirtIO disk write across two cold host boots. The
