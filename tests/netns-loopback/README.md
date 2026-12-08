@@ -13,25 +13,30 @@ over the socket's namespace at both open and send. The operation works
 before the new user namespace's ID maps are written, as in bubblewrap.
 Vinix publishes the change only after any reply fits in the socket queue.
 
-A private network namespace supports IPv4 UDP through loopback after the
-link comes up and has an IPv4 address. Each namespace has its own port
-bindings and ephemeral ports. A UDP socket stays with the namespace
-where it opened, including across descriptor inheritance and `unshare`.
+A private network namespace supports IPv4 UDP through loopback when the
+link is up and has an IPv4 address. IPv6 UDP uses `::1` whenever the link
+is up, including after the IPv4 address is removed. Private IPv6 sockets
+are IPv6-only. Their port bindings are separate from IPv4 bindings, and
+each namespace selects its own ephemeral ports. A UDP socket stays with
+the namespace where it opened, including across descriptor inheritance
+and `unshare`.
 `SIOCSIFFLAGS` on that socket can set loopback's up flag when the caller
 has `CAP_NET_ADMIN` over the socket's namespace.
 The receive queue accounts for both datagram bytes and allocator rounding.
-External routing, TCP, IPv6 packet delivery and veth remain open.
+External routing, dual-stack sockets, TCP, multicast and veth remain open.
 
 [Linux loopback device initialization](https://codebrowser.dev/linux/linux/drivers/net/loopback.c.html#loopback_net_init)
 [Linux IPv4 loopback address configuration](https://codebrowser.dev/linux/linux/net/ipv4/devinet.c.html#L1610)
 [Linux netlink capabilities](https://codebrowser.dev/linux/linux/net/netlink/af_netlink.c.html#__netlink_ns_capable)
 [Linux UDP socket behavior](https://man7.org/linux/man-pages/man7/udp.7.html)
+[Linux IPv6 socket options](https://github.com/torvalds/linux/blob/master/net/ipv6/ipv6_sockglue.c)
 [Linux interface ioctls](https://man7.org/linux/man-pages/man7/netdevice.7.html)
 
 Build each kernel in an isolated worktree. Run the native fixture with fresh
 state directories. It drops to UID/GID 1000 before creating the two private
 namespaces. The Linux control runs the same fixture ELF as `/sbin/init` with
-`--reference` on a disposable ext4 root.
+`--reference` on a disposable root. The initramfs reference uses the same
+ELF as `/init` with `rdinit=/init -- --reference` on the command line.
 
 ```sh
 v -cc cc -path '@vlib|@vmodules|tests/hardware-platform' run \
@@ -96,3 +101,30 @@ user-namespace regression fixtures. The archive at
 patch against `7ae2dc479`. Extracting `qualification.tar.zst` reproduced all
 83 entries in `contents.sha256`. The `SHA256SUMS` digest is
 `d3e23a57f3127da7a0c6ddfb7f209b73834616958db932211439e459fe42158c`.
+
+## Private IPv6 UDP qualification
+
+AArch64 HVF and x86-64 TCG verified `::1` delivery and address reporting,
+IPv6 UDP availability after a link change, and delivery after the IPv4
+address was removed. The host and both private namespaces used the same
+UDP port in both address families. Each private socket reused its
+creation namespace after `unshare`. The fixture verified wildcard binds,
+connected sender and receiver addresses, refusal of IPv4-mapped and
+non-loopback destinations, and the 65,527-byte IPv6 UDP payload limit.
+The exact fixture ELFs passed the common cases on the matching Alpine
+Linux 6.12.51 kernels with `IPV6_V6ONLY` explicitly enabled.
+
+Both Vinix kernels passed signed stock rootless `crun` create, state,
+forced delete and run. The two native churn batches each included 100
+IPv4 and 100 IPv6 exchanges with queued records remaining at close. Live
+slab objects, large allocation pages and the write-after-free counter
+stayed flat. The allocation scan matched all 201 baseline counts and
+164 pre-existing allowlist exceptions.
+
+Stopped media readback matched both kernels, both fixture ELFs and the
+rootless `crun` runtime and bundle. The Linux initramfs readbacks matched
+the same fixture ELFs. The evidence under
+`~/.local/state/vinix/section17-private-ipv6-udp.J4T4GW` records the source
+patch against `293c64e1c`. Extracting `qualification.tar.zst` reproduced all
+56 entries in `contents.sha256`. The `SHA256SUMS` digest is
+`441ccfc82518697d93bc390dbbdc384bb8ea5e0928d217ee37b7c8e16be7b673`.

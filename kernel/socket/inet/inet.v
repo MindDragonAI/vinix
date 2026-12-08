@@ -1169,6 +1169,10 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 			sock_pub.so_protocol { return this.protocol }
 			else {}
 		}
+	} else if this.private_udp != unsafe { nil } {
+		if level == ipproto_ipv6 && this.family == sock_pub.af_inet6 && optname == ipv6_v6only {
+			return 1
+		}
 	} else if level == ipproto_ipv6 && this.family == sock_pub.af_inet6
 		&& (optname == ipv6_v6only || optname == ipv6_unicast_hops) {
 		mut value := i32(0)
@@ -1178,7 +1182,7 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 		if ret == 0 { return int(value) }
 		set_error(ret)
 		return none
-	} else if this.private_udp == unsafe { nil } && this.is_recverr_option(level, optname) {
+	} else if this.is_recverr_option(level, optname) {
 		return this.recverr
 	}
 	if this.private_udp != unsafe { nil } {
@@ -1198,6 +1202,18 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 
 fn (mut this InetSocket) setsockopt(_handle voidptr, level int, optname int, value int) ? {
 	if this.private_udp != unsafe { nil } {
+		if level == ipproto_ipv6 && this.family == sock_pub.af_inet6 && optname == ipv6_v6only {
+			net_lock.acquire()
+			bound := this.private_udp.local.port != 0
+			net_lock.release()
+			if bound {
+				errno.set(errno.einval)
+				return none
+			}
+			if value != 0 { return }
+			errno.set(errno.eopnotsupp)
+			return none
+		}
 		errno.set(errno.enoprotoopt)
 		return none
 	}

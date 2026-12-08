@@ -18,10 +18,12 @@ fn main() {
 			required: [
 				'HWTEST START netns-loopback',
 				'HWTEST CASE private loopback flags and addresses',
+				'HWTEST CASE IPv6 UDP ::1 availability follows the namespace link',
 				'HWTEST CASE UDP loopback datagrams and connected peer filtering',
 				'HWTEST CASE UDP ioctl changes loopback with namespace capability',
 				'HWTEST CASE route socket retains its network namespace',
 				'HWTEST CASE UDP sockets retain their network namespace and isolate ports',
+				'HWTEST CASE IPv6 UDP isolates ports by family and creation namespace',
 				'HWTEST CASE UDP maximum datagram and receive queue budget',
 				'HWTEST UDP SLABS BEFORE',
 				'HWTEST UDP SLABS AFTER',

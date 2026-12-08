@@ -113,7 +113,8 @@ pub fn is_structured_ip_option(level int, option int) bool {
 }
 
 pub fn (mut this InetSocket) set_structured_ip_option(level int, option int, value u64, length u32) ? {
-	if this.private_udp != unsafe { nil } {
+	if this.private_udp != unsafe { nil }
+		&& (this.family != sock_pub.af_inet6 || level != ipproto_ipv6 || option != ipv6_v6only) {
 		errno.set(errno.enoprotoopt)
 		return none
 	}
