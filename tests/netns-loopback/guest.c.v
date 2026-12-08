@@ -41,6 +41,7 @@ fn C.connect(i32, voidptr, u32) i32
 fn C.getsockname(i32, voidptr, &u32) i32
 fn C.getpeername(i32, voidptr, &u32) i32
 fn C.htonl(u32) u32
+fn C.htons(u16) u16
 fn C.sendto(i32, voidptr, uint, i32, voidptr, u32) i64
 fn C.recvfrom(i32, voidptr, uint, i32, voidptr, voidptr) i64
 fn C.recvmsg(i32, &C.msghdr, i32) i64
@@ -332,13 +333,17 @@ fn udp_readable(fd i32) ! {
 }
 
 fn udp_receive(fd i32, data string) !C.sockaddr_in {
+	return udp_receive_from(fd, data, 0x7f000001)
+}
+
+fn udp_receive_from(fd i32, data string, host u32) !C.sockaddr_in {
 	udp_readable(fd)!
 	mut packet := [64]u8{}
 	mut source := C.sockaddr_in{}
 	mut size := u32(sizeof(C.sockaddr_in))
 	n := C.recvfrom(fd, &packet[0], packet.len, C.MSG_DONTWAIT, voidptr(&source), &size)
 	require(n == data.len && size == sizeof(C.sockaddr_in) && source.sin_family == C.AF_INET
-		&& source.sin_port != 0 && source.sin_addr.s_addr == C.htonl(0x7f000001),
+		&& source.sin_port != 0 && source.sin_addr.s_addr == C.htonl(host),
 		'UDP datagram length and loopback source')!
 	for index, byte in data {
 		require(packet[index] == byte, 'UDP datagram bytes')!
@@ -438,18 +443,27 @@ fn udp6_v6only(fd i32, value i32) i32 {
 	return C.setsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&value), sizeof(i32))
 }
 
+fn check_udp6_v6only(fd i32, expected i32) ! {
+	mut value := i32(-1)
+	mut size := u32(sizeof(i32))
+	require(C.getsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&value), &size) == 0
+		&& size == sizeof(i32) && value == expected, 'IPv6 UDP mode matches IPV6_V6ONLY')!
+}
+
 fn udp6_socket(default_v6only bool) !i32 {
 	fd := C.socket(C.AF_INET6, C.SOCK_DGRAM | C.SOCK_CLOEXEC, C.IPPROTO_UDP)
 	require(fd >= 0, 'IPv6 UDP socket')!
-	mut value := i32(-1)
-	mut size := u32(sizeof(i32))
 	if default_v6only {
-		require(C.getsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&value), &size) == 0
-			&& size == sizeof(i32) && value == 1, 'private IPv6 socket starts in IPv6-only mode')!
-		require(udp6_v6only(fd, 0) == -1 && errnum() == C.EOPNOTSUPP,
-			'private IPv6 socket refuses dual-stack mode')!
+		check_udp6_v6only(fd, 1)!
 	}
 	require(udp6_v6only(fd, 1) == 0, 'select IPv6-only UDP before binding')!
+	return fd
+}
+
+fn udp_dual_socket() !i32 {
+	fd := udp6_socket(false)!
+	require(udp6_v6only(fd, 0) == 0, 'select IPv6 dual-stack UDP before binding')!
+	check_udp6_v6only(fd, 0)!
 	return fd
 }
 
@@ -461,13 +475,37 @@ fn udp6_address(port u16, loopback bool) C.sockaddr_in6 {
 	return address
 }
 
-fn udp6_check_name(address &C.sockaddr_in6, size u32, port u16, loopback bool) ! {
+fn udp_mapped_address(port u16, host u32) C.sockaddr_in6 {
+	mut address := udp6_address(port, false)
+	address.sin6_addr.s6_addr[10] = 0xff
+	address.sin6_addr.s6_addr[11] = 0xff
+	for index in 0 .. 4 {
+		address.sin6_addr.s6_addr[12 + index] = u8(host >> (24 - index * 8))
+	}
+	return address
+}
+
+fn check_udp6_endpoint(address &C.sockaddr_in6, size u32, expected &C.sockaddr_in6) ! {
 	require(size == sizeof(C.sockaddr_in6) && address.sin6_family == C.AF_INET6
-		&& address.sin6_port == port && address.sin6_scope_id == 0, 'IPv6 address family, port and scope')!
+		&& address.sin6_port == expected.sin6_port && address.sin6_scope_id == 0,
+		'IPv6 address family, port and scope')!
 	for index in 0 .. 16 {
-		require(address.sin6_addr.s6_addr[index] == if loopback && index == 15 { u8(1) } else { u8(0) },
+		require(address.sin6_addr.s6_addr[index] == expected.sin6_addr.s6_addr[index],
 			'IPv6 sockaddr contains the exact address')!
 	}
+}
+
+fn udp6_check_name(address &C.sockaddr_in6, size u32, port u16, loopback bool) ! {
+	expected := udp6_address(port, loopback)
+	check_udp6_endpoint(address, size, &expected)!
+}
+
+fn check_udp6_socket_name(fd i32, peer bool, expected &C.sockaddr_in6) ! {
+	mut address := C.sockaddr_in6{}
+	mut size := u32(sizeof(C.sockaddr_in6))
+	result := if peer { C.getpeername(fd, voidptr(&address), &size) } else { C.getsockname(fd, voidptr(&address), &size) }
+	require(result == 0, 'read IPv6 socket name')!
+	check_udp6_endpoint(&address, size, expected)!
 }
 
 fn udp6_send(fd i32, address &C.sockaddr_in6, data string) i64 {
@@ -475,13 +513,18 @@ fn udp6_send(fd i32, address &C.sockaddr_in6, data string) i64 {
 }
 
 fn udp6_receive(fd i32, payload string) !C.sockaddr_in6 {
+	return udp6_receive_from(fd, payload, false)
+}
+
+fn udp6_receive_from(fd i32, payload string, mapped bool) !C.sockaddr_in6 {
 	udp_readable(fd)!
 	mut packet := [40]u8{}
 	mut address := C.sockaddr_in6{}
 	mut size := u32(sizeof(C.sockaddr_in6))
 	n := C.recvfrom(fd, &packet[0], packet.len, C.MSG_DONTWAIT, voidptr(&address), &size)
 	require(n == payload.len && address.sin6_port != 0, 'IPv6 datagram length and source port')!
-	udp6_check_name(&address, size, address.sin6_port, true)!
+	expected := if mapped { udp_mapped_address(address.sin6_port, 0x7f000001) } else { udp6_address(address.sin6_port, true) }
+	check_udp6_endpoint(&address, size, &expected)!
 	for index, byte in payload {
 		require(packet[index] == byte, 'IPv6 datagram bytes')!
 	}
@@ -489,11 +532,7 @@ fn udp6_receive(fd i32, payload string) !C.sockaddr_in6 {
 }
 
 fn udp6_connect(receiver i32, sender i32, address &C.sockaddr_in6, reference bool) ! {
-	mut mapped := udp6_address(address.sin6_port, false)
-	mapped.sin6_addr.s6_addr[10] = 0xff
-	mapped.sin6_addr.s6_addr[11] = 0xff
-	mapped.sin6_addr.s6_addr[12] = 127
-	mapped.sin6_addr.s6_addr[15] = 1
+	mapped := udp_mapped_address(address.sin6_port, 0x7f000001)
 	address_size := u32(sizeof(C.sockaddr_in6))
 	require(C.connect(sender, voidptr(&mapped), address_size) == -1 && errnum() == C.ENETUNREACH,
 		'IPv6-only UDP refuses an IPv4-mapped peer')!
@@ -540,6 +579,105 @@ fn udp6_maximum(receiver i32, sender i32, address &C.sockaddr_in6) ! {
 		&& byte == `v`, 'read maximum-sized IPv6 UDP payload length and first byte')!
 }
 
+fn bind_dual_wildcard(port u16) !i32 {
+	fd := udp_dual_socket()!
+	address := udp6_address(port, false)
+	require(C.bind(fd, voidptr(&address), sizeof(C.sockaddr_in6)) == 0, 'bind dual-stack UDP wildcard')!
+	check_udp6_socket_name(fd, false, &address)!
+	require(udp6_v6only(fd, 1) == -1 && errnum() == C.EINVAL, 'UDP mode is fixed after dual-stack bind')!
+	check_udp6_v6only(fd, 0)!
+	return fd
+}
+
+fn udp_dual_conflicts(port u16) ! {
+	v4 := udp_socket(0)!
+	defer { C.close(v4) }
+	dual := udp_dual_socket()!
+	defer { C.close(dual) }
+	v6 := udp6_socket(false)!
+	defer { C.close(v6) }
+	v4_address := udp_loopback(port)
+	v6_address := udp6_address(port, true)
+	size6 := u32(sizeof(C.sockaddr_in6))
+	require(C.bind(v4, voidptr(&v4_address), sizeof(C.sockaddr_in)) == -1 && errnum() == C.EADDRINUSE,
+		'dual-stack wildcard reserves IPv4 port')!
+	require(C.bind(v6, voidptr(&v6_address), size6) == -1 && errnum() == C.EADDRINUSE,
+		'dual-stack wildcard reserves IPv6 port')!
+	local4 := udp_loopback(0)
+	require(C.bind(v4, voidptr(&local4), sizeof(C.sockaddr_in)) == 0, 'bind separate IPv4 UDP port')!
+	name4 := udp_name(v4, false)!
+	wildcard := udp6_address(name4.sin_port, false)
+	require(C.bind(dual, voidptr(&wildcard), size6) == -1 && errnum() == C.EADDRINUSE,
+		'IPv4 bind reserves against a subsequent dual-stack wildcard')!
+	check_udp6_v6only(dual, 0)!
+	mapped := udp_mapped_address(name4.sin_port, 0x7f000001)
+	require(C.bind(dual, voidptr(&mapped), size6) == -1 && errnum() == C.EADDRINUSE,
+		'mapped bind collides with its exact IPv4 address')!
+	require(C.bind(v6, voidptr(&mapped), size6) == -1 && errnum() == C.EINVAL,
+		'IPv6-only bind refuses a mapped address')!
+	mapped_alias := udp_mapped_address(name4.sin_port, 0x7f000002)
+	require(C.bind(dual, voidptr(&mapped_alias), size6) == 0, 'bind a different mapped IPv4 loopback address')!
+	check_udp6_socket_name(dual, false, &mapped_alias)!
+	native6 := udp6_address(name4.sin_port, true)
+	require(udp6_v6only(v6, 0) == 0 && C.bind(v6, voidptr(&native6), size6) == 0,
+		'native IPv6 loopback bind shares port with IPv4 and mapped binds')!
+	check_udp6_v6only(v6, 1)!
+	require(udp6_send(v6, &mapped_alias, 'v6 only') == -1 && errnum() == C.ENETUNREACH,
+		'IPv6 loopback bind confines the socket to native IPv6')!
+	alias4 := C.sockaddr_in{
+		sin_family: u16(C.AF_INET)
+		sin_port: name4.sin_port
+		sin_addr: C.in_addr{ s_addr: C.htonl(0x7f000002) }
+	}
+	require(udp_send(v4, &alias4, 'alias') == 5, 'deliver IPv4 datagram to its exact mapped address')!
+	udp6_receive_from(dual, 'alias', true)!
+	udp_empty(v4)!
+	require(udp6_send(dual, &mapped, 'alias reply') == 11, 'send from a specifically bound mapped address')!
+	source := udp_receive_from(v4, 'alias reply', 0x7f000002)!
+	require(source.sin_port == name4.sin_port, 'IPv4 receiver observes the mapped socket bound port')!
+}
+
+fn udp_dual_exchange(receiver i32, v4 i32, port u16, host_only u16) ! {
+	v4_address := udp_loopback(port)
+	v6_address := udp6_address(port, true)
+	sender := udp_dual_socket()!
+	defer { C.close(sender) }
+	size6 := u32(sizeof(C.sockaddr_in6))
+	require(udp6_send(sender, &v6_address, 'native') == 6, 'send native IPv6 to dual socket')!
+	udp6_receive(receiver, 'native')!
+	require(udp_send(v4, &v4_address, 'ipv4') == 4, 'send IPv4 to dual socket')!
+	source := udp6_receive_from(receiver, 'ipv4', true)!
+	name4 := udp_name(v4, false)!
+	require(source.sin6_port == name4.sin_port, 'mapped source keeps the IPv4 sender port')!
+	require(udp6_v6only(sender, 1) == -1 && errnum() == C.EINVAL,
+		'UDP mode is fixed after autobind')!
+	outside := udp_mapped_address(port, 0xc0000201)
+	probe := udp_dual_socket()!
+	defer { C.close(probe) }
+	require(C.bind(probe, voidptr(&outside), size6) == -1 && errnum() == C.EADDRNOTAVAIL,
+		'dual socket cannot bind a mapped non-loopback address')!
+	require(udp6_send(sender, &outside, 'unroutable') == -1 && errnum() == C.ENETUNREACH,
+		'dual socket cannot route to a mapped non-loopback destination')!
+	host_target := udp_mapped_address(host_only, 0x7f000001)
+	require(udp6_send(sender, &host_target, 'host only') == 9, 'send mapped UDP to an unbound local port')!
+	udp_empty(receiver)!
+	require(C.connect(receiver, voidptr(&source), size6) == 0, 'connect dual socket to mapped IPv4 sender')!
+	check_udp6_socket_name(receiver, true, &source)!
+	local := udp_mapped_address(port, 0x7f000001)
+	check_udp6_socket_name(receiver, false, &local)!
+	require(C.send(receiver, c'mapped reply', 12, 0) == 12, 'reply to a connected mapped sender')!
+	peer := udp_receive(v4, 'mapped reply')!
+	require(peer.sin_port == port, 'IPv4 receiver observes dual socket source port')!
+	buffer := C.alloca(65508)
+	unsafe { C.memset(buffer, `q`, 65508) }
+	require(C.send(receiver, buffer, 65508, 0) == -1 && errnum() == C.EMSGSIZE,
+		'mapped send observes the IPv4 UDP payload limit')!
+	require(udp6_send(sender, &v6_address, 'wrong family') == 12, 'send native IPv6 to mapped-connected port')!
+	udp_empty(receiver)!
+	require(udp_send(v4, &v4_address, 'connected') == 9, 'send from mapped peer to connected dual socket')!
+	udp6_receive_from(receiver, 'connected', true)!
+}
+
 fn udp_churn() ! {
 	receiver := udp_socket(0)!
 	defer { C.close(receiver) }
@@ -560,14 +698,14 @@ fn udp_churn() ! {
 	udp_receive(receiver, packet)!
 }
 
-fn udp6_churn() ! {
-	receiver := udp6_socket(false)!
+fn udp6_churn(dual bool) ! {
+	receiver := if dual { udp_dual_socket()! } else { udp6_socket(false)! }
 	defer { C.close(receiver) }
-	sender := udp6_socket(false)!
+	sender := if dual { udp_dual_socket()! } else { udp6_socket(false)! }
 	defer { C.close(sender) }
 	mut endpoint := unsafe { &C.sockaddr_in6(C.alloca(sizeof(C.sockaddr_in6))) }
 	address_size := u32(sizeof(C.sockaddr_in6))
-	unsafe { *endpoint = udp6_address(0, true) }
+	unsafe { *endpoint = if dual { udp_mapped_address(0, 0x7f000001) } else { udp6_address(0, true) } }
 	require(C.bind(receiver, voidptr(endpoint), address_size) == 0, 'bind transient IPv6 UDP receiver')!
 	size := unsafe { &u32(C.alloca(sizeof(u32))) }
 	unsafe { *size = address_size }
@@ -577,13 +715,13 @@ fn udp6_churn() ! {
 	for _ in 0 .. 3 {
 		require(udp6_send(sender, endpoint, packet) == packet.len, 'queue transient IPv6 UDP packet')!
 	}
-	udp6_receive(receiver, packet)!
+	udp6_receive_from(receiver, packet, dual)!
 }
 
 fn udp_churn_batch(pairs int) ! {
-	for _ in 0 .. pairs {
+	for index in 0 .. pairs {
 		udp_churn()!
-		udp6_churn()!
+		udp6_churn(index % 2 == 0)!
 	}
 }
 
@@ -632,6 +770,14 @@ fn exercise(serial i32, reference bool) ! {
 	address6 := udp6_address(address.sin_port, true)
 	address_size6 := u32(sizeof(C.sockaddr_in6))
 	require(C.bind(host_udp6, voidptr(&address6), address_size6) == 0, 'bind host IPv6 receiver at the IPv4 port')!
+	host_dual_slot := udp_socket(0)!
+	defer { C.close(host_dual_slot) }
+	require(C.bind(host_dual_slot, voidptr(&initial_address), sizeof(C.sockaddr_in)) == 0, 'bind second host IPv4 receiver')!
+	dual_port := udp_name(host_dual_slot, false)!.sin_port
+	host_only := udp_socket(0)!
+	defer { C.close(host_only) }
+	host_only_target := udp_loopback(C.htons(23456))
+	require(C.bind(host_only, voidptr(&host_only_target), sizeof(C.sockaddr_in)) == 0, 'bind host-only IPv4 receiver')!
 	require(C.unshare(C.CLONE_NEWUSER | C.CLONE_NEWNET) == 0, 'create private user and network namespaces')!
 	first := route_socket()!
 	defer { C.close(first) }
@@ -685,6 +831,8 @@ fn exercise(serial i32, reference bool) ! {
 	udp_datagrams(first_udp, first_sender, &address)!
 	udp_empty(host_udp)!
 	report(serial, 'HWTEST CASE UDP loopback datagrams and connected peer filtering')
+	first_dual := bind_dual_wildcard(dual_port)!
+	defer { C.close(first_dual) }
 
 	require(C.unshare(C.CLONE_NEWNET) == 0, 'create second private network namespace')!
 	second := route_socket()!
@@ -767,6 +915,19 @@ fn exercise(serial i32, reference bool) ! {
 	udp_empty(second_udp6)!
 	report(serial, 'HWTEST CASE IPv6 UDP isolates ports by family and creation namespace')
 	report(serial, 'HWTEST CASE UDP sockets retain their network namespace and isolate ports')
+	second_dual := bind_dual_wildcard(dual_port)!
+	defer { C.close(second_dual) }
+	udp_dual_conflicts(dual_port)!
+	report(serial, 'HWTEST CASE dual-stack UDP wildcard and specific bind conflicts')
+	dual_target := udp_mapped_address(dual_port, 0x7f000001)
+	require(udp6_send(first_dual, &dual_target, 'first dual') == 10, 'inherited dual descriptor sends in its original namespace')!
+	udp6_receive_from(first_dual, 'first dual', true)!
+	udp_empty(second_dual)!
+	udp_dual_exchange(second_dual, second_sender, dual_port, host_only_target.sin_port)!
+	udp_empty(first_dual)!
+	udp_empty(host_dual_slot)!
+	udp_empty(host_only)!
+	report(serial, 'HWTEST CASE dual-stack UDP source names, payload limits and namespace isolation')
 	exercise_udp_churn(serial, reference)!
 
 	set_admin(false)!

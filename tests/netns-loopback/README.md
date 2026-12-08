@@ -16,19 +16,24 @@ Vinix publishes the change only after any reply fits in the socket queue.
 A private network namespace supports IPv4 UDP through loopback when the
 link is up and has an IPv4 address. IPv6 UDP uses `::1` whenever the link
 is up, including after the IPv4 address is removed. Private IPv6 sockets
-are IPv6-only. Their port bindings are separate from IPv4 bindings, and
-each namespace selects its own ephemeral ports. A UDP socket stays with
-the namespace where it opened, including across descriptor inheritance
+default to IPv6-only. Setting `IPV6_V6ONLY=0` before explicit or automatic
+binding enables IPv4-mapped IPv6 addresses for private loopback UDP. A
+dual-stack wildcard bind reserves the port for IPv4 and IPv6. Binds to
+`::1` and to mapped addresses reserve the port only for their respective
+family and address. IPv6 sockets report IPv4 peers as mapped `sockaddr_in6`
+addresses. Each namespace selects its own ephemeral ports. A UDP socket
+stays with the namespace where it opened across descriptor inheritance
 and `unshare`.
 `SIOCSIFFLAGS` on that socket can set loopback's up flag when the caller
 has `CAP_NET_ADMIN` over the socket's namespace.
 The receive queue accounts for both datagram bytes and allocator rounding.
-External routing, dual-stack sockets, TCP, multicast and veth remain open.
+External routing, TCP, multicast and veth remain open.
 
 [Linux loopback device initialization](https://codebrowser.dev/linux/linux/drivers/net/loopback.c.html#loopback_net_init)
 [Linux IPv4 loopback address configuration](https://codebrowser.dev/linux/linux/net/ipv4/devinet.c.html#L1610)
 [Linux netlink capabilities](https://codebrowser.dev/linux/linux/net/netlink/af_netlink.c.html#__netlink_ns_capable)
 [Linux UDP socket behavior](https://man7.org/linux/man-pages/man7/udp.7.html)
+[Linux dual-stack option](https://man7.org/linux/man-pages/man2/IPV6_V6ONLY.2const.html)
 [Linux IPv6 socket options](https://github.com/torvalds/linux/blob/master/net/ipv6/ipv6_sockglue.c)
 [Linux interface ioctls](https://man7.org/linux/man-pages/man7/netdevice.7.html)
 
@@ -128,3 +133,31 @@ the same fixture ELFs. The evidence under
 patch against `293c64e1c`. Extracting `qualification.tar.zst` reproduced all
 56 entries in `contents.sha256`. The `SHA256SUMS` digest is
 `441ccfc82518697d93bc390dbbdc384bb8ea5e0928d217ee37b7c8e16be7b673`.
+
+## Private dual-stack UDP qualification
+
+AArch64 HVF and x86-64 TCG passed wildcard and specific-address bind
+conflicts in both families. The same dual-stack socket received native
+IPv6 and IPv4 UDP and reported the corresponding source addresses and
+ports. A socket bound to `::ffff:127.0.0.2` sent from that exact IPv4
+address. Connected mapped traffic observed the 65,507-byte IPv4 payload
+limit. An inherited dual-stack descriptor kept using its original private
+namespace. Mapped non-loopback addresses were rejected, and a mapped
+send to a host-only port left the inherited host socket empty. Alpine
+Linux 6.12.51 passed the same cases with the identical fixture ELFs and
+explicit settings for both `IPV6_V6ONLY` modes. The earlier Vinix AArch64
+kernel returned `EOPNOTSUPP` when the fixture tried to enable dual stack.
+
+Signed stock rootless `crun` passed create, state, forced delete and run
+on both kernels. Each 200-cycle churn batch included 50 mapped-address
+exchanges with unread datagrams left at close. Live slab objects, large
+allocation pages and writes after free stayed flat on both architectures.
+The allocation scan matched 201 baseline counts and 164 existing
+allowlist exceptions.
+
+Stopped media readback matched both kernels, both native and reference
+fixture ELFs, and the rootless `crun` runtimes and bundles. The archive
+under `~/.local/state/vinix/section17-dual-stack-udp.1ZjGdz` records the
+tested source patch against `9c066de12`. Extracting `qualification.tar.zst`
+reproduced all 50 entries in `contents.sha256`. The `SHA256SUMS` digest is
+`6f0360739d6800cafdb875e879bd992804ec64f22a948aecf789f2e07de00410`.

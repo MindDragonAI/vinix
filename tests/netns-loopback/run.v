@@ -24,6 +24,8 @@ fn main() {
 				'HWTEST CASE route socket retains its network namespace',
 				'HWTEST CASE UDP sockets retain their network namespace and isolate ports',
 				'HWTEST CASE IPv6 UDP isolates ports by family and creation namespace',
+				'HWTEST CASE dual-stack UDP wildcard and specific bind conflicts',
+				'HWTEST CASE dual-stack UDP source names, payload limits and namespace isolation',
 				'HWTEST CASE UDP maximum datagram and receive queue budget',
 				'HWTEST UDP SLABS BEFORE',
 				'HWTEST UDP SLABS AFTER',
