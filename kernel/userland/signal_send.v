@@ -47,8 +47,7 @@ pub fn sendsig(_thread &proc.Thread, signal u8) {
 pub fn signal_broken_pipe() {
 	current := proc.current_thread()
 	process := current.process
-	mut source := sender_source(proc.si_user, process)
-	source.uid = proc.own_visible_id(process, process.uid, false)
+	source := sender_source(proc.si_user, process)
 	sendsig_from(current, u8(sigpipe), unsafe { &source })
 }
 
@@ -518,14 +517,15 @@ pub fn cpu_signal_process(target &proc.Process, signal int) {
 	if !p.exiting { signal_process(mut p, signal) }
 }
 
-// What kill, tkill and tgkill record: the caller's process as `target`'s pid
-// namespace numbers it (0 when it cannot see it) and the caller's real uid.
+// The caller's PID in the target's PID namespace (0 if invisible) and real UID.
+// Enqueue maps the UID while holding the lock that serializes namespace changes.
 fn sender_source(code int, target &proc.Process) proc.SignalSource {
 	sender := proc.current_thread().process
 	return proc.SignalSource{
-		code: i32(code)
-		pid:  i32(proc.pid_in(sender, target.numbered_in))
-		uid:  sender.uid
+		code:    i32(code)
+		pid:     i32(proc.pid_in(sender, target.numbered_in))
+		uid:     sender.uid
+		map_uid: true
 	}
 }
 
@@ -678,13 +678,8 @@ pub fn signal_message_queue_owner(pid int, start u64, exec_count u64, signal int
 	// Match and enqueue under the same table lock used by begin_exec_signals.
 	if target != unsafe { nil } && !target.exiting && target.start_time_ticks == start
 		&& katomic.load(&target.exec_count) == exec_count {
-		sender := proc.current_thread().process
-		source := proc.SignalSource{
-			code:  i32(proc.si_mesgq)
-			pid:   i32(proc.pid_in(sender, target.numbered_in))
-			uid:   sender.uid
-			value: value
-		}
+		mut source := sender_source(proc.si_mesgq, target)
+		source.value = value
 		_, changed = signal_process_locked_from(mut target, signal, unsafe { &source })
 		if changed { proc.pin_process(target) }
 	}

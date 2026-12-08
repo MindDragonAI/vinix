@@ -514,17 +514,15 @@ fn next_posix_deadline() u64 {
 	return remaining
 }
 
-// Record who sent thread-directed `signum` to `thrd`; the caller holds the
-// signal-information lock and says whether the signal was pending before this
-// send. One already pending keeps its first instance's information, none for
-// a kernel's, as Linux keeps a merged standard signal's first siginfo, except
-// a POSIX timer's: a later send replaces that, which is how musl tells a
-// SIGEV_THREAD helper to stop.
+// Record who sent thread-directed `signum` to `thrd` while the caller holds
+// both the signal-information and process-table locks. A pending standard
+// signal keeps its first instance's information. A later send replaces POSIX
+// timer information so musl can stop a SIGEV_THREAD helper.
 pub fn record_thread_source_locked(mut thrd proc.Thread, signum int, source &proc.SignalSource, was_pending bool) {
 	if signum <= 0 || signum > 64 { return }
 	if was_pending && thrd.pending_signal_codes[signum - 1] != si_timer { return }
 	acknowledge_signal_locked(mut thrd, signum)
-	thrd.pending_signal_sources[signum - 1] = *source
+	thrd.pending_signal_sources[signum - 1] = source.for_receiver(thrd.process)
 	thrd.pending_signal_sent |= u64(1) << (signum - 1)
 }
 
@@ -542,7 +540,7 @@ pub fn record_process_source_locked(mut process proc.Process, signum int, source
 	if signum <= 0 || signum > 64 { return }
 	bit := u64(1) << (signum - 1)
 	if katomic.load(&process.shared_pending_signals) & bit != 0 { return }
-	process.shared_signal_sources[signum - 1] = *source
+	process.shared_signal_sources[signum - 1] = source.for_receiver(&process)
 	process.shared_signal_sent |= bit
 }
 

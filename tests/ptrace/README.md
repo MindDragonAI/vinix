@@ -16,10 +16,10 @@ buffers receive a prefix and the iovec length records the bytes copied.
 
 `PTRACE_GETSIGINFO` returns 128 bytes for the current trace stop. For
 `SIGSTOP` it preserves the recorded sender code, PID and UID, plus the
-value when the signal was queued. `kill` and `tgkill` currently record the
-sender's global UID, including when the tracee maps that UID to another
-number. The legacy exec `SIGTRAP` reports `SI_USER` with the child's PID and
-real UID as seen in its namespaces.
+value when the signal was queued. For `kill` and `tgkill`, the kernel records
+the sender's real UID as seen in the tracee's user namespace. The legacy exec
+`SIGTRAP` reports `SI_USER` with the child's PID and real UID as seen in its
+namespaces. See the [sender UID fixture](../signal-sender-uid/README.md).
 
 `PTRACE_SETOPTIONS` accepts `PTRACE_O_TRACEEXEC` or zero on an authorized
 trace stop. With the option enabled, successful exec reports
