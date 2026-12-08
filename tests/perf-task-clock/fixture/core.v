@@ -93,6 +93,8 @@ const format_running = u64(1 << 1)
 const format_id = u64(1 << 2)
 const format_group = u64(1 << 3)
 const format_lost = u64(1 << 4)
+const count_cpu_clock = u64(0)
+const count_task_clock = u64(1)
 const count_page_faults = u64(2)
 const count_context_switches = u64(3)
 const count_cpu_migrations = u64(4)
@@ -209,8 +211,8 @@ fn wait_ok(pid i32) bool {
 	return unsafe { C.waitpid(pid, &status, 0) == pid && C.WIFEXITED(status) && C.WEXITSTATUS(status) == 0 }
 }
 
-fn counter_abi(linux bool) {
-	mut attr := Attr{}
+fn counter_abi(config u64, linux bool) {
+	mut attr := Attr{config: config}
 	if sizeof(Attr) != 128 || open_event(unsafe { nil }, 0, -1, -1, 0) != -1 || errno() != C.EFAULT { fail(5) }
 	attr.size = 8
 	if open_event(unsafe { &attr }, 0, -1, -1, 0) != -1 || errno() != C.E2BIG || attr.size < 64 { fail(6) }
@@ -885,7 +887,9 @@ pub fn run(argc i32, argv &&char) i32 {
 	if child == 0 {
 		if unsafe { C.setgroups(0, nil) } != 0 || C.setgid(1000) != 0 || C.setuid(1000) != 0
 			|| C.getuid() != 1000 || C.getgid() != 1000 { fail(34) }
-		counter_abi(linux)
+		counter_abi(count_task_clock, linux)
+		counter_abi(count_cpu_clock, linux)
+		C.puts(c'PERF SOFTWARE EVENTS: PASS CPU CLOCK')
 		counter_metadata(linux)
 		counter_groups(linux)
 		final_count()

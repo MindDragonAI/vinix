@@ -13,6 +13,7 @@ import stat
 import usercopy
 
 const perf_type_software = u32(1)
+const perf_count_sw_cpu_clock = u64(0)
 const perf_count_sw_task_clock = u64(1)
 const perf_count_sw_page_faults = u64(2)
 const perf_count_sw_context_switches = u64(3)
@@ -86,7 +87,7 @@ fn (this &PerfSoftwareEvent) running_locked(sample proc.TaskPerfSample) PerfSoft
 	} else {
 		u64(0)
 	}
-	interval_count := if this.config == perf_count_sw_task_clock {
+	interval_count := if this.config in [perf_count_sw_cpu_clock, perf_count_sw_task_clock]! {
 		interval_ns
 	} else {
 		now.count - this.started.count
@@ -270,8 +271,9 @@ fn perf_software_attr(address u64) ?PerfSoftwareAttr {
 	}
 	config := unsafe { *&u64(attr + 8) }
 	if unsafe { *&u32(attr) != perf_type_software }
-		|| config !in [perf_count_sw_task_clock, perf_count_sw_page_faults, perf_count_sw_context_switches,
-			perf_count_sw_cpu_migrations, perf_count_sw_minor_faults, perf_count_sw_major_faults]! {
+		|| config !in [perf_count_sw_cpu_clock, perf_count_sw_task_clock, perf_count_sw_page_faults,
+			perf_count_sw_context_switches, perf_count_sw_cpu_migrations, perf_count_sw_minor_faults,
+			perf_count_sw_major_faults]! {
 		errno.set(errno.enoent)
 		return none
 	}

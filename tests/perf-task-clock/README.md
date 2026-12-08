@@ -1,9 +1,11 @@
 # Per-thread software perf event qualification
 
 An ordinary process can open a Linux `PERF_TYPE_SOFTWARE` event on the calling
-thread. `PERF_COUNT_SW_TASK_CLOCK` counts user and system CPU time in
-nanoseconds. `PERF_COUNT_SW_CONTEXT_SWITCHES` counts the task's voluntary and
-involuntary switches away from a CPU. `PERF_COUNT_SW_CPU_MIGRATIONS` counts
+thread. `PERF_COUNT_SW_TASK_CLOCK` and per-thread `PERF_COUNT_SW_CPU_CLOCK`
+count the calling thread's scheduled CPU time in nanoseconds. Vinix uses the
+same task accounting for both events. `PERF_COUNT_SW_CONTEXT_SWITCHES` counts
+the task's voluntary and involuntary switches away from a CPU.
+`PERF_COUNT_SW_CPU_MIGRATIONS` counts
 dispatches of the task onto a different logical CPU. The first dispatch
 establishes the initial CPU. `PERF_COUNT_SW_PAGE_FAULTS` counts entries into the
 page-fault handler for user-mode faults on userspace addresses, including
@@ -25,8 +27,12 @@ event ID with `PERF_EVENT_IOC_ID`, even when `PERF_FORMAT_ID` is absent from
 the read format. Counting mode reports zero lost samples. See the
 [Linux perf UAPI](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/perf_event.h).
 
-Sleeping leaves the task clock unchanged while switching out to sleep adds to
-the context-switch count. The switch counter uses the same task accounting as
+Sleeping leaves both clocks unchanged while switching out to sleep adds to
+the context-switch count. Linux implements the per-thread CPU clock by
+sampling the CPU-local clock while the event is scheduled.
+[Linux software clock implementations](https://github.com/torvalds/linux/blob/v6.12/kernel/events/core.c#L10627-L10746)
+
+The switch counter uses the same task accounting as
 `getrusage(RUSAGE_THREAD)`, along with the minor and major fault counters.
 Vinix also counts faults resolved explicitly for kernel user-page access.
 Linux separates perf delivery from resource accounting for kernel page
@@ -80,6 +86,7 @@ with `--prebuilt-init` in place of `--source`.
 tests/kernel-gaps/run-native --arch aarch64 --no-network \
   --kernel-dir /path/to/arm64/kernel --state-dir /path/to/arm64-results \
   --source tests/perf-task-clock/fixture/core.v \
+  --expect 'PERF SOFTWARE EVENTS: PASS CPU CLOCK' \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
   --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
   --expect 'PERF SOFTWARE EVENTS: PASS GROUPS' \
@@ -89,6 +96,7 @@ tests/kernel-gaps/run-native --arch aarch64 --no-network \
 tests/kernel-gaps/run-native --arch x86_64 --no-network \
   --kernel-dir /path/to/x86/kernel --state-dir /path/to/x86-results \
   --source tests/perf-task-clock/fixture/core.v \
+  --expect 'PERF SOFTWARE EVENTS: PASS CPU CLOCK' \
   --expect 'PERF SOFTWARE EVENTS: PASS CONTEXT SWITCHES' \
   --expect 'PERF SOFTWARE EVENTS: PASS CPU MIGRATIONS' \
   --expect 'PERF SOFTWARE EVENTS: PASS GROUPS' \
@@ -350,3 +358,21 @@ archive under `~/.local/state/vinix/section17-perf-groups.mZw8ik` records the
 tested patch against `f71f49435` and reproduces all 34 media entries. Its
 `SHA256SUMS` digest is
 `6d46616d4441b8ad4bfc5b9ad59c0a102db1df1d1cec513565a67b459c843a44`.
+
+## 8 December 2026 per-thread CPU clock
+
+AArch64 Vinix and the same fixture ELF on AArch64 Linux passed as
+UID/GID 1000. The CPU clock increased during CPU work, stayed within
+the specified tolerance across sleeps, froze when disabled, and
+shared state through dup and fork. The earlier AArch64 kernel returned
+`ENOENT` on the new event. The x86-64 kernel built and stopped-media
+readback matched the compiled kernel and fixture. Its QEMU replay
+reached the deadline after initramfs extraction, before `/sbin/init`
+started. The x86-64 counter verdict remains open.
+
+The allocation scan matched all 201 baseline counts and the 164 existing
+allowlist exceptions. Independent readback matched the native media and the
+Linux fixture on ext4. The archive at
+`~/.local/state/vinix/section17-cpu-clock.GkBVhu` restored and verified all
+41 entries. Its `SHA256SUMS` digest is
+`471cd1f704e303eaf28a3ddabb1c9f04a5a2ea4b15f16398d95a0a513a8690fe`.
