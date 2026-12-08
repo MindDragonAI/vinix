@@ -626,6 +626,32 @@ The 21-entry `SHA256SUMS` under
 verified with SHA-256
 `4f46b5c79de7c71ca6a5a55f6e994b577ae8c9657351968dcf8b6e257785b74c`.
 
+#### Installed explicit optical drivers replay
+
+On 8 December 2026, signed QEMU 9.1.2 launched as UID/GID 1000 on a fresh
+installed x86-64 Vinix disk after the JIT approval check. It booted the
+exact optical image from the preceding host control. Alpine mounted the
+SATA ISO at kernel time 663.496 seconds and finished installing all 28
+live-root packages at 799.930 seconds. Linux found the 64 MiB VirtIO disk.
+
+OpenRC verified the signed modloop, completed the BusyBox device scan and
+reported the opt-in autodetection bypass. It loaded the configured modules,
+set the UTC hardware clock, checked and remounted the filesystems, and
+completed `Mounting local filesystems ... [ ok ]`. The first boot reached
+the same 1,800-second deadline before serial login. QEMU stopped with exit
+code zero. Interactive login and the cold persistence check remain open.
+
+Stopped VJFS readback matched the exact optical image and configuration.
+Both phase markers were absent. The qcow2 passed `qemu-img check`, and
+both sector reads confirmed all 512 bytes were zero. The compressed outer
+fixture and installed disk restored with matching SHA-256 digests. A
+fresh trace export matched all six recovered files and both inventories.
+
+The 50-entry `SHA256SUMS` under
+`~/.local/state/vinix/section17-serial-optical.I5CP7u/noautodetect-native`
+verified with SHA-256
+`62fb2e70cfe94cf6756e792c3caa9fc150c697533000399e259360f4b27cd187`.
+
 ## x86-64 direct Linux persistence
 
 Use the inputs from the x86-64 installed VM media check and pass
