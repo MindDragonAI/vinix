@@ -335,7 +335,8 @@ This mode uses the four base arguments and a separate SDK, with commands under
 compiler/modules/data closure needed by the selected tools. `lib/libc.so` must
 be an ordinary file. Internal relative tool aliases are preserved. Selected
 executables must be native ELF64 without set-ID bits. The pinned `tsc` and
-`npm` JavaScript entries run through the pinned `node` binary. Escaped aliases,
+`npm` scripts run through `node`. The pinned `prove`, `autoconf` and `autom4te`
+scripts run through `perl`. Escaped aliases,
 wrong architectures, duplicate/unknown profiles and incomplete option pairs
 are refused before creating state. The reference catalog is:
 
@@ -343,6 +344,7 @@ are refused before creating state. The reference catalog is:
 | --- | --- |
 | `make` | `make`, `cc`, `sh` |
 | [`make-pkgconfig`](make-pkgconfig.md) | `make`, `cc`, `sh`, `pkgconf`, `readelf`, with the packaged zlib headers, library and metadata |
+| [`autoconf`](autoconf.md) | `autoconf`, `autom4te`, `m4`, `perl`, `make`, `cc`, `sh`, `busybox`, with the packaged macro and Perl core files |
 | `ninja` | `ninja`, `cc`, `sh` |
 | `cmake` | `cmake`, `ninja`, `cc`, `sh` |
 | `sqlite` | `sqlite3` |

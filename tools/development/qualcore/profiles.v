@@ -165,6 +165,7 @@ fn (mut runner Runner) profile(name string) ! {
 		}
 		'make', 'cmake', 'ninja' { runner.build_system(name)! }
 		'make-pkgconfig' { runner.make_pkgconfig_project()! }
+		'autoconf' { runner.autoconf_project()! }
 		'lua' { runner.lua_project()! }
 		'perl' { runner.perl_project()! }
 		'npm' { runner.npm_project()! }

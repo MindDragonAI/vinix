@@ -7,9 +7,12 @@ import json2
 import os
 import tools.development.devcore
 
-pub const catalog = ['make', 'make-pkgconfig', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
+pub const catalog = ['make', 'make-pkgconfig', 'autoconf', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
 	'go', 'go-module', 'java', 'lua', 'perl', 'http']
 const perl_core_args = ['-I/opt/reference/share/perl5/arch', '-I/opt/reference/share/perl5/core']
+const autoconf_macros = '/opt/reference/share/autoconf'
+pub const autoconf_applets = ['awk', 'basename', 'cat', 'chmod', 'cmp', 'cp', 'cut', 'dirname', 'expr',
+	'grep', 'head', 'ls', 'mkdir', 'mktemp', 'mv', 'rm', 'rmdir', 'sed', 'sort', 'tr', 'uname', 'wc']
 
 pub struct Settings {
 pub:
@@ -24,6 +27,7 @@ pub fn required_tools(profiles []string) []string {
 		selected := match profile {
 			'make' { ['make', 'cc', 'sh'] }
 			'make-pkgconfig' { ['make', 'cc', 'sh', 'pkgconf', 'readelf'] }
+			'autoconf' { ['autoconf', 'autom4te', 'm4', 'perl', 'make', 'cc', 'sh', 'busybox'] }
 			'cmake' { ['cmake', 'ninja', 'cc', 'sh'] }
 			'ninja' { ['ninja', 'cc', 'sh'] }
 			'sqlite' { ['sqlite3'] }
@@ -76,8 +80,11 @@ pub fn options(root string, selection string, arch string) !Settings {
 			if script_shebang(path)! != '#!/usr/bin/perl' {
 				return error('reference prove must be a packaged Perl script: ' + path)
 			}
-		}
-		else { elf(path, arch)! }
+		} else if name in ['autoconf', 'autom4te'] {
+			if script_shebang(path)! != '#! /usr/bin/perl' {
+				return error('reference Autoconf tool must be a packaged Perl script: ' + path)
+			}
+		} else { elf(path, arch)! }
 		tools[name] = devcore.Pin{path, devcore.file_hash(path)!}
 	}
 	if os.lstat(base + '/lib/libc.so')!.get_filetype() != .regular {
@@ -107,14 +114,27 @@ pub fn options(root string, selection string, arch string) !Settings {
 			elf(library, arch)!
 		}
 	}
-	if 'perl' in profiles {
-		for name in ['lib/libperl.so', 'lib/libbz2.so.1', 'lib/libz.so.1',
-			'share/perl5/arch/auto/Digest/SHA/SHA.so'] {
-			elf(perl_file(base, name)!, arch)!
+	if 'perl' in profiles || 'autoconf' in profiles {
+		for name in ['lib/libperl.so', 'lib/libbz2.so.1', 'lib/libz.so.1'] {
+			elf(sdk_file(base, name)!, arch)!
 		}
-		for name in ['share/perl5/arch/Config.pm', 'share/perl5/core/App/Prove.pm',
-			'share/perl5/core/Test/More.pm'] {
-			perl_file(base, name)!
+		sdk_file(base, 'share/perl5/arch/Config.pm')!
+	}
+	if 'perl' in profiles {
+		elf(sdk_file(base, 'share/perl5/arch/auto/Digest/SHA/SHA.so')!, arch)!
+		for name in ['share/perl5/core/App/Prove.pm', 'share/perl5/core/Test/More.pm'] {
+			sdk_file(base, name)!
+		}
+	}
+	if 'autoconf' in profiles {
+		for name in ['autom4te.cfg', 'Autom4te/General.pm', 'autoconf/autoconf.m4f', 'autoconf/trailer.m4'] {
+			sdk_file(base, 'share/autoconf/' + name)!
+		}
+		for name in autoconf_applets {
+			path := base + '/bin/' + name
+			if !os.is_link(path) || os.readlink(path)! != 'busybox' {
+				return error('Autoconf SDK requires a BusyBox applet link: ' + name)
+			}
 		}
 	}
 	return Settings{base, profiles, tools}
@@ -126,6 +146,9 @@ pub fn version_argv(name string) []string {
 		'go' { [tool, 'version'] }
 		'lua', 'luac' { [tool, '-v'] }
 		'prove' { ['{perl}', ...perl_core_args, tool, '--version'] }
+		'autoconf' { ['{perl}', ...perl_core_args, '-I' + autoconf_macros, tool, '--version'] }
+		'autom4te' { ['{busybox}', 'env', 'AC_MACRODIR=' + autoconf_macros, 'M4={m4}', '{perl}',
+			...perl_core_args, '-I' + autoconf_macros, tool, '--version'] }
 		'busybox' { [tool, '--help'] }
 		'tsc', 'npm' { ['{node}', '--jitless', tool, '--version'] }
 		else { [tool, '--version'] }
@@ -144,10 +167,10 @@ fn script_shebang(path string) !string {
 	return header[..count].bytestr().all_before('\n')
 }
 
-fn perl_file(base string, name string) !string {
+fn sdk_file(base string, name string) !string {
 	path := base + '/' + name
 	if os.lstat(path)!.get_filetype() != .regular || !os.real_path(path).starts_with(base + '/') {
-		return error('expected an ordinary Perl runtime file inside the SDK: ' + name)
+		return error('expected an ordinary file inside the SDK: ' + name)
 	}
 	return path
 }
@@ -170,6 +193,9 @@ pub fn artifacts(profiles []string) []string {
 		match name {
 			'sqlite' { paths << base + 'project.db' }
 			'make-pkgconfig' { paths << [base + 'main.o', base + 'roundtrip.o', base + 'project', base + 'project.data'] }
+			'autoconf' { paths << [base + 'configure.ac', base + 'config.h.in', base + 'Makefile.in',
+				base + 'project.c', base + 'configure', base + 'config.h', base + 'Makefile', base + 'project',
+				base + 'project.data'] }
 			'node' { paths << [base + 'project.js', base + 'project.data'] }
 			'typescript' { paths << [base + 'project.ts', base + 'project.js', base + 'project.data'] }
 			'npm' { paths << [base + 'vinix-local-dependency-1.0.0.tgz', base + 'package-lock.json',
@@ -297,6 +323,13 @@ fn commands(profile string, work string, arch string) [][]string {
 		'perl' { return [[bin + 'perl', ...perl_core_args, '-Ilib', '-c', 'project.pl'],
 			[bin + 'perl', ...perl_core_args, bin + 'prove', '--norc', '--nocolor', '--verbose', ...perl_core_args,
 				'-Ilib', 't/total.t', 't/serialization.t'], [bin + 'perl', ...perl_core_args, '-Ilib', 'project.pl']] }
+		'autoconf' { return [[bin + 'busybox', 'env',
+			'PERL5LIB=/opt/reference/share/perl5/arch:/opt/reference/share/perl5/core:' + autoconf_macros,
+			'AC_MACRODIR=' + autoconf_macros, 'AUTOM4TE=' + bin + 'perl ' + bin + 'autom4te',
+			'M4=' + bin + 'm4', 'trailer_m4=' + autoconf_macros + '/autoconf/trailer.m4',
+			bin + 'perl', bin + 'autoconf', '-B', autoconf_macros],
+			[work + '/configure', '--cache-file=/dev/null', 'CC=' + bin + 'cc', 'CFLAGS=-O2'],
+			[bin + 'make'], [bin + 'make', '-q'], [work + '/project']] }
 		'sqlite' { return [[bin + 'sqlite3', 'project.db',
 			'CREATE TABLE answer(n INTEGER); BEGIN; INSERT INTO answer VALUES(42); COMMIT; BEGIN; INSERT INTO answer VALUES(7); ROLLBACK;'],
 			[bin + 'sqlite3', 'project.db', 'PRAGMA integrity_check; SELECT n FROM answer;']] }
@@ -357,7 +390,7 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
 			}
 		}
-		if profile in ['make-pkgconfig', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl'] {
+		if profile in ['make-pkgconfig', 'autoconf', 'node', 'typescript', 'npm', 'rust', 'cargo', 'go-module', 'lua', 'perl'] {
 			for name in artifacts([profile])[1..] {
 				hash := outputs[name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
@@ -372,6 +405,9 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 		}
 		if profile == 'lua' && outputs['qualification/lua/source.data'] != outputs['qualification/lua/project.data'] {
 			return error('Lua source and bytecode readbacks differ')
+		}
+		if profile == 'autoconf' && outputs['qualification/autoconf/project.data'] != sha256.hexhash('42') {
+			return error('Autoconf project readback failed validation')
 		}
 		if profile == 'perl' && (outputs['qualification/perl/project.data'] != sha256.hexhash('42')
 			|| outputs['qualification/perl/test-total.data'] != sha256.hexhash('42')

@@ -134,6 +134,58 @@ fn test_make_pkgconfig_requires_the_qualified_dependency_workflow() {
 	}
 }
 
+fn test_autoconf_requires_the_generated_script_and_pinned_macro_processor() {
+	work := '/home/developer/reference-a/work'
+	profile := 'autoconf'
+	project := work + '/qualification/' + profile
+	bin := '/opt/reference/bin/'
+	qualifier := 'a'.repeat(64)
+	tool_hash := 'b'.repeat(64)
+	configure_hash := 'c'.repeat(64)
+	project_hash := 'd'.repeat(64)
+	mut tools := map[string]devcore.Pin{}
+	for name in ['autoconf', 'autom4te', 'm4', 'perl', 'make', 'cc', 'sh', 'busybox'] {
+		tools[name] = devcore.Pin{bin + name, tool_hash}
+	}
+	mut receipts := []Command{}
+	for i, args in commands(profile, project, 'aarch64') {
+		receipts << Command{
+			argv: args
+			executable_sha256: match i { 1 { configure_hash } 4 { project_hash } else { tool_hash } }
+			log: project + '/command-' + i.str() + '.log'
+		}
+	}
+	report := Report{
+		schema: 1
+		kernel: 'Vinix'
+		architecture: 'aarch64'
+		uid: 1000
+		context: 'vinix-native'
+		runner_sha256: qualifier
+		requested: [profile]
+		command_timeout_seconds: 600
+		complete: true
+		all_selected_passed: true
+		results: [Verdict{profile: profile, status: 'passed', commands: receipts}]
+	}
+	mut outputs := map[string]string{}
+	for path in artifacts([profile])[1..] { outputs[path] = 'e'.repeat(64) }
+	outputs['qualification/autoconf/configure'] = configure_hash
+	outputs['qualification/autoconf/project'] = project_hash
+	outputs['qualification/autoconf/project.data'] = sha256.hexhash('42')
+	verify_report(json2.encode(report), 'aarch64', [profile], qualifier, tools, work, outputs)!
+	mut changed := receipts.clone()
+	changed[0] = Command{...receipts[0], argv: receipts[0].argv.map(it.replace('M4=' + bin + 'm4', 'M4=/usr/bin/m4'))}
+	foreign := Report{...report, results: [Verdict{...report.results[0], commands: changed}]}
+	if _ := verify_report(json2.encode(foreign), 'aarch64', [profile], qualifier, tools, work, outputs) {
+		assert false, 'unpinned macro processor accepted'
+	}
+	outputs['qualification/autoconf/configure'] = 'f'.repeat(64)
+	if _ := verify_report(json2.encode(report), 'aarch64', [profile], qualifier, tools, work, outputs) {
+		assert false, 'a different script was executed in place of configure'
+	}
+}
+
 fn test_lua_requires_pinned_source_and_bytecode_workflows() {
 	work := '/home/developer/reference-a/work'
 	project := work + '/qualification/lua'
