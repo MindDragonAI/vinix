@@ -10,6 +10,8 @@ import proc
 import usercopy
 
 const ptrace_traceme = u32(0)
+const ptrace_peektext = u32(1)
+const ptrace_peekdata = u32(2)
 const ptrace_cont = u32(7)
 const ptrace_detach = u32(17)
 const ptrace_setoptions = u32(0x4200)
@@ -42,11 +44,13 @@ enum TraceStopRead {
 
 pub fn syscall_ptrace(_ voidptr, request_word u64, pid_word u64, address u64, data u64) (u64, u64) {
 	if request_word == ptrace_traceme { return trace_me() }
-	if request_word !in [ptrace_getsiginfo, ptrace_getregset, ptrace_setoptions, ptrace_geteventmsg, ptrace_cont, ptrace_detach]! {
+	if request_word !in [ptrace_peektext, ptrace_peekdata, ptrace_getsiginfo, ptrace_getregset,
+		ptrace_setoptions, ptrace_geteventmsg, ptrace_cont, ptrace_detach]! {
 		return errno.err, errno.eio
 	}
 	pid := int(i32(pid_word))
 	if pid <= 0 { return errno.err, errno.esrch }
+	if request_word in [ptrace_peektext, ptrace_peekdata]! { return trace_peek(pid, address, data) }
 	if request_word == ptrace_getregset { return trace_getregset(pid, address, data) }
 	if request_word == ptrace_getsiginfo { return trace_getsiginfo(pid, data) }
 	if request_word == ptrace_setoptions { return trace_setoptions(pid, data) }
@@ -78,6 +82,34 @@ fn trace_me() (u64, u64) {
 fn trace_owned_stop(parent &proc.Process, child &proc.Process) bool {
 	return parent.accounting_id != 0 && parent.accounting_id == child.tracer_id
 		&& child.ppid == parent.pid && !child.exiting && child.trace_stop != unsafe { nil }
+}
+
+fn trace_read_word(pid int, address u64, destination &u64) u64 {
+	parent := proc.current_thread().process
+	proc.lock_table()
+	defer { proc.unlock_table() }
+	mut child := proc.process_at(proc.kernel_id_locked(pid))
+	if child == unsafe { nil } { return errno.esrch }
+	child.job_lock.acquire()
+	defer { child.job_lock.release() }
+	if !trace_owned_stop(parent, child) { return errno.esrch }
+	if !proc.may_trace_child_locked(parent, child) { return errno.eperm }
+	// Both locks keep the authorized stop and pagemap current through the
+	// copy. A resident read never resolves faults under them.
+	if !usercopy.user_range(address, sizeof(u64))
+		|| !usercopy.copy_remote_from(child.pagemap, voidptr(destination), address, sizeof(u64), false) {
+		return errno.eio
+	}
+	return 0
+}
+
+fn trace_peek(pid int, address u64, data u64) (u64, u64) {
+	mut word := u64(0)
+	code := trace_read_word(pid, address, unsafe { &word })
+	if code != 0 { return errno.err, code }
+	// The raw Linux syscall returns the word through the tracer's data pointer.
+	if !usercopy.copy_to_user(data, unsafe { &word }, sizeof(u64)) { return errno.err, errno.efault }
+	return 0, 0
 }
 
 fn snapshot_trace_stop(pid int, destination voidptr, read TraceStopRead) (u64, int) {

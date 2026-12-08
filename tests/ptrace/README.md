@@ -30,14 +30,22 @@ An ordinary signal stop returns zero. Clearing the option restores the
 legacy exec trap. The new requests use the same stop and credential checks
 as register and signal-info inspection.
 
+`PTRACE_PEEKTEXT` and `PTRACE_PEEKDATA` copy an eight-byte word from the
+authorized child's resident user pages, including unaligned words that cross
+a page boundary. The raw syscall writes the word to the tracer's `data`
+pointer and returns zero. An unavailable tracee byte returns `EIO` before
+writing output, and a bad output pointer returns `EFAULT`. The requests use
+Vinix's existing remote-read policy for resident user pages.
+[Linux PEEK implementation](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/bfe8eb3b85c571f7e94e1039f59b462505b8e0fc/kernel/ptrace.c)
+
 `PTRACE_CONT` and `PTRACE_DETACH` accept a zero signal argument. The
 tracing parent can release a stopped child with detach after a credential
 change. Tracer exit also releases a stop. External `SIGKILL` can terminate
 the tracee while stopped. The kernel clears the registration if several
 threads are present when the child reaches a trace stop.
 
-Other signal stops, attaching by PID, register and memory changes, single
-stepping and live GDB remain open.
+Other signal stops, attaching by PID, demand-paged debugger reads, register
+and memory changes, single stepping and live GDB remain open.
 
 ## Run the native fixture
 
@@ -62,9 +70,16 @@ option bit, the former thread ID, a subsequent `SIGSTOP` and detach. Native
 Vinix exercises the existing process-wide opt-in when a worker execs after
 the leader registered. Linux exercises the leader case because its tracing
 attachment is per thread.
+The PEEK check reads a private all-ones word, an unaligned word split across
+two pages and the instruction bytes at the stopped program counter. It
+checks that a read crossing into an unmapped page leaves output intact. It
+also checks a wrapping source address, a missing tracer output pointer,
+refusal to a same-UID peer and tracee exit. Both Vinix kernels also check a
+nondumpable child.
 Use the [Linux reference controller](../linux-compat/README.md) with
 `--case ptrace` and the same fixture ELF from the native run to compare
-these signal and leader exec stops against a supplied Linux kernel.
+these memory reads and signal and leader exec stops against a supplied Linux
+kernel.
 
 ## 8 December 2026 native qualification
 
@@ -120,4 +135,23 @@ and the readbacks. It references the previous siginfo bundle for the
 identical Linux kernel inputs by SHA-256. Its `SHA256SUMS` digest is
 `ec2bd14a76dbc49560497b78228eedc922ac0fc081e8d51cdfb13935dead9340`.
 Extracting `native-and-linux.tar.zst` reproduced all 40 entries in
+`media-raw.sha256`.
+
+## 8 December 2026 trace memory read qualification
+
+AArch64 HVF and x86-64 TCG passed the new PEEK checks as UID/GID 1000
+with the existing trace stop and terminal job-control suites. The exact
+fixture ELFs passed the common checks on Alpine Linux 6.12.51 on both
+architectures. Stopped boot-media readback matched the native kernels and
+probe ELFs byte for byte, and the Linux initramfs readback matched those
+same probe bytes. Generated C kept the read word on the kernel stack on
+both architectures. The allocation scan matched all 201 baseline file
+and allocation kind counts and its 164 existing allowlist exceptions.
+
+The replay used `1a9b12127` with the retained `tested-source.patch`. The
+audit bundle under `~/.local/state/vinix/section17-ptrace-peek.MwIhO0`
+contains the exact native boot media, Linux receipts, readbacks and
+terminal regression logs. Its `SHA256SUMS` digest is
+`38016ae9b79fa1d8af8ecd986776acc043a4425c6e306a176a2c193980dd9a80`.
+Extracting `native-and-linux.tar.zst` reproduced all 32 entries in
 `media-raw.sha256`.

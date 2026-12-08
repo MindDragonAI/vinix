@@ -9,6 +9,7 @@ import os
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/reboot.h>
 #include <sys/syscall.h>
@@ -18,12 +19,15 @@ import os
 fn C.__errno_location() &i32
 fn C._exit(i32)
 fn C.kill(i32, i32) i32
+fn C.mmap(voidptr, u64, i32, i32, i32, i64) voidptr
+fn C.munmap(voidptr, u64) i32
 fn C.pause() i32
 fn C.pthread_create(&C.pthread_t, voidptr, fn (voidptr) voidptr, voidptr) i32
 fn C.raise(i32) i32
 fn C.reboot(i32) i32
 fn C.setgid(u32) i32
 fn C.setuid(u32) i32
+fn C.sysconf(i32) i64
 fn C.syscall(i64, ...voidptr) i64
 fn C.waitpid(i32, &i32, i32) i32
 
@@ -32,6 +36,8 @@ const reg_count = $if arm64 { 34 } $else { 27 }
 const pc_index = $if arm64 { 32 } $else { 16 }
 const sp_index = $if arm64 { 31 } $else { 19 }
 const trace_me = 0
+const trace_peektext = 1
+const trace_peekdata = 2
 const trace_continue = 7
 const trace_attach = 16
 const trace_detach = 17
@@ -42,6 +48,7 @@ const trace_getregset = 0x4204
 const trace_event_exec = 4
 const trace_o_traceexec = u64(1) << trace_event_exec
 const repeated_stops = 32
+const untouched_word = u64(0xfeed_face_dead_beef)
 const queued_stop_value = u64(0x5049_5254_5241_4345)
 
 struct RegisterIovec {
@@ -125,6 +132,57 @@ fn read_program_counter(pid i32) !u64 {
 	return registers[pc_index]
 }
 
+fn trace_word_child(mapping &u8, page u64) ! {
+	require(C.munmap(voidptr(u64(mapping) + 2 * page), page) == 0, 'unmap the last tracee page')!
+	unsafe {
+		for i in 0 .. int(sizeof(u64)) {
+			mapping[i] = 0xff
+			mapping[page - 3 + u64(i)] = u8(i + 1)
+		}
+		mapping[2 * page - 1] = 0x12
+	}
+	trace_before_exec()!
+}
+
+fn peek_words(serial i32) ! {
+	page := u64(C.sysconf(C._SC_PAGESIZE))
+	require(page >= 4096 && page <= 65536, 'get the guest page size')!
+	mapping := unsafe { &u8(C.mmap(nil, 3 * page, C.PROT_READ | C.PROT_WRITE,
+		C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0)) }
+	require(u64(mapping) != u64(-1), 'map private pages for both tracer and tracee')!
+	defer { C.munmap(voidptr(mapping), 3 * page) }
+	pid := i32(C.fork())
+	require(pid >= 0, 'fork the tracee with private data')!
+	if pid == 0 {
+		trace_word_child(mapping, page) or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(124)
+		}
+		C._exit(44)
+	}
+	process_status(pid, 0, stop_status(C.SIGSTOP))!
+	mut word := untouched_word
+	ptrace(trace_peekdata, pid, u64(mapping), &word, 0)!
+	require(word == u64(-1) && unsafe { mapping[0] } == 0, 'read every bit of a private tracee word')!
+	ptrace(trace_peekdata, pid, u64(mapping) + page - 3, &word, 0)!
+	require(word == 0x0807_0605_0403_0201, 'read an unaligned tracee word across two pages')!
+	pc := read_program_counter(pid)!
+	mut text_word := u64(0)
+	unsafe { C.memcpy(&text_word, voidptr(pc), sizeof(text_word)) }
+	ptrace(trace_peektext, pid, pc, &word, 0)!
+	require(word == text_word, 'read the instruction bytes at the stopped program counter')!
+	word = untouched_word
+	ptrace(trace_peekdata, pid, u64(mapping) + 2 * page - 1, &word, C.EIO)!
+	ptrace(trace_peektext, pid, u64(-4), &word, C.EIO)!
+	require(word == untouched_word, 'leave output intact for incomplete or wrapping tracee reads')!
+	ptrace(trace_peekdata, pid, u64(mapping), unsafe { nil }, C.EFAULT)!
+	ptrace(trace_peektext, pid, pc, unsafe { nil }, C.EFAULT)!
+	ptrace(trace_detach, pid, 0, unsafe { nil }, 0)!
+	process_status(pid, 0, 44 << 8)!
+	ptrace(trace_peekdata, pid, u64(mapping), &word, C.ESRCH)!
+	require(word == untouched_word, 'leave output intact after tracee exit')!
+}
+
 fn check_stop_info(tracee i32, signal i32, code i32, sender i32, value u64) ! {
 	mut info := StopInfo{signal: -1, error_number: -1, pad0: -1}
 	for index in 0 .. info.pad.len { info.pad[index] = 0xa5 }
@@ -190,6 +248,10 @@ fn launch_and_exec(serial i32, reference bool) ! {
 			C._exit(103)
 		}
 		ptrace(trace_getsiginfo, pid, 0, unsafe { nil }, C.ESRCH) or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(103)
+		}
+		ptrace(trace_peekdata, pid, 0, unsafe { nil }, C.ESRCH) or {
 			report(serial, 'HWTEST FAIL ${err}')
 			C._exit(103)
 		}
@@ -313,6 +375,7 @@ fn reject_unavailable_child(serial i32, opt_in bool) ! {
 	process_status(pid, C.WUNTRACED, stop_status(C.SIGSTOP))!
 	ptrace(trace_getregset, pid, 1, unsafe { nil }, C.ESRCH)!
 	ptrace(trace_getsiginfo, pid, 0, unsafe { nil }, C.ESRCH)!
+	ptrace(trace_peektext, pid, 0, unsafe { nil }, C.ESRCH)!
 	ptrace(trace_attach, pid, 0, unsafe { nil }, C.EIO)!
 	require(C.kill(pid, C.SIGCONT) == 0, 'normal group continue')!
 	process_status(pid, 0, 23 << 8)!
@@ -441,6 +504,8 @@ fn ordinary_suite(serial i32, reference bool) ! {
 	report(serial, 'HWTEST CASE trace stop reports the sender and queued value')
 	trace_exec_event(serial, reference)!
 	report(serial, 'HWTEST CASE TRACEEXEC reports the event code and former TID')
+	peek_words(serial)!
+	report(serial, 'HWTEST CASE PEEK reads resident tracee text and data')
 	if reference { return }
 	reject_unavailable_child(serial, false)!
 	reject_unavailable_child(serial, true)!
@@ -475,7 +540,7 @@ fn main() {
 			return
 		}
 		if reference {
-			report(serial, 'LINUX PTRACE SUMMARY: SIGSTOP, legacy exec, signal information and TRACEEXEC')
+			report(serial, 'LINUX PTRACE SUMMARY: SIGSTOP, legacy exec, signal information, TRACEEXEC and PEEK')
 			report(serial, 'LINUX PTRACE REFERENCE: PASS')
 		} else {
 			report(serial, 'HWTEST PASS ptrace')
