@@ -1765,6 +1765,33 @@ has SHA-256 `48a3558dfced27da7d684427dc86b0dc764f0e416d70be72873a2734485a0e48`.
 A fresh restoration verified all 187 entries, the five fixture executables
 and both PCM captures against the approved bytes.
 
+### Graphical OpenSSH audio approval countdown qualification
+
+Revision `07d36bcd5` passed with rebuilt AArch64 HVF and x86-64 TCG desktops
+and the packaged OpenSSH services. Each run changed 80 pixels in the local
+audio countdown label while keeping the viewer’s pending framebuffer request
+silent. The audio approval expired at 30.002 seconds on AArch64 and 30.049
+seconds on x86-64, measured from the private journal’s approval and expiry
+records. The original OpenSSH audio forward refused the expired endpoint.
+
+A fresh local approval permitted exactly one clip. Each 48 kHz stereo
+recording contained all 12,000 approved frames and zero denied frames. After
+resume and panel close, the same viewer matched all 307,200 desktop pixels.
+Lock closed the RFB connection while SSH stayed connected. Both guests ran
+on one physical host. [Graphical audio fixture](../tests/remote-screen-sharing/ssh/README.md#viewer-audio-during-video-pause)
+
+All 38 native RFB cases passed in standard and combined AddressSanitizer and
+UndefinedBehaviorSanitizer runs. Three headless compositor suites covered the
+displayed timer, the final millisecond before expiry, and the translated
+labels in six languages. Both static compositors built with the retained V
+`8f7ab54`. The subsequent ancillary diagnostics build rejected its `usize`
+and `isize` declarations with that compiler. The graphical runs used the
+checksum-verified packaged services.
+
+The archive restored all 108 typed entries and verified all five executables.
+It is at `~/.local/state/vinix/section18-audio-approval-countdown.h8Wdgq/audio-approval-countdown.tar.gz`
+with SHA-256 `b364c51f9f17d77016b4d113df6092d10c96ce3de733830377cd03d33cfdc6da`.
+
 ### Graphical OpenSSH incoming file during video pause qualification
 
 Fixture revision `8c29d45ad` passed on AArch64 QEMU HVF and x86-64 QEMU TCG.
