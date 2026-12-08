@@ -31,6 +31,13 @@ fn test_module_readonly_header_multiple_prototypes_and_uppercase() {
 	assert text.contains('void first(char* const* data);\nint32_t second(int32_t\tvalue);\n')
 }
 
+fn test_module_detects_both_export_spellings_for_backtrace() {
+	marker := '__attribute__((visibility("default"))) '
+	assert module_has_export(marker + 'i32 (backtrace)(void** buffer, i32 size);', 'backtrace')
+	assert module_has_export(marker + 'i32 backtrace(void** buffer, i32 size);', 'backtrace')
+	assert !module_has_export(marker + 'i32 other_backtrace(void** buffer, i32 size);', 'backtrace')
+}
+
 fn test_module_readonly_metadata_requires_exact_leading_spacing() {
 	work := work_dir('', 'vinix-module-test-') or { panic(err) }
 	defer { module_remove_tree(work) or { panic(err) } }

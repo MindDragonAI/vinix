@@ -12,6 +12,8 @@ import voxruntime
 
 fn C.kill(i32, i32) i32
 
+const spawn_headers = ['worker_process.h', 'code_cache_process.h']
+
 fn execute(args []string, reply chan os.Result) { reply <- os.exec(args) }
 
 fn guarded(args []string) !os.Result {
@@ -315,8 +317,10 @@ fn finish_browser_source(vox string, entry string, work string) ! {
 			'#include "' + work + '/include/native-tabs.h"')
 			.replace('#include "' + base + '/native/include/native_window_identity_linux.h"',
 				'#include "' + work + '/include/native-tabs.h"')
-			.replace('#include "' + base + '/browserjs/worker_process.h"',
-				'#include "' + work + '/include/worker_process.h"')
+		for name in spawn_headers {
+			result = result.replace('#include "${base}/browserjs/${name}"',
+				'#include "${work}/include/${name}"')
+		}
 	}
 	os.write_file(path, result)!
 	println('Generated ' + work + '/vox.c')
@@ -603,10 +607,14 @@ fn stage_native_host(repo string, vox string, work string, v string) ! {
 	os.write_file(backend, text)!
 	os.mkdir_all(work + '/include')!
 	os.write_file(work + '/include/native-tabs.h', '#pragma once\nvoid vox_tab_x11_frame(void*, unsigned long, double*);\nvoid vox_tab_x11_show(void*, unsigned long, int, double, double, double, double);\nstatic inline int vox_tab_x11_focus(void *display, unsigned long window) { return 0; }\nstatic inline void vox_x11_set_window_process(void *display, unsigned long window) {}\n')!
-	os.write_file(work + '/include/worker_process.h',
-		'#include <spawn.h>\nint vox_native_worker_close_actions(void *, int);\n' +
-			os.read_file(vox + '/browserjs/worker_process.h')!
-				.replace('posix_spawn_file_actions_addclosefrom_np', 'vox_native_worker_close_actions'))!
+	for name in spawn_headers {
+		header := '${vox}/browserjs/${name}'
+		if name == 'code_cache_process.h' && !os.is_file(header) { continue }
+		os.write_file('${work}/include/${name}',
+			'#include <spawn.h>\nint vox_native_worker_close_actions(void *, int);\n' +
+				os.read_file(header)!
+					.replace('posix_spawn_file_actions_addclosefrom_np', 'vox_native_worker_close_actions'))!
+	}
 }
 
 // Use exactly the compositor's face-selection metrics for label line boxes;

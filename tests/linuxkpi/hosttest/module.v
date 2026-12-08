@@ -157,7 +157,7 @@ fn generate_module_with_runners(source string, output string, arch string, defin
 		text = module_replace(text, symbol, name + '_' + symbol, false)
 	}
 	if imported_abiargs { text = module_replace(text, 'abiargs__', name + '__abiargs__', true) }
-	if text.split('\n').any(it.contains('visibility("default"))) ') && it.all_after('visibility("default"))) ').contains(' backtrace(') && !it.all_after('visibility("default"))) ').all_before(' backtrace(').contains(';')) {
+	if module_has_export(text, 'backtrace') {
 		text = '#define __V_HAVE_EXECINFO_H 1\n' + text
 	}
 	module_write(output, text)!
@@ -248,6 +248,14 @@ fn module_signature(prototype string) !(string, string, string) {
 		}
 	}
 	return error('Unsupported exported declaration: ' + prototype)
+}
+
+fn module_has_export(text string, symbol string) bool {
+	for prototype in module_prototypes(text) {
+		_, name, _ := module_signature(prototype) or { continue }
+		if name == symbol { return true }
+	}
+	return false
 }
 
 pub fn emit_module_header(source string, output string, header string) ! {
