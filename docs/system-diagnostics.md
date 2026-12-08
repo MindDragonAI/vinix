@@ -1710,6 +1710,24 @@ matching retained exit identity. It also checks a handled signal, a
 process-directed signal, signals sent by another thread or process, and
 access restrictions for an ordinary account and a non-dumpable process.
 
+Revision `590f1830f` passed this scenario, the seccomp crash and broader
+process diagnostics scenarios, and the sender UID regression on AArch64
+QEMU HVF and x86-64 QEMU TCG. The kernels used base `3c81ee354` plus
+the scoped kernel changes. All eight final guests recorded guest-initiated
+QMP shutdowns. The preliminary x86-64 process diagnostics run reached the
+120-second timeout. Its final replay passed with a 240-second limit.
+
+All 34 native diagnostics, administrative CLI, and cgroup reader test files
+passed. The crash decoder also passed AddressSanitizer and
+UndefinedBehaviorSanitizer. The kernel sender record remained 24 bytes in
+both builds. The aggregate journal export stayed byte-identical while the
+crash export returned only the number of eligible `SIGABRT` records.
+
+The archive and a fresh restoration matched all 152 typed entries. The
+archive is at
+`~/.local/state/vinix/section18-self-abort.iShi52/self-abort-crash.tar.gz`
+with SHA-256 `6776bc968c45a0021daa4754618518f8c99dbd91ec98dd5d8b179143eb324032`.
+
 ## Verification
 
 Run the journal's native tests and the desktop service integration suite.
