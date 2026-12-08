@@ -56,6 +56,7 @@ const trace_getregset = 0x4204
 const trace_setregset = 0x4205
 const trace_event_exec = 4
 const trace_o_traceexec = u64(1) << trace_event_exec
+const wait_all = 0x4000_0000
 const repeated_stops = 32
 const untouched_word = u64(0xfeed_face_dead_beef)
 const queued_stop_value = u64(0x5049_5254_5241_4345)
@@ -126,6 +127,33 @@ fn process_status(pid i32, flags i32, expected i32) ! {
 
 fn stop_status(signal i32) i32 {
 	return (signal << 8) | 127
+}
+
+fn wait_all_trace_events(serial i32) ! {
+	mut status := i32(127)
+	require(C.waitpid(-1, &status, C.WNOHANG | wait_all) == -1 && last_error() == C.ECHILD
+		&& status == 127, 'waitpid all children before any exist')!
+	pid := i32(C.fork())
+	require(pid >= 0, 'fork wait-all tracee')!
+	if pid == 0 {
+		trace_before_exec() or {
+			report(serial, 'HWTEST FAIL ${err}')
+			C._exit(124)
+		}
+		C._exit(54)
+	}
+	mut event := WaitInfo{}
+	require(C.syscall(i64(C.SYS_waitid), C.P_PID, pid, &event,
+		C.WSTOPPED | C.WNOWAIT | wait_all, unsafe { nil }) == 0
+		&& event.child_pid == pid && event.si_reason == C.CLD_TRAPPED
+		&& event.status == C.SIGSTOP, 'waitid all children observes the chosen trace stop')!
+	require(C.waitpid(-1, &status, C.WNOHANG | wait_all) == pid && status == stop_status(C.SIGSTOP),
+		'waitpid all children consumes the available trace stop')!
+	status = 127
+	require(C.waitpid(-1, &status, C.WNOHANG | wait_all) == 0 && status == 127,
+		'waitpid all children leaves status alone after consuming the stop')!
+	ptrace(trace_continue, pid, 0, unsafe { nil }, 0)!
+	process_status(pid, wait_all, 54 << 8)!
 }
 
 fn read_program_counter(pid i32) !u64 {
@@ -621,6 +649,8 @@ fn ordinary_suite(serial i32, reference bool) ! {
 		'restore ordinary dumpability after changing credentials')!
 	launch_and_exec(serial, reference)!
 	report(serial, 'HWTEST CASE opted-in child stops at SIGSTOP and executable entry')
+	wait_all_trace_events(serial)!
+	report(serial, 'HWTEST CASE __WALL waits for opted-in child stops and exit')
 	queued_stop(serial)!
 	report(serial, 'HWTEST CASE trace stop reports the sender and queued value')
 	trace_exec_event(serial, reference)!
@@ -663,7 +693,7 @@ fn main() {
 			return
 		}
 		if reference {
-			report(serial, 'LINUX PTRACE SUMMARY: signal and exec stops, PEEK and SETREGSET')
+			report(serial, 'LINUX PTRACE SUMMARY: signal and exec stops, __WALL, PEEK and SETREGSET')
 			report(serial, 'LINUX PTRACE REFERENCE: PASS')
 		} else {
 			report(serial, 'HWTEST PASS ptrace')

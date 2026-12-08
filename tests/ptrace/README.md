@@ -9,7 +9,8 @@ process identity.
 
 An opted-in child stops on `SIGSTOP` delivery and at the entry point of a
 successful `execve`. The parent can wait with `waitpid` or `waitid`.
-`waitid` reports `CLD_TRAPPED`. `PTRACE_GETREGSET` with `NT_PRSTATUS`
+Both wait calls accept Linux's `__WALL` option. `waitid` reports
+`CLD_TRAPPED`. `PTRACE_GETREGSET` with `NT_PRSTATUS`
 returns the native Linux general-purpose register layout. Aligned shorter
 buffers receive a prefix and the iovec length records the bytes copied.
 [Linux ptrace ABI](https://man7.org/linux/man-pages/man2/ptrace.2.html)
@@ -72,6 +73,9 @@ The UID/GID 1000 fixture checks both wait interfaces, malformed register
 requests, and the program counter at the exact ELF entry before the new
 program executes. It verifies same-UID peer refusal, revoked dumpability,
 32 distinct wait events, delivery of `SIGKILL` and release on tracer exit.
+The `__WALL` check observes an opted-in stop with `waitid` and `WNOWAIT`,
+consumes it with `waitpid(-1, ..., __WALL | WNOHANG)`, and checks an empty
+poll and the child's final exit.
 It also checks the sender of `raise`, `kill`, and a queued `SIGSTOP`, the
 legacy exec origin, zeroed siginfo padding, and `EFAULT` for a null output.
 The exec event check covers both wait APIs, the exact ELF entry, a rejected
@@ -190,3 +194,25 @@ native boot media, Linux receipts and byte-checked readbacks. Extracting
 `qualification.tar.zst` reproduced all 71 entries in `contents.sha256`.
 The `SHA256SUMS` digest is
 `513b7feee891fbf946c4fc0d77f4f149323ac0756ba8919ebf2a0cbcbb9e1c77`.
+
+## 8 December 2026 wait-option qualification
+
+AArch64 HVF and x86-64 TCG passed the `__WALL` trace-stop, poll and exit
+checks. The same fixture ELFs passed on Alpine Linux 6.12.51. The earlier
+AArch64 Vinix kernel rejected the first `__WALL | WNOHANG` wait with
+`EINVAL`. The native `waitabi` and `waitempty` regression suites passed on
+both updated kernels. All Vinix child exit notifications currently use
+`SIGCHLD`, so the option uses the existing eligible child set.
+[Linux wait options](https://man7.org/linux/man-pages/man2/waitpid.2.html)
+
+The [AArch64 GDB replay](../development/native-gdb.md#replay-with-wall-accepted)
+collected the inferior's exec trap with this change. It then failed to read
+the original instruction at the planned software breakpoint.
+
+The proof under `~/.local/state/vinix/section17-ptrace-wait-flags.BYkTrY`
+records the tested patch against `2ad66c1dd`. Independent boot-media
+readback matched the native kernels and fixture ELFs. The Linux initramfs
+readbacks matched the respective native ptrace fixtures. Extracting
+`qualification.tar.zst` reproduced all 78 entries in `media-contents.sha256`.
+The `MEDIA-SHA256SUMS` digest is
+`8c540c383b273b4108287072f2c79abbf658a9deb3a84676664b40dc5353b7c7`.

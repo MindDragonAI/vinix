@@ -18,6 +18,7 @@ fn main() {
 				required: [
 					'HWTEST START ptrace',
 					'HWTEST CASE opted-in child stops at SIGSTOP and executable entry',
+					'HWTEST CASE __WALL waits for opted-in child stops and exit',
 					'HWTEST CASE trace stop reports the sender and queued value',
 					'HWTEST CASE TRACEEXEC reports the event code and former TID',
 					'HWTEST CASE PEEK reads resident tracee text and data',

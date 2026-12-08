@@ -53,6 +53,10 @@ const wcontinued = 8
 
 const wnowait = 0x01000000
 
+// All published Vinix child exit notifications currently use SIGCHLD.
+// __WALL requests that same child set, including the caller's trace stops.
+const wall = 0x40000000
+
 // wait4 observes ptrace stops with or without WUNTRACED. waitid requires
 // WSTOPPED even for a traced child. This flag stays inside the waiter.
 const wait_trace_stops = 0x10000000
@@ -669,7 +673,7 @@ pub fn syscall_wait4(_ voidptr, pid_word u64, status_ptr u64, options_word u64, 
 	options := int(i32(options_word))
 	mut current_process := proc.current_thread().process
 
-	if options & ~(wnohang | wstopped | wcontinued) != 0 { return errno.err, errno.einval }
+	if options & ~(wnohang | wstopped | wcontinued | wall) != 0 { return errno.err, errno.einval }
 	// Its negation is undefined in Linux's signed pid_t. Invalid options take
 	// precedence, then this selector returns ESRCH instead of scanning children.
 	if pid == -2147483648 { return errno.err, errno.esrch }
@@ -749,7 +753,7 @@ pub fn syscall_waitid(_ voidptr, idtype_word u64, id_word u64, infop u64, option
 
 	// Linux requires an explicit set of child states to report.
 	if options & (wexited | wstopped | wcontinued) == 0
-		|| options & ~(wnohang | wexited | wstopped | wcontinued | wnowait) != 0 {
+		|| options & ~(wnohang | wexited | wstopped | wcontinued | wnowait | wall) != 0 {
 		return empty_waitid_result(infop, errno.einval)
 	}
 
