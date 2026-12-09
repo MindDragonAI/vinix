@@ -1,15 +1,27 @@
-#!/usr/bin/env -S v run
-// SPDX-License-Identifier: GPL-2.0-or-later
-// Copyright (c) 2026 Alexander Medvednikov
-//
-// Refuse commits that add or change test run reports (tests/**/*.md other
-// than README.md). See docs/test-artifacts.md.
-import os
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (c) 2026 Alexander Medvednikov
+#
+# Refuse commits that add or change test run reports (tests/**/*.md other
+# than README.md). See docs/test-artifacts.md. The rule lives in
+# tools/gitpolicy; this wrapper only finds a V compiler, so a missing `v` on
+# PATH cannot block every commit.
+set -eu
 
-fn main() {
-	result := os.exec(['git', 'rev-parse', '--show-toplevel'])
-	if result.exit_code != 0 { eprintln(result.output); exit(1) }
-	compiler := os.getenv_opt('V') or { 'v' }
-	exit(os.system_args([compiler, 'run', result.output.trim_space() + '/tools/git-source-policy.v',
-		'pre-commit']))
-}
+# Fast path: nothing staged under tests/ ends in .md, so there is no report.
+git diff --cached --name-only --no-renames --diff-filter=AM -- 'tests/*.md' |
+    grep -q . || exit 0
+
+compiler=${V:-}
+if [ -z "$compiler" ]; then
+    compiler=$(command -v v 2>/dev/null || true)
+fi
+if [ -z "$compiler" ] && [ -x "$HOME/code/v/v" ]; then
+    compiler=$HOME/code/v/v
+fi
+if [ -z "$compiler" ]; then
+    echo "pre-commit: no V compiler found (set V=); skipping the report check" >&2
+    exit 0
+fi
+root=$(git rev-parse --show-toplevel)
+exec "$compiler" run "$root/tools/git-source-policy.v" pre-commit
