@@ -16,14 +16,20 @@ Never write, edit, or run Python.
 
 ## Test artifacts
 
-- Track test programs, fixtures, runners, and checkers. Keep generated results
-  in external state or ignored `tests/**/results/`. Never force-add raw
-  evidence, binaries, generated C, images, packet captures, firmware state,
-  or build inventories.
-- Store audit bundles and checksums outside Git. Commit concise reports naming
-  the source revision and artifact location. Historical checkers must still
-  require the complete original bundle. See `docs/test-artifacts.md`.
-- Run `git config core.hooksPath .githooks`. The V pre-push check scans every
+- Track test programs, fixtures, runners, and checkers. Never commit or
+  force-add run output: binaries, generated C, images, packet captures,
+  firmware state, logs or build inventories.
+- Do not write test run reports. That includes Markdown write-ups of a run,
+  qualification or evidence summaries, receipts, checksum manifests, and
+  "Record …" commits to docs or the roadmap. Report results in your reply
+  to the user, and commit the test or fix that made the run pass.
+- Do not keep run state. Use a fresh state directory under `~/.cache` or
+  `~/.local/state/vinix` for each run, and delete it when you finish. Keep
+  it only while you are still debugging a failure. Do not seal, archive,
+  inventory or checksum run output, and do not write evidence or qualify
+  tools for it. See `docs/test-artifacts.md`.
+- Run `git config core.hooksPath .githooks`. The pre-commit hook refuses
+  `tests/**/*.md` other than READMEs. The V pre-push check scans every
   outgoing commit, including files later deleted, and rejects generated
   results and files over 5 MiB.
 
