@@ -150,3 +150,42 @@ fn test_real_pre_push_hook_blocks_artifacts_before_local_remote_changes() ! {
 	assert os.read_file(fetch_head)! == fetch_before
 	assert git(['--git-dir=' + tmp + '/remote.git', 'rev-parse', 'master'])!.trim_space() == git(['rev-parse', 'HEAD'])!.trim_space()
 }
+
+fn test_reports_are_markdown_under_tests_except_readmes() {
+	for path in ['tests/example/run-20261209.md', 'tests/example/results/summary.md',
+		'tests/example/Notes.MD'] {
+		assert is_report(path), path
+	}
+	for path in ['tests/example/README.md', 'tests/example/results/readme.md',
+		'docs/test-artifacts.md', 'tests/example/fixture.v', 'AGENTS.md'] {
+		assert !is_report(path), path
+	}
+}
+
+fn test_staged_reports_ignore_deletions_and_readmes() ! {
+	original := os.getwd()
+	tmp := os.join_path(os.temp_dir(), 'vinix-git-policy-test-' + rand.uuid_v4())
+	os.mkdir(tmp)!
+	os.chdir(tmp)!
+	defer {
+		os.chdir(original) or { panic(err) }
+		os.rmdir_all(tmp) or { panic(err) }
+	}
+	git(['init', '-q'])!
+	git(['config', 'user.name', 'Source policy test'])!
+	git(['config', 'user.email', 'source-policy@example.invalid'])!
+	git(['config', 'commit.gpgSign', 'false'])!
+	git(['config', 'core.hooksPath', '/dev/null'])!
+	os.mkdir_all('tests/example')!
+	os.write_file('tests/example/old-report.md', 'old\n')!
+	os.write_file('tests/example/README.md', 'how to run\n')!
+	git(['add', '.'])!
+	git(['commit', '-q', '-m', 'base'])!
+	os.write_file('tests/example/README.md', 'how to run it\n')!
+	git(['rm', '-q', 'tests/example/old-report.md'])!
+	git(['add', '.'])!
+	assert staged_reports()!.len == 0
+	os.write_file('tests/example/new run.md', 'result\n')!
+	git(['add', '.'])!
+	assert staged_reports()! == ['tests/example/new run.md']
+}

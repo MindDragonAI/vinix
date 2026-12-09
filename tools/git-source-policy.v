@@ -32,6 +32,12 @@ fn fetch_missing_base(base string, remote string) ! {
 
 fn run() ! {
 	args := os.args[1..]
+	if args.len > 0 && args[0] == 'pre-commit' {
+		reports := gitpolicy.staged_reports()!
+		if reports.len == 0 { return }
+		for path in reports { eprintln(path) }
+		return error('Test run reports are not kept in the repository; unstage the files above. Commit tests, fixtures, runners, checkers and fixes only. See docs/test-artifacts.md.')
+	}
 	if os.file_name(os.args[0]) == 'pre-push' || (args.len > 0 && args[0] == 'pre-push') {
 		for line in os.get_lines() {
 			fields := line.fields()

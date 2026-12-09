@@ -25,6 +25,19 @@ pub fn is_result(path string) bool {
 	return path.starts_with('tests/') && path.contains('/results/')
 }
 
+// A Markdown file under tests/ other than a README is a test run report.
+// Reports are not written or kept; see docs/test-artifacts.md.
+pub fn is_report(path string) bool {
+	return path.starts_with('tests/') && os.file_ext(path).to_lower() == '.md'
+		&& os.file_name(path).to_lower() != 'readme.md'
+}
+
+// Reports added or changed in the index. Deleting a report is allowed.
+pub fn staged_reports() ![]string {
+	staged := git(['diff', '--cached', '--name-only', '-z', '--no-renames', '--diff-filter=AM'])!
+	return staged.split('\x00').filter(is_report(it))
+}
+
 // Retain source snapshots and short human-readable reports. Compiled C is
 // output even though its extension looks like source; hand-written C survives.
 pub fn reason(path string, size i64, prefix string) string {

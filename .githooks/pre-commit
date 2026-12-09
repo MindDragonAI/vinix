@@ -1,0 +1,15 @@
+#!/usr/bin/env -S v run
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+//
+// Refuse commits that add or change test run reports (tests/**/*.md other
+// than README.md). See docs/test-artifacts.md.
+import os
+
+fn main() {
+	result := os.exec(['git', 'rev-parse', '--show-toplevel'])
+	if result.exit_code != 0 { eprintln(result.output); exit(1) }
+	compiler := os.getenv_opt('V') or { 'v' }
+	exit(os.system_args([compiler, 'run', result.output.trim_space() + '/tools/git-source-policy.v',
+		'pre-commit']))
+}
