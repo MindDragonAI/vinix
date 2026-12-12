@@ -205,6 +205,18 @@ fn partition_timeout(variable string, default_seconds int) !time.Duration {
 	return time.Duration(seconds * u64(time.second))
 }
 
+fn amd64_target_arguments(disk string) ![]string {
+	bus := os.getenv('VINIX_PARTITION_AMD64_DISK_BUS')
+	return match bus {
+		'', 'sata' { ['-drive', 'format=raw,file=${disk}'] }
+		'nvme' {
+			['-drive', 'if=none,id=target,format=raw,file=${disk}', '-device',
+				'nvme,drive=target,serial=vinix-install']
+		}
+		else { return error('VINIX_PARTITION_AMD64_DISK_BUS must be sata or nvme') }
+	}
+}
+
 fn capture_desktop(qmp string, socket string, image string) ! {
 	run([qmp, 'qmp', socket, '{"execute":"screendump","arguments":{"filename":${json2.encode(image)}}}'])!
 	pixels := os.read_bytes(image)!
@@ -255,8 +267,8 @@ fn boot(arch string, iso string, qmp string, state string, disk string, name str
 		}
 	} else {
 		argv << ['-machine', 'q35', '-cpu', 'max', '-drive',
-			'if=pflash,format=raw,unit=0,readonly=on,file=${firmware}', '-drive',
-			'format=raw,file=${disk}']
+			'if=pflash,format=raw,unit=0,readonly=on,file=${firmware}']
+		argv << amd64_target_arguments(disk)!
 		if iso != '' { argv << ['-boot', 'order=d', '-cdrom', iso] }
 	}
 	os.write_file(os.join_path(state, '${name}.argv.json'), json2.encode([qemu, ...argv]) + '\n')!

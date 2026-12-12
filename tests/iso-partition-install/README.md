@@ -20,9 +20,11 @@ disposable disk. It selects the partition-install entry in Limine, rejects a
 system partition containing data, then retries after that test data has been
 cleared. The final boot uses only the installed disk and reads the file the
 first boot wrote. The runner also compares both copies of the GPT and the
-unrelated data partition byte for byte. The caller owns the retained state
-directory. `VINIX_QEMU_FIRMWARE_DIR` can point to a nonstandard QEMU firmware
-location.
+unrelated data partition byte for byte. Use a fresh scratch state directory
+and remove it when the check is complete. `VINIX_QEMU_FIRMWARE_DIR` can point
+to a nonstandard QEMU firmware location. Set
+`VINIX_PARTITION_AMD64_DISK_BUS=nvme` to attach the x86-64 target as an NVMe
+namespace across installation and the disk-only boot. The default bus is SATA.
 
 Both architectures passed in QEMU with the partition installer applied to
 source `dd52d6868`. The desktop ISOs reuse the November 28 desktop archives.
