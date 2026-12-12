@@ -17,6 +17,7 @@ const private_tcp_capacity = u64(16 * 1024)
 const private_tcp_backlog = 32
 
 struct TcpName {
+	// The IPv4 address or the last IPv6 word. Private IPv6 addresses are :: and ::1.
 	address u32
 	port    u16
 }
@@ -50,7 +51,7 @@ mut:
 }
 
 // Consumes the caller's namespace reference, including on reservation failure.
-fn new_private_tcp(mut network proc.Namespace) ?&InetSocket {
+fn new_private_tcp(mut network proc.Namespace, family int) ?&InetSocket {
 	charge := proc.reserve_kernel(.socket, memory.packed_allocation_charge(private_tcp_capacity)
 		+ 8192) or {
 		proc.put_namespace(mut network)
@@ -58,7 +59,7 @@ fn new_private_tcp(mut network proc.Namespace) ?&InetSocket {
 	}
 	mut socket := &InetSocket{
 		kernel_charge: charge
-		family:        sock_pub.af_inet
+		family:        family
 		socktype:      sock_pub.sock_stream
 		protocol:      ipproto_tcp
 		status:        file.pollout | file.pollhup
@@ -111,14 +112,16 @@ fn (tcp &PrivateTcp) inventory_state() u8 {
 	return 0x01
 }
 
-fn append_private_tcp_inventory(mut text lib.Text, network &proc.Namespace, user &proc.Namespace) {
+fn append_private_tcp_inventory(mut text lib.Text, network &proc.Namespace, user &proc.Namespace, family int) {
 	mut entry := unsafe { &PrivateTcp(network.net_tcp_inventory) }
 	mut row := 0
 	for entry != unsafe { nil } {
-		uid := proc.visible_id(user, entry.socket.stat.uid, false)
-		add_tcp_row(mut text, row, entry.local, entry.remote, entry.inventory_state(), entry.queued, uid,
-			entry.socket.stat.ino)
-		row++
+		if entry.socket.family == family {
+			uid := proc.visible_id(user, entry.socket.stat.uid, false)
+			add_tcp_row(mut text, row, entry.local, entry.remote, family, entry.inventory_state(),
+				entry.queued, uid, entry.socket.stat.ino)
+			row++
+		}
 		entry = entry.inventory_next
 	}
 }
@@ -126,7 +129,7 @@ fn append_private_tcp_inventory(mut text lib.Text, network &proc.Namespace, user
 fn (tcp &PrivateTcp) find_binding(name TcpName, listening bool) &PrivateTcp {
 	mut candidate := unsafe { &PrivateTcp(tcp.network.net_tcp_bindings) }
 	for candidate != unsafe { nil } {
-		if candidate.bound.port == name.port
+		if candidate.socket.family == tcp.socket.family && candidate.bound.port == name.port
 			&& (candidate.bound.address == 0 || name.address == 0 || candidate.bound.address == name.address)
 			&& (!listening || candidate.socket.listening) {
 			return candidate
@@ -136,10 +139,17 @@ fn (tcp &PrivateTcp) find_binding(name TcpName, listening bool) &PrivateTcp {
 	return unsafe { nil }
 }
 
+fn (tcp &PrivateTcp) bind_address_available(address u32, state u32) bool {
+	if address == 0 { return true }
+	if tcp.socket.family == sock_pub.af_inet6 {
+		return address == ipv6_loopback_word && state & iff_up != 0
+	}
+	return address & 0xff == 127 && state & loopback_ipv4_configured != 0
+}
+
 fn (mut tcp PrivateTcp) bind_name(request TcpName) int {
 	if tcp.bound.port != 0 || tcp.remote.port != 0 { return -int(errno.einval) }
-	if request.address != 0 && (request.address & 0xff != 127
-		|| loopback_state(tcp.network) & loopback_ipv4_configured == 0) {
+	if !tcp.bind_address_available(request.address, loopback_state(tcp.network)) {
 		return -int(errno.eaddrnotavail)
 	}
 	mut name := request
@@ -165,10 +175,25 @@ fn (mut tcp PrivateTcp) bind_name(request TcpName) int {
 	return 0
 }
 
+fn (tcp &PrivateTcp) endpoint_name(endpoint &C.vinix_net_endpoint) ?TcpName {
+	if tcp.socket.family == sock_pub.af_inet {
+		return TcpName{address: endpoint.words[0], port: endpoint.port}
+	}
+	if (endpoint.words[0] | endpoint.words[1] | endpoint.words[2]) != 0
+		|| endpoint.words[3] !in [u32(0), ipv6_loopback_word]! {
+		return none
+	}
+	return TcpName{address: endpoint.words[3], port: endpoint.port}
+}
+
 fn (mut tcp PrivateTcp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
 	authorize_private_bind(tcp.network, endpoint.port)?
+	name := tcp.endpoint_name(endpoint) or {
+		errno.set(if udp_ipv4_mapped(endpoint) { errno.einval } else { errno.eaddrnotavail })
+		return none
+	}
 	net_lock.acquire()
-	result := tcp.bind_name(TcpName{address: endpoint.words[0], port: endpoint.port})
+	result := tcp.bind_name(name)
 	net_lock.release()
 	if result != 0 {
 		set_error(result)
@@ -197,12 +222,14 @@ fn (mut tcp PrivateTcp) listen(backlog int) int {
 fn (mut tcp PrivateTcp) connect(endpoint &C.vinix_net_endpoint) int {
 	if tcp.remote.port != 0 { return -int(errno.eisconn) }
 	if tcp.socket.listening { return -int(errno.eopnotsupp) }
-	address := if endpoint.words[0] == 0 { loopback_ipv4_address } else { endpoint.words[0] }
-	if address & 0xff != 127 || loopback_state(tcp.network) & (iff_up | loopback_ipv4_configured)
-		!= iff_up | loopback_ipv4_configured {
+	name := tcp.endpoint_name(endpoint) or { return -int(errno.enetunreach) }
+	loopback := if tcp.socket.family == sock_pub.af_inet6 { ipv6_loopback_word } else { loopback_ipv4_address }
+	address := if name.address == 0 { loopback } else { name.address }
+	state := loopback_state(tcp.network)
+	if state & iff_up == 0 || !tcp.bind_address_available(address, state) {
 		return -int(errno.enetunreach)
 	}
-	destination := TcpName{address: address, port: endpoint.port}
+	destination := TcpName{address: address, port: name.port}
 	mut listener := tcp.find_binding(destination, true)
 	if listener == unsafe { nil } || listener.pending >= listener.backlog {
 		return -int(errno.econnrefused)
@@ -215,10 +242,10 @@ fn (mut tcp PrivateTcp) connect(endpoint &C.vinix_net_endpoint) int {
 	// an unbounded number of pending connections created by other accounts.
 	mut network := tcp.network
 	proc.get_namespace(mut network)
-	child_socket := new_private_tcp(mut network) or { return -int(errno.get()) }
+	child_socket := new_private_tcp(mut network, tcp.socket.family) or { return -int(errno.get()) }
 	mut child := child_socket.private_tcp
 	tcp.local = TcpName{
-		address: if tcp.bound.address == 0 { loopback_ipv4_address } else { tcp.bound.address }
+		address: if tcp.bound.address == 0 { loopback } else { tcp.bound.address }
 		port:    tcp.bound.port
 	}
 	tcp.remote = destination
@@ -255,15 +282,20 @@ fn (mut tcp PrivateTcp) accept() &InetSocket {
 	return child.socket
 }
 
-fn tcp_endpoint(name TcpName, mut endpoint C.vinix_net_endpoint) {
-	endpoint.family = sock_pub.af_inet
+fn (tcp &PrivateTcp) write_endpoint(name TcpName, mut endpoint C.vinix_net_endpoint) {
+	endpoint.family = u16(tcp.socket.family)
 	endpoint.port = name.port
-	endpoint.words[0] = name.address
+	endpoint.scope = 0
+	if tcp.socket.family == sock_pub.af_inet6 {
+		endpoint.words = [u32(0), 0, 0, name.address]!
+	} else {
+		endpoint.words[0] = name.address
+	}
 }
 
 fn (tcp &PrivateTcp) socket_name(peer bool, mut endpoint C.vinix_net_endpoint) int {
 	if peer && tcp.remote.port == 0 { return -int(errno.enotconn) }
-	tcp_endpoint(if peer { tcp.remote } else { tcp.local }, mut endpoint)
+	tcp.write_endpoint(if peer { tcp.remote } else { tcp.local }, mut endpoint)
 	return 0
 }
 
@@ -315,7 +347,7 @@ fn (mut tcp PrivateTcp) send(data voidptr, count u64, has_destination bool) int 
 
 fn (mut tcp PrivateTcp) receive(data voidptr, count u64, mut endpoint C.vinix_net_endpoint, peek bool) int {
 	if tcp.remote.port == 0 { return -int(errno.enotconn) }
-	tcp_endpoint(tcp.remote, mut endpoint)
+	tcp.write_endpoint(tcp.remote, mut endpoint)
 	if count == 0 { return 0 }
 	if tcp.queued == 0 {
 		if tcp.error_code != 0 { return -tcp.take_error() }

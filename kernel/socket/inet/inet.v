@@ -183,7 +183,7 @@ fn proc_net_tcp_text(network &proc.Namespace, user &proc.Namespace) string {
 	text.add('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n')
 	net_lock.acquire()
 	if !proc.is_initial_namespace(network) {
-		append_private_tcp_inventory(mut text, network, user)
+		append_private_tcp_inventory(mut text, network, user, sock_pub.af_inet)
 		net_lock.release()
 		return text.str()
 	}
@@ -209,7 +209,8 @@ fn proc_net_tcp_text(network &proc.Namespace, user &proc.Namespace) string {
 			continue
 		}
 		add_tcp_row(mut text, row, TcpName{address: local_address, port: local_port},
-			TcpName{address: remote_address, port: remote_port}, if connected { u8(1) } else { u8(0x0a) },
+			TcpName{address: remote_address, port: remote_port}, sock_pub.af_inet,
+			if connected { u8(1) } else { u8(0x0a) },
 			0, 0, socket.stat.ino)
 		row++
 	}
@@ -218,14 +219,16 @@ fn proc_net_tcp_text(network &proc.Namespace, user &proc.Namespace) string {
 	return text.str()
 }
 
-fn add_tcp_row(mut text lib.Text, row int, local TcpName, remote TcpName, state u8, received u64,
-	uid u32, inode u64) {
+fn add_tcp_row(mut text lib.Text, row int, local TcpName, remote TcpName, family int, state u8,
+	received u64, uid u32, inode u64) {
 	text.add_unsigned(u64(row))
 	text.add(': ')
+	if family == sock_pub.af_inet6 { text.add('000000000000000000000000') }
 	text.add_radix(u64(local.address), 16, 8)
 	text.add_byte(`:`)
 	text.add_radix(u64(udp_net_port(local.port)), 16, 4)
 	text.add_byte(` `)
+	if family == sock_pub.af_inet6 { text.add('000000000000000000000000') }
 	text.add_radix(u64(remote.address), 16, 8)
 	text.add_byte(`:`)
 	text.add_radix(u64(udp_net_port(remote.port)), 16, 4)
@@ -1269,6 +1272,10 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 			net_lock.release()
 			return if dual_stack { 0 } else { 1 }
 		}
+	} else if this.private_tcp != unsafe { nil } {
+		if level == ipproto_ipv6 && this.family == sock_pub.af_inet6 && optname == ipv6_v6only {
+			return 1
+		}
 	} else if level == ipproto_ipv6 && this.family == sock_pub.af_inet6
 		&& (optname == ipv6_v6only || optname == ipv6_unicast_hops) {
 		mut value := i32(0)
@@ -1298,6 +1305,16 @@ fn (mut this InetSocket) getsockopt(_handle voidptr, level int, optname int) ?in
 
 fn (mut this InetSocket) setsockopt(_handle voidptr, level int, optname int, value int) ? {
 	if this.private_tcp != unsafe { nil } {
+		if level == ipproto_ipv6 && this.family == sock_pub.af_inet6 && optname == ipv6_v6only {
+			net_lock.acquire()
+			bound := this.private_tcp.local.port != 0
+			net_lock.release()
+			if bound {
+				errno.set(errno.einval)
+				return none
+			}
+			if value != 0 { return }
+		}
 		errno.set(errno.enoprotoopt)
 		return none
 	}

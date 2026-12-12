@@ -737,7 +737,11 @@ fn tcp_poll(fd i32, flags i16, timeout int, want bool) ! {
 }
 
 fn tcp_connect(fd i32, destination &C.sockaddr_in) ! {
-	if C.connect(fd, voidptr(destination), sizeof(C.sockaddr_in)) != 0 {
+	tcp_connect_address(fd, voidptr(destination), sizeof(C.sockaddr_in))!
+}
+
+fn tcp_connect_address(fd i32, destination voidptr, length u32) ! {
+	if C.connect(fd, destination, length) != 0 {
 		require(errnum() == C.EINPROGRESS, 'start TCP connection')!
 	}
 	tcp_poll(fd, i16(C.POLLOUT), 1000, true)!
@@ -800,6 +804,10 @@ fn tcp_exchange(client i32, peer i32, target &C.sockaddr_in, reference bool) ! {
 		&& peer_local.sin_addr.s_addr == target.sin_addr.s_addr && peer_local.sin_port == target.sin_port
 		&& peer_remote.sin_addr.s_addr == client_local.sin_addr.s_addr && peer_remote.sin_port == client_local.sin_port,
 		'connected TCP endpoint names in both directions')!
+	tcp_stream_exchange(client, peer, reference)!
+}
+
+fn tcp_stream_exchange(client i32, peer i32, reference bool) ! {
 	mut byte := u8(0)
 	result := C.recv(peer, &byte, 1, C.MSG_DONTWAIT)
 	if result != -1 || errnum() != C.EAGAIN {
@@ -953,6 +961,145 @@ fn tcp_inventory_closed(view i32) ! {
 	require(inode !in remaining, 'closed socket leaves TCP inventory after fresh read')!
 }
 
+fn tcp6_socket(protocol int) !i32 {
+	fd := C.socket(C.AF_INET6, C.SOCK_STREAM | C.SOCK_NONBLOCK | C.SOCK_CLOEXEC, protocol)
+	require(fd >= 0, 'open IPv6 TCP socket')!
+	return fd
+}
+
+fn tcp6_listen(fd i32, address &C.sockaddr_in6, backlog int) ! {
+	require(C.bind(fd, voidptr(address), sizeof(C.sockaddr_in6)) == 0 && C.listen(fd, backlog) == 0,
+		'bind and listen on IPv6 TCP socket')!
+}
+
+fn tcp6_inventory_open() !i32 {
+	fd := C.open(c'/proc/net/tcp6', C.O_RDONLY | C.O_CLOEXEC, 0)
+	require(fd >= 0, 'open IPv6 TCP inventory')!
+	return fd
+}
+
+fn tcp6_local_port(fd i32) !u16 {
+	mut address := C.sockaddr_in6{}
+	mut size := u32(sizeof(C.sockaddr_in6))
+	require(C.getsockname(fd, voidptr(&address), &size) == 0 && size == sizeof(C.sockaddr_in6)
+		&& address.sin6_port != 0, 'read IPv6 TCP local port')!
+	return address.sin6_port
+}
+
+fn tcp6_inventory_listener(rows map[u64][]string, fd i32, target &C.sockaddr_in6) !u64 {
+	snapshot := tcp_inventory_stat(fd)!
+	row := rows[snapshot.st_ino] or { return error('IPv6 TCP inventory misses listener inode') }
+	port := C.ntohs(target.sin6_port)
+	address := if target.sin6_addr.s6_addr[15] == 1 { '01000000' } else { '00000000' }
+	require(row[1].to_lower() == '000000000000000000000000${address}:${port:04x}'
+		&& row[2] == '00000000000000000000000000000000:0000' && row[3].to_lower() == '0a',
+		'IPv6 TCP inventory reports the exact listener address and port')!
+	return snapshot.st_ino
+}
+
+fn tcp6_check_connection(client i32, child i32, target &C.sockaddr_in6, view i32, reference bool) ! {
+	local := udp6_address(tcp6_local_port(client)!, true)
+	check_udp6_socket_name(client, false, &local)!
+	check_udp6_socket_name(client, true, target)!
+	check_udp6_socket_name(child, false, target)!
+	check_udp6_socket_name(child, true, &local)!
+	check_udp6_v6only(child, 1)!
+	rows := tcp_inventory_rows(view)!
+	client_inode := tcp_inventory_stat(client)!.st_ino
+	child_inode := tcp_inventory_stat(child)!.st_ino
+	client_row := rows[client_inode] or { return error('IPv6 TCP inventory misses client inode') }
+	child_row := rows[child_inode] or { return error('IPv6 TCP inventory misses accepted inode') }
+	local_port := C.ntohs(local.sin6_port)
+	remote_port := C.ntohs(target.sin6_port)
+	local_name := '00000000000000000000000001000000:${local_port:04x}'
+	remote_name := '00000000000000000000000001000000:${remote_port:04x}'
+	require(client_row[1].to_lower() == local_name && client_row[2].to_lower() == remote_name
+		&& child_row[1].to_lower() == remote_name && child_row[2].to_lower() == local_name
+		&& client_row[3] == '01' && child_row[3] == '01',
+		'IPv6 TCP inventory reports both ends of the established stream')!
+	tcp_stream_exchange(client, child, reference)!
+}
+
+fn tcp6_isolation(serial i32, host i32, first i32, first_client i32, target &C.sockaddr_in6,
+	reference bool, inventory TcpInventory) ! {
+	second := tcp6_socket(C.IPPROTO_TCP)!
+	defer { C.close(second) }
+	require(udp6_v6only(second, 1) == 0, 'select IPv6-only TCP on the second listener')!
+	wildcard := udp6_address(target.sin6_port, false)
+	tcp6_listen(second, &wildcard, 4)!
+	check_udp6_socket_name(second, false, &wildcard)!
+	require(udp6_v6only(second, 1) == -1 && errnum() == C.EINVAL,
+		'IPv6-only TCP setting is fixed after binding')!
+	mut second4_address := udp_loopback(target.sin6_port)
+	second4_address.sin_addr.s_addr = 0
+	second4 := tcp_listener(&second4_address, 4)!
+	defer { C.close(second4) }
+	view := tcp6_inventory_open()!
+	defer { C.close(view) }
+	view4 := tcp_inventory_open()!
+	defer { C.close(view4) }
+	rows4 := tcp_inventory_rows(view4)!
+	host_rows := tcp_inventory_rows(inventory.host)!
+	first_rows := tcp_inventory_rows(inventory.first)!
+	second_rows := tcp_inventory_rows(view)!
+	host_inode := tcp6_inventory_listener(host_rows, host, target)!
+	first_inode := tcp6_inventory_listener(first_rows, first, target)!
+	second_inode := tcp6_inventory_listener(second_rows, second, &wildcard)!
+	v4_inode := tcp_inventory_stat(second4)!.st_ino
+	require(first_inode !in host_rows && second_inode !in host_rows && host_inode !in first_rows
+		&& second_inode !in first_rows && host_inode !in second_rows && first_inode !in second_rows
+		&& v4_inode !in second_rows && second_inode !in rows4 && v4_inode in rows4,
+		'IPv6 TCP inventory respects both opener namespace and address family')!
+	tcp_inventory_fork(inventory.first, first_inode)!
+	second_client := tcp6_socket(0)!
+	defer { C.close(second_client) }
+	require(udp6_v6only(second_client, 1) == 0, 'select IPv6-only TCP for outbound stream')!
+	if !reference {
+		require(udp6_v6only(second_client, 0) == -1 && errnum() == C.ENOPROTOOPT,
+			'private TCP rejects the unsupported dual-stack setting')!
+		mode := i32(1)
+		require(C.setsockopt(second_client, C.IPPROTO_IPV6, C.IPV6_JOIN_GROUP, &mode, sizeof(i32)) == -1
+			&& errnum() == C.ENOPROTOOPT, 'private TCP refuses structured multicast options')!
+	}
+	check_udp6_v6only(second_client, 1)!
+	conflict := tcp6_socket(C.IPPROTO_TCP)!
+	defer { C.close(conflict) }
+	require(udp6_v6only(conflict, 1) == 0, 'reserve an IPv6-only bind probe')!
+	size := u32(sizeof(C.sockaddr_in6))
+	require(C.bind(conflict, voidptr(target), size) == -1 && errnum() == C.EADDRINUSE,
+		'IPv6 TCP wildcard reserves ::1 in the same namespace')!
+	mapped := udp_mapped_address(target.sin6_port, 0x7f000001)
+	require(C.connect(second_client, voidptr(&mapped), size) == -1 && errnum() == C.ENETUNREACH,
+		'IPv6-only TCP refuses an IPv4-mapped peer')!
+	mut outside := udp6_address(target.sin6_port, true)
+	outside.sin6_addr.s6_addr[0] = 0x20
+	outside.sin6_addr.s6_addr[1] = 0x01
+	outside.sin6_addr.s6_addr[2] = 0x0d
+	outside.sin6_addr.s6_addr[3] = 0xb8
+	require(C.bind(conflict, voidptr(&outside), size) == -1 && errnum() == C.EADDRNOTAVAIL,
+		'private IPv6 TCP cannot bind a non-local address')!
+	require(C.connect(second_client, voidptr(&outside), size) == -1 && errnum() == C.ENETUNREACH,
+		'private IPv6 TCP cannot connect outside loopback')!
+	tcp_connect_address(first_client, voidptr(target), size)!
+	tcp_poll(host, i16(C.POLLIN), 0, false)!
+	tcp_poll(second, i16(C.POLLIN), 0, false)!
+	first_peer := tcp_accept(first)!
+	defer { C.close(first_peer) }
+	tcp_connect_address(second_client, voidptr(&wildcard), size)!
+	tcp_poll(host, i16(C.POLLIN), 0, false)!
+	tcp_poll(first, i16(C.POLLIN), 0, false)!
+	tcp_poll(second4, i16(C.POLLIN), 0, false)!
+	second_peer := tcp_accept(second)!
+	tcp6_check_connection(first_client, first_peer, target, inventory.first, reference)!
+	tcp6_check_connection(second_client, second_peer, target, view, reference)!
+	child_inode := tcp_inventory_stat(second_peer)!.st_ino
+	require(C.close(second_peer) == 0, 'close accepted IPv6 TCP socket')!
+	remaining := tcp_inventory_rows(view)!
+	require(child_inode !in remaining, 'closed accepted IPv6 socket leaves its procfs view')!
+	report(serial, 'HWTEST CASE private IPv6 TCP streams, half close and namespace isolation')
+	report(serial, 'HWTEST CASE IPv6 TCP procfs inventory retains its opener and releases inodes')
+}
+
 fn tcp_isolation(serial i32, host i32, first i32, first_client i32, target &C.sockaddr_in, host_only &C.sockaddr_in, reference bool, inventory TcpInventory) ! {
 	second := tcp_listener(target, 4)!
 	defer { C.close(second) }
@@ -1062,6 +1209,29 @@ fn tcp_churn() ! {
 		'retiring listener resets its unaccepted connection')!
 }
 
+fn tcp6_churn() ! {
+	address := unsafe { &C.sockaddr_in6(C.alloca(sizeof(C.sockaddr_in6))) }
+	unsafe { *address = udp6_address(C.htons(28741), true) }
+	listener := tcp6_socket(C.IPPROTO_TCP)!
+	tcp6_listen(listener, address, 0)!
+	client := tcp6_socket(C.IPPROTO_TCP)!
+	defer { C.close(client) }
+	pending := tcp6_socket(C.IPPROTO_TCP)!
+	defer { C.close(pending) }
+	size := u32(sizeof(C.sockaddr_in6))
+	tcp_connect_address(client, voidptr(address), size)!
+	peer := tcp_accept(listener)!
+	defer { C.close(peer) }
+	tcp_connect_address(pending, voidptr(address), size)!
+	require(C.send(client, c'outgoing', 8, 0) == 8 && C.send(peer, c'incoming', 8, 0) == 8
+		&& C.send(pending, c'unaccepted', 10, 0) == 10, 'queue unread IPv6 TCP payloads before teardown')!
+	require(C.close(listener) == 0, 'retire IPv6 listener with pending connection')!
+	tcp_poll(pending, i16(C.POLLERR), 0, true)!
+	byte := unsafe { &u8(C.alloca(sizeof(u8))) }
+	require(C.recv(pending, byte, 1, 0) == -1 && errnum() == C.ECONNRESET,
+		'retiring IPv6 listener resets its unaccepted connection')!
+}
+
 fn tcp_failed_accept(serial i32) ! {
 	address := unsafe { &C.sockaddr_in(C.alloca(sizeof(C.sockaddr_in))) }
 	unsafe { *address = udp_loopback(C.htons(28742)) }
@@ -1099,18 +1269,26 @@ fn tcp_failed_accept(serial i32) ! {
 	report(serial, 'HWTEST CASE TCP descriptor allocation failure retires accepted peer')
 }
 
+fn tcp_churn_pairs(count int) ! {
+	for _ in 0 .. count {
+		tcp_churn()!
+		tcp6_churn()!
+	}
+}
+
 fn exercise_tcp_churn(serial i32) ! {
 	tcp_failed_accept(serial)!
-	for _ in 0 .. 10 { tcp_churn()! }
+	tcp_churn_pairs(10)!
 	fd := C.open(c'/proc/slabinfo', C.O_RDONLY | C.O_CLOEXEC, 0)
 	require(fd >= 0, 'open slab counters for TCP churn')!
 	defer { C.close(fd) }
 	report_slabs(serial, fd, 'HWTEST TCP SLABS BEFORE')!
-	for _ in 0 .. 200 { tcp_churn()! }
+	tcp_churn_pairs(200)!
 	report_slabs(serial, fd, 'HWTEST TCP SLABS AFTER')!
-	for _ in 0 .. 200 { tcp_churn()! }
+	tcp_churn_pairs(200)!
 	report_slabs(serial, fd, 'HWTEST TCP SLABS REPEAT')!
 	report(serial, 'HWTEST CASE TCP listener, pending and accepted sockets retire over 400 cycles')
+	report(serial, 'HWTEST CASE IPv6 TCP listener, pending and accepted sockets retire over 400 cycles')
 }
 
 fn udp_churn() ! {
@@ -1218,6 +1396,13 @@ fn exercise(serial i32, reference bool) ! {
 	host_tcp_view := tcp_inventory_open()!
 	defer { C.close(host_tcp_view) }
 	tcp_target := udp_name(host_tcp, false)!
+	tcp6_target := udp6_address(tcp_target.sin_port, true)
+	host_tcp6 := tcp6_socket(C.IPPROTO_TCP)!
+	defer { C.close(host_tcp6) }
+	require(udp6_v6only(host_tcp6, 1) == 0, 'select IPv6-only TCP for host listener')!
+	tcp6_listen(host_tcp6, &tcp6_target, 4)!
+	host_tcp6_view := tcp6_inventory_open()!
+	defer { C.close(host_tcp6_view) }
 	host_tcp_only := tcp_listener(&initial_address, 4)!
 	defer { C.close(host_tcp_only) }
 	tcp_host_only := udp_name(host_tcp_only, false)!
@@ -1229,6 +1414,12 @@ fn exercise(serial i32, reference bool) ! {
 	check_address(first, 10, false)!
 	first_udp6 := udp6_socket(!reference)!
 	defer { C.close(first_udp6) }
+	first_tcp6 := tcp6_socket(C.IPPROTO_TCP)!
+	defer { C.close(first_tcp6) }
+	if !reference { check_udp6_v6only(first_tcp6, 1)! }
+	require(udp6_v6only(first_tcp6, 1) == 0, 'select IPv6-only TCP before lo comes up')!
+	require(C.bind(first_tcp6, voidptr(&tcp6_target), address_size6) == -1 && errnum() == C.EADDRNOTAVAIL,
+		'::1 cannot bind to a TCP socket while lo is down')!
 	require(C.bind(first_udp6, voidptr(&address6), address_size6) == -1 && errnum() == C.EADDRNOTAVAIL,
 		'IPv6 socket can open before lo is up, but ::1 cannot bind')!
 	// Bubblewrap configures the address and link before writing its ID maps.
@@ -1278,6 +1469,12 @@ fn exercise(serial i32, reference bool) ! {
 	defer { C.close(first_dual) }
 	first_tcp := tcp_listener(&tcp_target, 4)!
 	defer { C.close(first_tcp) }
+	tcp6_listen(first_tcp6, &tcp6_target, 4)!
+	first_tcp6_view := tcp6_inventory_open()!
+	defer { C.close(first_tcp6_view) }
+	first_tcp6_client := tcp6_socket(C.IPPROTO_TCP)!
+	defer { C.close(first_tcp6_client) }
+	require(udp6_v6only(first_tcp6_client, 1) == 0, 'select IPv6-only TCP for inherited client')!
 	first_tcp_view := tcp_inventory_open()!
 	defer { C.close(first_tcp_view) }
 	first_tcp_client := tcp_socket()!
@@ -1338,6 +1535,8 @@ fn exercise(serial i32, reference bool) ! {
 	if !reference {
 		require(udp_send(first_sender, &address, 'down') == -1 && errnum() == C.ENETUNREACH,
 			'first UDP descriptor follows its namespace link down')!
+		require(C.connect(first_tcp6_client, voidptr(&tcp6_target), address_size6) == -1
+			&& errnum() == C.ENETUNREACH, 'inherited IPv6 TCP descriptor follows its namespace link down')!
 	}
 	check_ack(first, set_link(true), 0)!
 	if !reference {
@@ -1381,6 +1580,10 @@ fn exercise(serial i32, reference bool) ! {
 	udp_empty(host_dual_slot)!
 	udp_empty(host_only)!
 	report(serial, 'HWTEST CASE dual-stack UDP source names, payload limits and namespace isolation')
+	check_ack(second, ipv4_request(delete_addr), 0)!
+	tcp6_isolation(serial, host_tcp6, first_tcp6, first_tcp6_client, &tcp6_target, reference,
+		TcpInventory{host: host_tcp6_view, first: first_tcp6_view})!
+	check_ack(second, ipv4_request(add_addr), 0)!
 	tcp_isolation(serial, host_tcp, first_tcp, first_tcp_client, &tcp_target, &tcp_host_only, reference,
 		TcpInventory{host: host_tcp_view, first: first_tcp_view})!
 	exercise_udp_churn(serial, reference)!

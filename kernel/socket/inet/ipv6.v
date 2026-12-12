@@ -113,7 +113,7 @@ pub fn is_structured_ip_option(level int, option int) bool {
 }
 
 pub fn (mut this InetSocket) set_structured_ip_option(level int, option int, value u64, length u32) ? {
-	if this.private_udp != unsafe { nil }
+	if (this.private_udp != unsafe { nil } || this.private_tcp != unsafe { nil })
 		&& (this.family != sock_pub.af_inet6 || level != ipproto_ipv6 || option != ipv6_v6only) {
 		errno.set(errno.enoprotoopt)
 		return none
@@ -247,13 +247,18 @@ fn proc_net_if_inet6_text() string {
 	return text.str()
 }
 
-fn proc_net_tcp6_text() string {
+fn proc_net_tcp6_text(network &proc.Namespace, user &proc.Namespace) string {
 	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
 	unsafe { *text = lib.new_text(4096) }
 	text.add('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n')
 	mut local := unsafe { &C.vinix_net_endpoint(C.vinix_stack_alloc(sizeof(C.vinix_net_endpoint))) }
 	mut remote := unsafe { &C.vinix_net_endpoint(C.vinix_stack_alloc(sizeof(C.vinix_net_endpoint))) }
 	net_lock.acquire()
+	if !proc.is_initial_namespace(network) {
+		append_private_tcp_inventory(mut text, network, user, sock_pub.af_inet6)
+		net_lock.release()
+		return text.str()
+	}
 	sockets_lock.acquire()
 	mut row := 0
 	for i := 0; i < max_sockets; i++ {

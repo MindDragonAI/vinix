@@ -18,7 +18,7 @@ const udp_ipv6_payload_max = u64(65527)
 const udp_queue_max = u64(65536)
 const udp_queue_budget = 2 * udp_queue_max
 const udp_ephemeral_first = u16(49152)
-const udp_ipv6_loopback_word = u32(0x01000000)
+const ipv6_loopback_word = u32(0x01000000)
 const udp_ipv6_mapped_word = u32(0xffff0000)
 
 // The family describes the route, which can differ from the socket's API.
@@ -62,11 +62,11 @@ pub fn create_user_socket(@type int, protocol int, family int) ?&InetSocket {
 		proc.unlock_table()
 		return create_family(@type, protocol, family)
 	}
-	if family == sock_pub.af_inet && @type & sock_pub.sock_type_mask == sock_pub.sock_stream
+	if family in [sock_pub.af_inet, sock_pub.af_inet6]! && @type & sock_pub.sock_type_mask == sock_pub.sock_stream
 		&& (protocol == 0 || protocol == ipproto_tcp) {
 		proc.get_namespace(mut network)
 		proc.unlock_table()
-		return new_private_tcp(mut network)
+		return new_private_tcp(mut network, family)
 	}
 	if family !in [sock_pub.af_inet, sock_pub.af_inet6]! || @type & sock_pub.sock_type_mask != sock_pub.sock_dgram
 		|| (protocol != 0 && protocol != ipproto_udp) {
@@ -109,14 +109,14 @@ fn udp_net_port(port u16) u16 {
 fn (udp &PrivateUdp) loopback_route(destination UdpAddress) bool {
 	state := loopback_state(udp.network)
 	if destination.family == sock_pub.af_inet6 {
-		return destination.address == udp_ipv6_loopback_word && state & iff_up != 0
+		return destination.address == ipv6_loopback_word && state & iff_up != 0
 	}
 	return destination.address & 0xff == 127 && state & (iff_up | loopback_ipv4_configured) ==
 		(iff_up | loopback_ipv4_configured)
 }
 
 fn udp_loopback_address(family u16) u32 {
-	return if family == sock_pub.af_inet6 { udp_ipv6_loopback_word } else { loopback_ipv4_address }
+	return if family == sock_pub.af_inet6 { ipv6_loopback_word } else { loopback_ipv4_address }
 }
 
 fn udp_ipv4_mapped(endpoint &C.vinix_net_endpoint) bool {
@@ -132,7 +132,7 @@ fn (udp &PrivateUdp) endpoint_address(endpoint &C.vinix_net_endpoint) ?UdpAddres
 	if udp_ipv4_mapped(endpoint) && udp.dual_stack {
 		return UdpAddress{ address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet }
 	}
-	if endpoint.words[2] != 0 || endpoint.words[3] !in [u32(0), udp_ipv6_loopback_word]! { return none }
+	if endpoint.words[2] != 0 || endpoint.words[3] !in [u32(0), ipv6_loopback_word]! { return none }
 	return UdpAddress{ address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet6 }
 }
 

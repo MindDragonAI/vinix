@@ -28,12 +28,14 @@ and `unshare`.
 has `CAP_NET_ADMIN` over the socket's namespace.
 The receive queue accounts for both datagram bytes and allocator rounding.
 
-Private IPv4 TCP supports loopback binds, listeners, byte streams and
-per-direction shutdown. New connections require the loopback link up and
-an IPv4 address. TCP sockets retain their creation namespace through
-descriptor inheritance and `unshare`. The same local listening port can
-serve independently in the initial namespace and in separate private
-namespaces.
+Private IPv4 and IPv6 TCP support loopback binds, listeners, byte streams
+and per-direction shutdown. New connections require the loopback link up.
+IPv4 also requires an IPv4 address. IPv6 accepts local binds to `::` and
+`::1`, and supports connections to `::1`. Private IPv6 TCP sockets keep
+`IPV6_V6ONLY` enabled and reserve listening ports independently from IPv4.
+TCP sockets retain their creation namespace through descriptor inheritance
+and `unshare`. The same local listening port can serve independently in
+the initial namespace and in separate private namespaces.
 
 Each direction has a 16 KiB buffer allocated on the first write. The
 listener queues at most 32 connections. A connection attempt to a full
@@ -45,15 +47,16 @@ them and releases their storage. Receives support `MSG_DONTWAIT`,
 `MSG_PEEK` and `MSG_WAITALL`. A wait-all peek is limited to the available
 buffer capacity.
 
-`/proc/net/tcp` captures its network view when opened. Duplicated and
-inherited descriptions retain the same view after `unshare`. Reads from
-the beginning refresh the rows in that view. Private rows report
-listeners and connected sockets with their inode, owner, endpoints,
-state and queued receive bytes. Queued server endpoints enter the
-inventory when taken by accept.
+`/proc/net/tcp` and `/proc/net/tcp6` capture their network view when
+opened. Duplicated and inherited descriptions retain the same view after
+`unshare`. Reads from the beginning refresh the rows in that view.
+Private rows report listeners and connected sockets of the matching
+address family with their inode, owner, endpoints, state and queued
+receive bytes. Queued server endpoints enter the inventory when taken by
+accept.
 
-Private IPv6 TCP, `SO_REUSEADDR`, `TCP_NODELAY`, port sharing, TCP
-TIME_WAIT, external routing, multicast and veth remain open.
+`SO_REUSEADDR`, `TCP_NODELAY`, port sharing, TCP TIME_WAIT, external
+routing, multicast and veth remain open.
 
 [Linux loopback device initialization](https://codebrowser.dev/linux/linux/drivers/net/loopback.c.html#loopback_net_init)
 [Linux IPv4 loopback address configuration](https://codebrowser.dev/linux/linux/net/ipv4/devinet.c.html#L1610)
