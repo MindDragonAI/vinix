@@ -73,6 +73,7 @@ fn vm_layout(config Config) string {
 	// operator extend a deadline while the original monitor can still recover.
 	layout := Config{
 		...config
+		shutdown_timeout_seconds: none
 		execution_snapshot_timeout_seconds: none
 		execution_resume_timeout_seconds: none
 	}

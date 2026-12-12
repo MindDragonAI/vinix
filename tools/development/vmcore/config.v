@@ -8,6 +8,8 @@ import os
 import os.filelock
 
 const default_control_timeout_seconds = 5
+const default_shutdown_timeout_seconds = 30
+const max_shutdown_timeout_seconds = 3600
 pub const default_execution_snapshot_timeout_seconds = 120
 pub const max_execution_snapshot_timeout_seconds = 3600
 pub const max_execution_resume_timeout_seconds = 120
@@ -42,9 +44,14 @@ pub:
 	serial_console   bool
 	disable_vga      bool @[omitempty]
 	start_paused     bool
+	shutdown_timeout_seconds ?int
 	execution_snapshots bool
 	execution_snapshot_timeout_seconds ?int
 	execution_resume_timeout_seconds ?int
+}
+
+fn (config Config) shutdown_timeout() int {
+	return config.shutdown_timeout_seconds or { default_shutdown_timeout_seconds }
 }
 
 pub fn (config Config) execution_snapshot_timeout() int {
@@ -95,6 +102,9 @@ fn validate_settings(config Config) ! {
 	}
 	if config.guest_agent_timeout_seconds < 1 || config.guest_agent_timeout_seconds > 120 {
 		return error('guest_agent_timeout_seconds must be between 1 and 120')
+	}
+	if config.shutdown_timeout() < 1 || config.shutdown_timeout() > max_shutdown_timeout_seconds {
+		return error('shutdown_timeout_seconds must be between 1 and ${max_shutdown_timeout_seconds}')
 	}
 	if config.disable_vga && (config.architecture != 'x86_64' || !config.serial_console) {
 		return error('disable_vga requires x86_64 with serial_console enabled')

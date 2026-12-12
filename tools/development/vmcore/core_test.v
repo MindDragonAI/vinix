@@ -96,6 +96,28 @@ fn test_execution_snapshot_deadlines_validate_and_keep_existing_layouts() ! {
 	}
 }
 
+fn test_shutdown_deadline_is_optional_and_preserves_existing_snapshot_layouts() ! {
+	legacy := json2.decode[Config]('{"architecture":"aarch64","execution_snapshots":true}', strict: true)!
+	assert legacy.shutdown_timeout() == 30
+	assert !json2.encode(legacy).contains('shutdown_timeout_seconds')
+	configured := json2.decode[Config]('{"architecture":"aarch64","execution_snapshots":true,'
+		+ '"shutdown_timeout_seconds":360}', strict: true)!
+	assert configured.shutdown_timeout() == 360
+	assert json2.decode[Config](json2.encode(configured), strict: true)!.shutdown_timeout() == 360
+	assert vm_layout(configured) == vm_layout(legacy)
+	assert arguments(configured, '/tmp/vinix-vm')! == arguments(legacy, '/tmp/vinix-vm')!
+	for seconds in [1, 3600] {
+		validate_settings(Config{...configured, shutdown_timeout_seconds: seconds})!
+	}
+	for seconds in [-1, 0, 3601] {
+		validate_settings(Config{...configured, shutdown_timeout_seconds: seconds}) or {
+			assert err.msg().contains('shutdown_timeout_seconds')
+			continue
+		}
+		return error('accepted a shutdown timeout outside the supported range')
+	}
+}
+
 fn test_direct_linux_boot_keeps_pinned_private_inputs() ! {
 	root := '/tmp/vinix-vm-linux-pin-${os.getpid()}'
 	devcore.fresh_directory(root)!

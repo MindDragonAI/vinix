@@ -42,8 +42,10 @@ after an explicit connection refusal.
 
 ### Confirmed guest shutdown
 
-`vinix-vm shutdown-wait STATE` requests powerdown and waits up to 30 seconds
-for QEMU's guest-initiated shutdown event and release of the VM's run lease.
+`vinix-vm shutdown-wait STATE` requests powerdown and waits for QEMU's
+guest-initiated shutdown event and release of the VM's run lease. The
+default is 30 seconds. Set `shutdown_timeout_seconds` in the VM configuration
+to a value from 1 through 3600 seconds to adjust this deadline.
 Before returning success it verifies that the old VM's channels are inactive.
 A reset, host-forced quit, unresolved execution snapshot, or deadline expiry
 returns an error. Use this command before an offline disk operation that
@@ -75,10 +77,10 @@ for configurations that omit `disk_bus` is VirtIO.
 ```
 
 `restart-template` checks the selected bytes before sending a virtual power
-button press. It waits up to 30 seconds for a guest shutdown event and the
-previous manager to release the VM lease. A reset, host stop, or timeout ends
-the command with an error. The guest may complete the requested shutdown after
-a timeout. The command checks the selection again before launching.
+button press. Its `shutdown_timeout_seconds` deadline covers the guest shutdown
+event and the previous manager releasing the VM lease. A reset, host stop, or
+timeout ends the command with an error. The guest may complete the requested
+shutdown after a timeout. The command checks the selection again before launching.
 
 Both commands prepare a private writable `vars.fd` and keep the replaced working
 file at `vars.previous.fd`. If QEMU fails before its monitor and configured

@@ -20,22 +20,32 @@ fn read_shutdown_request(mut connection unix.StreamConn) !map[string]json2.Any {
 	return error('QMP request exceeded fixture limit')
 }
 
-fn serve_shutdown(mut listener unix.StreamListener, guest bool) ! {
+fn serve_shutdown(mut listener unix.StreamListener, scenario string) ! {
 	mut connection := listener.accept()!
 	defer { connection.close() or {} }
+	connection.set_read_timeout(6 * time.second)
 	connection.write_string('{"QMP":{"version":{},"capabilities":[]}}\n')!
 	assert read_shutdown_request(mut connection)!['execute']!.str() == 'qmp_capabilities'
 	connection.write_string('{"return":{}}\n')!
 	request := read_shutdown_request(mut connection)!
 	assert request['execute']!.str() == 'system_powerdown'
-	reason := if guest { 'guest-shutdown' } else { 'host-qmp-quit' }
 	reply := json2.encode({'return': json2.Any(map[string]json2.Any{}), 'id': request['id']!})
-	connection.write_string(reply + '\n' +
-		'{"event":"SHUTDOWN","data":{"guest":${guest},"reason":"${reason}"}}\n')!
+	connection.write_string(reply + '\n')!
+	if scenario == 'event-timeout' {
+		// Keep the socket alive after acknowledgment until the client times out.
+		connection.wait_for_read()!
+		return
+	}
+	if scenario == 'delayed-guest' { time.sleep(1250 * time.millisecond) }
+	guest := scenario != 'host'
+	reason := if guest { 'guest-shutdown' } else { 'host-qmp-quit' }
+	connection.write_string('{"event":"SHUTDOWN","data":{"guest":${guest},"reason":"${reason}"}}\n')!
 }
 
 fn test_shutdown_wait_requires_guest_powerdown_and_owner_retirement() ! {
-	root := '/tmp/vinix-vm-shutdown-${os.getpid()}'
+	cache := os.join_path(os.home_dir(), '.cache')
+	os.mkdir_all(cache)!
+	root := os.join_path(cache, 'vinix-vm-shutdown-${os.getpid()}')
 	devcore.fresh_directory(root)!
 	defer { os.rmdir_all(root) or {} }
 	cli := root + '/vinix-vm'
@@ -43,16 +53,21 @@ fn test_shutdown_wait_requires_guest_powerdown_and_owner_retirement() ! {
 		'-o', cli, os.dir(os.dir(@FILE)) + '/vm.v'], os.environ(), 120, 65536, unsafe { nil })!
 	assert build.status == 0, build.stderr
 	os.write_file(root + '/run.lock', '')!
-	os.write_file(root + '/config.json', json2.encode(Config{architecture: 'x86_64'}))!
 	os.write_file(root + '/disk.qcow2', 'preserve')!
-	for scenario in ['guest', 'host', 'cancel'] {
+	for scenario in ['guest', 'host', 'cancel', 'delayed-guest', 'event-timeout', 'owner-timeout'] {
+		config := match scenario {
+			'delayed-guest' { Config{architecture: 'x86_64', shutdown_timeout_seconds: 10} }
+			'event-timeout', 'owner-timeout' { Config{architecture: 'x86_64', shutdown_timeout_seconds: 1} }
+			else { Config{architecture: 'x86_64'} }
+		}
+		os.write_file(root + '/config.json', json2.encode(config))!
 		mut owner := lease(root)!
 		defer { owner.release() }
 		mut listener := unix.listen_stream(root + '/qmp.sock')!
 		listener.set_accept_timeout(10 * time.second)
 		mut listening := true
 		defer { if listening { listener.close() or {} } }
-		server := spawn serve_shutdown(mut listener, scenario != 'host')
+		server := spawn serve_shutdown(mut listener, scenario)
 		mut command := os.new_process(cli)
 		command.set_args(['shutdown-wait', root])
 		command.set_redirect_stdio()
@@ -62,26 +77,39 @@ fn test_shutdown_wait_requires_guest_powerdown_and_owner_retirement() ! {
 			command.wait()
 			command.close()
 		}
-		server.wait()!
+		server.wait() or { return error('${scenario} QMP fixture: ${err}') }
 		listening = false
 		listener.close()!
-		if scenario != 'host' {
+		if scenario in ['guest', 'delayed-guest', 'cancel'] {
 			// A host-side success immediately after the QMP event would let
 			// callers attempt offline disk work while the owner is draining.
 			time.sleep(100 * time.millisecond)
 			assert command.is_alive()
+			if mut contender := guest_lease(root) {
+				contender.release()
+				return error('another operation entered while shutdown waited for the VM owner')
+			}
 			if scenario == 'cancel' {
 				command.signal_term()
 			} else {
 				owner.release()
 			}
 		}
+		if scenario == 'owner-timeout' {
+			deadline := time.sys_mono_now() + u64(5 * time.second)
+			for command.is_alive() && time.sys_mono_now() < deadline {
+				time.sleep(20 * time.millisecond)
+			}
+			assert !command.is_alive(), 'VM owner retained the run lease beyond the configured timeout'
+		}
 		command.wait()
 		failure := command.stderr_read()
 		match scenario {
-			'guest' { assert command.code == 0, failure }
+			'guest', 'delayed-guest' { assert command.code == 0, failure }
 			'host' { assert command.code != 0 && failure.contains('guest-initiated shutdown') }
 			'cancel' { assert command.code != 0 && failure.contains('shutdown wait interrupted') }
+			'event-timeout' { assert command.code != 0 && failure.contains('QMP deadline expired'), failure }
+			'owner-timeout' { assert command.code != 0 && failure.contains('release the run lease'), failure }
 			else {}
 		}
 		assert os.read_file(root + '/disk.qcow2')! == 'preserve'
