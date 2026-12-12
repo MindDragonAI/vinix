@@ -1328,27 +1328,17 @@ fn (mut bgd EXT2BlockGroupDescriptor) allocate_block(mut filesystem EXT2Filesyst
 	if group_start + group_blocks > filesystem.superblock.block_cnt {
 		group_blocks = u64(filesystem.superblock.block_cnt) - group_start
 	}
-	for i := u64(0); i < group_blocks; i++ {
-		if lib.bittest(bitmap, i) == false {
-			lib.bitset(bitmap, i)
-
-			filesystem.raw_device_write(bitmap, bgd.block_addr_bitmap * filesystem.block_size, filesystem.block_size) or {
-				print('ext2: unable to write bgd bitmap\n')
-				return none
-			}
-
-			bgd.unallocated_blocks--
-			if bgd.write_entry(mut filesystem, bgd_index) < 0 { return none }
-			filesystem.superblock.unallocated_blocks--
-			filesystem.write_superblock()?
-
-
-			return i
-		}
+	index := first_clear_bitmap_bit(bitmap, group_blocks)?
+	lib.bitset(bitmap, index)
+	filesystem.raw_device_write(bitmap, bgd.block_addr_bitmap * filesystem.block_size, filesystem.block_size) or {
+		print('ext2: unable to write bgd bitmap\n')
+		return none
 	}
-
-
-	return none
+	bgd.unallocated_blocks--
+	if bgd.write_entry(mut filesystem, bgd_index) < 0 { return none }
+	filesystem.superblock.unallocated_blocks--
+	filesystem.write_superblock()?
+	return index
 }
 
 fn (mut bgd EXT2BlockGroupDescriptor) allocate_inode(mut filesystem EXT2Filesystem, bgd_index u32) ?u64 {
