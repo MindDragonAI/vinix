@@ -151,10 +151,13 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	run([cc, '-static', '-O2', '-std=gnu11', '-D_GNU_SOURCE', generated, runtime, '-o', init,
 		'-lm', '-lpthread'], state + '/link-init.log')!
 	os.chmod(init, 0o755)!
-	archive := state + '/installed-root.tar.gz'
+	// Use plain tar on the slow optical replay. An emulated outer kernel would
+	// otherwise spend part of its installer deadline inflating the fixture.
+	archive := state + if login == .slow { '/installed-root.tar' } else { '/installed-root.tar.gz' }
+	create := if login == .slow { '-cf' } else { '-czf' }
 	os.setenv('COPYFILE_DISABLE', '1', true)
 	run(['bsdtar', '--format=ustar', '--uid=0', '--gid=0', '--uname=root', '--gname=root',
-		'-czf', archive, '-C', root, '.'], state + '/build-root.log')!
+		create, archive, '-C', root, '.'], state + '/build-root.log')!
 	fixture := state + '/fixture.iso'
 	run(['xorriso', '-return_with', 'FAILURE', '32', '-indev', base.path, '-outdev', fixture,
 		'-map', archive, '/boot/initramfs.tar.gz', '-boot_image', 'any', 'replay'],
@@ -163,6 +166,7 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	runner := state + '/partition-runner'
 	run([v, '-cc', 'cc', '-o', runner, runner_source], state + '/build-runner.log')!
 	os.setenv('VINIX_PARTITION_DEVELOPMENT_TIMEOUT', if login == .slow { '3000' } else { '2400' }, true)
+	if login == .slow { os.setenv('VINIX_PARTITION_DEVELOPMENT_INSTALLER_TIMEOUT', '1800', true) }
 	println('Installing the nested QEMU fixture and booting the Vinix disk twice')
 	run([runner, arch, fixture, qmp, state + '/vm', '--development'], state + '/run.log')!
 }

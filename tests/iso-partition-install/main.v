@@ -194,13 +194,13 @@ fn require_installed_btrfs(state string, name string) ! {
 	}
 }
 
-fn development_boot_timeout(default_seconds int) !time.Duration {
-	raw := os.getenv_opt('VINIX_PARTITION_DEVELOPMENT_TIMEOUT') or {
+fn partition_timeout(variable string, default_seconds int) !time.Duration {
+	raw := os.getenv_opt(variable) or {
 		return time.Duration(default_seconds) * time.second
 	}
 	seconds := strconv.parse_uint(raw, 10, 64)!
 	if seconds == 0 || seconds > u64(max_i64) / u64(time.second) {
-		return error('VINIX_PARTITION_DEVELOPMENT_TIMEOUT must be a positive duration in seconds')
+		return error('${variable} must be a positive duration in seconds')
 	}
 	return time.Duration(seconds * u64(time.second))
 }
@@ -288,10 +288,12 @@ fn boot(arch string, iso string, qmp string, state string, disk string, name str
 	timeout := if mode == .combined && name == 'installed' {
 		if arm { 1800 * time.second } else { 2700 * time.second }
 	} else if mode == .combined && name == 'disk-kernel-build' {
-		development_boot_timeout(if arm { 3900 } else { 10800 })!
+		partition_timeout('VINIX_PARTITION_DEVELOPMENT_TIMEOUT', if arm { 3900 } else { 10800 })!
 	} else if name == 'disk-kernel-build' && !arm { 8100 * time.second
 	} else if name in ['disk-kernel-build', 'disk-desktop-build'] { 3900 * time.second
-	} else if name in ['disk-build', 'disk-verify'] { development_boot_timeout(900)!
+	} else if name in ['disk-build', 'disk-verify'] { partition_timeout('VINIX_PARTITION_DEVELOPMENT_TIMEOUT', 900)!
+	} else if mode == .ordinary && development_installer {
+		partition_timeout('VINIX_PARTITION_DEVELOPMENT_INSTALLER_TIMEOUT', 900)!
 	} else if development || development_installer { 900 * time.second
 	} else { 240 * time.second }
 	wait_for(mut vm, log, expected, false, timeout)!
