@@ -36,6 +36,7 @@ const installed_prefix = 'VINIX INSTALLED DEVELOPMENT:'
 const host_ready = home + '/.vinix-vm-host-ready'
 const x86_media_check = 'test "$(uname -m)" = x86_64 && test -b /dev/vda && test -b /dev/sr0 && grep "^/dev/sr0 .* iso9660 ro" /proc/mounts && test "$(cat /sys/block/vda/size)" = 131072'
 const x86_disk_marker = 'vinix-x86-media'
+const guest_shutdown_timeout = $if installed_host ? { 90 } $else { 45 }
 
 fn mount_fs(source string, target string, kind string, flags u64, options string) ! {
 	if unsafe { C.mount(source.str, target.str, kind.str, flags, voidptr(options.str)) } != 0 {
@@ -106,13 +107,13 @@ fn wait_serial(mut manager os.Process, mut serial unix.StreamConn, connected boo
 	return error('serial marker unavailable: ${marker}')
 }
 
-fn wait_guest_poweroff(mut manager os.Process, marker string) ! {
-	shutdown_timeout := $if installed_host ? { 90 } $else { 45 }
-	deadline := time.sys_mono_now() + u64(shutdown_timeout) * u64(time.second)
+fn wait_guest_poweroff(mut manager os.Process, marker string, timeout int) ! {
+	println('NATIVE VM SHUTDOWN WAIT: ${marker}, ${timeout} seconds')
+	deadline := time.sys_mono_now() + u64(timeout) * u64(time.second)
 	for manager.is_alive() && time.sys_mono_now() < deadline {
 		time.sleep(100 * time.millisecond)
 	}
-	if manager.is_alive() { return error('guest did not power off after ${marker}') }
+	if manager.is_alive() { return error('guest did not power off after ${marker} (${timeout} seconds)') }
 }
 
 fn guest_session(action string, command string, marker string, timeout int, poweroff bool, check ?fn () !) ! {
@@ -148,7 +149,8 @@ fn guest_session(action string, command string, marker string, timeout int, powe
 		if poweroff { serial.write_string('sync && poweroff\r')! }
 	}
 	if poweroff {
-		wait_guest_poweroff(mut manager, marker)!
+		shutdown_timeout := $if vm_x86_slow_login ? { 360 } $else { guest_shutdown_timeout }
+		wait_guest_poweroff(mut manager, marker, shutdown_timeout)!
 	} else {
 		run(cli, ['stop', state])!
 	}
@@ -182,7 +184,7 @@ fn direct_guest_session(verify bool) ! {
 		serial.write_string(guestsetup.direct_poweroff)!
 	}
 	wait_serial(mut manager, mut serial, serial_connected, 'VINIX_NATIVE_${marker}', 1200)!
-	wait_guest_poweroff(mut manager, marker)!
+	wait_guest_poweroff(mut manager, marker, guest_shutdown_timeout)!
 	manager.wait()
 	if manager.code != 0 { return error('VM manager failed to exit after ${marker}') }
 	println('NATIVE VM DIRECT PASS: ${marker}')
