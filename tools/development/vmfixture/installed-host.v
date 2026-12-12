@@ -97,7 +97,6 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	cc := if x86 { executable('x86_64-linux-musl-gcc', 'CC_X86_64')! }
 		else { executable('aarch64-linux-musl-gcc', 'CC_AARCH64')! }
 	root := state + '/rootfs'
-	mut extras := []string{}
 	if x86 {
 		devcore.copy_tree(nested.path, root)!
 		devcore.verify(devcore.Pin{root, nested.sha256})!
@@ -109,7 +108,6 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 		for index, module in modules {
 			path := state + '/' + module
 			run(['bsdtar', '-xpf', path, '-C', root], state + '/module-${index}.log')!
-			extras << path
 		}
 	}
 	inputs := if x86 { ['/opt/qemu/qemu-system-x86_64', '/opt/code.fd', '/opt/vars.fd'] }
@@ -164,24 +162,6 @@ fn prepare(repo string, state string, base devcore.Pin, nested devcore.Pin, mana
 	runner_source := repo + '/tests/iso-partition-install/main.v'
 	runner := state + '/partition-runner'
 	run([v, '-cc', 'cc', '-o', runner, runner_source], state + '/build-runner.log')!
-	mut pins := [base, nested, manager, ...integration]
-	serial_source := repo + '/tools/development/vmfixture/serialtransport/connection.v'
-	for path in [@FILE, init_source, runner_source, serial_source, v, cc, runtime, qmp, init, staged_manager, archive, fixture,
-		...extras] {
-		pins << devcore.Pin{path, devcore.file_hash(path)!}
-	}
-	if integration.len != 0 || boot.agent() {
-		setup := repo + '/tools/development/vmfixture/guestsetup/setup.v'
-		pins << devcore.Pin{setup, devcore.file_hash(setup)!}
-	}
-	if integration.len != 0 {
-		for path in [root + '/usr/bin/ssh',
-			root + '/usr/lib/libcrypto.so.3', root + '/opt/vm-known-hosts',
-			root + guestsetup.installed_share + '/host.pub'] {
-			pins << devcore.Pin{path, devcore.file_hash(path)!}
-		}
-	}
-	os.write_file(state + '/inputs.json', json2.encode(pins, prettify: true) + '\n')!
 	os.setenv('VINIX_PARTITION_DEVELOPMENT_TIMEOUT', if login == .slow { '3000' } else { '2400' }, true)
 	println('Installing the nested QEMU fixture and booting the Vinix disk twice')
 	run([runner, arch, fixture, qmp, state + '/vm', '--development'], state + '/run.log')!
@@ -232,22 +212,21 @@ fn export_partial(state string, directory string, files []string) ! {
 	partition := view_installed_partition(state, paths)!
 	defer { os.rm(partition) or {} }
 	debugfs := executable('debugfs', 'VINIX_DEBUGFS')!
-	mut digests := map[string]string{}
+	mut found := 0
 	mut missing := []string{}
 	for name in files {
 		target := paths + '/' + name
 		dump_vm_file(debugfs, partition, name, target)!
 		if os.is_file(target) {
-			digests[name] = devcore.file_hash(target)!
+			found++
 		} else if os.read_file(target + '.readback.log')!.contains('File not found by ext2_lookup') {
 			missing << name
 		} else {
 			return error('could not extract ${name}. See ${target}.readback.log')
 		}
 	}
-	os.write_file(paths + '/sha256.json', json2.encode(digests, prettify: true) + '\n')!
-	os.write_file(paths + '/missing.json', json2.encode(missing, prettify: true) + '\n')!
-	println('Exported ${digests.len} trace files and recorded ${missing.len} absent files in ${paths}.')
+	println('Extracted ${found} trace files into ${paths}.')
+	if missing.len != 0 { println('Missing trace files: ${missing.join(", ")}') }
 }
 
 fn export_network_traces(state string) ! {
@@ -267,12 +246,11 @@ fn export_optical_traces(state string) ! {
 }
 
 fn export(state string, integration bool, boot GuestBoot) ! {
-	paths := state + '/evidence'
+	paths := state + '/readback'
 	new_export_directory(paths)!
 	partition := view_installed_partition(state, state)!
 	defer { os.rm(partition) or {} }
 	debugfs := executable('debugfs', 'VINIX_DEBUGFS')!
-	mut digests := map[string]string{}
 	logs := match boot {
 		.arm64 { nested_logs }
 		.x86_media { x86_logs }
@@ -296,7 +274,7 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 	for name in files {
 		target := paths + '/' + name
 		dump_vm_file(debugfs, partition, name, target)!
-		digests[name] = devcore.file_hash(target)!
+		if !os.is_file(target) { return error('could not extract ${name}. See ${target}.readback.log') }
 	}
 	for index, marker in logs {
 		log := os.read_file(paths + '/' + marker + '.log')!
@@ -366,9 +344,7 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 		if bytes.len != 512 || bytes[..marker.len] != marker || !bytes[marker.len..].all(it == 0) {
 			return error('read back an incorrect persisted x86 disk marker')
 		}
-		digests['marker-sector.bin'] = devcore.file_hash(sector)!
 	}
-	os.write_file(paths + '/sha256.json', json2.encode(digests, prettify: true) + '\n')!
 }
 
 fn qualify(arguments []string) ! {

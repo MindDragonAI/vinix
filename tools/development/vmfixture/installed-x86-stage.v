@@ -49,9 +49,8 @@ fn copy_runtime(packages string, source string, target string) ! {
 	os.chmod(target, int(os.stat(file)!.mode & 0o755))!
 }
 
-fn stage_agent(repository devcore.Pin, guest string, state string, repo string, network bool) ![]devcore.Pin {
+fn stage_agent(repository devcore.Pin, guest string, state string, repo string, network bool) ! {
 	devcore.verify(repository)!
-	mut pins := [repository]
 	mut command := [repo + '/build-support/alpine-resolve']
 	for channel in ['main', 'community'] {
 		index := state + '/agent-index-${channel}'
@@ -59,25 +58,22 @@ fn stage_agent(repository devcore.Pin, guest string, state string, repo string, 
 		checked(['bsdtar', '-xOf', archive, 'APKINDEX'], index)!
 		command << ['--index', channel, index]
 	}
-	manifest := state + '/agent-packages.log'
 	command << 'qemu-guest-agent'
 	if network { command << 'openssh-server' }
 	resolved := sourcecommand.capture(command, os.environ(), 120,
 		1024 * 1024, unsafe { nil })!
-	os.write_file(manifest, resolved.stdout)!
 	resolver_log := state + '/agent-resolver.log'
 	os.write_file(resolver_log, resolved.stderr)!
 	if resolved.status != 0 { return error('guest agent package resolver failed. See ${resolver_log}') }
 	packages := state + '/agent-packages'
 	os.mkdir(packages)!
-	for line in os.read_lines(manifest)! {
+	for line in resolved.stdout.split_into_lines() {
 		channel := line.all_before('\t')
 		name := line.all_after('\t')
 		if channel !in ['main', 'community'] || os.base(name) != name || !name.ends_with('.apk') {
 			return error('invalid guest agent package in resolver output: ${line}')
 		}
 		path := repository.path + '/${channel}/x86_64/${name}'
-		pins << devcore.Pin{path, devcore.file_hash(path)!}
 		checked(['bsdtar', '--no-same-owner', '-xpf', path, '-C', packages],
 			state + '/agent-${name}.log')!
 	}
@@ -90,10 +86,9 @@ fn stage_agent(repository devcore.Pin, guest string, state string, repo string, 
 		copy_runtime(packages, packages + '/usr/sbin/sshd', guest + '/usr/sbin/sshd')!
 	}
 	for path in ['/proc', '/run'] { os.mkdir(guest + path)! }
-	return pins
 }
 
-fn stage_network(alpine string, original string, root string, guest string, state string, client devcore.Pin) ![]devcore.Pin {
+fn stage_network(alpine string, original string, root string, guest string, state string, client devcore.Pin) ! {
 	devcore.verify(client)!
 	os.cp(client.path, root + '/usr/bin/ssh')!
 	os.chmod(root + '/usr/bin/ssh', 0o755)!
@@ -141,11 +136,9 @@ fn stage_network(alpine string, original string, root string, guest string, stat
 		public_key := os.read_file(key)!.trim_space()
 		os.write_file(root + '/opt/' + name, '[127.0.0.1]:${guestsetup.installed_port} ${public_key}\n')!
 	}
-	return [client, ...[modloop, guest + '/e1000.ko', guest + '/bin/busybox', root + '/opt/vm-known-hosts',
-		root + '/opt/vm-wrong-hosts'].map(devcore.Pin{it, devcore.file_hash(it)!})]
 }
 
-fn stage_direct_probe(alpine string, root string, state string, agent_repo devcore.Pin, client devcore.Pin) ![]devcore.Pin {
+fn stage_direct_probe(alpine string, root string, state string, agent_repo devcore.Pin, client devcore.Pin) ! {
 	kernel := root + '/opt/linux-kernel'
 	initrd := root + '/opt/linux-initrd'
 	original := state + '/alpine-initrd'
@@ -175,24 +168,17 @@ fn stage_direct_probe(alpine string, root string, state string, agent_repo devco
 	checked([cc, '-static', '-O2', '-D_GNU_SOURCE', ...objects, '-o', guest + '/init', '-lm',
 		'-lpthread'], state + '/linux-init-link.log')!
 	mut entries := ['dev', 'sys', 'init', 'virtio_blk.ko']
-	mut pins := []devcore.Pin{}
-	if os.is_file(runtime) { pins << devcore.Pin{runtime, devcore.file_hash(runtime)!} }
 	if agent_repo.path != '' {
-		pins << stage_agent(agent_repo, guest, state, repo, client.path != '')!
+		stage_agent(agent_repo, guest, state, repo, client.path != '')!
 		entries << ['lib', 'proc', 'run', 'usr']
-		pins << [repo + '/tools/development/vmfixture/guestsetup/setup.v', guest + '/usr/bin/qemu-ga']
-			.map(devcore.Pin{it, devcore.file_hash(it)!})
 	}
 	if client.path != '' {
-		pins << stage_network(alpine, original, root, guest, state, client)!
+		stage_network(alpine, original, root, guest, state, client)!
 		entries << ['bin', 'e1000.ko', 'etc', 'home', 'var']
 	}
 	create := if client.path == '' { '-cf' } else { '-czf' }
 	checked(['bsdtar', '--format=newc', '--uid=0', '--gid=0', create, initrd, '-C', guest,
 		...entries], state + '/linux-initrd-build.log')!
-	pins << [source, v, cc, original, guest + '/virtio_blk.ko', guest + '/init', kernel,
-		initrd].map(devcore.Pin{it, devcore.file_hash(it)!})
-	return pins
 }
 
 fn stage(args []string) ! {
@@ -264,9 +250,8 @@ fn stage(args []string) ! {
 		os.chmod(root + name, 0o644)!
 	}
 	iso := '/opt/installer.iso'
-	mut inputs := [apks, alpine, code, vars]
 	if direct {
-		inputs << stage_direct_probe(alpine.path, root, state, agent_repo, client)!
+		stage_direct_probe(alpine.path, root, state, agent_repo, client)!
 	} else {
 		// Native x86 installer media needs an explicit serial console under UEFI.
 		grub := state + '/grub.cfg'
@@ -284,7 +269,6 @@ fn stage(args []string) ! {
 			checked(['xorriso', '-osirrox', 'on', '-indev', alpine.path, '-extract',
 				'/boot/modloop-virt', file], state + '/optical-modloop.log')!
 			if !os.is_file(file) || os.file_size(file) == 0 { return error('missing Alpine modloop image') }
-			inputs << devcore.Pin{file, devcore.file_hash(file)!}
 		}
 		mut media := ['xorriso', '-return_with', 'FAILURE', '32', '-indev', alpine.path, '-outdev',
 			root + iso, '-map', grub, '/boot/grub/grub.cfg']
@@ -298,7 +282,6 @@ fn stage(args []string) ! {
 			checked(['bsdtar', '--format=ustar', '--uid=0', '--gid=0', '--uname=root', '--gname=root',
 				'-czf', archive, '-C', overlay_root, 'etc/.default_boot_services', 'etc/conf.d/mdev'],
 				state + '/coldplug-overlay.log')!
-			inputs << devcore.Pin{archive, devcore.file_hash(archive)!}
 			// Alpine's initramfs discovers the local overlay alongside its boot repository.
 			media << ['-map', archive, '/' + coldplug_overlay_name]
 		}
@@ -329,7 +312,6 @@ fn stage(args []string) ! {
 		guest_agent_timeout_seconds: if agent { 45 } else { 5 }
 	}
 	os.write_file(root + '/opt/vm.json', json2.encode(config, prettify: true) + '\n')!
-	os.write_file(state + '/inputs.json', json2.encode(inputs, prettify: true) + '\n')!
 	println(devcore.tree_hash(root)!)
 }
 
