@@ -22,6 +22,7 @@ import aarch64.virtio_gpu
 import aarch64.virtio_blk
 import aarch64.virtio_net
 import aarch64.virtio_snd
+import dev.virtio_serial
 import dev.xhci
 import apple.smc
 import apple.ans
@@ -223,6 +224,7 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	print('kmain_thread: devtmpfs done\n')
 	if qemu_platform {
 		virtio_blk.initialise(memory.get_hhdm_offset())
+		virtio_serial.initialise()
 	}
 	kernel_file := limine.kernel_file()
 	disk_mode := sysdisk.mode()

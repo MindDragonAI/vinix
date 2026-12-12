@@ -38,6 +38,7 @@ import dev.fbdev
 import dev.fbdev.simple
 import dev.nvme
 import dev.serial
+import dev.virtio_serial
 import dev.streams
 import dev.ahci
 import dev.e1000
@@ -72,6 +73,7 @@ fn poll_network() {
 	rtl8169.poll()
 	ath10k.poll()
 	iwm.poll()
+	virtio_serial.poll()
 	inet.poll()
 }
 
@@ -209,6 +211,7 @@ fn kmain_thread() {
 	console.initialise()
 	tty.initialise()
 	serial.initialise()
+	virtio_serial.initialise()
 	mouse.initialise()
 	// USB keyboards and pointers, where there is an xHCI controller: a PC
 	// need not have a PS/2 port. After the two above, which it reports into.

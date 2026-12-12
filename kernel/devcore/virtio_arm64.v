@@ -70,6 +70,7 @@ fn virtio_driver(kind u32) string {
 	return match kind {
 		1 { 'virtio_net' }
 		2 { 'virtio_blk' }
+		3 { 'virtio_serial' }
 		16 { 'virtio_gpu' }
 		18 { 'virtio_input' }
 		25 { 'virtio_snd' }
