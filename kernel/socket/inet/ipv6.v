@@ -38,6 +38,69 @@ fn C.vinix_socket_membership(socket &C.vinix_socket, endpoint &C.vinix_net_endpo
 fn C.vinix_socket_multicast_interface(socket &C.vinix_socket, family i32, index u32, interface_address u32) i32
 fn C.vinix_net_ipv6_address(index u32, slot u32, endpoint &C.vinix_net_endpoint, state &u32, valid &u32, preferred &u32) i32
 
+const ipv6_loopback_word = u32(0x01000000)
+const ipv6_mapped_word = u32(0xffff0000)
+
+// The route family can differ from the socket API family. The supported
+// IPv6 loopback and mapped IPv4 addresses fit in one network-order word.
+struct LoopbackAddress {
+	address u32
+	port    u16
+	family  u16
+}
+
+fn loopback_address(family u16) u32 {
+	return if family == sock_pub.af_inet6 { ipv6_loopback_word } else { loopback_ipv4_address }
+}
+
+fn ipv4_mapped(endpoint &C.vinix_net_endpoint) bool {
+	return endpoint.family == sock_pub.af_inet6 && (endpoint.words[0] | endpoint.words[1]) == 0
+		&& endpoint.words[2] == ipv6_mapped_word
+}
+
+fn parse_loopback_address(endpoint &C.vinix_net_endpoint, dual_stack bool) ?LoopbackAddress {
+	if endpoint.family == sock_pub.af_inet {
+		return LoopbackAddress{address: endpoint.words[0], port: endpoint.port, family: sock_pub.af_inet}
+	}
+	if (endpoint.words[0] | endpoint.words[1]) != 0 { return none }
+	if dual_stack && ipv4_mapped(endpoint) {
+		return LoopbackAddress{address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet}
+	}
+	if endpoint.words[2] != 0 || endpoint.words[3] !in [u32(0), ipv6_loopback_word]! { return none }
+	return LoopbackAddress{address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet6}
+}
+
+fn (address LoopbackAddress) write_endpoint(family int, mut endpoint C.vinix_net_endpoint) {
+	endpoint.family = u16(family)
+	endpoint.port = address.port
+	endpoint.scope = 0
+	if family == sock_pub.af_inet6 {
+		mapped := if address.family == sock_pub.af_inet { ipv6_mapped_word } else { u32(0) }
+		endpoint.words = [u32(0), 0, mapped, address.address]!
+	} else {
+		endpoint.words[0] = address.address
+	}
+}
+
+fn (address LoopbackAddress) covers(family u16, dual_stack bool) bool {
+	return address.family == family || (dual_stack && address.family == sock_pub.af_inet6
+		&& address.address == 0 && family == sock_pub.af_inet)
+}
+
+fn (address LoopbackAddress) matches(other LoopbackAddress) bool {
+	return address.port == other.port && (address.address == 0 || other.address == 0
+		|| address.address == other.address)
+}
+
+fn (address LoopbackAddress) can_bind(state u32) bool {
+	if address.address == 0 { return true }
+	if address.family == sock_pub.af_inet6 {
+		return address.address == ipv6_loopback_word && state & iff_up != 0
+	}
+	// Bringing lo down retains its configured IPv4 address.
+	return address.address & 0xff == 127 && state & loopback_ipv4_configured != 0
+}
+
 // Every endpoint lives in its public caller's stack slot. lwIP copies it
 // synchronously; a blocking retry never allocates another endpoint.
 fn (this &InetSocket) fill_endpoint(addr voidptr, addrlen u32, mut endpoint C.vinix_net_endpoint) ? {

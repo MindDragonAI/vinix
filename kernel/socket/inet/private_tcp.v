@@ -16,12 +16,6 @@ import stat
 const private_tcp_capacity = u64(16 * 1024)
 const private_tcp_backlog = 32
 
-struct TcpName {
-	// The IPv4 address or the last IPv6 word. Private IPv6 addresses are :: and ::1.
-	address u32
-	port    u16
-}
-
 // All links are protected by net_lock. An endpoint is owned either by
 // its InetSocket descriptor or by a listener's accept queue. The peer
 // link is borrowed and removed from both ends before either end is freed.
@@ -29,9 +23,9 @@ struct PrivateTcp {
 mut:
 	network       &proc.Namespace
 	socket        &InetSocket
-	bound         TcpName
-	local         TcpName
-	remote        TcpName
+	bound         LoopbackAddress
+	local         LoopbackAddress
+	remote        LoopbackAddress
 	next_bound    &PrivateTcp = unsafe { nil }
 	inventory_prev &PrivateTcp = unsafe { nil }
 	inventory_next &PrivateTcp = unsafe { nil }
@@ -46,6 +40,7 @@ mut:
 	queued        u64
 	error_code    int
 	reset_received bool
+	dual_stack    bool
 	no_read       bool
 	no_write      bool
 }
@@ -126,11 +121,12 @@ fn append_private_tcp_inventory(mut text lib.Text, network &proc.Namespace, user
 	}
 }
 
-fn (tcp &PrivateTcp) find_binding(name TcpName, listening bool) &PrivateTcp {
+fn (tcp &PrivateTcp) find_binding(name LoopbackAddress, listening bool) &PrivateTcp {
 	mut candidate := unsafe { &PrivateTcp(tcp.network.net_tcp_bindings) }
 	for candidate != unsafe { nil } {
-		if candidate.socket.family == tcp.socket.family && candidate.bound.port == name.port
-			&& (candidate.bound.address == 0 || name.address == 0 || candidate.bound.address == name.address)
+		bound := candidate.bound
+		if bound.matches(name) && (bound.covers(name.family, candidate.dual_stack)
+			|| (!listening && name.covers(bound.family, tcp.dual_stack)))
 			&& (!listening || candidate.socket.listening) {
 			return candidate
 		}
@@ -139,17 +135,9 @@ fn (tcp &PrivateTcp) find_binding(name TcpName, listening bool) &PrivateTcp {
 	return unsafe { nil }
 }
 
-fn (tcp &PrivateTcp) bind_address_available(address u32, state u32) bool {
-	if address == 0 { return true }
-	if tcp.socket.family == sock_pub.af_inet6 {
-		return address == ipv6_loopback_word && state & iff_up != 0
-	}
-	return address & 0xff == 127 && state & loopback_ipv4_configured != 0
-}
-
-fn (mut tcp PrivateTcp) bind_name(request TcpName) int {
+fn (mut tcp PrivateTcp) bind_name(request LoopbackAddress) int {
 	if tcp.bound.port != 0 || tcp.remote.port != 0 { return -int(errno.einval) }
-	if !tcp.bind_address_available(request.address, loopback_state(tcp.network)) {
+	if !request.can_bind(loopback_state(tcp.network)) {
 		return -int(errno.eaddrnotavail)
 	}
 	mut name := request
@@ -158,7 +146,7 @@ fn (mut tcp PrivateTcp) bind_name(request TcpName) int {
 			mut next := tcp.network.net_tcp_next_port
 			if next < udp_ephemeral_first { next = udp_ephemeral_first }
 			tcp.network.net_tcp_next_port = next + 1
-			candidate := TcpName{address: request.address, port: udp_net_port(next)}
+			candidate := LoopbackAddress{address: request.address, port: udp_net_port(next), family: request.family}
 			if tcp.find_binding(candidate, false) == unsafe { nil } {
 				name = candidate
 				break
@@ -170,29 +158,20 @@ fn (mut tcp PrivateTcp) bind_name(request TcpName) int {
 	}
 	tcp.bound = name
 	tcp.local = name
+	if name.family == sock_pub.af_inet6 && name.address != 0 { tcp.dual_stack = false }
 	tcp.next_bound = unsafe { &PrivateTcp(tcp.network.net_tcp_bindings) }
 	tcp.network.net_tcp_bindings = unsafe { voidptr(&tcp) }
 	return 0
 }
 
-fn (tcp &PrivateTcp) endpoint_name(endpoint &C.vinix_net_endpoint) ?TcpName {
-	if tcp.socket.family == sock_pub.af_inet {
-		return TcpName{address: endpoint.words[0], port: endpoint.port}
-	}
-	if (endpoint.words[0] | endpoint.words[1] | endpoint.words[2]) != 0
-		|| endpoint.words[3] !in [u32(0), ipv6_loopback_word]! {
-		return none
-	}
-	return TcpName{address: endpoint.words[3], port: endpoint.port}
-}
-
 fn (mut tcp PrivateTcp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
 	authorize_private_bind(tcp.network, endpoint.port)?
-	name := tcp.endpoint_name(endpoint) or {
-		errno.set(if udp_ipv4_mapped(endpoint) { errno.einval } else { errno.eaddrnotavail })
+	net_lock.acquire()
+	name := parse_loopback_address(endpoint, tcp.dual_stack) or {
+		net_lock.release()
+		errno.set(if ipv4_mapped(endpoint) { errno.einval } else { errno.eaddrnotavail })
 		return none
 	}
-	net_lock.acquire()
 	result := tcp.bind_name(name)
 	net_lock.release()
 	if result != 0 {
@@ -204,7 +183,7 @@ fn (mut tcp PrivateTcp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
 fn (mut tcp PrivateTcp) listen(backlog int) int {
 	if tcp.remote.port != 0 { return -int(errno.einval) }
 	if tcp.bound.port == 0 {
-		result := tcp.bind_name(TcpName{})
+		result := tcp.bind_name(LoopbackAddress{family: u16(tcp.socket.family)})
 		if result != 0 { return result }
 	}
 	tcp.backlog = if backlog < 0 || backlog >= private_tcp_backlog {
@@ -222,31 +201,34 @@ fn (mut tcp PrivateTcp) listen(backlog int) int {
 fn (mut tcp PrivateTcp) connect(endpoint &C.vinix_net_endpoint) int {
 	if tcp.remote.port != 0 { return -int(errno.eisconn) }
 	if tcp.socket.listening { return -int(errno.eopnotsupp) }
-	name := tcp.endpoint_name(endpoint) or { return -int(errno.enetunreach) }
-	loopback := if tcp.socket.family == sock_pub.af_inet6 { ipv6_loopback_word } else { loopback_ipv4_address }
+	name := parse_loopback_address(endpoint, tcp.dual_stack) or { return -int(errno.enetunreach) }
+	loopback := loopback_address(name.family)
 	address := if name.address == 0 { loopback } else { name.address }
+	destination := LoopbackAddress{address: address, port: name.port, family: name.family}
 	state := loopback_state(tcp.network)
-	if state & iff_up == 0 || !tcp.bind_address_available(address, state) {
+	if state & iff_up == 0 || !destination.can_bind(state)
+		|| (tcp.bound.port != 0 && !tcp.bound.covers(name.family, tcp.dual_stack)) {
 		return -int(errno.enetunreach)
 	}
-	destination := TcpName{address: address, port: name.port}
 	mut listener := tcp.find_binding(destination, true)
 	if listener == unsafe { nil } || listener.pending >= listener.backlog {
 		return -int(errno.econnrefused)
 	}
 	if tcp.bound.port == 0 {
-		result := tcp.bind_name(TcpName{})
+		result := tcp.bind_name(LoopbackAddress{family: u16(tcp.socket.family)})
 		if result != 0 { return result }
 	}
 	// Reserve from the connecting account. A listener cannot be charged for
 	// an unbounded number of pending connections created by other accounts.
 	mut network := tcp.network
 	proc.get_namespace(mut network)
-	child_socket := new_private_tcp(mut network, tcp.socket.family) or { return -int(errno.get()) }
+	child_socket := new_private_tcp(mut network, listener.socket.family) or { return -int(errno.get()) }
 	mut child := child_socket.private_tcp
-	tcp.local = TcpName{
+	child.dual_stack = listener.dual_stack
+	tcp.local = LoopbackAddress{
 		address: if tcp.bound.address == 0 { loopback } else { tcp.bound.address }
 		port:    tcp.bound.port
+		family:  name.family
 	}
 	tcp.remote = destination
 	tcp.peer = child
@@ -282,20 +264,10 @@ fn (mut tcp PrivateTcp) accept() &InetSocket {
 	return child.socket
 }
 
-fn (tcp &PrivateTcp) write_endpoint(name TcpName, mut endpoint C.vinix_net_endpoint) {
-	endpoint.family = u16(tcp.socket.family)
-	endpoint.port = name.port
-	endpoint.scope = 0
-	if tcp.socket.family == sock_pub.af_inet6 {
-		endpoint.words = [u32(0), 0, 0, name.address]!
-	} else {
-		endpoint.words[0] = name.address
-	}
-}
-
 fn (tcp &PrivateTcp) socket_name(peer bool, mut endpoint C.vinix_net_endpoint) int {
 	if peer && tcp.remote.port == 0 { return -int(errno.enotconn) }
-	tcp.write_endpoint(if peer { tcp.remote } else { tcp.local }, mut endpoint)
+	address := if peer { tcp.remote } else { tcp.local }
+	address.write_endpoint(tcp.socket.family, mut endpoint)
 	return 0
 }
 
@@ -347,7 +319,7 @@ fn (mut tcp PrivateTcp) send(data voidptr, count u64, has_destination bool) int 
 
 fn (mut tcp PrivateTcp) receive(data voidptr, count u64, mut endpoint C.vinix_net_endpoint, peek bool) int {
 	if tcp.remote.port == 0 { return -int(errno.enotconn) }
-	tcp.write_endpoint(tcp.remote, mut endpoint)
+	tcp.remote.write_endpoint(tcp.socket.family, mut endpoint)
 	if count == 0 { return 0 }
 	if tcp.queued == 0 {
 		if tcp.error_code != 0 { return -tcp.take_error() }

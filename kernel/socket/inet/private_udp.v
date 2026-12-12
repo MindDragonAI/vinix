@@ -18,21 +18,11 @@ const udp_ipv6_payload_max = u64(65527)
 const udp_queue_max = u64(65536)
 const udp_queue_budget = 2 * udp_queue_max
 const udp_ephemeral_first = u16(49152)
-const ipv6_loopback_word = u32(0x01000000)
-const udp_ipv6_mapped_word = u32(0xffff0000)
-
-// The family describes the route, which can differ from the socket's API.
-// Both IPv4 and the supported IPv6 addresses fit in one network-order word.
-struct UdpAddress {
-	address u32
-	port    u16
-	family  u16
-}
 
 struct UdpPacket {
 mut:
 	next   &UdpPacket = unsafe { nil }
-	source UdpAddress
+	source LoopbackAddress
 	length u32
 }
 
@@ -43,8 +33,8 @@ mut:
 	network       &proc.Namespace
 	socket        &InetSocket
 	next_binding  &PrivateUdp = unsafe { nil }
-	local         UdpAddress
-	peer          UdpAddress
+	local         LoopbackAddress
+	peer          LoopbackAddress
 	head          &UdpPacket = unsafe { nil }
 	tail          &UdpPacket = unsafe { nil }
 	queued_bytes  u64
@@ -106,7 +96,7 @@ fn udp_net_port(port u16) u16 {
 	return (port >> 8) | (port << 8)
 }
 
-fn (udp &PrivateUdp) loopback_route(destination UdpAddress) bool {
+fn (udp &PrivateUdp) loopback_route(destination LoopbackAddress) bool {
 	state := loopback_state(udp.network)
 	if destination.family == sock_pub.af_inet6 {
 		return destination.address == ipv6_loopback_word && state & iff_up != 0
@@ -115,52 +105,13 @@ fn (udp &PrivateUdp) loopback_route(destination UdpAddress) bool {
 		(iff_up | loopback_ipv4_configured)
 }
 
-fn udp_loopback_address(family u16) u32 {
-	return if family == sock_pub.af_inet6 { ipv6_loopback_word } else { loopback_ipv4_address }
-}
-
-fn udp_ipv4_mapped(endpoint &C.vinix_net_endpoint) bool {
-	return endpoint.family == sock_pub.af_inet6 && (endpoint.words[0] | endpoint.words[1]) == 0
-		&& endpoint.words[2] == udp_ipv6_mapped_word
-}
-
-fn (udp &PrivateUdp) endpoint_address(endpoint &C.vinix_net_endpoint) ?UdpAddress {
-	if endpoint.family == sock_pub.af_inet {
-		return UdpAddress{ address: endpoint.words[0], port: endpoint.port, family: sock_pub.af_inet }
-	}
-	if (endpoint.words[0] | endpoint.words[1]) != 0 { return none }
-	if udp_ipv4_mapped(endpoint) && udp.dual_stack {
-		return UdpAddress{ address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet }
-	}
-	if endpoint.words[2] != 0 || endpoint.words[3] !in [u32(0), ipv6_loopback_word]! { return none }
-	return UdpAddress{ address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet6 }
-}
-
-fn (udp &PrivateUdp) write_endpoint(address UdpAddress, mut endpoint C.vinix_net_endpoint) {
-	endpoint.family = u16(udp.socket.family)
-	endpoint.port = address.port
-	endpoint.scope = 0
-	if endpoint.family == sock_pub.af_inet6 {
-		mapped := if address.family == sock_pub.af_inet { udp_ipv6_mapped_word } else { u32(0) }
-		endpoint.words = [u32(0), 0, mapped, address.address]!
-	} else {
-		endpoint.words[0] = address.address
-	}
-}
-
-fn (address UdpAddress) covers(family u16, dual_stack bool) bool {
-	return address.family == family || (dual_stack && address.family == sock_pub.af_inet6
-		&& address.address == 0 && family == sock_pub.af_inet)
-}
-
 // A wildcard dual-stack bind reserves both families. Packet lookup passes
 // false for the destination because every packet already has a route family.
-fn (udp &PrivateUdp) matching_binding(address UdpAddress, dual_stack bool) &PrivateUdp {
+fn (udp &PrivateUdp) matching_binding(address LoopbackAddress, dual_stack bool) &PrivateUdp {
 	mut candidate := unsafe { &PrivateUdp(udp.network.net_udp_bindings) }
 	for candidate != unsafe { nil } {
 		local := candidate.local
-		if local.port == address.port
-			&& (local.address == 0 || address.address == 0 || local.address == address.address)
+		if local.matches(address)
 			&& (local.covers(address.family, candidate.dual_stack) || address.covers(local.family, dual_stack)) {
 			return candidate
 		}
@@ -169,17 +120,10 @@ fn (udp &PrivateUdp) matching_binding(address UdpAddress, dual_stack bool) &Priv
 	return unsafe { nil }
 }
 
-fn (mut udp PrivateUdp) bind_address(address UdpAddress) int {
+fn (mut udp PrivateUdp) bind_address(address LoopbackAddress) int {
 	if udp.local.port != 0 { return -int(errno.einval) }
-	if address.address != 0 {
-		// Bringing lo down retains the explicitly configured IPv4 address.
-		state := loopback_state(udp.network)
-		configured := if address.family == sock_pub.af_inet6 {
-			state & iff_up != 0
-		} else {
-			address.address & 0xff == 127 && state & loopback_ipv4_configured != 0
-		}
-		if !configured { return -int(errno.eaddrnotavail) }
+	if address.address != 0 && !address.can_bind(loopback_state(udp.network)) {
+		return -int(errno.eaddrnotavail)
 	}
 	mut local := address
 	if local.port != 0 {
@@ -191,7 +135,7 @@ fn (mut udp PrivateUdp) bind_address(address UdpAddress) int {
 			mut next := udp.network.net_udp_next_port
 			if next < udp_ephemeral_first { next = udp_ephemeral_first }
 			udp.network.net_udp_next_port = next + 1
-			local = UdpAddress{ address: address.address, port: udp_net_port(next), family: address.family }
+			local = LoopbackAddress{ address: address.address, port: udp_net_port(next), family: address.family }
 			if udp.matching_binding(local, udp.dual_stack) == unsafe { nil } {
 				break
 			}
@@ -224,9 +168,9 @@ fn authorize_private_bind(network &proc.Namespace, network_port u16) ? {
 fn (mut udp PrivateUdp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
 	authorize_private_bind(udp.network, endpoint.port)?
 	net_lock.acquire()
-	address := udp.endpoint_address(endpoint) or {
+	address := parse_loopback_address(endpoint, udp.dual_stack) or {
 		net_lock.release()
-		errno.set(if udp_ipv4_mapped(endpoint) { errno.einval } else { errno.eaddrnotavail })
+		errno.set(if ipv4_mapped(endpoint) { errno.einval } else { errno.eaddrnotavail })
 		return none
 	}
 	ret := udp.bind_address(address)
@@ -237,20 +181,20 @@ fn (mut udp PrivateUdp) bind_socket(endpoint &C.vinix_net_endpoint) ? {
 	}
 }
 
-fn (udp &PrivateUdp) destination_address(endpoint &C.vinix_net_endpoint) ?UdpAddress {
-	address := udp.endpoint_address(endpoint)?
+fn (udp &PrivateUdp) destination_address(endpoint &C.vinix_net_endpoint) ?LoopbackAddress {
+	address := parse_loopback_address(endpoint, udp.dual_stack)?
 	if address.address != 0 { return address }
-	return UdpAddress{ address: udp_loopback_address(address.family), port: address.port, family: address.family }
+	return LoopbackAddress{ address: loopback_address(address.family), port: address.port, family: address.family }
 }
 
-fn (udp &PrivateUdp) can_route(destination UdpAddress) bool {
+fn (udp &PrivateUdp) can_route(destination LoopbackAddress) bool {
 	return (udp.local.port == 0 || udp.local.covers(destination.family, udp.dual_stack))
 		&& udp.loopback_route(destination)
 }
 
 fn (mut udp PrivateUdp) connect_socket(endpoint &C.vinix_net_endpoint) int {
 	if endpoint.family == sock_pub.af_unspec {
-		udp.peer = UdpAddress{}
+		udp.peer = LoopbackAddress{}
 		udp.pending_error = 0
 		return 0
 	}
@@ -258,7 +202,7 @@ fn (mut udp PrivateUdp) connect_socket(endpoint &C.vinix_net_endpoint) int {
 	destination := udp.destination_address(endpoint) or { return -int(errno.enetunreach) }
 	if !udp.can_route(destination) { return -int(errno.enetunreach) }
 	if udp.local.port == 0 {
-		ret := udp.bind_address(UdpAddress{ family: u16(udp.socket.family) })
+		ret := udp.bind_address(LoopbackAddress{ family: u16(udp.socket.family) })
 		if ret != 0 { return ret }
 	}
 	udp.peer = destination
@@ -266,9 +210,9 @@ fn (mut udp PrivateUdp) connect_socket(endpoint &C.vinix_net_endpoint) int {
 	return 0
 }
 
-fn (udp &PrivateUdp) source_address(family u16) UdpAddress {
+fn (udp &PrivateUdp) source_address(family u16) LoopbackAddress {
 	if udp.local.address != 0 { return udp.local }
-	return UdpAddress{ address: udp_loopback_address(family), port: udp.local.port, family: family }
+	return LoopbackAddress{ address: loopback_address(family), port: udp.local.port, family: family }
 }
 
 fn (udp &PrivateUdp) socket_name(peer bool, mut endpoint C.vinix_net_endpoint) int {
@@ -279,7 +223,7 @@ fn (udp &PrivateUdp) socket_name(peer bool, mut endpoint C.vinix_net_endpoint) i
 	} else if udp.peer.port != 0 {
 		address = udp.source_address(udp.peer.family)
 	}
-	udp.write_endpoint(address, mut endpoint)
+	address.write_endpoint(udp.socket.family, mut endpoint)
 	return 0
 }
 
@@ -304,7 +248,7 @@ fn (mut udp PrivateUdp) send(buffer voidptr, count u64, endpoint &C.vinix_net_en
 	if destination.family == sock_pub.af_inet && count > udp_ipv4_payload_max { return -int(errno.emsgsize) }
 	if !udp.can_route(destination) { return -int(errno.enetunreach) }
 	if udp.local.port == 0 {
-		ret := udp.bind_address(UdpAddress{ family: u16(udp.socket.family) })
+		ret := udp.bind_address(LoopbackAddress{ family: u16(udp.socket.family) })
 		if ret != 0 { return -int(errno.enobufs) }
 	}
 	source := udp.source_address(destination.family)
@@ -317,7 +261,7 @@ fn (mut udp PrivateUdp) send(buffer voidptr, count u64, endpoint &C.vinix_net_en
 	return int(count)
 }
 
-fn (mut udp PrivateUdp) enqueue(buffer voidptr, count u64, source UdpAddress) {
+fn (mut udp PrivateUdp) enqueue(buffer voidptr, count u64, source LoopbackAddress) {
 	// Store the payload immediately after the header in one allocation.
 	size := sizeof(UdpPacket) + count
 	if udp.queued_bytes + size > udp_queue_max + sizeof(UdpPacket) { return }
@@ -357,7 +301,10 @@ fn (mut udp PrivateUdp) receive(buffer voidptr, count u64, mut endpoint C.vinix_
 	if pending != 0 { return -pending }
 	packet := udp.head
 	if packet == unsafe { nil } {
-		if endpoint != unsafe { nil } { udp.write_endpoint(UdpAddress{}, mut endpoint) }
+		if endpoint != unsafe { nil } {
+			empty := LoopbackAddress{}
+			empty.write_endpoint(udp.socket.family, mut endpoint)
+		}
 		return if udp.no_read { 0 } else { -int(errno.eagain) }
 	}
 	length := u64(packet.length)
@@ -368,7 +315,7 @@ fn (mut udp PrivateUdp) receive(buffer voidptr, count u64, mut endpoint C.vinix_
 		}
 	}
 	if endpoint != unsafe { nil } {
-		udp.write_endpoint(packet.source, mut endpoint)
+		packet.source.write_endpoint(udp.socket.family, mut endpoint)
 	}
 	if flags & 2 == 0 { udp.discard_head() }
 	return int(if flags & 0x20 != 0 { length } else { copied })

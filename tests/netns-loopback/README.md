@@ -30,9 +30,14 @@ The receive queue accounts for both datagram bytes and allocator rounding.
 
 Private IPv4 and IPv6 TCP support loopback binds, listeners, byte streams
 and per-direction shutdown. New connections require the loopback link up.
-IPv4 also requires an IPv4 address. IPv6 accepts local binds to `::` and
-`::1`, and supports connections to `::1`. Private IPv6 TCP sockets keep
-`IPV6_V6ONLY` enabled and reserve listening ports independently from IPv4.
+IPv4 also requires an IPv4 address. IPv6 TCP defaults to `IPV6_V6ONLY=1`.
+Set `IPV6_V6ONLY=0` before binding to connect to mapped IPv4 loopback
+addresses and to accept IPv4 clients on a dual-stack wildcard listener.
+An IPv6-only wildcard reserves its port independently from IPv4. A
+dual-stack `::` bind reserves the port for both families, while a specific
+bind reserves its address in the corresponding family. A native `::1`
+bind fixes the socket to IPv6-only. Mapped connections use IPv4 loopback
+routing and preserve the socket families in accepted and connected names.
 TCP sockets retain their creation namespace through descriptor inheritance
 and `unshare`. The same local listening port can serve independently in
 the initial namespace and in separate private namespaces.
@@ -50,10 +55,11 @@ buffer capacity.
 `/proc/net/tcp` and `/proc/net/tcp6` capture their network view when
 opened. Duplicated and inherited descriptions retain the same view after
 `unshare`. Reads from the beginning refresh the rows in that view.
-Private rows report listeners and connected sockets of the matching
-address family with their inode, owner, endpoints, state and queued
-receive bytes. Queued server endpoints enter the inventory when taken by
-accept.
+Private rows report listeners and connected sockets with their inode,
+owner, endpoints, state and queued receive bytes. Each socket appears in
+the table for its own address family. IPv4 connections on IPv6 sockets
+appear once in `tcp6` with mapped addresses. Queued server endpoints
+enter the inventory when taken by accept.
 
 `SO_REUSEADDR`, `TCP_NODELAY`, port sharing, TCP TIME_WAIT, external
 routing, multicast and veth remain open.
