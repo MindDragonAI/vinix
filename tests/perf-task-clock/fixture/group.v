@@ -40,6 +40,46 @@ fn event_id(fd i32) u64 {
 	return id
 }
 
+fn dummy_counter() {
+	leader_attr := Attr{read_format: group_read_format}
+	member_attr := Attr{config: count_dummy, flags: 0, read_format: group_read_format}
+	dummy_attr := Attr{config: count_dummy, read_format: group_read_format}
+	leader := open_event(unsafe { &leader_attr }, 0, -1, -1, 0)
+	if leader < 0 { fail(220) }
+	member := open_event(unsafe { &member_attr }, 0, -1, leader, 0)
+	if member < 0 { fail(221) }
+	// A member FD is a valid perf descriptor. NO_GROUP makes the new event
+	// independent even though that FD cannot serve as another group leader.
+	independent := open_event(unsafe { &dummy_attr }, 0, -1, member, no_group | cloexec)
+	if independent < 0 || C.fcntl(independent, C.F_GETFD) != C.FD_CLOEXEC { fail(222) }
+	other := C.open(c'/dev/null', C.O_RDONLY)
+	if other < 0 || open_event(unsafe { &dummy_attr }, 0, -1, other, no_group) != -1
+		|| errno() != C.EBADF || C.close(other) != 0 { fail(223) }
+	period := u64(10000)
+	if C.ioctl(independent, ioc_refresh, u64(1)) != -1 || errno() != C.EINVAL
+		|| unsafe { C.ioctl(independent, ioc_period, &period) } != -1 || errno() != C.EINVAL
+		|| C.ioctl(independent, ioc_period, u64(0)) != -1 || errno() != C.EFAULT { fail(224) }
+	do_ioctl(independent, ioc_enable)
+	burn()
+	do_ioctl(independent, ioc_disable)
+	standalone := group_read(independent, 1)
+	if standalone[1] < 15000000 || standalone[3] != 0 || standalone[4] != event_id(independent) {
+		fail(225)
+	}
+	stopped_group := group_read(leader, 2)
+	if stopped_group[1] != 0 || stopped_group[3] != 0 || stopped_group[6] != 0 { fail(226) }
+	do_ioctl(leader, ioc_enable)
+	burn()
+	do_ioctl(leader, ioc_disable)
+	measured := group_read(leader, 2)
+	if measured[3] < 15000000 || measured[6] != 0 || measured[7] != event_id(member)
+		|| group_read(independent, 1) != standalone { fail(227) }
+	do_ioctl(independent, ioc_reset)
+	if group_read(independent, 1) != standalone || C.close(independent) != 0
+		|| C.close(member) != 0 || C.close(leader) != 0 { fail(228) }
+	C.puts(c'PERF SOFTWARE EVENTS: PASS DUMMY AND INDEPENDENT OPEN')
+}
+
 fn counter_groups(linux bool) {
 	lead_attr := Attr{read_format: group_read_format}
 	switch_attr := Attr{config: count_context_switches, flags: 0, read_format: group_read_format}
@@ -166,12 +206,15 @@ fn group_capacity(attr Attr) {
 
 fn group_churn(count int) {
 	attr := Attr{read_format: group_read_format}
+	dummy_attr := Attr{config: count_dummy, read_format: group_read_format}
 	for index in 0 .. count {
 		leader := open_event(unsafe { &attr }, 0, -1, -1, 0)
 		if leader < 0 { fail(197) }
 		member := open_event(unsafe { &attr }, 0, -1, leader, 0)
 		if member < 0 || C.ioctl(leader, ioc_enable, group_control) != 0 { fail(198) }
-		if group_read(member, 2)[4] == 0 { fail(201) }
+		independent := open_event(unsafe { &dummy_attr }, 0, -1, member, no_group)
+		if independent < 0 || group_read(member, 2)[4] == 0
+			|| group_read(independent, 1)[3] != 0 || C.close(independent) != 0 { fail(201) }
 		first := if index % 2 == 0 { leader } else { member }
 		last := if first == leader { member } else { leader }
 		if C.close(first) != 0 || C.close(last) != 0 { fail(199) }

@@ -20,6 +20,7 @@ const perf_count_sw_context_switches = u64(3)
 const perf_count_sw_cpu_migrations = u64(4)
 const perf_count_sw_minor_faults = u64(5)
 const perf_count_sw_major_faults = u64(6)
+const perf_count_sw_dummy = u64(9)
 const perf_attr_version_zero = u32(64)
 const perf_attr_supported_size = u32(128)
 const perf_attr_disabled = u8(1)
@@ -30,11 +31,14 @@ const perf_format_group = u64(1 << 3)
 const perf_format_lost = u64(1 << 4)
 const perf_software_formats = perf_format_time_enabled | perf_format_time_running | perf_format_id | perf_format_group | perf_format_lost
 
+const perf_flag_fd_no_group = u64(1 << 0)
 const perf_flag_fd_cloexec = u64(1 << 3)
 const perf_open_flags = u64(0xf)
 const perf_event_ioc_enable = u64(0x2400)
 const perf_event_ioc_disable = u64(0x2401)
+const perf_event_ioc_refresh = u64(0x2402)
 const perf_event_ioc_reset = u64(0x2403)
+const perf_event_ioc_period = u64(0x40082404)
 const perf_event_ioc_id = u64(0x80082407)
 const perf_ioc_flag_group = u64(1)
 
@@ -105,6 +109,7 @@ fn (this &PerfSoftwareEvent) reading(sample proc.TaskPerfSample) PerfSoftwareRea
 		perf_count_sw_cpu_migrations { sample.migrations }
 		perf_count_sw_minor_faults { sample.minor_faults }
 		perf_count_sw_major_faults { sample.major_faults }
+		perf_count_sw_dummy { u64(0) }
 		else { sample.elapsed_ns }
 	}
 	return PerfSoftwareReading{count: count, elapsed_ns: sample.elapsed_ns}
@@ -178,6 +183,19 @@ fn (mut this PerfSoftwareEvent) ioctl(handle voidptr, request u64, argument void
 			return none
 		}
 		return 0
+	}
+	// Period is a pointer argument even for a counting event. Linux reads it
+	// before checking whether the event supports sampling.
+	if request == perf_event_ioc_period {
+		period := unsafe { C.vinix_stack_alloc(sizeof(u64)) }
+		if !usercopy.copy_from_user(period, u64(argument), sizeof(u64)) {
+			errno.set(errno.efault)
+			return none
+		}
+	}
+	if request in [perf_event_ioc_refresh, perf_event_ioc_period]! {
+		errno.set(errno.einval)
+		return none
 	}
 	if request !in [perf_event_ioc_enable, perf_event_ioc_disable, perf_event_ioc_reset]! {
 		return resource.default_ioctl(handle, request, argument)
@@ -273,7 +291,7 @@ fn perf_software_attr(address u64) ?PerfSoftwareAttr {
 	if unsafe { *&u32(attr) != perf_type_software }
 		|| config !in [perf_count_sw_cpu_clock, perf_count_sw_task_clock, perf_count_sw_page_faults,
 			perf_count_sw_context_switches, perf_count_sw_cpu_migrations, perf_count_sw_minor_faults,
-			perf_count_sw_major_faults]! {
+			perf_count_sw_major_faults, perf_count_sw_dummy]! {
 		errno.set(errno.enoent)
 		return none
 	}
@@ -297,7 +315,7 @@ pub fn syscall_perf_event_open(_ voidptr, attr u64, pid i32, cpu i32, group i32,
 	settings := perf_software_attr(attr) or { return errno.err, errno.get() }
 	if cpu < -1 || (pid == -1 && cpu == -1) { return errno.err, errno.einval }
 	if pid < -1 { return errno.err, errno.esrch }
-	if cpu != -1 || flags & ~perf_flag_fd_cloexec != 0 {
+	if cpu != -1 || flags & ~(perf_flag_fd_cloexec | perf_flag_fd_no_group) != 0 {
 		return errno.err, errno.eopnotsupp
 	}
 	if pid != 0 && int(pid) != proc.own_tid(proc.current_thread()) { return errno.err, errno.eacces }
@@ -309,7 +327,7 @@ pub fn syscall_perf_event_open(_ voidptr, attr u64, pid i32, cpu i32, group i32,
 	if group_ref != unsafe { nil } {
 		mut member_resource := group_ref.handle.resource
 		if mut member_resource is PerfSoftwareEvent {
-			leader = member_resource
+			if flags & perf_flag_fd_no_group == 0 { leader = member_resource }
 		} else {
 			return errno.err, errno.ebadf
 		}
