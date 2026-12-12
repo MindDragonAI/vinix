@@ -24,7 +24,8 @@ fn run() ! {
 	arch := os.getenv_opt('VINIX_OCI_ARCH') or { 'aarch64' }
 	if arch !in ['aarch64', 'x86_64'] { return error('VINIX_OCI_ARCH must be aarch64 or x86_64') }
 	delegated_pids := enabled('VINIX_OCI_DELEGATED_PIDS')!
-	rootless := enabled('VINIX_OCI_ROOTLESS')! || delegated_pids
+	delegated_limits := enabled('VINIX_OCI_DELEGATED_LIMITS')!
+	rootless := enabled('VINIX_OCI_ROOTLESS')! || delegated_pids || delegated_limits
 	pids := enabled('VINIX_OCI_PIDS')!
 	memory := enabled('VINIX_OCI_MEMORY')!
 	cpu := enabled('VINIX_OCI_CPU')!
@@ -34,6 +35,12 @@ fn run() ! {
 	devices := enabled('VINIX_OCI_DEVICES')!
 	if delegated_pids && (pids || memory || cpu || namespaces || storage || seccomp || devices) {
 		return error('VINIX_OCI_DELEGATED_PIDS cannot be combined with another feature profile')
+	}
+	if delegated_limits && (delegated_pids || pids || memory || cpu || namespaces || storage || seccomp || devices) {
+		return error('VINIX_OCI_DELEGATED_LIMITS cannot be combined with another feature profile')
+	}
+	if delegated_limits && runtime_name != 'crun' {
+		return error('VINIX_OCI_DELEGATED_LIMITS requires crun')
 	}
 	if runtime_name == 'runc' && (pids || memory || cpu || namespaces || (storage && !rootless)) {
 		return error('VINIX_OCI_RUNTIME=runc supports the baseline, rootful device and rootless feature profiles')
@@ -71,8 +78,9 @@ fn run() ! {
 	if rootless { compile << ['-d', 'oci_rootless'] }
 	if pids { compile << ['-d', 'oci_pids'] }
 	if delegated_pids { compile << ['-d', 'oci_delegated_pids'] }
-	if memory { compile << ['-d', 'oci_memory'] }
-	if cpu { compile << ['-d', 'oci_cpu'] }
+	if delegated_limits { compile << ['-d', 'oci_delegated_limits'] }
+	if memory || delegated_limits { compile << ['-d', 'oci_memory'] }
+	if cpu || delegated_limits { compile << ['-d', 'oci_cpu'] }
 	if namespaces { compile << ['-d', 'oci_namespaces'] }
 	if storage { compile << ['-d', 'oci_storage'] }
 	if seccomp { compile << ['-d', 'oci_seccomp'] }
@@ -94,6 +102,7 @@ fn run() ! {
 		os.mkdir_all(directory)!
 	}
 	if memory || cpu { os.mkdir_all(bundle + '/rootfs/sys/fs/cgroup')! }
+	if delegated_limits { os.mkdir_all(bundle + '/rootfs/sys/fs/cgroup/vinix-oci-delegated')! }
 	if storage {
 		os.mkdir_all(bundle + '/rootfs/data')!
 		for directory in ['lower', 'upper', 'work', 'check'] {
@@ -108,6 +117,8 @@ fn run() ! {
 		'rootless-seccomp-config.json'
 	} else if delegated_pids {
 		'rootless-delegated-pids-config.json'
+	} else if delegated_limits {
+		'rootless-delegated-limits-config.json'
 	} else if rootless && storage {
 		'rootless-storage-config.json'
 	} else if rootless {
@@ -134,8 +145,9 @@ fn run() ! {
 	if delegated_pids {
 		required << ['OCI DELEGATED CREATED PASS', 'OCI PIDS CLEANUP PASS', 'OCI DELEGATED OUTER CLEANUP PASS']
 	}
-	if memory { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY CLEANUP PASS'] }
-	if cpu { required << ['OCI CPU CREATED PASS', 'OCI CPU CLEANUP PASS'] }
+	if delegated_limits { required << ['OCI DELEGATED LIMITS CREATED PASS', 'OCI DELEGATED OUTER CLEANUP PASS'] }
+	if memory || delegated_limits { required << ['OCI MEMORY CREATED PASS', 'OCI MEMORY CLEANUP PASS'] }
+	if cpu || delegated_limits { required << ['OCI CPU CREATED PASS', 'OCI CPU CLEANUP PASS'] }
 	if namespaces { required << 'OCI NAMESPACES OUTER PASS' }
 	if storage {
 		required << 'OCI STORAGE READBACK PASS'

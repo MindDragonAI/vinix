@@ -63,11 +63,14 @@ struct State {
 	pid    int
 }
 
-const limit_group = '/sys/fs/cgroup/vinix-oci-limit'
 const delegated_group = '/sys/fs/cgroup/vinix-oci-delegated'
 const delegated_caller = delegated_group + '/caller'
 const delegated_container = delegated_group + '/workload'
-const pids_group = $if oci_delegated_pids ? { delegated_container } $else { limit_group }
+const limit_group = $if oci_delegated_pids ?|| oci_delegated_limits ? {
+	delegated_container
+} $else {
+	'/sys/fs/cgroup/vinix-oci-limit'
+}
 const mib = u64(1024 * 1024)
 const memory_limit = 64 * mib
 const cpu_quota = ['16000', '80000']
@@ -117,9 +120,10 @@ fn verify_pid_limit() ! {
 }
 
 fn delegated_lifecycle() ! {
-	os.write_file('/sys/fs/cgroup/cgroup.subtree_control', '+pids')!
+	controllers := $if oci_delegated_limits ? { '+pids +cpu +memory' } $else { '+pids' }
+	os.write_file('/sys/fs/cgroup/cgroup.subtree_control', controllers)!
 	os.mkdir(delegated_group)!
-	os.write_file(delegated_group + '/cgroup.subtree_control', '+pids')!
+	os.write_file(delegated_group + '/cgroup.subtree_control', controllers)!
 	os.mkdir(delegated_caller)!
 	for path in [delegated_group, delegated_caller] {
 		for name in ['', '/cgroup.procs', '/cgroup.threads', '/cgroup.subtree_control'] {
@@ -160,6 +164,20 @@ fn delegated_lifecycle() ! {
 	os.rmdir(delegated_caller)!
 	os.rmdir(delegated_group)!
 	println('OCI DELEGATED OUTER CLEANUP PASS tasks=0 subtree=absent')
+}
+
+fn verify_delegated_limits_view() ! {
+	if os.exists('/sys/fs/cgroup/cgroup.procs') {
+		return error('the container can see the outer cgroup hierarchy')
+	}
+	path := limit_group + '/cpu.max'
+	fd := C.open(path.str, C.O_WRONLY)
+	if fd >= 0 {
+		C.close(fd)
+		return error('the delegated cgroup view is writable inside the container')
+	}
+	if C.errno != C.EROFS { return error('the delegated cgroup write check returned errno ${C.errno}') }
+	println('OCI DELEGATED LIMITS VIEW PASS subtree=delegated readonly=EROFS')
 }
 
 fn memory_amount(file string) !u64 {
@@ -553,11 +571,12 @@ fn verify_namespace() ! {
 		}
 		println('OCI ROOTLESS MAPS PASS uid=0 gid=0 host_ids=1000 count=1')
 	}
-	$if oci_delegated_pids ? {
+	$if oci_delegated_pids ?|| oci_delegated_limits ? {
 		if os.read_file('/proc/self/cgroup')!.trim_space() != '0::/vinix-oci-delegated/workload' {
 			return error('container did not start in its delegated leaf')
 		}
 	}
+	$if oci_delegated_limits ? { verify_delegated_limits_view()! }
 	$if oci_pids ?|| oci_delegated_pids ? { verify_pid_limit()! }
 	$if oci_memory ? { verify_memory_limit()! }
 	$if oci_cpu ? { verify_cpu_limit()! }
@@ -610,6 +629,7 @@ fn verify_container_output(output string) ! {
 	mut markers := ['OCI PROBE PASS']
 	$if oci_rootless ? { markers << 'OCI ROOTLESS MAPS PASS' }
 	$if oci_pids ?|| oci_delegated_pids ? { markers << 'OCI PIDS PASS' }
+	$if oci_delegated_limits ? { markers << 'OCI DELEGATED LIMITS VIEW PASS' }
 	$if oci_memory ? { markers << 'OCI MEMORY PASS' }
 	$if oci_cpu ? { markers << 'OCI CPU PASS' }
 	$if oci_namespaces ? { markers << ['OCI NETWORK NAMESPACE PASS', 'OCI IPC NAMESPACE PASS'] }
@@ -623,8 +643,13 @@ fn verify_container_output(output string) ! {
 }
 
 fn become_developer() ! {
-	for path in ['/oci', '/oci/state', '/oci/bundle', '/oci/bundle/config.json',
-		'/oci/bundle/rootfs', '/oci/bundle/rootfs/proc', '/oci/bundle/rootfs/dev', '/oci/bundle/rootfs/probe'] {
+	mut paths := ['/oci', '/oci/state', '/oci/bundle', '/oci/bundle/config.json',
+		'/oci/bundle/rootfs', '/oci/bundle/rootfs/proc', '/oci/bundle/rootfs/dev', '/oci/bundle/rootfs/probe']
+	$if oci_delegated_limits ? {
+		paths << ['/oci/bundle/rootfs/sys', '/oci/bundle/rootfs/sys/fs', '/oci/bundle/rootfs/sys/fs/cgroup',
+			'/oci/bundle/rootfs' + delegated_group]
+	}
+	for path in paths {
 		if C.chown(path.str, 1000, 1000) != 0 {
 			return error('cannot assign ${path} to developer account: errno ${C.errno}')
 		}
@@ -666,10 +691,10 @@ fn launch() ! {
 	println('OCI HOST cgroup2 mounted')
 	$if oci_devices ? { ocidevice.qualify()! }
 	$if oci_rootless ? { verify_memory_devices()! }
-	$if oci_memory ? {
+	$if oci_memory ? && !oci_delegated_limits ? {
 		os.write_file('/sys/fs/cgroup/cgroup.subtree_control', '+memory')!
 	}
-	$if oci_cpu ? {
+	$if oci_cpu ? && !oci_delegated_limits ? {
 		os.write_file('/sys/fs/cgroup/cgroup.subtree_control', '+cpu')!
 	}
 	os.setenv('LD_LIBRARY_PATH', '/usr/lib:/lib', true)
@@ -681,7 +706,7 @@ fn launch() ! {
 		run_with_namespace_controls()!
 	} $else $if oci_rootless ? && oci_storage ? {
 		rootless_overlay_lifecycle()!
-	} $else $if oci_delegated_pids ? {
+	} $else $if oci_delegated_pids ?|| oci_delegated_limits ? {
 		delegated_lifecycle()!
 	} $else {
 		container_lifecycle()!
@@ -706,9 +731,9 @@ fn container_lifecycle() ! {
 		return error('${runtime_name} create did not publish created state')
 	}
 	$if oci_pids ?|| oci_delegated_pids ? {
-		limit := os.read_file(pids_group + '/pids.max')!.trim_space()
-		tasks := os.read_file(pids_group + '/pids.current')!.trim_space()
-		members := os.read_file(pids_group + '/cgroup.procs')!.fields()
+		limit := os.read_file(limit_group + '/pids.max')!.trim_space()
+		tasks := os.read_file(limit_group + '/pids.current')!.trim_space()
+		members := os.read_file(limit_group + '/cgroup.procs')!.fields()
 		if created.pid <= 0 || limit != '2' || members != [created.pid.str()] {
 			return error('${runtime_name} PID cgroup mismatch: pid=${created.pid}, pids.max=${limit}, cgroup.procs=${members}')
 		}
@@ -724,7 +749,7 @@ fn container_lifecycle() ! {
 			return error('${runtime_name} PID cgroup counted ${tasks} tasks for ${threads} container threads')
 		}
 		$if oci_delegated_pids ? {
-			control := os.stat(pids_group + '/pids.max')!
+			control := os.stat(limit_group + '/pids.max')!
 			if control.uid != 1000 || control.gid != 1000 {
 				return error('the new PID limit control is not owned by the delegate')
 			}
@@ -747,12 +772,21 @@ fn container_lifecycle() ! {
 		}
 		println('OCI CPU CREATED PASS cpu.max=${cpu_quota.join(' ')} member=container')
 	}
+	$if oci_delegated_limits ? {
+		for name in ['memory.max', 'cpu.max'] {
+			control := os.stat(limit_group + '/' + name)!
+			if control.uid != 1000 || control.gid != 1000 {
+				return error('the new ${name} control is not owned by the delegate')
+			}
+		}
+		println('OCI DELEGATED LIMITS CREATED PASS owner=1000:1000')
+	}
 	if runtime_command(root, ['delete', '--force', 'vinix-create'])!.exit_code != 0
 		|| os.exists(root + '/vinix-create') {
 		return error('${runtime_name} delete did not retire created state')
 	}
 	$if oci_pids ?|| oci_delegated_pids ? {
-		if os.exists(pids_group) { return error('${runtime_name} left its PID cgroup after delete') }
+		if os.exists(limit_group) { return error('${runtime_name} left its PID cgroup after delete') }
 	}
 	$if oci_memory ? {
 		if os.exists(limit_group) { return error('crun left its memory cgroup after delete') }
@@ -774,7 +808,7 @@ fn container_lifecycle() ! {
 		return error('${runtime_name} run left container state')
 	}
 	$if oci_pids ?|| oci_delegated_pids ? {
-		if os.exists(pids_group) { return error('${runtime_name} left its PID cgroup after run') }
+		if os.exists(limit_group) { return error('${runtime_name} left its PID cgroup after run') }
 		println('OCI PIDS CLEANUP PASS delete=absent run=absent')
 	}
 	$if oci_memory ? {
