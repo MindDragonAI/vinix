@@ -63,10 +63,11 @@ fn stage() ! {
 	manifest := output + '/development-tools.json'
 	os.write_file(manifest, json2.encode(receipt, prettify: true) + '\n')!
 	for tool, source in {
-		'vinix-build':   'build.v'
-		'vinix-vm':      'vm.v'
-		'vinix-qualify': 'qualify.v'
-		'vinix-jobs':    'jobs.v'
+		'vinix-build':       'build.v'
+		'vinix-vm':          'vm.v'
+		'vinix-qualify':     'qualify.v'
+		'vinix-jobs':        'jobs.v'
+		'vinix-guest-agent': 'guestagent'
 	} {
 		println('Staging ${tool} for ${architecture}')
 		c := work + '/' + tool + '.c'

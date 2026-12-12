@@ -32,7 +32,7 @@ fn read_dump(kind u16, request_size int) ![][]u8 {
 	binary.little_endian_put_u16_at(mut request, u16(C.NLM_F_REQUEST | C.NLM_F_DUMP), 6)
 	binary.little_endian_put_u32_at(mut request, sequence, 8)
 	kernel := [u8(C.AF_NETLINK), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]!
-	if C.sendto(fd, request.data, uint(request.len), 0, &kernel[0], u32(kernel.len)) != request.len {
+	if C.sendto(fd, request.data, uint(request.len), 0, voidptr(&kernel[0]), u32(kernel.len)) != request.len {
 		return error('cannot request the network interface dump. ${os.last_error()}')
 	}
 	mut response := Dump{}
@@ -47,7 +47,7 @@ fn read_dump(kind u16, request_size int) ![][]u8 {
 		}
 		mut source := [12]u8{}
 		mut source_len := u32(source.len)
-		count := C.recvfrom(fd, reply.data, uint(reply.len), C.MSG_TRUNC, &source[0], &source_len)
+		count := C.recvfrom(fd, reply.data, uint(reply.len), C.MSG_TRUNC, voidptr(&source[0]), &source_len)
 		if count <= 0 || count > reply.len || source_len != u32(source.len) || source != kernel {
 			return error('invalid or truncated reply to the network interface request')
 		}

@@ -1,7 +1,7 @@
 # Native development tools
 
 The commands are `vinix-build`, [vinix-qualify](qualification.md),
-[vinix-vm](virtual-machines.md) and [vinix-jobs](scheduled-jobs.md).
+[vinix-vm](virtual-machines.md), [vinix-jobs](scheduled-jobs.md) and `vinix-guest-agent`.
 All implementations, staging and tests are V.
 See the [workstream status](../../docs/development-containers-virtualization.md)
 for the remaining section 17 implementation and guest acceptance work.
@@ -15,13 +15,18 @@ v -gc none -cc cc run tools/development/stage.v x86_64 /path/to/another-new-stag
 
 The default compiler is `ARCH-linux-musl-gcc`. A third argument can provide
 a JSON compiler argv, for example `["/usr/bin/clang","--target=aarch64-linux-musl","--sysroot=/path/to/sysroot","-fuse-ld=lld"]`.
-The stager builds the four commands under `usr/bin`, checks the ELF architecture,
+The stager builds the commands under `usr/bin`, checks the ELF architecture,
 and writes compiler pins, argv and binary hashes to `development-tools.json`.
 Only a receipt with `complete: true` is a finished overlay. Failed builds retain
 their generated sources and logs under `.build`. Stage into a new directory;
 publish or install the overlay through the existing package workflow. The stager
 does not modify the running system. Commands refuse mismatched real/effective
 account IDs and are installed mode 0755, without set-ID bits.
+
+With `guest_agent` enabled in a managed VM, run `/usr/bin/vinix-guest-agent`
+as root inside Vinix. The service stays in the foreground, opens the protected
+`/dev/vinix-qga` port and serves synchronization, ping, agent information,
+OS identity and network interface queries.
 
 Prepare a matching native V compiler and standard-library closure from an
 existing V Git checkout:
