@@ -245,10 +245,10 @@ fn export_optical_traces(state string) ! {
 	export_partial(state, 'optical-traces', files)!
 }
 
-fn export(state string, integration bool, boot GuestBoot) ! {
+fn verify_readback(state string, integration bool, boot GuestBoot) ! {
 	paths := state + '/readback'
 	new_export_directory(paths)!
-	partition := view_installed_partition(state, state)!
+	partition := view_installed_partition(state, paths)!
 	defer { os.rm(partition) or {} }
 	debugfs := executable('debugfs', 'VINIX_DEBUGFS')!
 	logs := match boot {
@@ -345,6 +345,7 @@ fn export(state string, integration bool, boot GuestBoot) ! {
 			return error('read back an incorrect persisted x86 disk marker')
 		}
 	}
+	os.rmdir_all(paths)!
 }
 
 fn qualify(arguments []string) ! {
@@ -379,8 +380,8 @@ fn qualify(arguments []string) ! {
 		state := os.abs_path(args[1])
 		devcore.private_directory(state)!
 		readback := parse_guest_boot(args[2] or { '' })
-		export(state, args.len == 3 && args[2] == '--guest-integration', readback)!
-		println('Read back the stopped installed Vinix disk and verified persisted nested VM evidence.')
+		verify_readback(state, args.len == 3 && args[2] == '--guest-integration', readback)!
+		println('Read back the stopped installed Vinix disk and verified the nested VM state.')
 		return
 	}
 	if args.len != 8 && (x86 || args.len != 13 || args[8] != '--guest-integration') {
@@ -397,7 +398,7 @@ fn qualify(arguments []string) ! {
 	prepare(repo, state, devcore.Pin{os.real_path(args[0]), args[1]},
 		devcore.Pin{os.real_path(args[2]), args[3]}, devcore.Pin{os.real_path(args[4]), args[5]},
 		os.real_path(args[6]), integration, boot, login)!
-	export(state, integration.len != 0, boot)!
+	verify_readback(state, integration.len != 0, boot)!
 	if boot == .x86_direct_network {
 		println('Installed x86-64 Vinix verified the Alpine agent, pinned-key loopback SSH and managed disk persistence on both cold boots.')
 		return
