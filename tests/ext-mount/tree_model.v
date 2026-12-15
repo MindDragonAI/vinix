@@ -8,7 +8,7 @@ import stat
 import klock
 
 #flag -Dvinix_stack_alloc=__builtin_alloca
-fn C.vinix_stack_alloc(usize) voidptr
+fn C.vinix_stack_alloc(uint) voidptr
 
 __global live_resources int
 
