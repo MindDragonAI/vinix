@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgadmin
 import authclient
 import authproto
@@ -16,14 +17,14 @@ pub fn run(arguments []string) !int {
 }
 
 $if macos {
-	fn C.memset_s(voidptr, usize, int, usize) int
+	fn C.memset_s(voidptr, uint, int, uint) int
 } $else {
-	fn C.explicit_bzero(voidptr, usize)
+	fn C.explicit_bzero(voidptr, uint)
 }
 fn erase_password(data voidptr, length int) {
 	if length == 0 { return }
-	$if macos { C.memset_s(data, usize(length), 0, usize(length)) }
-	$else { C.explicit_bzero(data, usize(length)) }
+	$if macos { C.memset_s(data, uint(length), 0, uint(length)) }
+	$else { C.explicit_bzero(data, uint(length)) }
 }
 fn read_password(input int) ![]u8 {
 	mut saved := C.termios{}
@@ -85,12 +86,12 @@ fn run_with_socket(arguments []string, socket_path string) !int {
 	mut reply := authclient.ask_root(socket_path, run_request.code, ...run_request.fields)!
 	defer { reply.close() }
 	check_approval(reply, nonce)!
-	fd := unsafe { &listener }.accept_root()!
+	fd := listener.accept_root()!
 	defer { C.close(fd) }
 	return receive_output(fd, request)
 }
 
-fn check_approval(reply authproto.Frame, nonce string) ! {
+fn check_approval(reply &authproto.Frame, nonce string) ! {
 	if reply.code == authproto.status_wait {
 		seconds := reply.text(0)
 		defer { unsafe { seconds.free() } }
@@ -118,7 +119,7 @@ fn reply_invitation(reply authproto.Frame, nonce string) bool {
 	return true
 }
 
-fn receive_output(fd int, request Request) !int {
+fn receive_output(fd int, request &Request) !int {
 	mut pending := []u8{cap: 16384}
 	unsafe { pending.flags |= .noslices }
 	defer { unsafe { pending.free() } }
@@ -126,7 +127,7 @@ fn receive_output(fd int, request Request) !int {
 	mut code := -1
 	mut skip := false
 	for {
-		count := C.read(fd, &bytes[0], usize(bytes.len))
+		count := C.read(fd, &bytes[0], uint(bytes.len))
 		if count < 0 && C.errno == C.EINTR { continue }
 		if count < 0 { return error('administrator package output failed; check package state before retrying') }
 		if count == 0 { break }
@@ -143,6 +144,12 @@ fn receive_output(fd int, request Request) !int {
 				pending.clear()
 			} else {
 				if skip { continue }
+				if pending.len == pkgprotocol.media_import_result_prefix.len + pkgprotocol.media_import_result_limit {
+					line := unsafe { tos(pending.data, pending.len) }
+					if line.starts_with(pkgprotocol.media_import_result_prefix) {
+						return error('administrator protocol output exceeds its bound')
+					}
+				}
 				if pending.len == pending.cap {
 					line := unsafe { tos(pending.data, pending.len) }
 					if line.starts_with(result_prefix) || line.starts_with(pkgprotocol.progress_prefix) { return error('administrator protocol output exceeds its bound') }

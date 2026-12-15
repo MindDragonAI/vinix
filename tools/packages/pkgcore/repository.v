@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import tools.packages.signing as ed25519
@@ -75,18 +76,23 @@ fn catalog_from_snapshots(config Config, snapshots []Snapshot, history TrustHist
 		if !accepted { close_authenticated_catalog(Catalog{ packages: packages }) }
 	}
 	for repository in config.repositories {
-		mut position := -1
-		mut count := 0
-		for index, snapshot in snapshots {
-			if snapshot.repository == repository { position = index; count++ }
-		}
-		if count != 1 {
-			return error('${repository.id}: no authenticated cached index; run update')
-		}
-		append_authenticated_index(repository, snapshots[position], history, now, mut packages, mut owners)!
+		append_authenticated_index(repository, matching_snapshot(snapshots, repository)!, history, now,
+			mut packages, mut owners)!
 	}
 	accepted = true
 	return Catalog{ packages: packages }
+}
+
+fn matching_snapshot(snapshots []Snapshot, repository Repository) !Snapshot {
+	mut position := -1
+	mut count := 0
+	for index, snapshot in snapshots {
+		if snapshot.repository == repository { position = index; count++ }
+	}
+	if count != 1 {
+		return error('${repository.id}: no authenticated cached index; run update')
+	}
+	return snapshots[position]
 }
 
 fn append_authenticated_index(repository Repository, snapshot Snapshot, history TrustHistory, now i64,
@@ -161,10 +167,62 @@ pub fn refresh(config Config, directory string) !Catalog {
 }
 
 fn refresh_locked(config Config, directory string) !Catalog {
-	return refresh_progress(config, directory, no_progress)
+	return refresh_progress(config, directory, '', no_progress)
 }
 
-fn refresh_progress(config Config, directory string, report fn (pkgprotocol.Progress)) !Catalog {
+// Free through a value parameter so the caller's string descriptor stays on
+// the stack when its data is released.
+fn free_owned_string(value string) {
+	unsafe { value.free() }
+}
+
+fn fetch_snapshot(config Config, directory string, work string, repository Repository, parent int, target StageTarget,
+	report fn (pkgprotocol.Progress)) !Snapshot {
+	message := 'Updating trusted repository ' + repository.id
+	println(message)
+	defer { free_owned_string(message) }
+	base := repository_fetch_base(directory, repository, config.policy.offline, false)!
+	index_path := work + '/index.json'
+	sig_path := work + '/index.sig'
+	index_url := base + '/index.json'
+	sig_url := base + '/index.sig'
+	defer {
+		free_owned_string(index_path)
+		free_owned_string(sig_path)
+		free_owned_string(base)
+		free_owned_string(index_url)
+		free_owned_string(sig_url)
+	}
+	// Progress can run caller code. Each transfer checks its own file, and
+	// the workspace check also rejects a moved file in a different directory.
+	check_repository_workspace(directory, parent, target)!
+	fetch_progress(index_url, index_path, max_metadata, false, config.policy.offline,
+		pkgprotocol.Progress{ phase: 'metadata', repository: repository.id, path: 'index.json' }, report)!
+	check_repository_workspace(directory, parent, target)!
+	fetch_progress(sig_url, sig_path, 256, false, config.policy.offline,
+		pkgprotocol.Progress{ phase: 'metadata', repository: repository.id, path: 'index.sig' }, report)!
+	check_repository_workspace(directory, parent, target)!
+	text := read_metadata(index_path)!
+	raw_signature := read_metadata(sig_path) or { free_owned_string(text); return err }
+	signature := raw_signature.trim_space()
+	free_owned_string(raw_signature)
+	return Snapshot{ repository: repository, text: text, signature: signature }
+}
+
+fn refresh_progress(config Config, directory string, selected string, report fn (pkgprotocol.Progress)) !Catalog {
+	return refresh_progress_from(config, directory, selected, none, report)
+}
+
+fn clone_matching_snapshot(previous []Snapshot, repository Repository) !Snapshot {
+	cached := matching_snapshot(previous, repository)!
+	return Snapshot{ repository: repository, text: cached.text.clone(), signature: cached.signature.clone() }
+}
+
+fn refresh_progress_from(config Config, directory string, selected string, media ?&RepositoryMediaBatch,
+	report fn (pkgprotocol.Progress)) !Catalog {
+	if selected != '' && !config.repositories.any(it.id == selected) {
+		return error('${selected}: repository is not configured')
+	}
 	previous := read_snapshots(directory)!
 	defer { close_decoded_snapshots(previous) }
 	mut history := history_with_snapshots(config, directory, previous)!
@@ -172,7 +230,7 @@ fn refresh_progress(config Config, directory string, report fn (pkgprotocol.Prog
 	mut snapshots := []Snapshot{}
 	unsafe { snapshots.flags |= .noslices }
 	defer {
-		// These records own fetched text/signatures and borrow Config identities.
+		// These records own their text/signatures and borrow Config identities.
 		unsafe {
 			for snapshot in snapshots { snapshot.text.free(); snapshot.signature.free() }
 			(&array(&snapshots)).free()
@@ -182,42 +240,32 @@ fn refresh_progress(config Config, directory string, report fn (pkgprotocol.Prog
 	defer { unsafe { encoding.free() } }
 	work := directory + '/refresh'
 	defer { unsafe { work.free() } }
-	parent := refresh_parent(directory)!
+	parent := repository_workspace_parent(directory, 'refresh')!
 	defer { C.close(parent) }
-	found, abandoned := capture_refresh_work(parent)!
-	if found { retire_stage(parent, abandoned)! }
-	owned_directory(work, 0o700)!
-	present, target := capture_refresh_work(parent)!
-	if !present { return error('cannot capture refresh workspace') }
+	target := create_repository_workspace(parent, 'refresh')!
 	defer {
 		retire_stage(parent, target) or {
 			message := err.msg(); unsafe { message.free(); err.free() }
 		}
 	}
+	mut expires := max_i64
 	for repository in config.repositories {
-		message := 'Updating trusted repository ' + repository.id
-		println(message)
-		defer { unsafe { message.free() } }
-		index_path := work + '/index.json'
-		sig_path := work + '/index.sig'
-		base := repository.url.trim_right('/')
-		index_url := base + '/index.json'; sig_url := base + '/index.sig'
-		defer { unsafe { index_path.free(); sig_path.free(); base.free(); index_url.free(); sig_url.free() } }
-		fetch_progress(index_url, index_path, max_metadata, false, config.policy.offline,
-			pkgprotocol.Progress{ phase: 'metadata', repository: repository.id, path: 'index.json' }, report)!
-		fetch_progress(sig_url, sig_path, 256, false, config.policy.offline,
-			pkgprotocol.Progress{ phase: 'metadata', repository: repository.id, path: 'index.sig' }, report)!
-		text := read_metadata(index_path)!
-		raw_signature := read_metadata(sig_path) or { unsafe { text.free() }; return err }
-		signature := raw_signature.trim_space()
-		unsafe { raw_signature.free() }
-		snapshot := Snapshot{ repository: repository, text: text, signature: signature }
+		snapshot := if batch := media {
+			batch.snapshot(repository, previous)!
+		} else if selected != '' && repository.id != selected {
+			clone_matching_snapshot(previous, repository)!
+		} else {
+			fetch_snapshot(config, directory, work, repository, parent, target, report)!
+		}
 		pointer := unsafe { &snapshot }
 		unsafe { snapshots.push_many(pointer, 1) }
 		report(pkgprotocol.Progress{ phase: 'verify', repository: repository.id, path: 'index.json' })
-		index := verify_index(repository, text, signature, time.now().unix())!
+		check_repository_workspace(directory, parent, target)!
+		index := verify_index(repository, snapshot.text, snapshot.signature, time.now().unix())!
 		defer { close_decoded_index(index) }
-		next := remember_index(history, repository, index, text)!
+		if batch := media { batch.check_receipt_snapshot(repository, index, snapshot.text)! }
+		if index.expires < expires { expires = index.expires }
+		next := remember_index(history, repository, index, snapshot.text)!
 		close_decoded_history(history)
 		history = next
 		// Authenticate and check replay first. Refuse this prefix before fetching
@@ -229,9 +277,19 @@ fn refresh_progress(config Config, directory string, report fn (pkgprotocol.Prog
 	catalog := snapshots_catalog(config, snapshots, time.now().unix())!
 	mut published := false
 	defer { if !published { close_authenticated_catalog(catalog) } }
+	if batch := media {
+		batch.check_receipt_deployment(catalog)!
+		batch.import_payloads(config, directory, catalog, report)!
+		if expires <= time.now().unix() { return error('repository index expired during offline media import') }
+	}
 	// Record authenticated sequence/digest floors before exposing the new cache.
 	// Revocation and empty refreshes never discard identities from this history.
+	check_repository_workspace(directory, parent, target)!
 	save_history(directory, history)!
+	$if package_refresh_crash_fixture ? {
+		report(pkgprotocol.Progress{ phase: 'history-committed' })
+	}
+	check_repository_workspace(directory, parent, target)!
 	cache_path := directory + '/catalog.json'
 	defer { unsafe { cache_path.free() } }
 	atomic_write(cache_path, encoded)!

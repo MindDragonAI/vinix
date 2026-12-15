@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import desktop.windowfb
@@ -10,14 +11,21 @@ fn (d &Desktop) focused_kitty_window() bool {
 	return false
 }
 
-fn (mut d Desktop) send_physical_framebuffer_key(id int, key int, modifiers int, value int, text string) bool {
+fn (d &Desktop) focused_physical_window() bool {
+	index := d.focused_app_index() or { return false }
+	app := d.apps[index]
+	if app is RemoteApp { return app.wants_physical_keys() }
+	return d.focused_kitty_window()
+}
+
+fn (mut d Desktop) send_framebuffer_key(id int, key int, modifiers int, value int, layout KeyboardLayout, text string) bool {
 	index := d.window_index(id) or { return false }
 	slot := d.windows[index].app_index
 	if slot < 0 { return false }
 	mut app := d.apps[slot]
 	if mut app is FramebufferApp {
 		if app.features & windowfb.kitty_keyboard == 0 { return false }
-		encoded := kitty_key(key, modifiers, value, d.settings.keyboard_layout, text)
+		encoded := kitty_key(key, modifiers, value, layout, text)
 		if encoded.length == 0 { return false }
 		app.emit(.keys, 0, 0, 0, unsafe { tos(&encoded.bytes[0], encoded.length) })
 		return true
@@ -25,39 +33,56 @@ fn (mut d Desktop) send_physical_framebuffer_key(id int, key int, modifiers int,
 	return false
 }
 
+fn (mut d Desktop) send_physical_key(id int, key int, modifiers int, value int, text string) bool {
+	index := d.window_index(id) or { return false }
+	slot := d.windows[index].app_index
+	if slot < 0 { return false }
+	mut app := d.apps[slot]
+	layout := d.settings.keyboard_layout
+	if mut app is RemoteApp {
+		if !app.wants_physical_keys() { return false }
+		mut encoded := kitty_key(key, modifiers, value, layout, text)
+		if encoded.length == 0 { return false }
+		// Keep the original text for a focused UI2 editor, which can still
+		// handle typing and navigation when the app declines the event.
+		encoded.byte(0)
+		for byte in text { encoded.byte(byte) }
+		app.send_key_input(.physical_key, encoded.text())
+		d.dirty = true
+		return true
+	}
+	return d.send_framebuffer_key(id, key, modifiers, value, layout, text)
+}
+
 fn (mut d Desktop) physical_typing(raw string, key int, modifiers int, fd int) string {
-	index := d.focused_app_index() or { return d.type_with_layout(raw, fd) }
-	app := d.apps[index]
-	if app is FramebufferApp {
-		if key > 0 && app.features & windowfb.kitty_keyboard != 0 && modifiers & 12 == 0 {
-			info := physical_identity(key, d.settings.keyboard_layout)
-			mut point := keypad_text(key, modifiers)
-			mut meta := modifiers & 2 != 0
-			if info.base != 0 {
-				shift := modifiers & 1 != 0
-				caps := modifiers & 64 != 0 && keymap_cased(rune(info.code), rune(info.shifted))
-				point = if shift != caps { info.shifted } else { info.code }
-				if meta {
-					if table := keymap_for(d.settings.keyboard_layout) {
-						slot := physical_layout_keys.index(key)
-						if slot >= 0 && table.option[slot] != 0 {
-							point = int(table.option[slot])
-							meta = false
-						}
+	if key > 0 && modifiers & 12 == 0 && d.focused_physical_window() {
+		info := physical_identity(key, d.settings.keyboard_layout)
+		mut point := keypad_text(key, modifiers)
+		mut meta := modifiers & 2 != 0
+		if info.base != 0 {
+			shift := modifiers & 1 != 0
+			caps := modifiers & 64 != 0 && keymap_cased(rune(info.code), rune(info.shifted))
+			point = if shift != caps { info.shifted } else { info.code }
+			if meta {
+				if table := keymap_for(d.settings.keyboard_layout) {
+					slot := physical_layout_keys.index(key)
+					if slot >= 0 && table.option[slot] != 0 {
+						point = int(table.option[slot])
+						meta = false
 					}
 				}
-			} else if key == 57 {
-				point = 32
 			}
-			if point > 0 {
-				mut out := []u8{cap: 16}
-				out.flags |= .noslices
-				if meta { out << u8(27) }
-				d.keyboard.type_rune(mut out, rune(point))
-				text := out.bytestr()
-				unsafe { out.free() }
-				return text
-			}
+		} else if key == 57 {
+			point = 32
+		}
+		if point > 0 {
+			mut out := []u8{cap: 16}
+			out.flags |= .noslices
+			if meta { out << u8(27) }
+			d.keyboard.type_rune(mut out, rune(point))
+			text := out.bytestr()
+			unsafe { out.free() }
+			return text
 		}
 	}
 	return d.type_with_layout(raw, fd)
@@ -66,6 +91,10 @@ fn (mut d Desktop) physical_typing(raw string, key int, modifiers int, fd int) s
 fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) {
 	if key <= 0 || key >= keyboard.held.len { return }
 	keyboard.held[key] = value != 0
+	if key in [key_brightness_down, key_brightness_up] && value != 0 {
+		d.idle_key_input()
+	}
+	if handle_brightness_key(key, value) { return }
 	if key == 255 { return } // Apple Fn remaps navigation; Kitty has no Fn bit.
 	if value == 1 {
 		keyboard.aliases[key] = if keyboard.held[255] {
@@ -89,13 +118,31 @@ fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) 
 		keyboard.owners[key] = 0
 		return
 	}
+	// Super+L (Linux KEY_L) hands the seat back to the password greeter.
+	if effective == 38 && mods & 63 == 8 && desktop_managed_session {
+		if value == 1 {
+			d.switch_login_user()
+			keyboard.held = [256]bool{}
+			keyboard.aliases = [256]int{}
+			keyboard.owners = [256]int{}
+		}
+		return
+	}
+	// Linux KEY_W with Command uses the desktop's plain CSI-u shortcut.
+	// Ignore auto-repeat so holding the chord cannot close the next window.
+	if effective == 17 && mods & 63 == 8 && value != 0 {
+		if value == 1 {
+			keyboard.owners[key] = d.pump_key_text(keyboard.fd, key_cmd_w.clone(), effective, mods, value)
+		}
+		return
+	}
 	legacy := legacy_physical_key(effective, mods, value)
 	if value == 0 {
 		if legacy.length > 0 {
 			d.pump_key_text(keyboard.fd, unsafe { tos(&legacy.bytes[0], legacy.length).clone() }, -1, 0, value)
 		}
 		if keyboard.owners[key] != 0 {
-			d.send_physical_framebuffer_key(keyboard.owners[key], effective, mods, value, '')
+			d.send_physical_key(keyboard.owners[key], effective, mods, value, '')
 		}
 		keyboard.owners[key] = 0
 		keyboard.aliases[key] = 0
@@ -103,7 +150,7 @@ fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) 
 	}
 	if value == 2 && keyboard.owners[key] != 0 && keyboard.owners[key] != d.focus { return }
 	if legacy.length == 0 {
-		if !d.start_menu_open && d.send_physical_framebuffer_key(d.focus, effective, mods, value, '') {
+		if !d.start_menu_open && d.send_physical_key(d.focus, effective, mods, value, '') {
 			keyboard.owners[key] = d.focus
 		}
 		return
@@ -114,6 +161,7 @@ fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) 
 
 fn (mut d Desktop) pump_keyboard(mut keyboard Keyboard) {
 	raw := keyboard.poll()
+	if raw.len > 0 { d.revoke_screen_share_control() }
 	if !keyboard.key_events {
 		if raw.len > 0 && d.idle_key_input() {
 			unsafe { raw.free() }
@@ -169,10 +217,34 @@ fn (kbd &Keyboard) packet_physical(count int) bool {
 // key events on, the console sends key records instead of text; type them as
 // the console would have, in the US layout, and leave out key releases.
 fn (mut kbd Keyboard) poll_text() string {
-	raw := kbd.poll()
+	return kbd.poll_setup_text(false)
+}
+
+// Setup screens must retire both the raw physical records and their text
+// translation. The returned text is owned by its caller, which wipes it too.
+fn (mut kbd Keyboard) poll_secret_text() string {
+	return kbd.poll_setup_text(true)
+}
+
+fn wipe_login_input(text string) {
+	if text.len == 0 { return }
+	$if linux { unsafe { C.explicit_bzero(text.str, uint(text.len)) } }
+	$else { unsafe { C.memset_s(text.str, uint(text.len), 0, uint(text.len)) } }
+}
+
+fn (mut kbd Keyboard) poll_setup_text(secret bool) string {
+	raw := kbd.poll_owned(secret)
 	if !kbd.key_events { return raw }
-	defer { if raw.len > 0 { unsafe { raw.free() } } }
-	mut out := []u8{cap: 64}
+	defer {
+		if secret {
+			wipe_login_input(raw)
+			for i in kbd.packet_used .. kbd.packet.len { kbd.packet[i] = 0 }
+		}
+		if raw.len > 0 { unsafe { raw.free() } }
+	}
+	// Each physical record emits fewer bytes than its input. Reserving the
+	// complete poll plus the pending packet avoids reallocating plaintext.
+	mut out := []u8{cap: if secret { raw.len + kbd.packet.len } else { 64 }}
 	out.flags |= .noslices
 	if raw.len == 0 && kbd.packet_used > 0 && monotonic_millis() - kbd.packet_ms >= keyboard_sequence_gap_ms {
 		// A lone Escape, or serial input beside the physical records.
@@ -189,6 +261,7 @@ fn (mut kbd Keyboard) poll_text() string {
 		key, value := physical_packet(unsafe { &kbd.packet[0] }, count)
 		if value < 0 || key <= 0 || key >= kbd.held.len { continue }
 		kbd.held[key] = value != 0
+		if handle_brightness_key(key, value) { continue }
 		if value == 1 && key == 58 { kbd.caps = !kbd.caps }
 		if value == 1 && key == 69 { kbd.num = !kbd.num }
 		if value == 0 || key == 255 { continue }
@@ -200,6 +273,12 @@ fn (mut kbd Keyboard) poll_text() string {
 		return ''
 	}
 	text := out.bytestr()
+	if secret {
+		wipe_login_input(unsafe { tos(out.data, out.len) })
+		// Keep an incomplete escape packet for the next poll, but erase every
+		// completed record. No password text survives in the packet buffer.
+		for i in kbd.packet_used .. kbd.packet.len { kbd.packet[i] = 0 }
+	}
 	unsafe { out.free() }
 	return text
 }
@@ -213,24 +292,19 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 	}
 	defer { if keys.len > 0 { unsafe { keys.free() } } }
 	if key == 57 && modifiers & 4 != 0 && keys.len == 0 { return 0 }
-	if keys.len == 0 && raw.len > 0 && key > 0 && d.send_physical_framebuffer_key(d.focus, key, modifiers, value, '') {
+	if keys.len == 0 && raw.len > 0 && key > 0 && !d.start_menu_open
+		&& d.send_physical_key(d.focus, key, modifiers, value, '') {
 		return d.focus
 	}
 	// Shortcut parsers must also see disambiguated chords. In particular,
 	// Alt-[ must not be held as a partial CSI, nor Ctrl-I treated as Tab.
 	mut shortcut_keys := keys
-	if key > 0 && modifiers & 14 != 0 && d.focused_kitty_window() && !d.start_menu_open {
+	if key > 0 && modifiers & 14 != 0 && d.focused_physical_window() && !d.start_menu_open {
 		info := physical_identity(key, .us)
-		mut encoded := KeyEncoding{}
-		if info.final == `u` && info.number > 0 {
-			encoded.byte(27)
-			encoded.byte(`[`)
-			encoded.decimal(info.number)
-			encoded.byte(`;`)
-			encoded.decimal((modifiers & 63) + 1)
-			encoded.byte(`u`)
+		encoded := if info.final == `u` && info.number > 0 {
+			csi_u_chord(info.number, modifiers & 63)
 		} else {
-			encoded = legacy_physical_key(key, modifiers, value)
+			legacy_physical_key(key, modifiers, value)
 		}
 		if encoded.length > 0 {
 			shortcut_keys = unsafe { tos(&encoded.bytes[0], encoded.length).clone() }
@@ -248,7 +322,11 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 
 	// Window controls own typing; global switching can replace a control.
 	// Empty reads also settle an incomplete terminal escape sequence.
-	controls := d.take_window_overlay_keys(shortcut_keys)
+	mut controls := d.take_window_overlay_keys(shortcut_keys)
+	// A physical Escape record is complete. The stream parser has no
+	// reason to wait for bytes that might turn it into a shortcut.
+	physical_escape := key == 1 && shortcut_keys == '\x1b'
+	if physical_escape && controls.len == 0 { controls = d.take_window_overlay_keys('') }
 	defer {
 		if controls.len > 0 && controls.str != shortcut_keys.str {
 			unsafe { controls.free() }
@@ -258,16 +336,9 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 		return 0
 	}
 
-	// Keep the original panel brightness binding for the legacy input path.
-	mut rest := if key > 0 && d.focused_kitty_window() && !d.start_menu_open {
-		// Toolkit-independent applications need the ordinary F1/F2 keys too.
-		controls
-	} else {
-		d.take_brightness_keys(controls)
-	}
-	if rest.len == 0 {
-		return 0
-	}
+	// Keep the F1/F2 fallback for consoles without physical key events.
+	mut rest := if key <= 0 { d.take_brightness_keys(controls) } else { controls }
+	if rest.len == 0 { return 0 }
 	rest = d.take_files_settings_shortcut(rest)
 	if rest.len == 0 {
 		return 0
@@ -281,7 +352,13 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 		return 0
 	}
 
-	if !d.focused_kitty_window() || d.start_menu_open { rest = d.take_paste_keys(rest) }
+	if !physical_escape && (!d.focused_kitty_window() || d.start_menu_open) {
+		// Keep the desktop's Ctrl-V paste chord when the shortcut parser saw
+		// its disambiguated CSI-u form. Witty still gets the physical event
+		// when there is no desktop clipboard to paste.
+		if key > 0 && modifiers & 63 == 4 && keys == '\x16' { rest = keys }
+		rest = d.take_paste_keys(rest)
+	}
 	if rest.len == 0 {
 		return 0
 	}
@@ -304,7 +381,7 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 				break
 			}
 		}
-		if key > 0 && d.send_physical_framebuffer_key(d.focus, key, modifiers, value, keys) {
+		if key > 0 && d.send_physical_key(d.focus, key, modifiers, value, keys) {
 			return d.focus
 		}
 		d.send_keys_to_focused(rest)
@@ -385,7 +462,6 @@ const key_ctrl_k = u8(0x0b)
 const key_ctrl_n = u8(0x0e)
 const key_ctrl_p = u8(0x10)
 const key_ctrl_q = u8(0x11)
-// F1 and F2, as the Apple SPI keyboard encodes them. They are the brightness
-// keys printed on the machine's own keycaps, so they drive the panel here.
+// Legacy consoles can only report F1/F2 as terminal sequences.
 const key_f1 = '\x1bOP'
 const key_f2 = '\x1bOQ'

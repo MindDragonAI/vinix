@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Assemble the aarch64 Vinix userland from official Alpine binaries.
 #
 # The base filesystem, BusyBox, musl, Linux headers, and optional guest GCC
@@ -30,6 +30,19 @@ ARCHIVE="alpine-minirootfs-${ALPINE_VERSION}-${ALPINE_ARCH}.tar.gz"
 ARCHIVE_PATH="$DOWNLOADS/$ARCHIVE"
 REPOSITORY_ROOT="$ALPINE_MIRROR/$ALPINE_BRANCH"
 
+DEVTOOLS_ONLY=0
+if [ "$#" -gt 0 ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != --devtools-only ]; then
+        echo "usage: $0 [--devtools-only]" >&2
+        exit 2
+    fi
+    if [ "$ALPINE_DEVTOOLS" != 1 ]; then
+        echo "ERROR: --devtools-only requires VINIX_ALPINE_DEVTOOLS=1" >&2
+        exit 2
+    fi
+    DEVTOOLS_ONLY=1
+fi
+
 PYTHON_STAGING="${VINIX_PYTHON_STAGING:-$SCRIPT_DIR/build-aarch64-python/staging}"
 RUBY_STAGING="${VINIX_RUBY_STAGING:-$SCRIPT_DIR/build-aarch64-ruby/staging}"
 GO_STAGING="${VINIX_GO_STAGING:-$SCRIPT_DIR/build-aarch64-go/staging}"
@@ -39,7 +52,6 @@ DEVELOPER_TOOLS_STAGING="${VINIX_DEVELOPER_TOOLS_STAGING:-$SCRIPT_DIR/build-aarc
 VLANG_STAGING="${VINIX_VLANG_STAGING:-$SCRIPT_DIR/build-aarch64-v/staging}"
 FIREFOX_STAGING="${VINIX_FIREFOX_STAGING:-$SCRIPT_DIR/build-aarch64-firefox/staging}"
 MINECRAFT_STAGING="${VINIX_MINECRAFT_STAGING:-$SCRIPT_DIR/build-aarch64-minecraft/staging}"
-CODEX_STAGING="${VINIX_CODEX_STAGING:-$SCRIPT_DIR/build-aarch64-codex/staging}"
 CLAUDE_STAGING="${VINIX_CLAUDE_STAGING:-$SCRIPT_DIR/build-aarch64-claude/staging}"
 X86_TRANSLATION_STAGING="${VINIX_X86_TRANSLATION_STAGING:-$SCRIPT_DIR/build-aarch64-x86-translation/staging}"
 
@@ -50,7 +62,7 @@ case "$BUILD_DIR" in
         ;;
 esac
 
-for tool in curl file tar; do
+for tool in curl file openssl tar; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "missing build tool: $tool" >&2
         exit 1
@@ -83,52 +95,55 @@ sha256_file() {
     fi
 }
 
-fetch_alpine_indexes() {
-    local repository archive index
-    for repository in main community; do
-        archive="$DOWNLOADS/${repository}_APKINDEX.tar.gz"
-        index="$DOWNLOADS/${repository}_APKINDEX"
-        if [ ! -f "$index" ]; then
-            echo "    fetching Alpine ${repository} index"
-            curl -fL --retry 3 \
-                "$REPOSITORY_ROOT/$repository/$ALPINE_ARCH/APKINDEX.tar.gz" \
-                -o "$archive"
-            tar xOf "$archive" APKINDEX > "$index"
-        fi
-    done
+prepare_alpine_packages() {
+    work=$(mktemp -d "$BUILD_DIR/.alpine-userland.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/prepare-alpine-userland.v" \
+        "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$DOWNLOADS" "$work" "$1"
 }
 
 stage_alpine_packages() {
-    local destination="$1" repository filename package_archive
-    shift
-
-    fetch_alpine_indexes
-    "$SCRIPT_DIR/build-support/alpine-resolve" \
-        --index main "$DOWNLOADS/main_APKINDEX" \
-        --index community "$DOWNLOADS/community_APKINDEX" \
-        "$@" > "$BUILD_DIR/packages"
-
-    while IFS=$'\t' read -r repository filename; do
-        [ -n "$filename" ] || continue
-        package_archive="$DOWNLOADS/$filename"
-        if [ ! -f "$package_archive" ]; then
-            echo "    downloading $filename"
-            curl -fL --retry 3 \
-                "$REPOSITORY_ROOT/$repository/$ALPINE_ARCH/$filename" \
-                -o "$package_archive"
-        fi
+    local destination="$1" layer="$2" filename
+    while IFS=$'\t' read -r _ filename; do
         echo "    extracting $filename"
-        # APK signatures, metadata, and payload are concatenated tar streams.
-        # bsdtar extracts the payload but can report the trailing stream. Do
-        # not use its short -i option here: unlike GNU tar's --ignore-zeros,
-        # that option can leave the payload unextracted on macOS.
-        tar -xzf "$package_archive" -C "$destination" 2>/dev/null || true
-        rm -f "$destination/.PKGINFO" "$destination/.SIGN"* \
-            "$destination/.trigger"* "$destination/.pre-"* "$destination/.post-"*
-    done < "$BUILD_DIR/packages"
+        tar xzf "$work/payloads/$filename.tar.gz" -C "$destination"
+    done < "$work/$layer.packages"
+    "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" \
+        stage "$layer" "$destination" "$ALPINE_ARCH" "$REPOSITORY_ROOT" \
+        "$work/$layer.packages" "$work/archives"
+    cp "$work/$layer.packages" "$BUILD_DIR/packages"
 }
 
+stage_devtools() (
+    local temporary
+    if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
+        umask 022
+    fi
+    echo "==> Staging Alpine's prebuilt C/C++ toolchain..."
+    rm -rf "$DEVTOOLS_STAGING"
+    mkdir -p "$DEVTOOLS_STAGING"
+    stage_alpine_packages "$DEVTOOLS_STAGING" toolchain
+    temporary="$(mktemp "$BUILD_DIR/.alpine-devtools.tar.XXXXXX")"
+    if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
+        if ! "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/pack-devtools.v" \
+            "$DEVTOOLS_STAGING" "$temporary"; then
+            rm -f "$temporary"
+            return 1
+        fi
+    elif ! COPYFILE_DISABLE=1 tar --format=ustar -cf "$temporary" -C "$DEVTOOLS_STAGING" .; then
+        rm -f "$temporary"
+        return 1
+    fi
+    mv -f "$temporary" "$DEVTOOLS_ARCHIVE"
+)
+
 mkdir -p "$DOWNLOADS"
+if [ "$DEVTOOLS_ONLY" = 1 ]; then
+    prepare_alpine_packages toolchain
+    stage_devtools
+    echo "    $DEVTOOLS_ARCHIVE"
+    exit 0
+fi
 if [ ! -f "$ARCHIVE_PATH" ]; then
     echo "==> Fetching Alpine ${ALPINE_VERSION} aarch64 minirootfs..."
     curl -fL --retry 3 \
@@ -144,35 +159,34 @@ if [ "$ARCHIVE_ACTUAL_SHA256" != "$ALPINE_SHA256" ]; then
     exit 1
 fi
 
+if [ "$ALPINE_DEVTOOLS" = 1 ]; then
+    prepare_alpine_packages all
+else
+    prepare_alpine_packages utilities
+fi
+
 echo "==> Staging the Alpine aarch64 userland..."
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
 tar -xzf "$ARCHIVE_PATH" -C "$STAGING"
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" \
+    stage-minirootfs "$STAGING" "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$ARCHIVE_PATH" "$ALPINE_SHA256"
 
 if [ "$ALPINE_DEVTOOLS" = 1 ]; then
-    echo "==> Staging Alpine's prebuilt C/C++ toolchain..."
-    rm -rf "$DEVTOOLS_STAGING"
-    mkdir -p "$DEVTOOLS_STAGING"
-    # The compact desktop extracts this archive instead of the complete base
-    # image, so keep its interactive editor in the archive as well.
-    stage_alpine_packages "$DEVTOOLS_STAGING" build-base vim
+    stage_devtools
     merge_staging_tree "$DEVTOOLS_STAGING"
-    DEVTOOLS_ARCHIVE_TMP="$(mktemp "$BUILD_DIR/.alpine-devtools.tar.XXXXXX")"
-    if ! COPYFILE_DISABLE=1 tar --format=ustar -cf "$DEVTOOLS_ARCHIVE_TMP" \
-        -C "$DEVTOOLS_STAGING" .; then
-        rm -f "$DEVTOOLS_ARCHIVE_TMP"
-        exit 1
-    fi
-    mv -f "$DEVTOOLS_ARCHIVE_TMP" "$DEVTOOLS_ARCHIVE"
 else
     echo "==> Skipping guest development tools (VINIX_ALPINE_DEVTOOLS=0)"
     : > "$BUILD_DIR/packages"
     rm -f "$DEVTOOLS_ARCHIVE"
 fi
 
-echo "==> Staging Zsh, Vim, and Oh My Zsh..."
-stage_alpine_packages "$STAGING" zsh vim
+echo "==> Staging Zsh, Vim, btop, and Oh My Zsh..."
+stage_alpine_packages "$STAGING" utilities
+rm -rf "$work"
+trap - EXIT
 "$SCRIPT_DIR/build-support/stage-oh-my-zsh.sh" "$STAGING" "$DOWNLOADS"
+install -m644 "$SCRIPT_DIR"/build-support/zshrc.d/*.zsh "$STAGING/etc/zsh/zshrc.d/"
 
 # Vinix starts /sbin/init directly. Keep the base userland entirely Alpine:
 # this shell script is interpreted by Alpine's stock /bin/busybox.
@@ -187,6 +201,7 @@ cat > "$STAGING/etc/profile" << 'EOF'
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 export HOME=/root
 export TERM=linux
+export LANG=${LANG:-C.UTF-8}
 export PS1='vinix# '
 export LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules
 export LIBGL_DRIVERS_PATH=/usr/lib/xorg/modules/dri:/usr/lib/dri
@@ -199,7 +214,8 @@ install -m644 "$SCRIPT_DIR/build-support/userland-demo/hello-aarch64.v" "$STAGIN
 
 if [ ! -x "$STAGING/bin/busybox" ] ||
    [ ! -e "$STAGING/lib/ld-musl-aarch64.so.1" ] ||
-   [ ! -x "$STAGING/usr/bin/vim" ]; then
+   [ ! -x "$STAGING/usr/bin/vim" ] ||
+   [ ! -x "$STAGING/usr/bin/btop" ]; then
     echo "ERROR: Alpine base userland is incomplete" >&2
     exit 1
 fi
@@ -301,6 +317,24 @@ if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
 
     # Fontconfig
     cp -a "$X11_STAGING/etc/fonts" "$STAGING/etc/" 2>/dev/null || true
+
+    for receipt in alpine-x11.json alpine-x11-legacy-glx.json; do
+        source_receipt="$X11_STAGING/usr/share/vinix/provenance/$receipt"
+        if [ -f "$source_receipt" ]; then
+            mkdir -p "$STAGING/usr/share/vinix/provenance"
+            install -m644 "$source_receipt" "$STAGING/usr/share/vinix/provenance/$receipt"
+        fi
+    done
+    source_receipt="$X11_STAGING/usr/share/vinix/provenance/x11-sources.json"
+    if [ -f "$source_receipt" ]; then
+        for component in xorg-server xf86-video-fbdev; do
+            notice="usr/share/licenses/$component/COPYING"
+            mkdir -p "$STAGING/usr/share/licenses/$component"
+            install -m644 "$X11_STAGING/$notice" "$STAGING/$notice"
+        done
+        mkdir -p "$STAGING/usr/share/vinix/provenance"
+        install -m644 "$source_receipt" "$STAGING/usr/share/vinix/provenance/x11-sources.json"
+    fi
 
     # Xorg config
     mkdir -p "$STAGING/etc/X11"
@@ -562,13 +596,6 @@ else
     echo "==> V staging not found, skipping (run scripts/build-v-aarch64.sh first)"
 fi
 
-if [ -x "$CODEX_STAGING/usr/bin/codex" ]; then
-    echo "==> Integrating Codex CLI runtime..."
-    merge_staging_tree "$CODEX_STAGING"
-else
-    echo "==> Codex staging not found, skipping (run scripts/build-codex-aarch64.sh first)"
-fi
-
 if [ -x "$CLAUDE_STAGING/usr/bin/claude" ]; then
     echo "==> Integrating Claude Code CLI runtime..."
     merge_staging_tree "$CLAUDE_STAGING"
@@ -600,6 +627,10 @@ else
 fi
 
 echo "==> Packaging initramfs..."
+if [ "${VINIX_STAGE_CODEX:-1}" -eq 1 ]; then
+    "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/stage-codex.v" \
+        aarch64 "$STAGING" "${VINIX_CODEX_BUILD_DIR:-$SCRIPT_DIR/build-aarch64-codex}"
+fi
 echo "==> Installing Vinix's optimized musl allocator..."
 "$SCRIPT_DIR/build-support/musl/stage" --arch aarch64 --staging "$STAGING"
 "$SCRIPT_DIR/build-support/security-tools/stage" --arch aarch64 --staging "$STAGING"

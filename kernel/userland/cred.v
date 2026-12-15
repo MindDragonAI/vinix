@@ -33,35 +33,44 @@ fn may_set_gids(process &proc.Process) bool {
 	return proc.has_capability(process, proc.cap_setgid)
 }
 
+// Ids as the caller's user namespace names them (proc.visible_id): a process
+// that mapped itself to 0 in its own namespace is root there.
 pub fn syscall_getuid(_ voidptr) (u64, u64) {
-	return u64(current_process().uid), 0
+	process := current_process()
+	return u64(proc.own_visible_id(process, process.uid, false)), 0
 }
 
 pub fn syscall_geteuid(_ voidptr) (u64, u64) {
-	return u64(current_process().euid), 0
+	process := current_process()
+	return u64(proc.own_visible_id(process, process.euid, false)), 0
 }
 
 pub fn syscall_getgid(_ voidptr) (u64, u64) {
-	return u64(current_process().gid), 0
+	process := current_process()
+	return u64(proc.own_visible_id(process, process.gid, true)), 0
 }
 
 pub fn syscall_getegid(_ voidptr) (u64, u64) {
-	return u64(current_process().egid), 0
+	process := current_process()
+	return u64(proc.own_visible_id(process, process.egid, true)), 0
 }
 
 // setuid(2). Privileged callers set all three ids; everyone else may only move
 // the effective id between the real and the saved one, which is what lets a
 // program drop privilege temporarily and take it back.
-pub fn syscall_setuid(_ voidptr, uid u32) (u64, u64) {
+pub fn syscall_setuid(_ voidptr, id u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	uid := proc.global_id(process.ns.user, id, false) or { return errno.err, errno.einval }
+	if unchanged(uid) { return errno.err, errno.einval }
 	old_ruid, old_euid, old_suid := process.uid, process.euid, process.suid
 
 	if may_set_uids(process) {
 		process.uid = uid
 		process.euid = uid
 		process.suid = uid
+		proc.follow_effective_uid(mut process)
 		proc.capabilities_after_setuid(mut process, old_ruid, old_euid, old_suid)
 		return 0, 0
 	}
@@ -71,14 +80,17 @@ pub fn syscall_setuid(_ voidptr, uid u32) (u64, u64) {
 	}
 
 	process.euid = uid
+	proc.follow_effective_uid(mut process)
 	proc.capabilities_after_setuid(mut process, old_ruid, old_euid, old_suid)
 	return 0, 0
 }
 
-pub fn syscall_setgid(_ voidptr, gid u32) (u64, u64) {
+pub fn syscall_setgid(_ voidptr, id u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	gid := proc.global_id(process.ns.user, id, true) or { return errno.err, errno.einval }
+	if unchanged(gid) { return errno.err, errno.einval }
 	old_egid := process.egid
 	defer {
 		if process.egid != old_egid {
@@ -90,6 +102,7 @@ pub fn syscall_setgid(_ voidptr, gid u32) (u64, u64) {
 		process.gid = gid
 		process.egid = gid
 		process.sgid = gid
+		proc.follow_effective_gid(mut process)
 		return 0, 0
 	}
 
@@ -98,6 +111,7 @@ pub fn syscall_setgid(_ voidptr, gid u32) (u64, u64) {
 	}
 
 	process.egid = gid
+	proc.follow_effective_gid(mut process)
 	return 0, 0
 }
 
@@ -138,6 +152,7 @@ pub fn syscall_setreuid(_ voidptr, ruid u32, euid u32) (u64, u64) {
 		process.suid = process.euid
 	}
 
+	proc.follow_effective_uid(mut process)
 	proc.capabilities_after_setuid(mut process, old_ruid, old_euid, old_suid)
 	return 0, 0
 }
@@ -177,15 +192,26 @@ pub fn syscall_setregid(_ voidptr, rgid u32, egid u32) (u64, u64) {
 		process.sgid = process.egid
 	}
 
+	proc.follow_effective_gid(mut process)
 	return 0, 0
 }
 
 // setresuid(2). Syscall 147, which the table used to point at setregid — a
 // three-argument call landing in a two-argument handler.
-pub fn syscall_setresuid(_ voidptr, ruid u32, euid u32, suid u32) (u64, u64) {
+pub fn syscall_setresuid(_ voidptr, real u32, effective u32, saved u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	ruid := translate_setres_id(process, real, false) or { return errno.err, errno.einval }
+	euid := translate_setres_id(process, effective, false) or { return errno.err, errno.einval }
+	suid := translate_setres_id(process, saved, false) or { return errno.err, errno.einval }
+	// A call that would change nothing, the filesystem uid included, is a no-op
+	// that leaves a setfsuid() value alone, as on Linux.
+	if (unchanged(ruid) || ruid == process.uid)
+		&& (unchanged(euid) || (euid == process.euid && euid == process.fsuid))
+		&& (unchanged(suid) || suid == process.suid) {
+		return 0, 0
+	}
 	old_ruid, old_euid, old_suid := process.uid, process.euid, process.suid
 
 	if !may_set_uids(process) {
@@ -209,14 +235,24 @@ pub fn syscall_setresuid(_ voidptr, ruid u32, euid u32, suid u32) (u64, u64) {
 		process.suid = suid
 	}
 
+	proc.follow_effective_uid(mut process)
 	proc.capabilities_after_setuid(mut process, old_ruid, old_euid, old_suid)
 	return 0, 0
 }
 
-pub fn syscall_setresgid(_ voidptr, rgid u32, egid u32, sgid u32) (u64, u64) {
+pub fn syscall_setresgid(_ voidptr, real u32, effective u32, saved u32) (u64, u64) {
 	mut process := current_process()
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	rgid := translate_setres_id(process, real, true) or { return errno.err, errno.einval }
+	egid := translate_setres_id(process, effective, true) or { return errno.err, errno.einval }
+	sgid := translate_setres_id(process, saved, true) or { return errno.err, errno.einval }
+	// Likewise for the gids and setfsgid().
+	if (unchanged(rgid) || rgid == process.gid)
+		&& (unchanged(egid) || (egid == process.egid && egid == process.fsgid))
+		&& (unchanged(sgid) || sgid == process.sgid) {
+		return 0, 0
+	}
 	old_egid := process.egid
 	defer {
 		if process.egid != old_egid {
@@ -245,15 +281,26 @@ pub fn syscall_setresgid(_ voidptr, rgid u32, egid u32, sgid u32) (u64, u64) {
 		process.sgid = sgid
 	}
 
+	proc.follow_effective_gid(mut process)
 	return 0, 0
+}
+
+// Authorization and credential storage use global IDs. The -1 sentinel has
+// no mapping and must survive intact so these calls can leave fields alone.
+fn translate_setres_id(process &proc.Process, id u32, group bool) ?u32 {
+	if unchanged(id) { return id }
+	return proc.global_id(process.ns.user, id, group)
 }
 
 pub fn syscall_getresuid(_ voidptr, ruid u64, euid u64, suid u64) (u64, u64) {
 	process := current_process()
+	real := proc.own_visible_id(process, process.uid, false)
+	effective := proc.own_visible_id(process, process.euid, false)
+	saved := proc.own_visible_id(process, process.suid, false)
 
-	if !usercopy.copy_to_user(ruid, voidptr(&process.uid), sizeof(u32))
-		|| !usercopy.copy_to_user(euid, voidptr(&process.euid), sizeof(u32))
-		|| !usercopy.copy_to_user(suid, voidptr(&process.suid), sizeof(u32)) {
+	if !usercopy.copy_to_user(ruid, unsafe { voidptr(&real) }, sizeof(u32))
+		|| !usercopy.copy_to_user(euid, unsafe { voidptr(&effective) }, sizeof(u32))
+		|| !usercopy.copy_to_user(suid, unsafe { voidptr(&saved) }, sizeof(u32)) {
 		return errno.err, errno.efault
 	}
 
@@ -262,10 +309,13 @@ pub fn syscall_getresuid(_ voidptr, ruid u64, euid u64, suid u64) (u64, u64) {
 
 pub fn syscall_getresgid(_ voidptr, rgid u64, egid u64, sgid u64) (u64, u64) {
 	process := current_process()
+	real := proc.own_visible_id(process, process.gid, true)
+	effective := proc.own_visible_id(process, process.egid, true)
+	saved := proc.own_visible_id(process, process.sgid, true)
 
-	if !usercopy.copy_to_user(rgid, voidptr(&process.gid), sizeof(u32))
-		|| !usercopy.copy_to_user(egid, voidptr(&process.egid), sizeof(u32))
-		|| !usercopy.copy_to_user(sgid, voidptr(&process.sgid), sizeof(u32)) {
+	if !usercopy.copy_to_user(rgid, unsafe { voidptr(&real) }, sizeof(u32))
+		|| !usercopy.copy_to_user(egid, unsafe { voidptr(&effective) }, sizeof(u32))
+		|| !usercopy.copy_to_user(sgid, unsafe { voidptr(&saved) }, sizeof(u32)) {
 		return errno.err, errno.efault
 	}
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module vmcore
 
 import os
@@ -41,5 +42,6 @@ pub fn guest(action string, path string) !string {
 	if st.get_filetype() != .socket || st.uid != u32(os.getuid()) {
 		return error('guest agent endpoint must be a socket owned by this user')
 	}
-	return qmpclient.guest_query(socket, command, time.sys_mono_now() + u64(5 * time.second), unsafe { nil })
+	deadline := time.sys_mono_now() + u64(config.guest_agent_timeout_seconds) * u64(time.second)
+	return qmpclient.guest_query(socket, command, deadline, unsafe { nil })
 }

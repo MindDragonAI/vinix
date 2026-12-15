@@ -87,12 +87,10 @@ pub fn syscall_clone3(_gpr_state voidptr, uargs u64, size u64) (u64, u64) {
 		return errno.err, errno.einval
 	}
 
-	// Namespace creation is authorized before cgroup lookup. NEWUSER changes
-	// the child's capability domain and must use its own admission path.
-	if args.flags & proc.clone_newuser == 0
-		&& args.flags & proc.clone_namespace_flags != 0
-		&& !proc.current_has_capability(proc.cap_sys_admin) {
-		return errno.err, errno.eperm
+	// Namespace creation is authorized before cgroup lookup.
+	creation_failure := fs.namespace_creation_failure(proc.current_thread().process, args.flags)
+	if creation_failure != 0 {
+		return errno.err, creation_failure
 	}
 
 	ipc_failure := clone_ipc_failure(args.flags)
@@ -106,8 +104,12 @@ pub fn syscall_clone3(_gpr_state voidptr, uargs u64, size u64) (u64, u64) {
 			return errno.err, errno.ebadf
 		}
 		node := unsafe { &fs.VFSNode(cgroup_fd.handle.node) }
+		cgroup = fs.cgroup_for_clone(node) or {
+			cgroup_failure := errno.get()
+			cgroup_fd.unref()
+			return errno.err, cgroup_failure
+		}
 		cgroup_fd.unref()
-		cgroup = fs.cgroup_from_node(node) or { return errno.err, errno.ebadf }
 	}
 
 	return do_clone_into(state, args.flags, child_sp, args.parent_tid, args.tls, args.child_tid,
@@ -136,9 +138,9 @@ fn do_clone_into(state &cpulocal.GPRState, flags u64, child_stack u64, parent_ti
 		if flags & clone_thread != 0 {
 			return errno.err, errno.einval
 		}
-		if flags & proc.clone_namespace_flags & ~proc.clone_newuser != 0
-			&& !proc.current_has_capability(proc.cap_sys_admin) {
-			return errno.err, errno.eperm
+		creation_failure := fs.namespace_creation_failure(proc.current_thread().process, flags)
+		if creation_failure != 0 {
+			return errno.err, creation_failure
 		}
 	}
 	// pids.max counts threads and processes alike. A group at its limit refuses
@@ -173,6 +175,7 @@ fn clone_thread_of_current(state &cpulocal.GPRState, flags u64, child_stack u64,
 
 	mut new_thread := sched.new_cloned_thread(process, current_thread, state, child_stack,
 		tls, flags & clone_settls != 0) or { return errno.err, errno.eagain }
+	inherit_clone_altstack(mut new_thread, current_thread, flags)
 
 	if flags & clone_child_cleartid != 0 {
 		new_thread.clear_child_tid = child_tid
@@ -190,6 +193,7 @@ fn clone_thread_of_current(state &cpulocal.GPRState, flags u64, child_stack u64,
 		usercopy.copy_to_user(child_tid, voidptr(&tid), sizeof(u32))
 	}
 
+	if flags & clone_sysvsem != 0 { katomic.store(mut &process.sysvsem_undo, true) }
 	sched.publish_cloned_thread(new_thread)
 
 	return u64(tid), 0
@@ -209,17 +213,6 @@ fn clone_new_process(state &cpulocal.GPRState, flags u64, child_stack u64, paren
 	if into_cgroup {
 		new_process.cgroup = cgroup
 		new_process.cgroup_account = fs.cgroup_account_of(cgroup)
-	}
-
-	// CLONE_PARENT makes the child its creator's sibling: runc's init stages
-	// are all children of the runtime that started the first of them.
-	mut parent_process := old_process
-	if flags & clone_parent != 0 && old_process.ppid > 0 {
-		mut grandparent := processes[old_process.ppid]
-		if grandparent != unsafe { nil } {
-			parent_process = grandparent
-			new_process.ppid = grandparent.pid
-		}
 	}
 
 	// Duplicate the descriptor table, preserving each fd's O_CLOEXEC flag. The
@@ -259,6 +252,7 @@ fn clone_new_process(state &cpulocal.GPRState, flags u64, child_stack u64, paren
 		abandon_new_process(mut new_process)
 		return errno.err, errno.eagain
 	}
+	inherit_clone_altstack(mut new_thread, old_thread, flags)
 	reset_clone_sighand(mut new_thread, flags)
 
 	if flags & clone_child_cleartid != 0 {
@@ -281,9 +275,7 @@ fn clone_new_process(state &cpulocal.GPRState, flags u64, child_stack u64, paren
 			sizeof(u32))
 	}
 
-	parent_process.children_lock.acquire()
-	parent_process.children << new_process
-	parent_process.children_lock.release()
+	publish_clone_child(mut new_process, old_process, flags & clone_parent != 0)
 
 	// Another parent thread can reap the child as soon as it runs.
 	pid := proc.pid_in(new_process, viewer)
@@ -315,6 +307,7 @@ fn stop_claimed_thread(mut victim proc.Thread) {
 	// thread back on the run queue behind our back.
 	katomic.store(mut &victim.is_dead, true)
 	sched.stop_thread_for_good(victim)
+	proc.retire_task_perf_clock(mut victim)
 	futex.release_pi_owner(victim, victim.process.pagemap)
 	// A thread that split off its own root and mount namespace -- runc keeps
 	// one in the container's namespace for opening mount sources -- holds a
@@ -331,6 +324,7 @@ fn abandon_new_process(mut new_process proc.Process) {
 	proc.unlock_table()
 	if doomed != unsafe { nil } { mmap.delete_pagemap(mut doomed) or {} }
 	for i in 0 .. new_process.fds.len { file.fdnum_close(&new_process, i, true) or {} }
+	proc.release_workload(mut new_process)
 	fs.release_process_namespaces(mut new_process)
 	proc.free_pid(new_process.pid)
 }

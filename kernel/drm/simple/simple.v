@@ -62,18 +62,18 @@ fn owned_object(mut file SimpleFile, handle u32) ?&gem.GemObject {
 	return none
 }
 
-fn close_object(mut file SimpleFile, handle u32) int {
+fn close_object(mut file SimpleFile, handle u32) bool {
 	file.lock.acquire()
 	for index, obj in file.objects {
 		if obj.handle == handle {
 			file.objects.delete(index)
 			file.lock.release()
 			gem.unref(obj)
-			return 0
+			return true
 		}
 	}
 	file.lock.release()
-	return -2 // ENOENT
+	return false
 }
 
 fn create_dumb_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) int {
@@ -87,12 +87,10 @@ fn create_dumb_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) int {
 	}
 	bytes_per_pixel := (u64(request.bpp) + 7) / 8
 	row_bytes := u64(request.width) * bytes_per_pixel
-	if row_bytes > u64(-1) - 63 {
-		return -75 // EOVERFLOW
-	}
 	pitch := lib.align_up(row_bytes, 64)
-	if pitch > u64(-1) / u64(request.height) {
-		return -75
+	max_page_aligned := u64(~u32(0)) & ~(page_size - 1)
+	if pitch > max_page_aligned / u64(request.height) {
+		return -22
 	}
 	size := pitch * u64(request.height)
 	obj := gem.create(size) or { return -12 }
@@ -102,10 +100,10 @@ fn create_dumb_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) int {
 	}
 	file.lock.acquire()
 	file.objects << obj
-	file.lock.release()
 	request.handle = obj.handle
 	request.pitch = u32(pitch)
 	request.size = obj.size
+	file.lock.release()
 	return 0
 }
 
@@ -114,9 +112,6 @@ fn map_dumb_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) int {
 		return -14
 	}
 	mut request := unsafe { &ioctl.DrmModeMapDumb(data) }
-	if request.pad != 0 {
-		return -22
-	}
 	mut file := get_file(handle) or { return -9 }
 	file.lock.acquire()
 	obj := owned_object(mut file, request.handle) or {
@@ -145,7 +140,7 @@ fn destroy_dumb_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) int {
 	}
 	request := unsafe { &ioctl.DrmModeDestroyDumb(data) }
 	mut file := get_file(handle) or { return -9 }
-	return close_object(mut file, request.handle)
+	return if close_object(mut file, request.handle) { 0 } else { -22 } // EINVAL
 }
 
 fn export_object(_dev &drm.DrmDevice, handle voidptr, object_handle u32) ?&gem.GemObject {
@@ -180,7 +175,7 @@ fn import_object(_dev &drm.DrmDevice, handle voidptr, obj &gem.GemObject) ?u32 {
 
 fn close_handle(_dev &drm.DrmDevice, handle voidptr, object_handle u32) int {
 	mut file := get_file(handle) or { return -9 }
-	return close_object(mut file, object_handle)
+	return if close_object(mut file, object_handle) { 0 } else { -2 } // ENOENT
 }
 
 fn mmap_object(_dev &drm.DrmDevice, handle voidptr, page u64, _flags int) voidptr {
@@ -228,31 +223,33 @@ fn close_file(_dev &drm.DrmDevice, handle voidptr) {
 	}
 }
 
+const drm_ioctl_table = [
+	drm.DrmIoctl{ cmd: ioctl.drm_ioctl_mode_create_dumb, handler: create_dumb_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_ioctl_mode_map_dumb, handler: map_dumb_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_ioctl_mode_destroy_dumb, handler: destroy_dumb_handler },
+]!
+
 // Multiple firmware framebuffers share one allocator.
 pub fn register() {
 	if simple_registered {
 		return
 	}
 	simple_registered = true
-	mut driver := &drm.DrmDriver{
+	driver := drm.DrmDriver{
 		name: 'vinix-dumb'
 		desc: 'Vinix framebuffer dumb-buffer allocator'
 		major: 1
 		minor: 0
 		patchlevel: 0
 		features: drm.driver_gem | drm.driver_dumb_buffer
-		ioctls: [
-			drm.DrmIoctl{ cmd: ioctl.drm_ioctl_mode_create_dumb, handler: create_dumb_handler },
-			drm.DrmIoctl{ cmd: ioctl.drm_ioctl_mode_map_dumb, handler: map_dumb_handler },
-			drm.DrmIoctl{ cmd: ioctl.drm_ioctl_mode_destroy_dumb, handler: destroy_dumb_handler },
-		]
+		ioctls: unsafe { drm.static_ioctl_table(&drm_ioctl_table[0], drm_ioctl_table.len) }
 		file_close: close_file
 		gem_close: close_handle
 		gem_export: export_object
 		gem_import: import_object
 		mmap: mmap_object
 	}
-	drm.register_driver(driver) or {
+	drm.register_driver_definition(driver, unsafe { nil }) or {
 		simple_registered = false
 		println('simpledrm: failed to register dumb-buffer allocator')
 		return

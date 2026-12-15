@@ -17,6 +17,7 @@ pub mut:
 
 pub const et_dyn = 0x03
 pub const et_exec = 0x02
+pub const et_core = 0x04
 
 pub const at_entry = 9
 pub const at_phdr = 3
@@ -36,6 +37,7 @@ pub const at_hwcap2 = 26
 pub const pt_load = 0x00000001
 pub const pt_dynamic = 0x00000002
 pub const pt_interp = 0x00000003
+pub const pt_note = 0x00000004
 pub const pt_phdr = 0x00000006
 
 const dt_null = i64(0)
@@ -44,7 +46,9 @@ const dt_flags = i64(30)
 const df_textrel = u64(4)
 const dynamic_scan_limit = u64(64 * 1024)
 
-const pie_base = u64(0x00200000)
+// An explicitly executed runtime linker is itself a PIE. Keep it above the
+// usual low ET_EXEC addresses so it can subsequently map its fixed executable.
+const pie_base = u64(0x10000000)
 const interpreter_base = u64(0x40000000)
 const image_aslr_span = u64(0x40000000)
 const image_alignment = u64(0x200000)
@@ -61,16 +65,21 @@ fn random_offset(span u64, alignment u64) u64 {
 	return (value % slots) * alignment
 }
 
-pub fn interpreter_load_base() u64 {
-	return interpreter_base + random_offset(image_aslr_span, image_alignment)
+// Each layout helper takes whether the program's layout is randomized; one
+// run under personality(ADDR_NO_RANDOMIZE) gets the bases themselves.
+pub fn interpreter_load_base(randomize bool) u64 {
+	offset := if randomize { random_offset(image_aslr_span, image_alignment) } else { u64(0) }
+	return interpreter_base + offset
 }
 
-pub fn initial_stack_top() u64 {
-	return stack_base - random_offset(arena_aslr_span, page_size)
+pub fn initial_stack_top(randomize bool) u64 {
+	offset := if randomize { random_offset(arena_aslr_span, page_size) } else { u64(0) }
+	return stack_base - offset
 }
 
-pub fn initial_mmap_base() u64 {
-	return mmap_base + random_offset(arena_aslr_span, page_size)
+pub fn initial_mmap_base(randomize bool) u64 {
+	offset := if randomize { random_offset(arena_aslr_span, page_size) } else { u64(0) }
+	return mmap_base + offset
 }
 
 pub const abi_sysv = 0x00
@@ -161,10 +170,12 @@ fn dynamic_textrel(mut res resource.Resource, phdr ProgramHdr) !bool {
 		return true
 	}
 	mut offset := u64(0)
+	// Reuse one stack record. Taking a local's address for read_exact can
+	// otherwise make V allocate a wrapper on every iteration.
+	mut dynamic := unsafe { &DynamicEntry(C.vinix_stack_alloc(sizeof(DynamicEntry))) }
 	for offset + sizeof(DynamicEntry) <= phdr.p_filesz {
-		mut dynamic := DynamicEntry{}
-		read_exact(mut res, unsafe { &dynamic }, phdr.p_offset + offset, sizeof(DynamicEntry))!
-		if requires_text_relocation(dynamic) {
+		read_exact(mut res, dynamic, phdr.p_offset + offset, sizeof(DynamicEntry))!
+		if requires_text_relocation(*dynamic) {
 			return true
 		}
 		if dynamic.d_tag == dt_null {
@@ -183,9 +194,9 @@ struct LoadedRange {
 // How far past its load base an image's LOAD segments reach.
 fn load_extent(mut res resource.Resource, header Header) !u64 {
 	mut extent := u64(0)
+	mut phdr := unsafe { &ProgramHdr(C.vinix_stack_alloc(sizeof(ProgramHdr))) }
 	for i := u64(0); i < header.ph_num; i++ {
-		mut phdr := ProgramHdr{}
-		read_exact(mut res, unsafe { &phdr }, header.phoff + (sizeof(ProgramHdr) * i),
+		read_exact(mut res, phdr, header.phoff + (sizeof(ProgramHdr) * i),
 			sizeof(ProgramHdr))!
 		if phdr.p_type != pt_load {
 			continue
@@ -210,6 +221,10 @@ fn pie_span(extent u64) u64 {
 		return 0
 	}
 	return room - extent
+}
+
+fn pie_load_base(extent u64) u64 {
+	return pie_base + random_offset(pie_span(extent), image_alignment)
 }
 
 fn read_exact(mut res resource.Resource, buf voidptr, offset u64, length u64) ! {
@@ -253,18 +268,33 @@ fn exec_trace(enabled bool, image string, stage string) {
 	}
 }
 
+// The loader owns the buffer, while the string header remains on the stack.
+// An implicit mutable receiver can otherwise box the caller's header.
+fn release_loader_string(value string) {
+	mut owned := unsafe { &string(C.vinix_stack_alloc(sizeof(string))) }
+	unsafe {
+		*owned = value
+		owned.free()
+	}
+}
+
 pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64) !(Auxval, string) {
-	return load_impl(_pagemap, _res, _base, false, '')
+	return load_impl(_pagemap, _res, _base, false, '', true)
+}
+
+// load(), with a PIE placed at its fixed base unless `randomize`.
+pub fn load_layout(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, randomize bool) !(Auxval, string) {
+	return load_impl(_pagemap, _res, _base, false, '', randomize)
 }
 
 // Verbose production-visible loader diagnostics for the one hardware desktop
 // exec under investigation. Keeping this as a separate entry point avoids
 // flooding every normal program launch.
-pub fn load_traced(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, image string) !(Auxval, string) {
-	return load_impl(_pagemap, _res, _base, true, image)
+pub fn load_traced(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, image string, randomize bool) !(Auxval, string) {
+	return load_impl(_pagemap, _res, _base, true, image, randomize)
 }
 
-fn load_impl(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, trace bool, image string) !(Auxval, string) {
+fn load_impl(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, trace bool, image string, randomize bool) !(Auxval, string) {
 	mut res := unsafe { _res }
 	mut pagemap := unsafe { _pagemap }
 	mut base := _base
@@ -304,7 +334,7 @@ fn load_impl(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, trace
 	if base == 0 && header.@type == u16(et_dyn) {
 		exec_trace(trace, image, 'choosing PIE load base')
 		extent := load_extent(mut res, *header)!
-		base = pie_base + random_offset(pie_span(extent), image_alignment)
+		base = if randomize { pie_load_base(extent) } else { pie_base }
 	}
 	if trace {
 		C.kprintf(c'exec[gpu]/elf %.*s: effective load base=0x%llx\n', i32(image.len), image.str,
@@ -336,20 +366,20 @@ fn load_impl(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, trace
 				mmap.munmap(mut pagemap, voidptr(range.base), range.length) or {}
 			}
 			if ld_path != '' {
-				unsafe { ld_path.free() }
+				release_loader_string(ld_path)
 			}
 		}
 		unsafe { loaded_ranges.free() }
 	}
 
+	mut phdr := unsafe { &ProgramHdr(C.vinix_stack_alloc(sizeof(ProgramHdr))) }
 	for i := u64(0); i < header.ph_num; i++ {
-		mut phdr := ProgramHdr{}
 
 		if trace {
 			C.kprintf(c'exec[gpu]/elf %.*s: reading program header %llu/%llu\n', i32(image.len),
 				image.str, u64(i + 1), u64(header.ph_num))
 		}
-		read_exact(mut res, unsafe { &phdr }, header.phoff + (sizeof(ProgramHdr) * i),
+		read_exact(mut res, phdr, header.phoff + (sizeof(ProgramHdr) * i),
 			sizeof(ProgramHdr))!
 		if trace {
 			C.kprintf(c'exec[gpu]/elf %.*s: program header %llu type=%llu flags=0x%llx\n',
@@ -358,7 +388,7 @@ fn load_impl(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64, trace
 
 		match phdr.p_type {
 			pt_dynamic {
-				if dynamic_textrel(mut res, phdr)! {
+				if dynamic_textrel(mut res, *phdr)! {
 					textrel = true
 				}
 			}

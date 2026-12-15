@@ -2,6 +2,7 @@
 module windowfb
 
 import os
+import desktop.sessionruntime
 import net as _
 
 #include <errno.h>
@@ -21,7 +22,7 @@ struct C.pollfd {
 	revents i16
 }
 
-fn C.poll(&C.pollfd, usize, int) int
+fn C.poll(&C.pollfd, uint, int) int
 
 // C structs declared by another module may have private fields in V. Use our
 // own fixed-width poll layout and cast only at the libc call boundary.
@@ -53,11 +54,7 @@ fn address(path string) !Address {
 }
 
 pub fn runtime_directory() string {
-	base := os.getenv_opt('VINIX_SESSION_RUNTIME') or { '/run' }
-	defer { unsafe { base.free() } }
-	uid := C.getuid().str()
-	defer { unsafe { uid.free() } }
-	return base + '/vinix-session.' + uid
+	return sessionruntime.directory()
 }
 
 pub fn socket_path() string {
@@ -105,6 +102,9 @@ pub fn adopt(fd int) !&Connection {
 
 pub fn connect(path string) !&Connection {
 	addr := address(path)!
+	if !sessionruntime.socket_directory(path, 'windows') {
+		return error('unsafe window session directory')
+	}
 	fd := C.socket(C.AF_UNIX, C.SOCK_STREAM, 0)
 	if fd < 0 { return error('cannot create window socket') }
 	// A local Unix connect completes before switching to nonblocking I/O.
@@ -131,7 +131,7 @@ pub fn (c &Connection) wants_write() bool { return c.queued > c.sent }
 pub fn (mut c Connection) send(m &Message) ! {
 	if c.fd < 0 || m.length < 0 || m.length > max_payload { return error('invalid window output') }
 	if c.sent > 0 {
-		unsafe { C.memmove(&c.tx[0], &c.tx[c.sent], usize(c.queued - c.sent)) }
+		unsafe { C.memmove(&c.tx[0], &c.tx[c.sent], uint(c.queued - c.sent)) }
 		c.queued -= c.sent
 		c.sent = 0
 	}
@@ -143,7 +143,7 @@ pub fn (mut c Connection) send(m &Message) ! {
 	put_u32(p, 12, u32(m.y))
 	put_u32(p, 16, u32(m.value))
 	put_u32(p, 20, u32(m.length))
-	unsafe { C.memcpy(p + header_size, &m.payload[0], usize(m.length)) }
+	unsafe { C.memcpy(p + header_size, &m.payload[0], uint(m.length)) }
 	c.queued += header_size + m.length
 	c.flush()!
 }
@@ -151,7 +151,7 @@ pub fn (mut c Connection) send(m &Message) ! {
 pub fn (mut c Connection) flush() ! {
 	for c.sent < c.queued {
 		flags := $if macos { 0 } $else { C.MSG_NOSIGNAL }
-		n := unsafe { C.send(c.fd, &c.tx[c.sent], usize(c.queued - c.sent), flags) }
+		n := unsafe { C.send(c.fd, &c.tx[c.sent], uint(c.queued - c.sent), flags) }
 		if n < 0 && C.errno == C.EINTR { continue }
 		if n < 0 && C.errno in [C.EAGAIN, C.EWOULDBLOCK]! { return }
 		if n <= 0 { return error('window peer disconnected') }
@@ -166,7 +166,7 @@ pub fn (mut c Connection) receive(m &Message) !bool {
 	if c.fd < 0 { return error('window connection is closed') }
 	for {
 		if c.used < c.wanted {
-			n := unsafe { C.recv(c.fd, &c.rx[c.used], usize(c.wanted - c.used), 0) }
+			n := unsafe { C.recv(c.fd, &c.rx[c.used], uint(c.wanted - c.used), 0) }
 			if n < 0 && C.errno == C.EINTR { continue }
 			if n < 0 && C.errno in [C.EAGAIN, C.EWOULDBLOCK]! { return false }
 			if n <= 0 { return error('window peer disconnected') }
@@ -178,7 +178,7 @@ pub fn (mut c Connection) receive(m &Message) !bool {
 		if c.used < c.wanted { continue }
 		unsafe {
 			*m = header
-			C.memcpy(&m.payload[0], &c.rx[header_size], usize(m.length))
+			C.memcpy(&m.payload[0], &c.rx[header_size], uint(m.length))
 		}
 		c.used = 0
 		c.wanted = header_size
@@ -211,6 +211,9 @@ mut:
 
 pub fn listen(path string) !Listener {
 	addr := address(path)!
+	if !sessionruntime.socket_directory(path, 'windows') {
+		return error('unsafe window session directory')
+	}
 	lock_path := path + '.lock'
 	defer { unsafe { lock_path.free() } }
 	lock_fd := C.open(&char(lock_path.str), C.O_RDWR | C.O_CREAT | C.O_NOFOLLOW | C.O_CLOEXEC, 0o600)

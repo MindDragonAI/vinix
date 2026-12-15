@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module packagestore
 
 import androidhost as ah
@@ -95,7 +96,7 @@ fn stage_desktop(root string, ui2 string, destination string) ! {
 	linked := join(attribute(destination, 'parent')!, 'linked')!
 	commands := [
 		collection('tuple', [call('os.fspath', o(stage_ui2))!,
-			call('os.fspath', o(join(linked, 'vmodules/ui2')!))!, call('os.fspath', o(ui2))!,
+			call('os.fspath', o(join(linked, 'vmodules/ui')!))!, call('os.fspath', o(ui2))!,
 			call('os.fspath', o(bridge))!])!,
 		collection('tuple', [call('os.fspath', o(stage_app))!,
 			call('os.fspath', o(join(linked, 'desktop')!))!,
@@ -152,7 +153,7 @@ fn source_snapshot(root string, extras string, ui2_arg string) !string {
 		if row.done { break }
 		method(relative, 'extend', [o(call('extra_worktree_files', o(root), o(row.value))!)], {})!
 	}
-	ui2 := if truth(ui2_arg)! { ui2_arg } else { join(root, 'third_party/ui2')! }
+	ui2 := if truth(ui2_arg)! { ui2_arg } else { join(root, 'third_party/ui')! }
 	snapshot := invoke('tempfile.SpooledTemporaryFile', [], {
 		'max_size': v(ah.Value(32 * 1024 * 1024))
 	})!

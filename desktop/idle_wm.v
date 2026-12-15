@@ -14,7 +14,7 @@
 // is turned off like anything else.
 module main
 
-import ui2
+import ui
 
 // How long the notice of a refused sleep stays up.
 const idle_notice_ms = i64(4000)
@@ -27,6 +27,8 @@ mut:
 	// /sys/power/state takes `mem`, so there is a Sleep to offer and a
 	// timeout to keep. Read once as the desktop starts.
 	sleep_available bool
+	mac_restart bool
+	restart_targets_available bool
 	// Sleep was chosen, from the menu or by the timer. The main loop carries
 	// it out between two frames.
 	sleep_requested bool
@@ -50,6 +52,7 @@ mut:
 	// When the notice of a refused sleep comes down, or zero while it is not
 	// up.
 	notice_until i64
+	notice_key string = 'power.sleep_failed'
 	// The machine underneath, replaceable so host tests can stand in for it.
 	now       fn () u64 = desktop_monotonic_ms
 	sleep     fn () int = desktop_system_sleep
@@ -65,7 +68,10 @@ fn (mut d Desktop) start_power_session() {
 	mut controls := PowerControls{}
 	read_power_controls(mut controls)
 	d.idle.sleep_available = controls.sleep
+	d.idle.mac_restart, d.idle.restart_targets_available = desktop_restart_targets()
 	apply_power_settings(&d.settings)
+	// The pointer speed is the other thing the kernel forgets.
+	apply_pointer_speed(&d.settings)
 }
 
 // idle_input notes a key or a pointer event, and wakes a display that was
@@ -160,6 +166,7 @@ fn (mut d Desktop) display_turn_off() {
 	if d.idle.display_off {
 		return
 	}
+	d.stop_screen_share_for(.display_privacy)
 	d.idle.display_off = true
 	d.idle.blank_pending = true
 	d.idle.backlight_nits = d.idle.dim()
@@ -223,6 +230,7 @@ fn (mut d Desktop) sleep_now() bool {
 	if !slept {
 		d.idle.timer.sleep_refused()
 		eprintln('vinix-desktop: the machine did not go to sleep (error ${failure})')
+		d.idle.notice_key = 'power.sleep_failed'
 		d.idle.notice_until = monotonic_millis() + idle_notice_ms
 		// A display turned off only for this sleep comes back on. One the
 		// idle timer had already turned off stays off.
@@ -258,14 +266,14 @@ fn (mut d Desktop) drop_wake_input(mut pointer PointerDevice, mut keyboard Keybo
 
 // idle_notice_element says that the machine would not sleep, for a moment, in
 // the middle of the screen.
-fn (d &Desktop) idle_notice_element() ?ui2.Element {
+fn (d &Desktop) idle_notice_element() ?ui.Element {
 	if d.idle.notice_until == 0 {
 		return none
 	}
-	return ui2.view('power.notice', ui2.rect(f64((d.canvas.width - idle_notice_width) / 2), f64((d.canvas.height - idle_notice_height) / 2), f64(idle_notice_width), f64(idle_notice_height)), ui2.BoxStyle{
+	return ui.view('power.notice', ui.rect(f64((d.canvas.width - idle_notice_width) / 2), f64((d.canvas.height - idle_notice_height) / 2), f64(idle_notice_width), f64(idle_notice_height)), ui.BoxStyle{
 		bg:     switcher_bg
 		radius: switcher_radius
-	}, frame_child(ui2.label('power.notice.text', tr('power.sleep_failed'), ui2.rect(12, 0, f64(idle_notice_width - 24), f64(idle_notice_height)), ui2.TextStyle{
+	}, frame_child(ui.label('power.notice.text', tr(d.idle.notice_key), ui.rect(12, 0, f64(idle_notice_width - 24), f64(idle_notice_height)), ui.TextStyle{
 		color: switcher_text
 		size:  14
 		bold:  true

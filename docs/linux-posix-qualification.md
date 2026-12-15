@@ -144,6 +144,8 @@ write. This qualifies feature discovery and refusal, not user/network/time
 isolation. Applications that require these kinds need an implementation or
 an explicit maintained port before sandbox qualification. Earlier tests that
 created identity-only user namespaces do not establish working remapping.
+Superseded for user and network namespaces on 2026-11-20: see
+[Unprivileged user and network namespaces](#unprivileged-user-and-network-namespaces).
 
 The additional wide-offset/time64 fixture passes on both native architectures
 and both translated x86 paths. It seeks past 8 GiB, verifies current and negative
@@ -7906,7 +7908,9 @@ No fresh post-reboot production compilation is claimed. See the
 and [interrupted input pins](../tests/linux-compat/results/2026-10-15/waituid-interrupted-inputs.json).
 
 New user namespaces are explicitly unsupported by the current kernel, so
-UID mapping/overflow between user namespaces remains unqualified. Concurrent
+UID mapping/overflow between user namespaces remains unqualified. (User
+namespaces exist since 2026-11-20, with one mapped id; this waitid result was
+not rerun in one.) Concurrent
 credential changes, successful-event siginfo padding, exact rusage accounting,
 consuming copyout faults, P_PIDFD, __W flags, ptrace/cross-thread waits,
 interrupted/restarted waits, GNU libc and translated/ELF32 paths remain outside
@@ -10602,8 +10606,10 @@ serial/aggregate logs, reproduced watcher refusal and hashes are retained.
 
 The final probe replaces per-call proc lookups with queue visibility and checks
 proc identity only outside the measured loop. Clone requests remain identical.
-This narrows the retention qualification; the per-call namespace-identity lookup
-retention remains unresolved and needs allocation-site diagnosis. The auditor
+This narrowed the retention qualification; per-call namespace-identity lookup
+retention was left for allocation-site diagnosis. The subsequent
+[procfs subtree qualification](#procfs-process-subtree-reclamation) addresses
+that retained storage. The auditor
 verifies the exact probe change, all initial semantic outcomes, each strict
 retention failure, the same kernel hashes and the initial passing regressions.
 See [initial input hashes](../tests/linux-compat/results/2026-10-16/cloneipc-identity-retention-inputs.json)
@@ -10633,3 +10639,1136 @@ placement/lifetimes, independent sharing, supplied-stack threads, requested PID
 allocation, complete IPC/semaphore behavior, GNU libc and translated/32-bit paths
 remain separate. The broad libc, installation/sandbox/portal and translation
 gates remain open.
+
+## Procfs process subtree reclamation
+
+The per-child `/proc/self/ns/ipc` retention identified by the preceding
+`cloneipc` qualification is addressed by kernel commit
+`cf6426cf16657a6db8d5be8062ef82f170c6b48b`. Previously, procfs removed dead
+process directories from its lookup map but retained their nodes, child maps,
+resources and interface boxes indefinitely. Repeated reads in one process and
+plain fork/reap were flat; children reading their namespace links exposed the
+retained subtree.
+
+Pruning now retires non-dot descendants before their parent through the existing
+VFS removed-node queue. Detached children pin their old parent; open descriptions,
+cwd/root owners, inherited filesystem views and mounts retain the existing
+reclaimer protections. Each proc resource owns one shared interface box, released
+with its backend after the last reference and another reader grace. Removed
+directories cannot repopulate their cache. Procfs readlink access checks distinguish
+a missing target (`ENOENT`) from a live inaccessible target (`EACCES`).
+
+The native V `procns` probe uses four independent cohorts: repeated reads by one
+process, plain fork/reap, child namespace-link reads, and child reads with four
+concurrent observers during process exit. Each cohort warms 200 operations and
+measures another 200. Readers park at an acknowledged epoch, the last cached
+child is pruned, and each snapshot waits 26 seconds for chained deferred releases.
+Every slab class and big-heap page count must stay exactly flat; writes after
+free and unexpected lookup errors must remain zero. All four readers must do
+work. Separate O_PATH-link, cwd/parent and inherited-cwd checks cross three
+13-second intervals, exceeding the five-second reader grace.
+
+The race oracle accepts success or `ENOENT`, `ESRCH` or `EACCES` only while
+reading an exiting child. The first unchanged Linux x86 reference failed the
+previous two-error whitelist; a diagnostic probe captured `readlink = -1,
+errno = 13`. Stable namespace identity reads still require success. All original,
+corrected and Linux runs were repeated with the revised probe, reusing the exact
+same ELF within each architecture. This measures safe reclamation and valid
+race outcomes; it does not establish one exclusive error for every exit interleaving.
+
+The initial qualification on 2026-10-22 freezes both architecture worktrees at
+the procfs commit above, with dependency symlinks, V 0.5.2 `f6358ec`, SMP, production code
+generation and `KERNEL_LINK_SEED=42`. Tracking builds additionally enable
+`ALLOC_TRACK=1`. The retained baseline images are from
+`f3a29a7aa558d0325d5602f39f503d3449e5b56f`; receipts pin their exact kernel
+hashes rather than inferring a revision from their artifact directories.
+Kernel inputs and private host modules are hashed before and after each native
+run. Linux 6.12.51 references qualify held references and exit races, without
+comparing Linux allocation counters. AArch64 uses 16 KiB pages; x86-64 uses
+4 KiB pages.
+
+Both originals retain 3,401,600 bytes across 200 measured child namespace
+reads, or 17,008 bytes per operation, in both child cohorts. Their stable-read and
+plain-fork controls stay flat. The initial AArch64 fix keeps all 18 reported slab
+classes exactly flat in every cohort, with flat big-heap pages, zero writes after
+free and zero unexpected lookup errors. Both Linux references pass the held-link,
+inherited-cwd and four-reader exit-race checks with the identical native probe
+ELFs. Raw outcomes and failed attempts are retained in the
+[measurement summary](../tests/linux-compat/results/2026-10-22/procns-qualification-summary.md).
+
+The initial x86 fix keeps all 14 slab classes flat, but its complete strict
+retry fails: the child-link cohort retains 50 big-heap pages (201 to 251).
+A separate unchanged-operation diagnostic reproduces that growth and four
+additional idle snapshots retain it. Read-only QMP samples identify the retired
+node queue growing from 1,024 to 2,048 entries of 200 bytes, then remaining empty
+with the larger buffer. Allocator metadata records a 409,631-byte request:
+409,600 bytes of entries plus 31 bytes of managed-array overhead. On 4 KiB pages,
+the old and new buffers cost 52 and 102 pages including allocator metadata,
+exactly accounting for the retained 50 pages. The smaller-capacity sample was
+taken during measured work; it is not an atomic sample of the warm snapshot.
+
+The queue follow-up transfers its complete array to the reaper when every entry
+is due, resets the shared queue under its lock, and releases the detached buffer
+after callbacks. Partial drains keep the existing copy path. The follow-up test
+source is isolated commit `bd9aa1bc1d04eac1ce31e02ce8914969294566ff`, based on
+`ec5631d664a8148c063b1ef9ac3f9657a3a0386a` and the procfs commit. The final
+annotation-only revision restores allocation-inventory attribution on the
+already-freed partial-drain buffer. Shared-checkout commits
+`abaddb62f77048bbede574d9e31bdd134ff0cf30` and
+`d0e230dd7b56bf68ea55d418c142ed45aca08fd6` apply the identical one-file change
+among other sessions' work. Results for
+the isolated source do not qualify all intervening shared-checkout commits.
+
+Both production and allocation-tracking kernels build on both architectures.
+For the initial procfs change, the unchanged allocation allowance check still fails: the baseline has 179
+inherited excess groups and the candidate has 178. Reported sites decrease from
+398 to 384 on AArch64 and 290 to 276 on x86-64. No allocation group is added and
+the allowance is not expanded. An independent review of source and both generated
+C outputs found no new lifetime blocker; its
+[review and limits](../tests/linux-compat/results/2026-10-22/procns-lifetime-review.md)
+retain the existing five-second timed-reader assumption and permanent mount pins.
+This is not a quiescence-based RCU proof.
+
+The final queue follow-up also builds in all four profiles. Its inventory is
+identical to the procfs revision: 384 reported sites on AArch64, 276 on x86-64
+and 178 inherited excess groups. Both inventories exit 1; the comparison exits
+0 with no new allocation group. Its first inventory attempt exposed the missing
+partial-buffer annotation, and that failure is preserved beside the correction.
+Independent source and generated-C reviews verify header transfer under the
+queue lock, callbacks after unlock and buffer release after the final callback.
+
+The final isolated queue revision passes all four strict native cohorts on both
+architectures with the unchanged probe ELFs. All 18 AArch64 and 14 x86-64 slab
+classes stay exactly flat, as do big-heap pages: AArch64 reports 57/57, 63/63,
+63/63 and 71/71; x86-64 reports 149/149, 149/149, 149/149 and 165/165.
+Unexpected errors and writes after free remain zero. Every concurrent reader
+performs work, and the held-link and inherited-cwd protections pass. The earlier
+x86 201-to-251-page failure remains a negative control; it is not replaced by
+the successful follow-up.
+
+On AArch64, the initial procfs allocation-tracking kernel also completes all 36 operation
+cohorts with 200 measured iterations each and all four 300-execution program
+churn cohorts, with zero retained bytes and no size-class deltas. The cache
+scenario writes 32 MiB, retains 20 MiB overall and reports 16,384 KiB cached;
+adjacent slab samples differ by 32 KiB, inside the predeclared 1 MiB probe-skew
+bound. Idle, apps and drag desktop scenarios complete five-second measurements;
+an additional fresh drag run captures actual window displacement. The
+[performance notes](../tests/linux-compat/results/2026-10-22/procns-perf-qualification-notes.md)
+preserve the initial disk-space and cached-image setup failures. These short
+runs with cached desktop images qualify function and bounded retention, without
+establishing release performance or a long-term soak.
+
+The final isolated queue revision repeats the complete AArch64 performance
+suite: all 36 operation cohorts and four churn cohorts remain flat. Its cache
+run writes 32 MiB, retains 20 MiB and reports 16,384 KiB cached; adjacent slab
+readings differ by 32 KiB. All three desktop scenarios pass, and a separate
+fresh drag run visibly moves the System window. Input hashes remain unchanged
+through the run, and the raw-result auditor rejects both deliberate negative
+controls.
+
+The final x86-64 queue revision also completes 36 operation cohorts and all
+four program-churn cohorts with zero retained bytes and no slab deltas. The
+cache scenario writes 32 MiB, retains 6 MiB and reports 8,192 KiB cached, within
+the declared 64 MiB bound. Idle, apps and a fresh actual-drag scenario each
+complete five-second measurements. Independent image review confirms the
+System window moves from the upper center to the lower left. The
+[x86 audit](../tests/linux-compat/results/2026-10-22/procns-queue-x86-audit.txt)
+checks raw and JSON results, exact receipt/input hashes and two rejected
+negative controls. The initial missing-curl failure remains published; the
+successful replay supplies a pinned genuine curl and its complete runtime
+closure. A host auditor correction selects desktop rows from the combined
+result array; its earlier source and manifest are retained, and the finalizer
+verifies that runtime and workload inputs did not change.
+
+The [combined validation summary](../tests/linux-compat/results/2026-10-22/procns-qf-validation-summary.md)
+records the final source, build, lifetime, native, reference and performance
+outcomes. The published `procns-check.v` audit passes with all three deliberate
+failure controls rejected; its [output](../tests/linux-compat/results/2026-10-22/procns-check.log)
+and [status](../tests/linux-compat/results/2026-10-22/procns-check.status) are retained.
+The first publication attempt incorrectly required x86 compiler-wrapper JSON
+from a direct GCC build. Its failure and publisher are preserved beside the
+correction; no retrospective compiler receipts were created.
+
+## Native semaphore wait queues
+
+System V semaphore sets now maintain pending operation vectors and a private
+event per blocked syscall. GETNCNT and GETZCNT report the current blocking
+semaphore and condition. Value changes evaluate and commit complete vectors
+under the set lock, including repeated indices and blocker migration. Granted
+vectors leave the pending queue immediately, while their syscall frames retain
+a lifetime pin until event listeners are detached. A saved completion survives
+later removal, signal delivery or timer expiry; removal completes remaining
+pending vectors with EIDRM. Invalid indices are checked throughout the imported
+vector before queuing.
+
+The [portable evidence](../tests/linux-compat/results/2026-10-23/semwait-evidence/README.md)
+qualifies baseline `bd9aa1bc1d04eac1ce31e02ce8914969294566ff` against isolated
+candidate `0e7556c59caac131cdfd2a319673d6e81aa41911`. The containing repository
+commit integrates the exact candidate `sysvsem.v`, SHA-256
+`6043c737cf9d66a1329cab5cfb8bbedb1426afae9b446854e1167fb54548703f`.
+These isolated receipts cover that change and its pinned baseline; they do not
+qualify unrelated changes made in the shared checkout during the runs.
+
+Each native architecture passes 11,163 checks: 1,159 semantic checks and 10,004
+storage checks, with zero failures. Identical musl probe ELFs pass the 1,159
+semantic checks on Linux 6.12.51. The original kernels fail the semantic suite
+on waiter counts; their unchanged storage cohorts also pass. This is evidence
+of corrected wait semantics and bounded lifetime handling, without establishing
+a baseline semaphore storage leak.
+
+The suite queues 80 simultaneous operations, split into 40 negative and 40
+zero waits. It exercises 32 completion-before-removal trials, 32
+completion-before-signal trials and eight completion-before-timeout trials,
+plus 16 exit_group and 16 SIGKILL cleanup trials. Four independent storage
+cohorts exercise release, timeout, interruption and removal, each with 200 warm
+and 200 measured cycles. Each cohort starts, observes sleeping and reaps 400
+children across the two phases. All 18 AArch64 and 14 x86-64 slab classes remain
+flat; big-heap pages remain 63/63 and 149/149 respectively. Unexpected errors
+and writes after free are zero.
+
+Both architectures build in production and allocation-tracking profiles.
+Independent source and generated-C reviews cover all four profiles, including
+stack-resident queue records, listener detachment, completed frame pins,
+removed-set destruction, timer cleanup and forced-exit unwinding. The static
+allocation inventory has 210 unchanged groups and no new or increased group.
+The inherited allowance check still exits 1 on both revisions, with 178 excess
+groups and 401 excess sites; its allowance is not expanded.
+
+Both architectures pass all 36 operation cohorts, with 200 measured iterations
+each, and all four 300-execution churn cohorts with zero retained bytes and no
+slab deltas. The 32 MiB cache workload retains 20 MiB on AArch64 and 7 MiB on
+x86-64, within its declared 64 MiB bound; adjacent slab samples remain within
+the 1 MiB skew bound. Five-second idle, apps and drag measurements pass on
+pinned cached desktop images. Fresh pointer-drag captures show the System
+window moving with its content intact. These are bounded functional and
+retention checks, without establishing release performance or long-term stability.
+
+Four completed AArch64 desktop attempts have raw startup markers interleaved
+with kernel debug output and fail the strict audit. Their logs and failures,
+plus a separate missing-executable-bit launch failure, remain retained. A fresh
+run emits readiness after ten seconds of startup settling and passes with the
+same kernel and unchanged strict parser. Earlier setup and checker failures
+also remain preserved. The portable
+checker rehashes copied artifacts and audits native/reference runs, builds,
+lifetime reviews, allocation comparison and raw performance results. Its
+controls reject disabled assertions, a changed critical source, one-object slab
+growth and an actual cross-architecture kernel swap with a valid hash. Large
+boot media and external toolchains remain explicit hash ledgers, rather than
+claims that the offline bundle reconstructs those inputs.
+
+This qualifies native ELF64 semaphore wait queues only. SEM_UNDO is still
+accepted without implementing undo adjustments. Permissions, namespace
+isolation, per-index GETPID, arbitrary fairness, GNU libc and translated or
+32-bit semaphore paths remain unqualified. The broad libc, installation and
+foreign-application roadmap gates remain open.
+
+## Native semaphore argument ABI
+
+Native semop and semtimedop now interpret the operation count as an unsigned
+32-bit word, while semctl SETVAL interprets its union member as a signed
+32-bit word. Upper register bits are ignored. Empty vectors return EINVAL,
+counts beyond Vinix's 32-operation ceiling return E2BIG, and unreadable vectors
+return EFAULT before set lookup or value mutation. Unknown sem_flg bits are
+ignored. An ID absent at syscall entry returns EINVAL; removal of an already
+queued vector still returns EIDRM.
+
+The timeout is copied before count/vector validation, while duration validation
+follows the vector copy. These ordering rules are measured against Linux
+6.12.51, including calls with multiple invalid arguments. They are bounded
+reference behavior rather than a claim about every Linux release.
+
+The [retained evidence](../tests/linux-compat/results/2026-10-23/semabi-evidence/README.md)
+contains 175-check native and Linux runs for each architecture, using identical
+static musl probe ELFs. Both original native kernels fail 90 checks; both
+candidate kernels and Linux references pass all 175. Controls include high
+register words, negative SETVAL values, null and invalid pointers, removed IDs,
+guard-page-crossing vectors and no mutation after refusal. The same candidate
+kernels pass the existing 11,163-check wait/storage suite, including its four
+warmed storage cohorts.
+
+Production builds use isolated candidate
+`51451adf1564de86e531b1de5a70f558d9bdb9b3`, directly based on
+`033b04639076b7e8982504322c64443f167afd20`. The containing repository commit
+integrates its exact semaphore source, SHA-256
+`a2236eea20c6a0bf53aee5dc41db4f06d03b582459c3eaf892d0bd937f32c9da`.
+Before/after input maps are identical. Generated C on both architectures shows
+the explicit i32 conversion, u32 count, stack timeout and stack operation vector.
+Queue ownership and teardown are unchanged from the separately qualified wait
+implementation. An earlier wider-cast draft was stopped during compilation;
+its incomplete build records remain separate from passing results.
+
+The portable checker rehashes retained artifacts and binds matching-architecture
+ELFs, probe compilation, kernel builds, expected baseline failures, Linux
+reference results and native ABI/wait runs, plus the maintained runner on both
+architectures. The [completion receipt](../tests/linux-compat/results/2026-10-23/semabi-evidence/completion/receipt.json)
+pins the published manifest and retains the final audit command and status.
+Parser controls reject missing or repeated results, mismatches, panic text and
+a wrong ELF architecture. External
+toolchains and large boot media have explicit content pins. The evidence is
+for the isolated change and pinned integration base, without qualifying other
+sessions' changes to the shared checkout.
+
+This qualifies native ELF64 argument and import behavior only. Vinix's vector
+limit remains 32, below the Linux reference limit. SEM_UNDO is accepted without
+undo adjustments; IPC permission enforcement, namespace isolation, per-index
+GETPID, GNU libc and translated/32-bit paths remain unqualified. The broader
+libc, installation/sandbox and foreign-application roadmap gates remain open.
+
+## Native semaphore signed integer arguments
+
+Native semaphore IDs, semget counts/flags and semctl indices/commands now use
+signed low 32-bit words. Upper register bits are ignored. Negative or excessive
+semget counts return EINVAL before key lookup, including existing keys and
+IPC_EXCL conflicts. The error precedence is measured against Linux 6.12.51.
+
+The [retained evidence](../tests/linux-compat/results/2026-10-23/semword-evidence/README.md)
+contains 276-check native and Linux runs on each architecture with identical
+static musl probe ELFs. Both original kernels fail exactly 89 checks; both
+corrected kernels and Linux references pass all 276. Controls cover private,
+existing and absent keys, zero/negative/excessive counts, high register words,
+invalid IDs/indices/commands, real value mutations, removal and unchanged
+canaries after refusal. The maintained runner also passes the existing
+175-check argument/import regression on both candidate kernels.
+
+Production builds use isolated candidate
+`955b4af34bd668722631cef7926be5a0a22cec1e`, based directly on
+`51451adf1564de86e531b1de5a70f558d9bdb9b3`. The containing repository commit
+integrates exact semaphore source SHA-256
+`0e4a76e878aeb15a498e856dd8b8c7e32fa36fd35ff401a941f2152278270c9f`.
+Before/after input maps are identical. Generated C verifies argument widths
+and prelookup count validation on both architectures. There are no allocation
+or lifetime changes; semaphore queue ownership and teardown remain unchanged.
+
+The portable checker binds manifest hashes, probe compilation, architecture,
+build identity, baseline failures, Linux reference, native runs and maintained
+regressions. The [completion receipt](../tests/linux-compat/results/2026-10-23/semword-evidence/completion/receipt.json)
+pins the manifest, checker and successful audit command/status.
+Parser controls include six malformed serial results and a wrong
+ELF architecture; the Linux controller separately passes two positive and nine
+negative controls. Exploratory 240-check runs and unsuccessful compilations
+remain separately retained. External toolchains and large boot media have
+explicit content pins. This qualifies the isolated change rather than other
+sessions' changes to the shared checkout.
+
+Vinix still limits sets to 32 semaphores and vectors to 32 operations. SEM_UNDO,
+permissions/namespaces, per-index GETPID, GNU libc and translated/32-bit paths
+were outside this argument qualification. Per-index GETPID is qualified below.
+The broader libc, installation/sandbox and foreign
+application roadmap gates remain open.
+
+## Per-index semaphore operation PIDs
+
+GETPID now records the last successful operation's thread-group PID for each
+semaphore. SETVAL updates only the selected index. Successful zero operations,
+duplicate indices and net-zero vectors record their caller, and queued grants
+retain the original caller's PID. Failed proposals, timeouts and interruptions
+leave all values and PIDs unchanged.
+
+The [retained evidence](../tests/linux-compat/results/2026-10-23/sempid-evidence/README.md)
+contains 261-check native and Linux 6.12.51 runs for each architecture using
+identical static musl ELFs. Both original Vinix kernels fail exactly 79 checks;
+both corrected kernels and Linux references pass all 261. Controls cover
+untouched indices, same-value SETVAL, zero/duplicate/net-zero operations,
+queued decrement and zero waits, NOWAIT/range/index/pointer errors, timeout,
+interruption, thread-group PID versus TID, and all 32 supported indices.
+The maintained runner repeats the 261 checks and passes the existing 276-check
+signed-argument and 175-check import suites on the same kernels.
+
+Production builds use isolated candidate
+`004aaa782d989515399ccdcd9e94b81094337dcb`, directly based on
+`955b4af34bd668722631cef7926be5a0a22cec1e`. The containing repository commit
+integrates exact semaphore source SHA-256
+`c9c74221120bc1dd4c8695eb59a4f151604a4449bef6439e796b89824ecdc186`.
+Before/after input maps match. Generated C confirms the 32-slot PID array is
+zero-initialized inside the existing set allocation, adds 248 bytes to that
+allocation, and introduces no new allocation or lifetime. Successful commits
+update vector indices; queued commits use the pending caller. Existing set and
+pending-vector ownership and teardown are unchanged.
+
+The portable V checker validates retained hashes, compilation/ELF architecture,
+isolated build identity, baseline failures, identical Linux/native probes,
+maintained regressions, generated-C reviews and controller statuses.
+It passes nine negative controls; the Linux controller separately passes two
+positive and nine negative controls. Initial unsuccessful compilations and
+their source remain separate. External toolchains and large boot media have
+explicit content pins. The completion receipt binds the final successful audit
+to the checker and manifest.
+
+The 32-semaphore/32-operation ceilings, SEM_UNDO, IPC permissions/namespaces,
+remaining semctl commands, GNU libc and translated/32-bit paths remain separate.
+The broader libc, installation/service/sandbox and foreign application gates
+remain open.
+
+## Native semaphore array controls
+
+GETALL snapshots exactly the set's unsigned-short values before copying to
+user memory. SETALL imports and validates the whole array before committing
+all values and per-index caller PIDs, then progresses eligible waiters. Both
+commands ignore semnum. Pointer faults return EFAULT, values above 32767
+return ERANGE, and invalid IDs return EINVAL before pointer handling.
+
+The [retained evidence](../tests/linux-compat/results/2026-10-23/semarray-evidence/README.md)
+contains 457-check runs on each native architecture and Linux 6.12.51 using
+identical static musl probe ELFs. Both original kernels fail 304 checks; both
+corrected kernels and Linux pass all 457. Controls cover sets of 1, 4 and 32,
+exact copy lengths and guards, ignored negative/extreme indices, zero and
+maximum values, invalid members at every index, fault-before-range precedence,
+protected/page-crossing buffers, same-value SETALL by another process and
+queued decrement/zero waits. Refused updates preserve all values/PIDs and
+leave waiters blocked. The maintained runner passes semarray 457, sempid 261,
+semword 276 and semabi 175 on each corrected kernel, with four vCPUs on
+AArch64 and two on x86-64.
+
+Production builds use isolated candidate
+`25a48efae23ed887ecd45559d7ec8b929e224809`, directly based on
+`004aaa782d989515399ccdcd9e94b81094337dcb`, with matching before/after input
+maps. The integrated semaphore source SHA-256 is
+`22b78bee6e8bbab1e3a84f45ab74574f81c6e5779b223ae6b02c4d3aebcd562c`.
+Generated C confirms two 64-byte stack arrays, no new allocation/lifetime,
+user copies outside the IPC lock, and no set dereference across unlocked
+usercopy. SETALL relooks up its monotonic ID before accessing the set; removal
+observed at that point returns EIDRM. All stores precede queue progress.
+
+The portable V checker validates retained hashes, compile/build identities,
+ELF architectures, exact original/native/reference summaries, identical probes,
+maintained regressions and generated-C review. Nine negative controls pass;
+the Linux parser separately passes two positive and nine negative controls.
+Unsuccessful compilation attempts remain visible. External tools/large media
+have explicit pins; the completion receipt binds the final audit and manifest.
+
+The 32-semaphore/32-operation ceilings, SEM_UNDO, IPC permissions/namespaces,
+remaining commands/timestamps, removal-during-usercopy races, GNU libc and
+translated/32-bit paths remain outside this qualification. The broader libc,
+installation/sandbox and foreign application roadmap gates remain open.
+
+## Native semaphore SETVAL error order
+
+Native semctl rejects a negative signed ID with EINVAL first. For SETVAL and
+a nonnegative ID, it then validates the signed low-32 union value before ID
+lookup or index validation: values outside 0–32767 return ERANGE even for a
+stale/missing ID or invalid index. Valid values with those IDs/indices still
+return EINVAL. This follows `ksys_semctl` and `semctl_setval` in the retained
+[Linux v6.12 source](https://github.com/torvalds/linux/blob/v6.12/ipc/sem.c).
+
+The [retained evidence](../tests/linux-compat/results/2026-10-23/semrange-evidence/README.md)
+uses identical static musl probe ELFs on Linux 6.12.51 and native Vinix for
+both architectures. Each passes 4,200 checks; each original Vinix kernel fails
+240. The probe crosses seven ID forms, six indices, ten values and two command
+forms, including ignored upper register bits, signed boundaries, stale IDs
+and the legal 0/32767 limits. Every call also checks both values and per-index
+PIDs, so refused calls cannot silently change state. The maintained runner
+passes semrange 4,200, semarray 457, sempid 261, semword 276 and semabi 175 on
+each candidate kernel, with four vCPUs on AArch64 and two on x86-64.
+
+Production builds use isolated candidate
+`7eb399c6e8da852729a04fa52943a848eb1b6c92`, based directly on
+`f7db726bbba470e3b4746a90197a8b3958b62a78`. Before/after build input hashes
+match. The integrated semaphore source SHA-256 is
+`0ee9007d431ac0f225a59e391af2d379dcbb6380c6d6da813f0f2f1fa9adaab1`.
+Generated C confirms negative-ID validation before range validation before
+locking. From the first lock onward, it matches the original function except
+for removing the old range-error branch and its unlock. There is no new
+allocation, usercopy, ownership or object lifetime.
+
+The portable V evidence checker verifies hashes, compile/build identities,
+ELF architectures, exact summaries, the same probe on all three kernels,
+maintained regressions and generated-C review. Nine negative controls pass;
+the Linux parser separately passes two positive and nine negative controls.
+Unsuccessful compilation/review attempts are retained with their statuses.
+Large media and external tools have explicit pins; the completion receipt
+binds the audit to the manifest and checked source files.
+
+The existing set/vector ceilings, SEM_UNDO, IPC permissions/namespaces,
+remaining commands/timestamps, GNU libc and translated/32-bit paths remain
+outside this qualification. The broader libc, installation/sandbox and foreign
+application gates remain open.
+
+## Native semaphore permissions
+
+2026-10-23. Bounded native ELF64 musl qualification on AArch64 and x86-64.
+
+Semaphore sets now retain their creator/owner UID, GID, creation mode and
+owning IPC namespace's user namespace ID. Existing-key semget requests,
+read/query controls, write controls and operation vectors enforce access
+permissions. IPC_RMID requires ownership or CAP_SYS_ADMIN; CAP_IPC_OWNER
+overrides read/alter permission checks, not removal ownership checks. Effective
+UID zero without effective capabilities receives no implicit override.
+
+| Execution | AArch64 | x86-64 |
+| --- | --- | --- |
+| Original Vinix kernel, unchanged probe ELF | 256,552 checks, 95,772 failures | 256,552 checks, 95,772 failures |
+| Candidate Vinix kernel, unchanged probe ELF | 256,552 checks, 0 failures | 256,552 checks, 0 failures |
+| Linux 6.12.51, identical probe ELF | 256,552 checks, 0 failures | 256,552 checks, 0 failures |
+| Maintained runner on candidate | 256552/4200/457/261/276/175 checks, all pass; four vCPUs | 256552/4200/457/261/276/175 checks, all pass; two vCPUs |
+
+The probe crosses all 512 permission modes with ten credential/capability
+scenarios: effective owner, primary group, supplementary group, other user,
+UID zero without capabilities, real-owner UID only, saved-owner UID/GID only,
+CAP_IPC_OWNER only, CAP_SYS_ADMIN only and both capabilities. Each combination
+has 50 checks, plus removal ownership and final state/cleanup checks. Existing
+key requests fold each of the three requested permission columns. The probe
+checks read versus alter operations, mixed vectors, GETVAL/GETPID/GETNCNT/
+GETZCNT, GETALL/SETALL, invalid indices, bad array pointers, invalid values,
+unknown commands and exclusive-create/count precedence. Unchanged final
+values detect successful unauthorized alteration. Setup failures cannot pass.
+Only the first twelve mismatches per child are printed: the baseline has 100
+mismatch lines and 95,772 failed checks, not 100 failed checks.
+
+Reference implementations are retained in `semperm-evidence/reference/linux-v6.12-sem.c` and
+`semperm-evidence/reference/linux-v6.12-util.c`, from upstream
+[ipc/sem.c](https://github.com/torvalds/linux/blob/v6.12/ipc/sem.c) and
+[ipc/util.c](https://github.com/torvalds/linux/blob/v6.12/ipc/util.c).
+Linux IPC access checks use effective UID and filesystem group membership.
+Vinix currently has no independent filesystem IDs/setfsuid/setfsgid, so the
+qualified subset uses effective GID and supplementary groups. A preliminary
+AArch64 Linux run incorrectly assumed filesystem IDs never affected IPC
+permissions; its 9,232 failures and the earlier fixture/compile attempts are
+retained under `attempts/`. The final probe replaces that unsupported scenario
+with saved-owner-ID checks; it does not claim filesystem-ID qualification.
+
+The isolated candidate is `99b997a347ea535c66128ba7858ccfeab1a32827`, directly
+based on `e5b423347e1aad8ef122316bb85602aab2d52e50`. Only the semaphore
+source differs. Its SHA-256 is
+`939e171c1d8f83e065208d99d7e60b25db032cbdbf8851ee055de72e835d43b6`.
+Production build receipts pin tracked sources, dependencies, tools and outputs;
+before/after input hashes match. Generated-C review confirms a stack credential
+snapshot and inline set metadata. Allocation/destruction/evaluation/waiter
+helpers, command bodies and the queued-operation tail match the baseline
+(only compiler temporary numbers are normalized in the latter comparisons).
+Access refusal unlocks and releases the existing timer. There is no new
+allocation, borrowed namespace/group pointer or object lifetime.
+
+The [retained evidence](../tests/linux-compat/results/2026-10-23/semperm-evidence)
+manifest hashes retained artifacts, maps original paths to retained
+files and explicitly pins omitted large media/external tools. Duplicate bytes
+use relative symlinks. Commands, statuses, kernels, generated C, probe ELFs,
+serial output and unsuccessful attempts remain inspectable. The mistyped
+compile command's status is retained separately from the successful command.
+
+Audit with the repository V compiler, without `-prod`:
+
+```
+v run tests/linux-compat/semperm-evidence.v --self-test
+v run tests/linux-compat/semperm-evidence.v check tests/linux-compat/results/2026-10-23/semperm-evidence
+```
+
+The checker verifies artifacts, build identities, exact summaries, ELF
+architectures, the identical probe on all three kernels and maintained
+regressions. Its nine negative controls pass. The reference parser separately
+passes two positive and nine negative controls. `completion/receipt.json`
+binds the final audit, source identity and manifest.
+
+IPC_SET/IPC_STAT and timestamp/owner mutation, IPC namespace isolation,
+user-namespace mappings/ancestor capability traversal, independent filesystem
+IDs, SEM_UNDO, larger sets/vectors, GNU libc and foreign/32-bit application
+paths remain unqualified. Section 15's broad libc, installation/sandbox and
+foreign application gates remain open.
+
+## Native semaphore metadata
+
+2026-10-23. Bounded native ELF64 musl qualification on AArch64 and x86-64.
+
+IPC_STAT now exports the native semid_ds layout, including creator/owner IDs,
+key, mode, semaphore count and operation/change timestamps. IPC_SET imports
+the complete native structure before lookup and authorization, preserves
+immutable fields, masks modes to 0777 and rejects invalid UID/GID mappings.
+Creators and current owners retain independent ownership rights. SETVAL,
+SETALL and IPC_SET update change time; successful operation vectors update
+operation time. Read permission and ownership failures follow Linux ordering.
+
+| Execution | AArch64 | x86-64 |
+| --- | --- | --- |
+| Original Vinix kernel, unchanged probe ELF | 28,713 checks, 19,480 failures | 28,713 checks, 19,480 failures |
+| Candidate Vinix kernel, unchanged probe ELF | 28,713 checks, 0 failures | 28,713 checks, 0 failures |
+| Linux 6.12.51, identical probe ELF | 28,713 checks, 0 failures | 28,713 checks, 0 failures |
+| Maintained runner on candidate | 28713/256552/4200/457/261/276/175 checks, all pass; four vCPUs | 28713/256552/4200/457/261/276/175 checks, all pass; two vCPUs |
+
+The probe validates 104-byte x86-64 and 88-byte AArch64 metadata layouts,
+field offsets, copy canaries, reserved fields, timestamp transitions and
+ignored input fields. Runtime page sizes select protected buffer boundaries.
+Bad pointers, full input import, negative/missing/stale IDs, invalid UID/GID,
+unsupported IPC_64 commands and ignored indices check error precedence.
+All 512 modes are crossed with seven scenarios: creator, current owner,
+creator group, owner group, unrelated user, CAP_IPC_OWNER and CAP_SYS_ADMIN.
+Each mode/scenario performs eight checks; 41 additional checks cover metadata.
+Both creator and owner can assign arbitrary valid IDs without CAP_CHOWN;
+CAP_IPC_OWNER grants read/alter access, while CAP_SYS_ADMIN grants ownership
+operations. The permission suite separately covers ordinary vector access.
+
+Reference implementations are retained in semmeta-evidence/reference/linux-v6.12-sem.c and
+semmeta-evidence/reference/linux-v6.12-util.c, from upstream
+[ipc/sem.c](https://github.com/torvalds/linux/blob/v6.12/ipc/sem.c) and
+[ipc/util.c](https://github.com/torvalds/linux/blob/v6.12/ipc/util.c).
+Earlier attempts remain under attempts/: compile/entry-point corrections,
+a Linux coarse-clock boundary expectation, an incorrect 4 KiB guard-page
+assumption on Vinix AArch64 and concurrent V-run controller executable
+replacement. A later maintained run was interrupted without controller status;
+its partial results are retained and a fresh full run supplies final results.
+The final controllers use stable executables, the guard uses
+getpagesize(), and timestamp checks wait for coarse realtime to advance.
+Printed baseline mismatches are capped; the exact failing-check total comes
+from the summary, rather than the number of diagnostic lines.
+
+The isolated candidate is 09bf0cfff672c584c351642260bfe6a8a9513892, based
+directly on d2283facaf4c5db67d48cae8194e3000f2689575. Only the semaphore
+source differs; its SHA-256 is
+29bed8c38a9de3b927c06b21ef25a956db52c5205b0410c3b5aa012026d2b3c1.
+Production build receipts pin sources, dependencies, tools and outputs,
+with unchanged before/after input hashes. Generated-C reviews on both
+architectures confirm a zeroed stack metadata structure, inline scalar set
+fields and no new allocation/free. IPC_SET imports before identity/locking;
+IPC_STAT snapshots under lock and copies out after unlock without retaining
+a set pointer. Existing destruction, waiter and evaluation helpers match the
+baseline. No new object lifetime is introduced.
+
+The [retained evidence](../tests/linux-compat/results/2026-10-23/semmeta-evidence)
+manifest hashes artifacts, maps original paths to retained files and
+explicitly pins omitted large media/external tools. Duplicate bytes use
+relative symlinks. Kernels, generated C, ELFs, serial logs, commands, statuses
+and unsuccessful attempts remain inspectable. Audit without -prod:
+
+```
+v run tests/linux-compat/semmeta-evidence.v --self-test
+v run tests/linux-compat/semmeta-evidence.v check tests/linux-compat/results/2026-10-23/semmeta-evidence
+```
+
+The checker validates build/source identity, architecture, exact summaries,
+identical probe ELFs on all three kernels and all seven maintained suites.
+Its nine negative controls and the reference parser's two positive/nine
+negative controls pass. completion/receipt.json binds the final audit and
+manifest to the current source.
+
+IPC namespace isolation, mapped IDs and ancestor capability traversal,
+independent filesystem IDs, SEM_UNDO, inventory commands, larger sets/vectors,
+GNU libc and foreign/32-bit paths remain unqualified. Section 15's broad
+libc, installation/sandbox and foreign application gates remain open.
+
+## Native process-group and real-user priority queries
+
+The 2026-10-23 native ELF64 musl qualification uses four AArch64 virtual CPUs
+and two x86-64 CPUs, with identical Linux 6.12.51 probe ELFs.
+
+| Run, per architecture | Checks | Failures |
+| --- | ---: | ---: |
+| Original kernel | 6,199 | 403 |
+| Revised production kernel | 6,199 | 0 |
+| Linux reference | 6,199 | 0 |
+
+All seven maintained suites pass on both revised kernels: prioquery,
+threadnice, niceabi, niceadmit, attrnice, groupabi and grouptid.
+
+PRIO_PGRP and PRIO_USER getpriority select the lowest nice value among
+matching live tasks, including nonleader pthreads. The UID selector uses
+the real UID. Zero uses the calling process group or real UID. Signed
+low32 selectors and target IDs, invalid selectors, missing/empty selections,
+changing task nice, sibling isolation and actual musl errno handling pass.
+Raw successful results are 20 - nice; musl nice -1 succeeds with errno zero.
+The 5,670 invalid-selector checks cross 63 selectors, five target IDs and
+nine upper-word combinations through raw and musl entry points. The other
+529 checks cover three processes with distinct real/effective UIDs, shared
+and separate groups, workers and reaped selections.
+
+The isolated candidate 730d43fb3d1505c4e7f8ad92c5292586d9c841db is based
+directly on a544610c9f559e97e86c38dc931c0c8125e174c9. Its only source
+changes are kernel/proc/nice.v and kernel/syscall/table/linux_common.v.
+Their SHA-256 values are respectively:
+
+```
+950db21493f4edab4bf9be97407f4f546397ce82e65a6a263e076f5d9aaff8ae
+f125c27895e9e28ea346207211907868a1d2f24cb61faa489c50d2189ffb33c7
+```
+
+Build receipts bind production commands, source, tools, dependencies and
+outputs, with unchanged input hashes before and after the build. Generated
+C review on both architectures confirms explicit address identity checks,
+all borrowed task/process dereferences under the process table lock,
+scalar-only returns and no new allocation/free or object lifetime. Existing
+process lookup, nice and setpriority helpers remain byte-identical.
+
+The first candidate passed the direct test but its V typed-pointer comparison
+generated a deep struct comparison; the revised kernel uses voidptr identity.
+First maintained ARM builds failed their old-directory compiler guard.
+Later attempts exposed overlong QEMU socket paths and missing ARM Linux UAPI
+headers. Superseded maintained runs were stopped and recorded with exit143;
+the final m3arm/m4x86 runs use short paths and pin their extra header inputs.
+The m3x86 run passed six suites, then disk exhaustion prevented preparing
+the final suite. Its exit1 and partial receipt remain retained; m4x86 reruns
+all seven suites on the same revised kernel.
+Initial fixture compile corrections and all these attempts remain retained.
+
+manifest.json hashes retained kernels, generated C, ELFs, serial logs,
+commands, statuses and reviews. Identical bytes use relative symlinks.
+Large boot media are omitted with explicit SHA-256 pins; superseded media
+were pruned from the private cache after hashing to recover disk space.
+Completed build objects are also hash-recorded before removal; kernels and
+generated C remain retained. Evidence copies use APFS filesystem clones.
+External tools/dependencies are pinned. completion/receipt.json binds the
+manifest, final checker and successful audit to current repository source.
+
+Audit without -prod:
+
+```
+v run tests/linux-compat/prioquery-evidence.v --self-test
+v run tests/linux-compat/prioquery-evidence.v check tests/linux-compat/results/2026-10-23/prioquery-evidence
+```
+
+The audit checks exact summaries and capped baseline mismatch counts,
+identical Linux/baseline/candidate probe ELFs, kernel/source identity and all
+seven maintained suites. Its eleven negative controls and the reference
+parser controls (two positive/nine negative) pass. Upstream Linux v6.12
+kernel/sys.c is retained under reference/ for semantic comparison.
+
+Scope is live tasks in the initial PID namespace with unmapped UIDs and
+unrestricted MAC policy. Group/user setpriority still returns EINVAL.
+Zombie priority visibility, mapped user namespaces, concurrent credential
+changes/teardown, restricted security configurations, GNU libc and
+translated/ELF32 paths remain unqualified. No new storage retention is
+claimed from source inspection; this query adds no allocation or free.
+The broad libc, installation/sandbox and foreign-application gates remain open.
+
+[Retained evidence](../tests/linux-compat/results/2026-10-23/prioquery-evidence).
+
+The first evidence audit rejected duplicate suffix matches for the frozen
+source and build worktree. The corrected checker selects the architecture
+worktree explicitly and tests both ambiguity and missing-path refusals.
+The failed audit is retained alongside the successful retry.
+
+## Native process-group and real-user priority updates
+
+2026-10-23; native ELF64 musl, AArch64 with four virtual CPUs and x86-64
+with two. Linux 6.12.51 runs the identical probe ELF on each architecture.
+
+| Run, per architecture | Checks | Failures |
+| --- | ---: | ---: |
+| Original kernel | 23,508 | 5,077 |
+| Revised production kernel | 23,508 | 0 |
+| Linux reference | 23,508 | 0 |
+
+All eight maintained suites pass on both revised kernels: priochange,
+prioquery, threadnice, niceabi, niceadmit, attrnice, groupabi and grouptid.
+
+PRIO_PGRP and PRIO_USER setpriority update every matching live task,
+including nonleader pthreads. User selection uses real UID, even when an
+unselected process shares the same effective UID. Zero selects the calling
+process group or real UID. Nice clamps to -20..19 after signed low32
+decoding. Upper-word variants of all three arguments, invalid selectors,
+missing/reaped groups and users, worker TIDs used as groups and actual
+musl errno behavior pass. The probe checks both raw and musl setters, then
+reads each selected worker/leader and an unrelated task through both raw
+and musl getters. It checks unprivileged group/user zero updates, EPERM
+for another owner, EACCES for lowering nice without capability or sufficient
+target RLIMIT_NICE, and successful partial updates despite an EPERM member.
+It does not test every combination of multiple simultaneous refusal types.
+
+The isolated candidate 4d5c21e0122b7eeee8e235f1154a9c701b5c7c9e is based
+directly on ad2c4322bc23e230f46b3631ffc873a03057c09b. Only
+kernel/proc/nice.v and kernel/syscall/table/linux_common.v change. Their
+SHA-256 values are respectively:
+
+```
+067b32e970372e6e55950480081340fa9d0b2a2a7f25f28dd189401b1495f426
+18e4b5f08cf61819f66b2b803e74f842d9f61bf5d327b73d94f1b61f21770a01
+```
+
+Production build receipts bind commands, source, tools, dependencies and
+outputs, with unchanged inputs before and after each build. Both generated
+C reviews confirm explicit process address identity, the process table lock
+covering borrowed task/owner access and all apply_nice calls, scalar returns
+and no new allocation/free or object lifetime. Existing query and namespace
+identity helper bodies are unchanged.
+
+Retained failed attempts include the initial fixture dereference syntax,
+fixed-array code generation, and an attempted unprivileged effective-UID
+change that failed setup on both Linux and Vinix. The fourth fixture regains
+its saved root identity before changing effective UID and is the one used
+for all reported results. The first kernel build rejected an inferred int
+errno variable; the corrected variable is u64. The second build attempts
+encountered stale empty build locks from the failed controllers; after
+verifying no controller was running, the third builds passed. The first
+generated-C checker mistook an indented call for a definition; the corrected
+definition selector passed on both generated files. Failed/superseded logs,
+fixture versions and the first kernel candidate remain retained.
+The first maintained run stopped during niceadmit compilation when the host
+disk filled; the first four suites had passed on each architecture. Fresh
+second runs completed all eight suites after space was recovered. Partial
+first-run artifacts and the available disk-exhaustion log remain retained.
+
+manifest.json hashes retained kernels, generated C, probe ELFs, serial logs,
+commands, statuses and reviews. Identical bytes use relative symlinks.
+Large boot media are omitted with explicit SHA-256 pins; completed private
+boot media are hash-recorded before removal to recover disk space. Evidence
+copies use APFS clones. External dependencies are pinned.
+completion/receipt.json binds the manifest, checker and successful audit to
+the current repository source.
+
+Audit without -prod:
+
+```
+v run tests/linux-compat/priochange-evidence.v --self-test
+v run tests/linux-compat/priochange-evidence.v check tests/linux-compat/results/2026-10-23/priochange-evidence
+```
+
+The audit checks exact summaries and capped baseline mismatch counts,
+identical Linux/baseline/candidate probe ELFs, kernel/source identities and
+all eight maintained suites. Its eleven negative controls and the reference
+parser controls (two positive/nine negative) pass. Upstream Linux v6.12
+kernel/sys.c is retained under reference/ for semantic comparison.
+
+Scope is live native ELF64 tasks in the initial PID namespace with unmapped
+UIDs and unrestricted MAC policy. Zombie visibility, mapped namespaces,
+concurrent credential/limit changes and teardown, mixed-error traversal,
+restricted security configurations, GNU libc and translated/ELF32 paths
+remain unqualified. No storage-retention qualification is claimed from
+source inspection; this change adds no allocation or free. The broad libc,
+installation/sandbox and foreign-application gates remain open.
+
+[Retained update evidence](../tests/linux-compat/results/2026-10-23/priochange-evidence).
+
+## Native zombie priority retention
+
+2026-10-24; native ELF64 musl, AArch64 and x86-64. Linux 6.12.51 runs
+the identical probe ELF on each architecture.
+
+| Run, per architecture | Checks | Failures |
+| --- | ---: | ---: |
+| Original kernel | 1,728 | 1,656 |
+| Revised production kernel | 1,728 | 0 |
+| Linux reference | 1,728 | 0 |
+
+All eight maintained suites pass on both revised kernels: priozombie,
+priochange, prioquery, threadnice, groupabi, grouptid, groupzombie and waitabi.
+
+PRIO_PROCESS, PRIO_PGRP and PRIO_USER can query and update the retained
+leader priority after exit, until wait reaps the process. The probe uses
+waitid with WNOWAIT before querying each zombie. It covers single-thread
+exit_group, a leader's raw thread exit followed by worker exit_group, and
+a worker's exit_group while its leader is paused. Leader nice is -1 or 7;
+worker nice is 17, making accidental worker-priority substitution visible.
+Actual musl getpriority returns the valid -1 with errno zero. Raw calls
+check the Linux 20-minus-nice encoding and three upper-word forms. Setters
+cover signed32 extremes and clamping, permitted effective-UID matches,
+EACCES when lowering without capability or sufficient target RLIMIT_NICE,
+and EPERM for another owner. All three selectors return ESRCH after reap.
+
+The isolated candidate cdd5b77daf0927030cc955b71a5d68a255f4f7e4 is based
+directly on 941c2ac85be2518ee0d0c58a6ed6b5012a9c7105. Only
+kernel/proc/nice.v, kernel/proc/proc.v and kernel/userland/exit.v change.
+Their SHA-256 values, in that order, are:
+
+```
+94ce3aff1b64d411e91434e2bd9fea7f4b17f320fa3d317c019af47f23c10894
+4b0d32a42761165508654326c5b826d1e06eddc53a1fe8a7bb4baf4e06f4e713
+02cdc29fa382f5c367ba2ebb6aa3c1892fe1e72129d699a6ad0ab930fc0d7ad4
+```
+
+The existing process record retains two scalars under the process table
+lock. Leader retirement captures nice once; later retirement cannot
+overwrite intervening updates. Exit detachment and lookup/update use the
+same lock. Rebinding a live leader during exec clears the retired flag.
+Permission checks use the retained process credentials, capabilities and
+limit rules already used for live tasks. Production build receipts pin
+source, commands, tools, dependencies and outputs with unchanged inputs
+before and after each build. Both generated C reviews check locked borrowed
+access, scalar returns, explicit address identity and no new allocation or
+free. Surrounding release, bind and exit code is unchanged apart from the
+new calls and scalar reset. This is not a measured storage-retention claim.
+
+Retained initial attempts include a reserved V identifier in the fixture,
+and a Linux failure caused by changing the parent's real UID so PRIO_USER
+also selected the parent. The final fixture changes only effective UID.
+The initial evidence-preparation helper also needed a V option-handling
+correction. The first maintained runs were interrupted before controller
+completion; their partial artifacts remain retained without an invented
+exit status. Fresh second runs complete all eight suites per architecture.
+
+manifest.json hashes kernels, generated C, probe ELFs, serial logs,
+commands, statuses and reviews. Identical bytes use relative symlinks;
+copies use APFS clones. Large boot media are omitted with explicit SHA-256
+pins, including completed private media hash-recorded before removal.
+External dependencies are pinned. completion/receipt.json binds the
+manifest, checker and successful audit to current repository sources.
+
+Audit without -prod:
+
+```
+v run tests/linux-compat/priozombie-evidence.v --self-test
+v run tests/linux-compat/priozombie-evidence.v check tests/linux-compat/results/2026-10-24/priozombie-evidence
+```
+
+The audit checks exact summaries and capped baseline mismatch counts,
+identical Linux/baseline/candidate probe ELFs, kernel/source identity and
+all eight maintained suites. Its eleven negative controls and the reference
+parser's two positive/nine negative controls pass. The retained reference
+parser output uses its predecessor's cosmetic "Priority change" label.
+Upstream Linux v6.12 kernel/sys.c is retained for semantic comparison.
+
+Scope is stable zombies in the initial PID namespace with unmapped UIDs
+and unrestricted MAC policy. Live-to-retired transition races, concurrent
+credential/limit changes, mapped namespaces, mixed-error traversal,
+restricted security configurations, GNU libc and translated/ELF32 paths
+remain unqualified. Zombie nice in procfs and scheduler syscall views is
+also unqualified. The broad libc, installation/sandbox and foreign-app
+acceptance gates remain open.
+
+[Retained zombie-priority evidence](../tests/linux-compat/results/2026-10-24/priozombie-evidence).
+
+## Native shared-memory remap validation
+
+The 2026-10-24 [remap qualification](linux-shared-memory-remap.md) verifies
+EINVAL for null and SHM_RND-rounded-null SHM_REMAP requests before lookup and
+access checks. Identical native musl ELFs pass 1,101 checks on AArch64, x86-64
+and their Linux 6.12.51 references; original kernels fail 876 each. Production
+builds and all six maintained suites pass on both architectures. The report
+records actual 16 KiB native AArch64 pages, positive RW/RO/RX controls,
+complete external evidence and the remaining IPC/runtime limitations.
+
+## Native shared-memory attachment flags
+
+The 2026-10-24 [flag qualification](linux-shared-memory-flags.md) verifies
+that shmat ignores unused flag bits while preserving active protection flags,
+address validation and permission errors. Identical native musl ELFs pass
+1,763 checks on AArch64, x86-64 and their Linux 6.12.51 references; original
+kernels fail 1,085 each. Both production builds and all seven maintained
+suites pass. The report records source/kernel identities, complete external
+evidence, actual page sizes and remaining IPC/runtime limitations.
+
+## Native shared-memory integer ABI
+
+The 2026-10-24 [ABI qualification](linux-shared-memory-abi.md) verifies
+Linux 32-bit IDs, commands and flags while preserving 64-bit sizes and
+addresses. Identical musl ELF64 probes pass 243 checks on both production
+architectures and Linux 6.12.51; original kernels fail 104 each. Both
+production builds and all eight maintained suites pass. Generated C confirms
+the parameter widths and byte-identical function bodies. The report records
+exact source/kernel identities, complete external evidence, actual page
+sizes and remaining IPC/runtime limitations.
+
+## Native shared-memory owner validation
+
+The 2026-10-24 [ownership qualification](linux-shared-memory-ownership.md)
+verifies EINVAL for all-ones IPC_SET UID/GID before metadata changes, with
+valid large-ID and permission controls. Identical musl ELF64 probes pass 398
+checks on both production architectures and Linux 6.12.51; originals fail 180
+each. Both production builds and all nine maintained suites pass. Generated
+C confirms the existing locked operation-pin cleanup and immediate return,
+with no new allocation or lifetime. The report records source/kernel hashes,
+complete evidence, actual page sizes and remaining IPC/runtime limitations.
+
+## Native shared-memory timestamps
+
+The 2026-10-24 [timestamp qualification](linux-shared-memory-timestamps.md)
+verifies creation/control, attachment and detach/exit times and last-operation
+PIDs. Identical musl ELF64 probes pass 175 checks on both production
+architectures and Linux 6.12.51; original kernels fail 46 each. Both production
+builds and all ten maintained suites pass. Temporary fault/inspection pins no
+longer change this metadata, and exit cleanup retains the exiting process PID.
+The report records the generated C lifetime review, complete selected evidence,
+source/kernel hashes and actual page sizes. Inherited/split VMAs, mremap,
+races, IPC namespaces and GNU/foreign/32-bit paths remain unqualified.
+
+## Native shared-memory pending removal
+
+The 2026-10-24 [removal qualification](linux-shared-memory-removal.md) verifies
+that IPC_RMID clears the key and exposes SHM_DEST while preserving attached
+contents and ID access until final detach. Key reuse, repeated removal and
+IPC_SET preservation pass. Identical musl ELF64 probes pass 301 checks on both
+production architectures and Linux 6.12.51; originals fail 60 each. Both
+production builds and all eleven maintained suites pass. The report records
+the two-write generated C scope review, complete selected evidence,
+source/kernel hashes and actual page sizes. Inherited/split mappings, races,
+IPC namespaces and GNU/foreign/32-bit paths remain unqualified.
+
+## Unprivileged user and network namespaces
+
+2026-11-20, source revision c1346a7b7. WebKit sandboxes its web process with
+bubblewrap 0.13, run by an unprivileged app: clone into new user, mount,
+pid, IPC, UTS and network namespaces, map the caller to root, rearrange the
+inherited mounts read-only, pivot into a tmpfs root, mount its own /proc and
+devpts, bring up the loopback, then map back to the real id in a nested user
+namespace. Vinix now supports that sequence.
+
+- Any process outside a chroot may create a user namespace (32 levels;
+  unprivileged callers 256 per boot, because namespaces are not freed yet).
+  Its creator holds every capability there, effective only on namespaces
+  that user namespace owns; host files, devices, the clock, the audit log and
+  every other host operation still need initial-namespace capabilities.
+- uid_map and gid_map take the one-line map any Linux user may write: an
+  inside id for the writer's own effective id, named through the parent's
+  map. getuid and related calls report namespace ids, unmapped ids as 65534.
+  Nested namespaces inherit setgroups "deny".
+- Mount namespaces copied for such a user namespace lock every inherited
+  mount and its restrictive flags (Linux MNT_LOCKED), also across lazy
+  unmounts; pivot_root moves the lock. Only tmpfs, devpts, mqueue, ramfs and
+  proc (own pid namespace, when a full proc is visible) may be mounted there,
+  at most 128 mounts. mount_setattr(2) and openat2 RESOLVE_IN_ROOT, which
+  bubblewrap requires, are implemented. At that revision `RESOLVE_BENEATH`
+  was refused. See the [confined openat2 follow-up](#confined-openat2-beneath-paths).
+- A new network namespace has only its loopback, no IP sockets
+  (EAFNOSUPPORT: one lwIP stack is shared) and its own abstract Unix names.
+- /sys/block and /dev/random exist, as bubblewrap's arguments assume.
+
+The `userns` case runs the whole sequence unprivileged and each refusal:
+SUMMARY 15, SANDBOX 56, CHILD 6, JAIL 2 and MASK 3 checks pass on aarch64 and
+x86_64, and the same ELF passes on the Linux 6.12 reference (SANDBOX 54;
+Vinix-only checks skipped). It also checks that a user and network namespace
+keep nothing allocated beyond their two namespace objects after 100
+sandboxes. `open` checks RESOLVE_IN_ROOT, matching Linux. Related cases
+(namespace, capset, capbset, securebits, seccomp, clone*, procns, mqueue,
+semns, fsuid, nnp, keepcaps, ambient, cappid, capabi, sysrq, runtime,
+procself, execnames, readlinkabi, procpid) pass on aarch64. Receipts are
+outside Git in the author's ~/.cache/vinix-userns/ (compat-r30 to r33,
+compat-x3, ref-r12).
+
+The `CLONE_FS` follow-up creates a user namespace before copying a thread's
+private mount namespace when one `unshare` call requests both. The regression
+detaches the caller's filesystem state while a sibling thread is alive, joins
+the sibling, and checks a tmpfs mount in the resulting namespace. It passed all
+seven thread-filesystem checks on AArch64 and x86-64 Vinix builds from
+`3fb9fece2` plus this change and on the AArch64 Linux 6.12.51 reference. The
+retained earlier AArch64 Vinix kernel refused the tmpfs mount with `EPERM`.
+The Vinix `userns` runner now requires 16 top-level checks and the separate
+seven-check thread-filesystem verdict.
+
+The focused run artifacts and their checksum list are in
+`~/.local/state/vinix/section14-resume-CUyEUnSR`. The SHA-256 of
+`namespace-focused.sha256` is
+`0ac05414ae7714500f1d8ba7cd0b0961d972b3bedb07e93823122698839ca7fb`.
+
+Open work includes credential IDs in socket messages and `/proc` status,
+entering user and network namespaces with `setns`, IP
+networking inside network namespaces, idmapped mounts, and reclamation of
+namespace and mount trees. See
+[administrator-provisioned ID ranges](#administrator-provisioned-user-namespace-id-ranges)
+for the wider map ABI.
+
+### User namespace file ownership
+
+`stat`, `fstat`, `fstatat` and `statx` report ownership in the caller's user
+namespace. An unmapped owner reads as 65534. `chown`, `fchown` and `fchownat`
+resolve supplied IDs in that same namespace, preserve the `-1` sentinel for
+each omitted field, and return `EINVAL` for an unmapped requested owner on an
+otherwise writable file. The VFS checks permissions and stores ownership
+using the filesystem IDs. The one-entry UID and GID maps publish the global
+ID before making the inside ID visible to readers.
+
+The V `userns` fixture checks a regular file created by UID/GID 1000, which
+reads as `0:0` by path and descriptor in the sandbox. It verifies overflow
+on a root-owned file, mapped ownership requests, independent UID and GID
+refusals, and the same open file across a nested user namespace transition.
+The original caller reads `1000:1000` after the sandbox exits. The two Vinix
+controls stopped on ownership mismatches, while the Linux 6.12.51 references
+passed all 15 ownership checks.
+
+The December 1, 2026 builds use Vinix base `0ecab55c7` plus the ownership
+change, V `675daad`, and QEMU 11.1.3. The AArch64 HVF and x86-64 TCG guests
+each pass the 15 ownership assertions and the full `userns` case, including
+the existing retention check. Both also pass `statabi`, `statx` and `fsuid`.
+Vinix and Linux use the same probe ELF on each architecture. Build
+logs, probe ELFs, guest receipts and transcripts are retained in
+`~/.local/state/vinix/section17-container-ownership.b4Ymyt`.
+SHA-256 of `ownership.sha256` is
+`62537a295930e36c033b004f45facf2a77a8db08c44fd6d7f6a00f3670ec2ab2`.
+
+The separate AArch64 smoke starts Docker 27.3.1 with containerd 2.0.0 and
+imports the offline BusyBox image. The first container fails during runc
+1.2.2 creation. Its descriptor-relative `openat2` call for `cgroup.freeze`
+receives `EOPNOTSUPP`. For cgroup v2, runc requests `RESOLVE_BENEATH` together
+with `RESOLVE_NO_XDEV`, `RESOLVE_NO_MAGICLINKS` and `RESOLVE_NO_SYMLINKS`.
+The package list and serial output are in `docker-staging/packages` and
+`docker-native-serial.log` in the same evidence directory.
+[runc cgroup file lookup](https://github.com/opencontainers/runc/blob/v1.2.2/libcontainer/cgroups/file.go)
+
+### Administrator-provisioned user namespace ID ranges
+
+An initial-namespace writer with effective `CAP_SETUID` or `CAP_SETGID` can
+install up to five extents in the corresponding map of a direct child user
+namespace. Each line of `/proc/<pid>/uid_map` or `gid_map` gives the inside
+start, parent start and length. One write from offset zero publishes the
+complete map. Local and parent ranges must be disjoint within their
+respective ID spaces. A range cannot contain the all-ones ID, which
+remains reserved. Mapping parent UID 0 requires `CAP_SETFCAP`. The writer
+must deny `setgroups` before publishing the GID map.
+
+Ordinary namespace owners can still map a single effective UID or GID.
+Nested maps resolve that ID through the immediate parent's extents.
+Ownership APIs translate across the full ranges and still report 65534
+for unmapped owners. The maps share the user namespace's allocation and
+are immutable after publication. Subordinate-ID account delegation through
+`/etc/subuid` and `/etc/subgid`, stock `newuidmap` and `newgidmap`, and
+arbitrary credential switching within a child namespace remain open.
+
+The V `userns` fixture checks authorization, malformed and empty writes,
+overlapping and overflowing ranges, atomic publication, ownership at
+range boundaries, and translation across a nested namespace. The AArch64
+HVF and x86-64 TCG Vinix guests passed all 25 administrator-map checks and
+14 child checks. The existing single-ID, 100-cycle slab retention and
+`fsuid` suites also passed. The same guest ELF per architecture passed
+23 administrator-map checks and 14 child checks on Linux 6.12.51. The Linux
+reference skips the five-extent ceiling and mandatory GID setup checks.
+
+The Vinix builds use base `9dcbb2088` and the range-map change. Build logs,
+guest receipts, probe ELFs, serial output and kernel hashes are in
+`~/.local/state/vinix/section17-user-maps.yuaW64/qualified`.
+
+### Confined openat2 BENEATH paths
+
+`openat2` supports `RESOLVE_BENEATH` for existing paths when the caller also
+requests `RESOLVE_NO_XDEV` and `RESOLVE_NO_SYMLINKS`. This is the flag set
+runc uses for cgroup v2 files. Lookup stays within the directory descriptor's
+mount and rejects absolute paths or a `..` component beyond the directory
+with `EXDEV`. An `O_PATH|O_NOFOLLOW` descriptor can name a final symlink
+without following it. Rename and mount writers serialize with the scoped
+lookup, and the resolved node is pinned through open. BENEATH combinations
+that request creation or permit crossing mounts return `EOPNOTSUPP`. The procfs
+profile below supports following synthetic aliases within the same procfs
+root. [Linux pathname lookup](https://www.kernel.org/doc/html/latest/filesystems/path-lookup.html#resolution-restriction-flags)
+
+The same static `open` probe per architecture passed the BENEATH checks on
+Linux 6.12.51 and the AArch64 HVF and x86-64 TCG Vinix builds. It checks
+readable and writable descriptors, legal `..` inside the directory, absolute
+paths, leaving the directory, nested mounts, missing paths and final links.
+The Vinix checks also confirm creation is refused without creating a file.
+The earlier AArch64 kernel returned `EOPNOTSUPP` for the first existing-file
+open. The full native `open` regression passes on both architectures.
+
+With this lookup enabled, the Docker smoke reaches runc's `init` re-exec.
+Vinix returns `ETXTBSY` for `/proc/self/fd/6`, which names the cloned runc
+executable passed to the child. The BusyBox command still does not run.
+The package versions and daemon configuration are the same as the earlier
+Docker smoke. [runc init descriptor](https://github.com/opencontainers/runc/blob/v1.2.2/libcontainer/container_linux.go#L443-L535)
+
+Build and guest evidence is retained alongside the ownership evidence, with
+the Docker run in `beneath-docker-final-serial.log`. SHA-256 of
+`beneath.sha256` is
+`49f70adc575864153527ce5882bf79b0949ba56a9a0bceffb0c4e5db90242e09`.
+
+### Confined procfs aliases
+
+A procfs root descriptor supports `RESOLVE_BENEATH|RESOLVE_NO_XDEV|RESOLVE_NO_MAGICLINKS`
+for existing paths through its synthetic `self` and `thread-self` aliases.
+The kernel uses the original descriptor boundary and mount context while
+resolving the generated relative target. The existing procfs lookup locks,
+access checks and final node pin apply. `RESOLVE_NO_SYMLINKS` still rejects
+following the aliases. The alias profile rejects generic symlink walks.
+
+The `open` suite passed on AArch64 Vinix under HVF and x86-64 Vinix under
+TCG, from `c4dbe7bd23971678e7c17de0fb6312bdda948bdb` plus this change. It
+checks the exact `thread-self/fd/` descriptor against its numeric task
+directory, `self/fd/`, the original boundary after alias resolution and
+magic-link and no-follow behavior. It also passed the earlier BENEATH and
+open ABI checks. The identical probe ELFs passed the applicable reference
+checks on AArch64 Ubuntu Linux `6.8.0-147-generic` and x86-64 Alpine Linux
+`6.12.51-0-virt`. Independent ISO readback matched the kernel and probe on
+both native boot images.
+
+The AArch64 candidate also advanced stock signed runc 1.2.2 past its prior
+confined procfs lookup. This candidate returned `ENOSYS` at
+`bpf_prog_query(BPF_CGROUP_DEVICE)`. The later
+[cgroup device qualification](../tests/development/oci.md#cgroup-device-policy-qualification)
+completed the signed runtime lifecycle on AArch64 and x86-64 with an
+enforced device policy.
+
+The qualification bundle is retained at
+`/Users/alex/.local/state/vinix/section17-proc-resolve.oEV1wK`. All 33 entries
+in `SHA256SUMS` verified. The manifest SHA-256 is
+`13ef042576ba903aa3561ad321a8cbab4e794f1df6a3ef4186a0e3480ca1c188`.

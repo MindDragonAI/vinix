@@ -6,9 +6,9 @@
 module main
 
 import os
-import ui2
+import ui
 
-fn clock_test_element(root ui2.Element, id string) ?ui2.Element {
+fn clock_test_element(root ui.Element, id string) ?ui.Element {
 	if root.id == id {
 		return root
 	}
@@ -81,7 +81,7 @@ fn test_date_time_settings_controls_update_desktop_preferences() {
 	assert SettingsCategory.date_time.title() == 'Date & Time'
 	assert settings_categories.index(SettingsCategory.date_time) >= 0
 
-	mut root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	mut root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	format_24 := clock_test_element(root, '${settings_action_clock_format}0') or {
 		panic('missing 24-hour clock choice')
 	}
@@ -94,10 +94,10 @@ fn test_date_time_settings_controls_update_desktop_preferences() {
 	weekday_show := clock_test_element(root, '${settings_action_clock_weekday}0') or {
 		panic('missing show-weekday choice')
 	}
-	assert format_24.box.bg == app_accent
-	assert seconds_show.box.bg == app_accent
-	assert date_show.box.bg == app_accent
-	assert weekday_show.box.bg == app_accent
+	assert format_24.box.bg == control_chosen_face
+	assert seconds_show.box.bg == control_chosen_face
+	assert date_show.box.bg == control_chosen_face
+	assert weekday_show.box.bg == control_chosen_face
 
 	app.handle('${settings_action_clock_format}1') or { panic(err) }
 	app.handle('${settings_action_clock_seconds}1') or { panic(err) }
@@ -108,7 +108,7 @@ fn test_date_time_settings_controls_update_desktop_preferences() {
 	assert !desktop.settings.clock_show_date
 	assert !desktop.settings.clock_show_weekday
 
-	root = app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	root = app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	format_12 := clock_test_element(root, '${settings_action_clock_format}1') or {
 		panic('missing 12-hour clock choice')
 	}
@@ -121,10 +121,10 @@ fn test_date_time_settings_controls_update_desktop_preferences() {
 	weekday_hide := clock_test_element(root, '${settings_action_clock_weekday}1') or {
 		panic('missing hide-weekday choice')
 	}
-	assert format_12.box.bg == app_accent
-	assert seconds_hide.box.bg == app_accent
-	assert date_hide.box.bg == app_accent
-	assert weekday_hide.box.bg == app_accent
+	assert format_12.box.bg == control_chosen_face
+	assert seconds_hide.box.bg == control_chosen_face
+	assert date_hide.box.bg == control_chosen_face
+	assert weekday_hide.box.bg == control_chosen_face
 }
 
 fn test_date_time_settings_actions_save_and_restore() {

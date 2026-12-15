@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module rtl8169
 
@@ -15,6 +17,7 @@ __global (
 	ephy        [32]u16
 	eri         [256]u32
 	fail_port   u64 = 0xffff
+	fail_eri    u32 = 0xffff
 	stuck_reset bool
 	phy_writes  int
 	tx_kicks    int
@@ -88,6 +91,8 @@ fn write32(port u64, command u32) {
 		reg := (command & 0xfff) / 4
 		if command & 0x80000000 != 0 {
 			eri[reg] = read32(0x70)
+			raw_write32(port, 0)
+		} else if command & 0xfff == fail_eri {
 			raw_write32(port, 0)
 		} else {
 			raw_write32(0x70, eri[reg])

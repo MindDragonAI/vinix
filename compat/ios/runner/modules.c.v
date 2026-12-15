@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Native app-bundled Mach-O libraries; no host Apple library is loaded.
 module main
 
@@ -15,6 +16,8 @@ mut:
 	initializers []u64
 	visiting     bool
 	dyld_published bool
+	thread_self_thunks []InlineThreadSelf
+	thread_self_prefix usize
 }
 
 struct ModuleRuntime {
@@ -26,6 +29,7 @@ mut:
 	binding  int
 	bytes    u64
 	auditing bool
+	probe_no_ads bool
 	dyld_add []u64
 	dyld_remove []u64
 	dyld_retiring bool
@@ -152,15 +156,12 @@ fn module_dependencies(index int, depth int) ! {
 				return error('iOS: loaded library span exceeds limit')
 			}
 			mapping := if module_runtime.auditing {
-				unsafe { voidptr(1) }
+				InlineSelfMapping{base: 1}
 			} else {
-				C.mmap(unsafe { nil }, usize(layout.size), C.PROT_READ | C.PROT_WRITE, C.MAP_PRIVATE | C.MAP_ANONYMOUS, -1, 0)
-			}
-			if mapping == unsafe { voidptr(-1) } {
-				return error('iOS: cannot allocate library mapping')
+				inline_self_map(image, layout)!
 			}
 			target = module_runtime.modules.len
-			module_runtime.modules << &LoadedModule{ image: image, layout: layout, base: u64(mapping), path: path.clone() }
+			module_runtime.modules << &LoadedModule{ image: image, layout: layout, base: mapping.base, thread_self_prefix: mapping.prefix, path: path.clone() }
 			module_runtime.lookup_order << ModuleProvider{index: target}
 			module_runtime.paths[path] = target
 			module_runtime.bytes += layout.size
@@ -198,6 +199,14 @@ fn module_symbol(owner_index int, library string, symbol string) !u64 {
 }
 
 fn module_bind_symbol(library string, symbol string) !u64 {
+	// Diagnostic execution only: retain strict import audits and dynamic lookup.
+	// Do not manufacture an ad class or silently ignore other missing imports.
+	if module_runtime.probe_no_ads && !module_runtime.auditing
+		&& library == '/System/Library/Frameworks/StoreKit.framework/StoreKit'
+		&& symbol == '_OBJC_CLASS_$_SKAdNetwork' {
+		eprintln('iOS DIAGNOSTIC PROBE: binding ${library} ${symbol} to nil')
+		return 0
+	}
 	return module_symbol(module_runtime.binding, library, symbol)
 }
 
@@ -205,6 +214,7 @@ fn module_bind_all() ! {
 	for index in module_runtime.order {
 		module_runtime.binding = index
 		loaded := module_runtime.modules[index]
+		if ios_runtime.trace { eprintln('iOS startup: binding ${loaded.path}') }
 		fixups := loaded.image.plan_fixups_with_lazy(loaded.layout, loaded.base, module_bind_symbol, lazy_symbol) or {
 			return error('iOS: linking ${loaded.path}: ${err}')
 		}
@@ -218,9 +228,11 @@ fn module_bind_all() ! {
 			value := fixup.value
 			unsafe { C.memcpy(voidptr(loaded.base + fixup.offset), &value, 8) }
 		}
+		if ios_runtime.trace { eprintln('iOS startup: registering Objective-C metadata for ${loaded.path}') }
 		objc_register_image(loaded.image, loaded.layout, loaded.base)!
 		module_runtime.modules[index].initializers = image_initializers(loaded)!
 		image_tls_prepare(loaded)!
+		inline_self_prepare(mut module_runtime.modules[index])!
 	}
 	module_runtime.binding = 0
 	lazy_seal()!
@@ -247,9 +259,10 @@ fn modules_stop() {
 	defer { dyld_callbacks_unlock() }
 	dyld_images_retire()
 	for index, loaded in module_runtime.modules {
+		inline_self_stop(mut module_runtime.modules[index])
 		if index != 0 {
 			if !module_runtime.auditing {
-				C.munmap(unsafe { voidptr(loaded.base) }, usize(loaded.layout.size))
+				C.munmap(unsafe { voidptr(loaded.base - u64(loaded.thread_self_prefix)) }, usize(loaded.layout.size) + loaded.thread_self_prefix)
 			}
 			module_image_free(loaded.image)
 		}

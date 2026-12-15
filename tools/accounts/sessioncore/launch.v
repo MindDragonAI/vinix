@@ -30,15 +30,52 @@ pub:
 // Say who is at the machine, for the authentication service's `session`
 // rule; '' when nobody is.
 pub fn mark_active(uid string) {
-	os.mkdir_all(os.dir(active_file), mode: 0o755) or {}
+	os.mkdir_all('/run/vinix/session', mode: 0o755) or { discard_manager_error(err) }
 	if uid == '' {
-		os.rm(active_file) or {}
+		os.rm(active_file) or { discard_manager_error(err) }
 		return
 	}
-	temporary := active_file + '.new'
-	os.write_file(temporary, uid + '\n') or { return }
-	os.chmod(temporary, 0o644) or {}
-	os.rename(temporary, active_file) or {}
+	temporary := '/run/vinix/session/active.new'
+	text := uid + '\n'
+	defer { unsafe { text.free() } }
+	os.write_file(temporary, text) or {
+		discard_manager_error(err)
+		return
+	}
+	os.chmod(temporary, 0o644) or { discard_manager_error(err) }
+	os.rename(temporary, active_file) or { discard_manager_error(err) }
+}
+
+// Keep one owned copy of each inherited entry. os.environ() also allocates
+// a map, keys and values, which are unnecessary in a long-lived manager.
+fn inherited_environment() []string {
+	entries := unsafe { &&char(voidptr(C.environ)) }
+	mut count := 0
+	for unsafe { entries[count] } != unsafe { nil } { count++ }
+	mut result := []string{cap: count}
+	for index in 0 .. count {
+		entry := unsafe { cstring_to_vstring(entries[index]) }
+		unsafe { result.push_many(&entry, 1) }
+	}
+	return result
+}
+
+// The child writes a positive u32 and a newline in one pipe write. Decode
+// without slices or temporary strings in the manager, and refuse truncation,
+// overflow and trailing bytes rather than accepting a partial session id.
+fn reported_session(bytes &u8, length int) u32 {
+	if length < 2 || length > 11 || unsafe { bytes[0] } == `0`
+		|| unsafe { bytes[length - 1] } != `\n` {
+		return 0
+	}
+	mut value := u64(0)
+	for index in 0 .. length - 1 {
+		digit := unsafe { bytes[index] }
+		if digit < `0` || digit > `9` { return 0 }
+		value = value * 10 + u64(digit - `0`)
+		if value > u64(0xffffffff) { return 0 }
+	}
+	return u32(value)
 }
 
 // What a login was made with, to be handed to one program of the session
@@ -102,7 +139,7 @@ fn run_unlock_helper(unlock Unlock, environment []string) {
 	}
 	C.close(line[0])
 	C.close(ready[1])
-	C.write(line[1], unlock.secret.data, usize(unlock.secret.len))
+	C.write(line[1], unlock.secret.data, uint(unlock.secret.len))
 	C.write(line[1], c'\n', 1)
 	C.close(line[1])
 	if first > 0 {
@@ -125,16 +162,27 @@ fn run_unlock_helper(unlock Unlock, environment []string) {
 // (and is told of in VINIX_SESSION_FD): its line to whoever started it.
 // Returns once the child has become a login, before it has become the user.
 pub fn start(db accountcore.Database, user accountcore.User, argv []string, at_seat bool, control int, unlock Unlock) !Started {
-	return start_profile(db, user, argv, at_seat, control, unlock, false)
+	return start_profile(db, user, argv, []string{}, at_seat, control, unlock, false)
+}
+
+fn start_fallback(db accountcore.Database, user accountcore.User, argv []string, fallback []string, at_seat bool, control int, unlock Unlock) !Started {
+	return start_profile(db, user, argv, fallback, at_seat, control, unlock, false)
 }
 
 // The same login attribution and checked identity transition, without any
 // supplementary account groups. This profile does not take the display seat.
 pub fn start_isolated(db accountcore.Database, user accountcore.User, argv []string) !Started {
-	return start_profile(db, user, argv, false, -1, Unlock{}, true)
+	return start_profile(db, user, argv, []string{}, false, -1, Unlock{}, true)
 }
 
-fn start_profile(db accountcore.Database, user accountcore.User, argv []string, at_seat bool, control int, unlock Unlock, isolated bool) !Started {
+// A single account-service bootstrap, consumed before the package sandbox.
+// This does not take the seat or retain supplementary account memberships.
+pub fn start_isolated_control(db accountcore.Database, user accountcore.User, argv []string, control int) !Started {
+	if control < 3 { return error('isolated bootstrap requires a private descriptor') }
+	return start_profile(db, user, argv, []string{}, false, control, Unlock{}, true)
+}
+
+fn start_profile(db accountcore.Database, user accountcore.User, argv []string, fallback []string, at_seat bool, control int, unlock Unlock, isolated bool) !Started {
 	if !accountcore.is_person(user) && user.name != 'greeter' {
 		return error('${user.name} is not an account sessions are for')
 	}
@@ -142,11 +190,10 @@ fn start_profile(db accountcore.Database, user accountcore.User, argv []string, 
 		return error('an isolated session requires an ordinary account and group')
 	}
 	make_runtime_directory(user)!
-	mut inherited := []string{}
-	for name, value in os.environ() {
-		inherited << '${name}=${value}'
-	}
+	inherited := inherited_environment()
+	defer { unsafe { inherited.free() } }
 	mut environment := session_environment(user, inherited)
+	defer { unsafe { environment.free() } }
 	if control >= 0 {
 		environment << 'VINIX_SESSION_FD=3'
 	}
@@ -174,11 +221,12 @@ fn start_profile(db accountcore.Database, user accountcore.User, argv []string, 
 			}
 		}
 		number := session.str() + '\n'
-		C.write(report[1], number.str, usize(number.len))
+		C.write(report[1], number.str, uint(number.len))
 		C.close(report[1])
 		if control >= 0 && control != 3 {
-			C.dup2(control, 3)
+			if C.dup2(control, 3) != 3 { C._exit(126) }
 		}
+		if control >= 0 && C.fcntl(3, C.F_SETFD, 0) != 0 { C._exit(126) }
 		if isolated {
 			become_isolated(user) or {
 				eprintln('vinix-session: ${err.msg()}')
@@ -193,15 +241,17 @@ fn start_profile(db accountcore.Database, user accountcore.User, argv []string, 
 		// As the account, and before its first program: the store is open
 		// by the time anything asks it.
 		run_unlock_helper(unlock, environment)
-		exec_as(user, argv, environment, control >= 0)
+		retire_login_password(unlock.secret)
+		exec_as_fallback(user, argv, fallback, environment, control >= 0)
 		eprintln('vinix-session: cannot run ${argv[0]}')
 		C._exit(127)
 	}
 	C.close(report[1])
-	mut digits := []u8{len: 16}
-	got := C.read(report[0], digits.data, 16)
+	mut digits := [16]u8{}
+	mut got := C.read(report[0], &digits[0], 16)
+	for got < 0 && C.errno == C.EINTR { got = C.read(report[0], &digits[0], 16) }
 	C.close(report[0])
-	session := if got > 0 { u32(digits[..got].bytestr().trim_space().u64()) } else { u32(0) }
+	session := reported_session(&digits[0], int(got))
 	if session == 0 {
 		// The child could not become a login and has said why.
 		wait(child)

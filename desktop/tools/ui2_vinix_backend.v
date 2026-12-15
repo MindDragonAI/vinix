@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // A headless ui2 backend for applications hosted by the Vinix compositor.
 // It deliberately lives outside the ui2 checkout: staging adds it to a
-// disposable module overlay, leaving the user's ~/code/ui2 tree untouched.
+// disposable module overlay, leaving the user's ~/code/ui tree untouched.
 @[has_globals]
-module ui2
+module ui
 
 import math.bits
 import os
@@ -15,6 +15,34 @@ const vinix_request_header_size = 152
 const vinix_response_header_size = 144
 const vinix_state_size = 132
 const vinix_max_payload = 16 * 1024 * 1024
+const vinix_extended_physical_keys = u32(1024)
+
+// Client-side decorations are opt-in. Set this before run_window; use the
+// scoped actions below for controls and a draggable_view for the title area.
+pub const window_action_close = 'ui2.window.close'
+pub const window_action_minimize = 'ui2.window.minimize'
+pub const window_action_maximize = 'ui2.window.maximize'
+pub const window_action_move = 'ui2.window.move'
+
+__global vinix_window_decorated = true
+
+pub fn set_window_decorated(decorated bool) {
+	vinix_window_decorated = decorated
+}
+
+fn vinix_window_hello(title string) []u8 {
+	mut hello := [u8(`V`), `E`, `X`, `T`]
+	has_title := title.len > 0 && title.len <= 128
+	mut features := u32(4)
+	if has_title { features |= 512 }
+	if voidptr(vinix_physical_key_handler) != unsafe { nil } {
+		features |= vinix_extended_physical_keys
+	}
+	vinix_put_u32(mut hello, features)
+	vinix_put_u32(mut hello, if vinix_window_decorated { u32(0) } else { u32(1) })
+	if has_title { vinix_put_string(mut hello, title) }
+	return hello
+}
 
 enum VinixCommand as u8 {
 	build = 1
@@ -23,6 +51,7 @@ enum VinixCommand as u8 {
 	poll
 	pointer
 	close
+	physical_key = 11
 }
 
 struct VinixTarget {
@@ -55,6 +84,8 @@ __global vinix_build_handler = BuildFn(unsafe { nil })
 __global vinix_event_handler = EventFn(unsafe { nil })
 __global vinix_key_handler = KeyFn(unsafe { nil })
 __global vinix_key_event_handler = KeyEventFn(unsafe { nil })
+pub type VinixPhysicalKeyFn = fn (string, string) bool
+__global vinix_physical_key_handler = VinixPhysicalKeyFn(unsafe { nil })
 __global vinix_scroll_handler = ScrollFn(unsafe { nil })
 __global vinix_drop_handler = DropFn(unsafe { nil })
 __global vinix_width = 800
@@ -82,6 +113,8 @@ __global vinix_toggle_groups = map[string]string{}
 __global vinix_scroll_values = map[string]f64{}
 __global vinix_key_consumed = false
 __global vinix_refresh_requested = true
+pub type VinixPollFn = fn () bool
+__global vinix_poll_handler = VinixPollFn(unsafe { nil })
 
 fn vinix_put_u8(mut out []u8, value u8) {
 	out << value
@@ -131,15 +164,18 @@ fn vinix_read_exact(fd int, count int) ?[]u8 {
 	if fd < 0 || count < 0 {
 		return none
 	}
-	mut result := []u8{cap: count}
-	for result.len < count {
-		chunk, read := os.fd_read(fd, count - result.len)
-		if read <= 0 {
+	result := []u8{len: count}
+	mut done := 0
+	for done < count {
+		n := int(C.read(fd, unsafe { &u8(result.data) + done }, uint(count - done)))
+		if n < 0 && C.errno == C.EINTR {
+			continue
+		}
+		if n <= 0 {
+			unsafe { result.free() }
 			return none
 		}
-		for byte in chunk.bytes() {
-			result << byte
-		}
+		done += n
 	}
 	return result
 }
@@ -147,7 +183,7 @@ fn vinix_read_exact(fd int, count int) ?[]u8 {
 fn vinix_write_all(fd int, data []u8) {
 	mut done := 0
 	for done < data.len {
-		written := int(C.write(fd, unsafe { &data.data[done] }, usize(data.len - done)))
+		written := int(C.write(fd, unsafe { &u8(data.data) + done }, uint(data.len - done)))
 		if written > 0 {
 			done += written
 			continue
@@ -180,6 +216,7 @@ fn vinix_default_state() []u8 {
 
 fn vinix_send_response(fd int, ok bool, state []u8, payload []u8) {
 	mut header := []u8{cap: vinix_response_header_size}
+	defer { unsafe { header.free() } }
 	vinix_put_u32(mut header, vinix_app_magic)
 	vinix_put_u8(mut header, vinix_app_version)
 	vinix_put_u8(mut header, if ok { u8(0) } else { u8(1) })
@@ -386,7 +423,7 @@ fn vinix_runtime_element(element Element, off_x f64, off_y f64) Element {
 	mut slider_value_ := element.value
 	mut focused := element.focused
 	mut text_selection := element.text_selection
-	// ui2.text() also exposes labels and buttons. Several examples use that
+	// ui.text() also exposes labels and buttons. Several examples use that
 	// lookup to verify or coordinate their declarative tree, not only inputs.
 	if element.id.len > 0 && element.kind !in [.text_field, .text_area, .dropdown] {
 		vinix_text_values[element.id] = element.text.clone()
@@ -832,23 +869,23 @@ fn vinix_handle_key(input string) {
 }
 
 fn vinix_serve(request_fd int, response_fd int) {
-	mut state := vinix_default_state()
-	vinix_send_response(response_fd, true, state, []u8{})
 	vinix_running = true
 	for vinix_running {
 		header := vinix_read_exact(request_fd, vinix_request_header_size) or { break }
+		defer { unsafe { header.free() } }
 		if vinix_take_u32(header, 0) != vinix_app_magic || header[4] != vinix_app_version {
 			break
 		}
 		command_value := header[5]
 		width := vinix_take_i32(header, 8)
 		height := vinix_take_i32(header, 12)
-		state = header[16..16 + vinix_state_size].clone()
+		state := unsafe { header[16..16 + vinix_state_size] }
 		payload_length := int(vinix_take_u32(header, 16 + vinix_state_size))
 		if payload_length < 0 || payload_length > vinix_max_payload {
 			break
 		}
 		payload := vinix_read_exact(request_fd, payload_length) or { break }
+		defer { unsafe { payload.free() } }
 		command := unsafe { VinixCommand(command_value) }
 		match command {
 			.build {
@@ -866,6 +903,7 @@ fn vinix_serve(request_fd int, response_fd int) {
 				mut encoded := []u8{cap: 16 * 1024}
 				vinix_encode_element(root, mut encoded)
 				vinix_send_response(response_fd, true, state, encoded)
+				unsafe { encoded.free() }
 			}
 			.handle {
 				vinix_handle_action(payload.bytestr())
@@ -875,12 +913,29 @@ fn vinix_serve(request_fd int, response_fd int) {
 				vinix_handle_key(payload.bytestr())
 				vinix_send_response(response_fd, true, state, []u8{})
 			}
+			.physical_key {
+				separator := payload.index(u8(0))
+				if separator > 0 && voidptr(vinix_physical_key_handler) != unsafe { nil } {
+					record := unsafe { tos(&payload[0], separator) }
+					legacy := if separator + 1 < payload.len {
+						unsafe { tos(&payload[separator + 1], payload.len - separator - 1) }
+					} else {
+						''
+					}
+					if !vinix_physical_key_handler(record, legacy) && legacy.len > 0 {
+						vinix_handle_key(legacy)
+					}
+				}
+				vinix_send_response(response_fd, true, state, []u8{})
+			}
 			.poll {
-				vinix_send_response(response_fd, true, state, [u8(if vinix_refresh_requested {
-					1
+				changed := if voidptr(vinix_poll_handler) != unsafe { nil } {
+					vinix_poll_handler()
 				} else {
-					0
-				})])
+					false
+				}
+				flag := u8(changed || vinix_refresh_requested)
+				vinix_send_response(response_fd, true, state, unsafe { (&flag).vbytes(1) })
 			}
 			.pointer {
 				if payload.len == 28 {
@@ -926,8 +981,8 @@ pub fn run(build_fn BuildFn, event_fn EventFn) {
 	run_window('App', 800, 600, build_fn, event_fn)
 }
 
-pub fn run_window(_title string, width int, height int, build_fn BuildFn, event_fn EventFn) {
-	run_window_with_min_size(_title, width, height, 0, 0, build_fn, event_fn)
+pub fn run_window(title string, width int, height int, build_fn BuildFn, event_fn EventFn) {
+	run_window_with_min_size(title, width, height, 0, 0, build_fn, event_fn)
 }
 
 fn run_window_with_min_size(title string, width int, height int, _min_width int, _min_height int,
@@ -939,8 +994,15 @@ fn run_window_with_min_size(title string, width int, height int, _min_width int,
 	configure_animation_driver(request_refresh, false)
 	publish_menu_context(event_fn, title, unsafe { nil })
 	request_fd, response_fd := vinix_process_fds() or {
-		eprintln('ui2: this headless application must be launched by Vinix')
+		eprintln('ui: this headless application must be launched by Vinix')
 		return
+	}
+	initial_state := vinix_default_state()
+	hello := vinix_window_hello(title)
+	vinix_send_response(response_fd, true, initial_state, hello)
+	unsafe {
+		initial_state.free()
+		hello.free()
 	}
 	vinix_serve(request_fd, response_fd)
 }
@@ -953,6 +1015,10 @@ pub fn request_refresh() {
 	vinix_refresh_requested = true
 }
 
+pub fn set_vinix_poll_handler(handler VinixPollFn) {
+	vinix_poll_handler = handler
+}
+
 pub fn refresh_element(_id string, _element Element) {
 	vinix_refresh_requested = true
 }
@@ -963,6 +1029,12 @@ pub fn on_key(handler KeyFn) {
 
 pub fn on_key_event(handler KeyEventFn) {
 	vinix_key_event_handler = handler
+}
+
+// The handler receives one Kitty record plus the text for the legacy UI
+// editor. Returning false lets the backend handle the legacy input.
+pub fn on_vinix_physical_key(handler VinixPhysicalKeyFn) {
+	vinix_physical_key_handler = handler
 }
 
 pub fn on_scroll(handler ScrollFn) {

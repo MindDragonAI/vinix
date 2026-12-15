@@ -17,6 +17,7 @@ that boot a kernel are in [`tests/accounts`](../tests/accounts/README.md).
 | `vinix-account` | root | The administrator's tool: accounts every system has, add, remove, lock, password, administrator on/off. No authentication of its own. |
 | `vinix-authd` | root | The authentication service: the one reader of `/etc/shadow` and the one way from an account to something done as root. |
 | `vinix-auth` | anyone | Asks the service from a terminal or a script. |
+| `sudo` | anyone | Asks the service to run a command as root for an authenticated administrator. |
 | `vinix-session` | root | Turns a root process into a person's: `run USER COMMAND`, a login prompt on the console, and the session manager. |
 | `vinix-system` | root | The privileged halves of what a desktop does for the person at it: power off, restart, sleep, host name. |
 
@@ -97,10 +98,11 @@ not exist costs a guesser the same time as one that does.
 
 `vinix-authd` listens on `/run/vinix/auth.sock`, which anyone may connect
 to. The kernel says who is on the other end (`SO_PEERCRED`); the request
-cannot. One connection is one request and one reply, handled in a process of
-its own that exits afterwards. A request has ten seconds to arrive and 150
-to finish; at most 16 are in progress at once and four from one user, and
-what is over that is refused, not queued.
+cannot. A worker process handles each connection. The request must arrive
+within ten seconds. Authentication and fixed actions have a 150-second budget.
+An authenticated `sudo` command can run until it exits or the client
+disconnects. The service accepts up to 16 concurrent requests, with up to four
+per user.
 
 | Request | Who may | Answer |
 | --- | --- | --- |
@@ -109,6 +111,7 @@ what is over that is refused, not queued.
 | `change password` | Their own account, with the old password; root without | Done, or why the new password will not do. |
 | `describe` | anyone | What an action is, and whether this caller could run it and would need a password. |
 | `run` | See below | The action's exit status and the first 32 KiB of what it printed. |
+| `sudo` | An administrator with their own password, or root | Streams the command's input and output and returns its exit status. |
 
 ### Actions
 
@@ -165,6 +168,29 @@ file.
 Every decision is a line in `/var/log/vinix/auth.log` (mode 0600): the
 time, the caller's pid and uid, what was asked, and what came of it. No
 password is ever written there.
+
+### Running a command with sudo
+
+Use `sudo command [argument ...]` to run a command as root. `sudo` prompts
+on the controlling terminal with echo disabled. It checks the administrator's
+own account password on every invocation and shares the login throttle. Root
+can use `sudo` without a password while the system authentication service is
+running.
+
+- `sudo -S command` reads one password line from standard input and leaves
+  the remaining input for the command.
+- `sudo -n command` fails when a password is required.
+- `sudo -u root -- command` selects root explicitly and ends option parsing.
+
+The command inherits the working directory and standard input, output, and
+error streams. Bare names are resolved using
+`/usr/sbin:/usr/bin:/sbin:/bin`. The service sets a root environment with
+`HOME=/root` and `SUDO_USER`, `SUDO_UID`, and `SUDO_GID` for the caller. It
+also passes a validated `TERM` when present. The command runs in its own
+process session. Programs that require a controlling terminal for job control
+cannot use that facility through `sudo`. The log records the command name and
+outcome. The CLI supports the root target and uses `wheel` membership as its
+authorization policy.
 
 ## Sessions
 
@@ -251,10 +277,34 @@ restarted. The requests are frames of the authentication service's format;
 `sessioncore/manager.v` lists them.
 
 The programs the manager starts are arguments (`--greeter`, `--desktop`), by
-default `vinix-desktop --greeter` and `vinix-desktop`. **Neither exists in
-that form yet**: the desktop has no login screen and has never run as
-anything but root. The manager is tested with stand-ins that speak its
-protocol and write down what they see.
+default `vinix-desktop --greeter` and `vinix-desktop`. The desktop can now run
+as an ordinary account: its native qualification covers private account
+runtime directories, broker and framebuffer access, and an installed
+application across reboot. Normal desktop init now starts
+`vinix-session graphical --desktop /usr/bin/vinix-desktop` (or its selected
+GPU build). This root supervisor imports a valid existing registration, or
+runs the exclusive registration screen when there is no person account,
+then starts the authentication service and manager. After creating the first
+account, setup passes the password over a private inherited socket. The
+manager verifies it and starts the new user's ordinary session, including
+the credential store, immediately. On later boots and after switching users
+or logging out, the greeter requests a password. A private root-owned lock
+prevents two graphical supervisors from owning the seat.
+
+The greeter runs as its own account and exposes login controls.
+It sends bounded requests over inherited descriptor 3 after checking the root
+peer and socket type; the descriptor is close-on-exec. Passwords are masked
+and explicitly erased after submission, refusal or cancellation. The ordinary
+desktop's Start menu offers **Switch user** and **Log out** through the same
+manager channel. Power requests also go through the manager.
+
+The [graphical login check](../tests/graphical-login/check.md) drives the real
+registration screen, greeter and ordinary desktop on both architectures. It
+checks wrong-password refusal, stopped sessions on switch, reauthentication
+resuming the same kernel session, complete logout reaping, and a fresh login
+with preserved home data. The fixture directly starts the production manager;
+normal init wiring is built separately. It does not establish a complete
+normal-init, installed-system login qualification.
 
 ### Becoming the account
 
@@ -310,22 +360,17 @@ Five things it found were open and are closed:
 
 ## What is not done
 
-- **The desktop is still root's.** Init starts the compositor and built-in
-  applications as root. [Managed packages](application-distribution.md) can
-  instead use an administrator-selected ordinary account through the isolated
-  application session profile; this does not create a graphical login. The session manager
-  exists and is tested, but nothing starts it: the desktop has no login
-  screen, no lock screen, and has not been taught to live without root
-  (it turns the machine off by signalling init, writes to `/sys` and
-  `/usr/bin`, and keeps its settings in `/root`). Until that is done the
-  accounts protect what runs through `vinix-session`, and nothing else.
+- **Complete installed-system graphical login acceptance remains open.**
+  The default graphical manager, ordinary desktop and login/switch/logout
+  path are implemented, with bounded paired native fixtures. Broader normal
+  init, installed-system, device and recovery workflows still need combined
+  qualification. There is no dedicated lock-screen flow.
 - **A session in the background is stopped**, for the reason given above.
 - **The seat is all or nothing.** Every program of the session at the
   machine can open the display and the pointer. Keeping an application
   from capturing the screen or the keyboard is confinement's job, not the
   seat's.
-- **No `sudo`, `su`, `login` or PAM.** Programs that expect them find
-  nothing; ports that need to elevate have to be taught the service.
+- **No `su`, `login` or PAM.** Use `vinix-session console` for a console login.
 - **The login password and the credential store's are changed separately**
   ([`tools/keyring`](../tools/keyring/README.md#what-it-does-not-do)).
 - **No per-user limits** beyond what a session inherits, no login records

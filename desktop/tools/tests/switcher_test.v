@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module main
 
-import ui2
+import ui
 
 // The window switcher, driven by the exact byte sequences the keyboard drivers
 // send. A terminal has no way to say "Cmd", so these three strings are the
@@ -29,7 +29,7 @@ fn fixture_desktop() Desktop {
 	return desktop
 }
 
-fn switcher_element_named(root ui2.Element, id string) ?ui2.Element {
+fn switcher_element_named(root ui.Element, id string) ?ui.Element {
 	if root.id == id {
 		return root
 	}
@@ -147,6 +147,29 @@ fn test_switcher_tap_raises_the_window_underneath() {
 	desktop.take_switcher_keys(cmd_tab)
 	desktop.take_switcher_keys(cmd_released)
 	assert title_of(desktop, desktop.focus) == 'Three'
+}
+
+fn test_physical_tab_switches_on_the_last_command_or_alt_release() {
+	for modifiers in [[125, 126]!, [56, 100]!] {
+		mut desktop := fixture_desktop()
+		mut keyboard := Keyboard{fd: -1}
+		desktop.pump_physical_key(mut keyboard, modifiers[0], 1)
+		desktop.pump_physical_key(mut keyboard, modifiers[1], 1)
+		desktop.pump_physical_key(mut keyboard, 15, 1) // Tab
+		assert desktop.switcher.active && !desktop.switcher.shown
+		assert desktop.switcher_title() == 'Two'
+		desktop.pump_physical_key(mut keyboard, 15, 2) // Auto-repeat
+		assert desktop.switcher_title() == 'One'
+		desktop.pump_physical_key(mut keyboard, 15, 0)
+		desktop.pump_physical_key(mut keyboard, 42, 1) // Shift
+		desktop.pump_physical_key(mut keyboard, 15, 1)
+		assert desktop.switcher_title() == 'Two'
+		desktop.pump_physical_key(mut keyboard, 15, 0)
+		desktop.pump_physical_key(mut keyboard, modifiers[0], 0)
+		assert desktop.switcher.active && title_of(desktop, desktop.focus) == 'Three'
+		desktop.pump_physical_key(mut keyboard, modifiers[1], 0)
+		assert !desktop.switcher.active && title_of(desktop, desktop.focus) == 'Two'
+	}
 }
 
 // Held down: each further Tab walks on, the list wraps, and Shift walks back.

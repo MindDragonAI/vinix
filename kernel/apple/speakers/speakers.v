@@ -195,6 +195,7 @@ __global (
 	speaker_stream  SpeakerStream
 	speaker_plan    Plan
 	speaker_present = false
+	speaker_handoff = false
 	// For sysrq 't': the service thread, how many times its loop has gone
 	// round, and where the thread inside the driver for a program is.
 	speaker_service      voidptr
@@ -438,7 +439,8 @@ fn dma_channel(mca &devicetree.DTNode, name string, admac_handle u32) ?u32 {
 // Discovery reasons that name a part. The caller frees every reason once it
 // has printed it; interpolating the number would leave its string behind.
 fn numbered(prefix string, index int, suffix string) string {
-	mut text := lib.new_text(prefix.len + suffix.len + 4)
+	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
+	unsafe { *text = lib.new_text(prefix.len + suffix.len + 4) }
 	text.add(prefix)
 	text.add_decimal(index)
 	text.add(suffix)
@@ -446,7 +448,8 @@ fn numbered(prefix string, index int, suffix string) string {
 }
 
 fn named(prefix string, name string, suffix string) string {
-	mut text := lib.new_text(prefix.len + name.len + suffix.len)
+	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
+	unsafe { *text = lib.new_text(prefix.len + name.len + suffix.len) }
 	text.add(prefix)
 	text.add(name)
 	text.add(suffix)
@@ -843,17 +846,20 @@ fn allocate_rings() ?(u64, u64) {
 
 // ---- driver messages ----
 
-fn take_event(mut e [3]i32) bool {
+fn take_event(e &i32) bool {
 	mut s := &speaker_stream
 	s.lock()
-	taken := C.vinix_apple_speakers_take_event(&e[0]) != 0
+	taken := C.vinix_apple_speakers_take_event(e) != 0
 	s.unlock()
 	return taken
 }
 
 fn print_events() {
-	mut e := [3]i32{}
-	for take_event(mut e) {
+	// A stack slot for the C side to fill: passing a fixed-array local by
+	// address moved it to the heap on every service lap, and it was never freed.
+	slot := unsafe { &i32(C.vinix_stack_alloc(3 * sizeof(i32))) }
+	for take_event(slot) {
+		e := unsafe { [slot[0], slot[1], slot[2]]! }
 		code := int(e[0])
 		side := if e[1] == 0 { c'left' } else { c'right' }
 		if code == ev_amp {
@@ -948,6 +954,10 @@ fn service_thread() {
 		katomic.inc(mut &speaker_service_laps)
 		mut s := &speaker_stream
 		s.lock()
+		if speaker_handoff {
+			s.unlock()
+			return
+		}
 		if C.vinix_apple_speakers_wants_start() != 0 {
 			start_locked()
 		}
@@ -968,6 +978,21 @@ fn service_thread() {
 		}
 		sys.nsleep(if flags & service_running != 0 { running_period_ns } else { idle_period_ns })
 	}
+}
+
+pub fn stop_for_warmboot() bool {
+	if !speaker_present { return true }
+	mut s := &speaker_stream
+	s.lock()
+	defer { s.unlock() }
+	if speaker_handoff { return true }
+	C.vinix_apple_speakers_stop()
+	// Reset the owned ADMAC controller so pending descriptors cannot refer
+	// to the old TX and sense buffers after its page tables are discarded.
+	reset := speaker_plan.reset
+	if !pmgr.reset_region(reset.region.base, reset.region.size, reset.offset) { return false }
+	speaker_handoff = true
+	return true
 }
 
 // ---- oss.OssAudioDevice ----
@@ -1014,6 +1039,9 @@ fn nap(ns i64) Nap {
 		unsafe { free(timer) }
 	}
 	event.await_one(mut timer.event, true) or { return pending_signal() }
+	$if apple_speaker_drain_fixture ? {
+		fault_during_speaker_wait(ns)
+	}
 	return .slept
 }
 
@@ -1123,22 +1151,16 @@ fn (mut s SpeakerStream) sync_write(buf voidptr, _loc u64, count u64) ?i64 {
 		}
 		mut length := u32(0)
 		region := C.vinix_apple_speakers_reserve(&length)
-		s.unlock()
 		if length == 0 {
+			s.unlock()
 			if time.monotonic_ns() - last_progress > drain_stall_ns {
 				print('apple-speakers: playback stopped moving\n')
-				s.lock()
-				C.vinix_apple_speakers_commit(0)
-				s.unlock()
 				if done > 0 {
 					return i64(done)
 				}
 				errno.set(errno.eio)
 				return none
 			}
-			s.lock()
-			C.vinix_apple_speakers_commit(0)
-			s.unlock()
 			katomic.store(mut &speaker_caller_phase, phase_write_wait)
 			napped := nap(running_period_ns)
 			katomic.store(mut &speaker_caller_phase, phase_write)
@@ -1167,8 +1189,12 @@ fn (mut s SpeakerStream) sync_write(buf voidptr, _loc u64, count u64) ?i64 {
 		if n > count - done {
 			n = count - done
 		}
+		// Keep the bounded kernel-buffer copy and commit in the same locked
+		// transaction as reserve, so stop and protection cannot retire it.
+		$if apple_speaker_drain_fixture ? {
+			fault_if_write_unlocked(mut s)
+		}
 		unsafe { C.memcpy(voidptr(region), voidptr(u64(buf) + done), n) }
-		s.lock()
 		C.vinix_apple_speakers_commit(u32(n))
 		s.unlock()
 		done += n
@@ -1177,38 +1203,61 @@ fn (mut s SpeakerStream) sync_write(buf voidptr, _loc u64, count u64) ?i64 {
 	return i64(done)
 }
 
-fn (mut s SpeakerStream) wait_until_empty() {
+fn (mut s SpeakerStream) wait_until_empty() ? {
 	katomic.store(mut &speaker_caller_phase, phase_drain)
 	defer {
 		katomic.store(mut &speaker_caller_phase, phase_none)
 	}
 	s.lock()
+	if C.vinix_apple_speakers_faulted() != 0 {
+		s.unlock()
+		errno.set(errno.eio)
+		return none
+	}
 	if C.vinix_apple_speakers_active() == 0 {
 		s.unlock()
 		return
 	}
 	C.vinix_apple_speakers_drain()
 	s.unlock()
+	mut failure := u64(0)
 	start := time.monotonic_ns()
 	for {
 		s.lock()
-		done := C.vinix_apple_speakers_drained() != 0 || C.vinix_apple_speakers_faulted() != 0
+		faulted := C.vinix_apple_speakers_faulted() != 0
+		done := C.vinix_apple_speakers_drained() != 0
 		s.unlock()
+		if faulted {
+			failure = errno.eio
+			break
+		}
 		if done {
 			break
 		}
 		if time.monotonic_ns() - start > drain_stall_ns {
 			print('apple-speakers: drain did not finish\n')
+			failure = errno.etimedout
 			break
 		}
 		if nap(running_period_ns) == .fatal {
+			failure = errno.eintr
 			break
 		}
 	}
-	katomic.store(mut &speaker_caller_phase, phase_drain_tail)
-	nap(drain_tail_ns)
+	if failure == 0 {
+		katomic.store(mut &speaker_caller_phase, phase_drain_tail)
+		if nap(drain_tail_ns) == .fatal { failure = errno.eintr }
+	}
 	katomic.store(mut &speaker_caller_phase, phase_stop)
 	s.lock()
 	C.vinix_apple_speakers_stop()
+	// Protection can trip while the FIFO and amplifiers finish playing.
+	if C.vinix_apple_speakers_faulted() != 0 {
+		failure = errno.eio
+	}
 	s.unlock()
+	if failure != 0 {
+		errno.set(failure)
+		return none
+	}
 }

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Validate the exact kernel/userspace payload required for a native M1 AGX
 # test. This intentionally checks the selected initramfs rather than a host
 # staging tree: only the archive copied to the ESP matters on hardware.
@@ -92,15 +92,29 @@ done
 
 marker="$(tar -xOf "$IMAGE" ./usr/share/vinix/asahi-x11-egl 2>/dev/null || \
     tar -xOf "$IMAGE" usr/share/vinix/asahi-x11-egl 2>/dev/null || true)"
+# The marker names the Mesa release, whose Gallium library must be there.
+MESA_VERSION="${marker#mesa=}"
+MESA_VERSION="${MESA_VERSION%% *}"
 case "$marker" in
     "mesa=25.0.5 "*"drivers="*"asahi"*"platforms="*"surfaceless"*"gbm=enabled"*) ;;
+    # Omarchy's Mesa also brings Honeykrisp, its Vulkan driver, and the loader
+    # that finds it through the ICD file.
+    "mesa="*" source=omacom/mesa@"*" drivers="*"asahi"*" vulkan=asahi "*"platforms="*"surfaceless"*"gbm=enabled"*)
+        for path in usr/lib/libvulkan_asahi.so usr/lib/libvulkan.so.1 \
+            usr/share/vulkan/icd.d/asahi_icd.aarch64.json; do
+            require_path "$path"
+        done
+        ;;
     *)
         echo "error: M1 GPU image has an unexpected Mesa capability marker" >&2
         echo "       found: ${marker:-<missing>}" >&2
         missing=1
+        MESA_VERSION=
         ;;
 esac
-require_path "usr/lib/libgallium-25.0.5.so"
+if [ -n "$MESA_VERSION" ]; then
+    require_path "usr/lib/libgallium-$MESA_VERSION.so"
+fi
 
 driver_metadata="$(tar -tvf "$IMAGE" 2>/dev/null | \
     awk '/(^|\/)asahi_dri\.so( ->|$)/ { print; exit }')"
@@ -144,22 +158,21 @@ if [ -n "$TRIANGLE_SOURCE" ]; then
 fi
 
 if [ "$DESKTOP" -eq 1 ]; then
+    # The desktop and its GPU check. Images no longer ship Firefox or X11:
+    # `pkg install` fetches them on demand, so they are not required here.
     for path in \
-        usr/bin/vinix-desktop-gpu \
-        usr/bin/Xorg \
-        usr/bin/Xvfb \
-        usr/bin/startx \
-        usr/bin/run-firefox; do
+        usr/bin/vinix-desktop \
+        usr/bin/vinix-desktop-mesa \
+        usr/bin/gl-show-frame \
+        usr/bin/gpucheck \
+        usr/share/vinix/actions/gpu-check \
+        usr/bin/gfx-agxcheck \
+        usr/bin/gfx-gpucheck \
+        usr/bin/gfx-gpucheck-mesa; do
         require_path "$path"
     done
-    if grep -Fqx "usr/bin/firefox-esr" "$MANIFEST" && \
-       grep -Fqx "usr/lib/firefox-esr/firefox-esr" "$MANIFEST"; then
-        :
-    elif grep -Fqx "usr/bin/firefox" "$MANIFEST" && \
-         grep -Fqx "usr/lib/firefox/firefox" "$MANIFEST"; then
-        :
-    else
-        echo "error: M1 GPU desktop image has no complete Firefox executable pair" >&2
+    if grep -Fqx "usr/bin/vinix-desktop-gpu" "$MANIFEST"; then
+        echo "error: M1 desktop image still carries the old vinix-desktop-gpu" >&2
         missing=1
     fi
 fi
@@ -194,5 +207,5 @@ if [ "$missing" -ne 0 ]; then
 fi
 
 kind="shell"
-[ "$DESKTOP" -eq 1 ] && kind="desktop + Firefox"
-echo "M1 GPU image preflight: PASS ($kind, Mesa 25.0.5 Asahi)"
+[ "$DESKTOP" -eq 1 ] && kind="desktop"
+echo "M1 GPU image preflight: PASS ($kind, Mesa $MESA_VERSION Asahi)"

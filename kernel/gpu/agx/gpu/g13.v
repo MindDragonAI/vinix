@@ -14,8 +14,11 @@ import gpu.agx.pgtable
 import gpu.agx.event
 import gpu.agx.mmu
 import gpu.agx.render as agxrender
+import gpu.agx.admission
+import drm.syncobj
 import katomic
 import klock
+import memory
 
 pub const g13_queue_channel_vertex = u32(1) << 0
 pub const g13_queue_channel_fragment = u32(1) << 1
@@ -25,96 +28,96 @@ const g13_tvb_max_size = u64(862_322_688)
 const g13_tvb_max_blocks = u32(g13_tvb_max_size / fw.g13_tvb_block_size)
 const g13_tvb_max_blocks_nomemless = g13_tvb_max_blocks / u32(3)
 const g13_tvb_max_pages = g13_tvb_max_blocks * fw.g13_tvb_pages_per_block
+const g13_tvb_initial_blocks = u32(8)
+
+fn write_g13_timestamp_pair(destination voidptr, pair [2]u64) {
+	// Fixed-array parameters lower to C pointers; sizeof(pair) would copy
+	// only one destination on this compiler.
+	unsafe { C.memcpy(destination, &pair[0], sizeof(u64) * 2) }
+}
 
 fn write_g13_timestamp(destination voidptr, v13_5 bool, legacy &fw.G13MicroseqTimestamp,
 	unknown_timestamp_address u64) u64 {
-	unsafe {
-		if v13_5 {
-			value := fw.g13_microseq_timestamp_v13_5(legacy, unknown_timestamp_address)
-			C.memcpy(destination, &value, sizeof(fw.G13MicroseqTimestampV135))
-			return sizeof(fw.G13MicroseqTimestampV135)
-		}
-		C.memcpy(destination, legacy, sizeof(fw.G13MicroseqTimestamp))
+	if v13_5 {
+		value := fw.g13_microseq_timestamp_v13_5(legacy, unknown_timestamp_address)
+		value_ptr := unsafe { voidptr(&value) }
+		unsafe { C.memcpy(destination, value_ptr, sizeof(fw.G13MicroseqTimestampV135)) }
+		return sizeof(fw.G13MicroseqTimestampV135)
 	}
+	unsafe { C.memcpy(destination, legacy, sizeof(fw.G13MicroseqTimestamp)) }
 	return sizeof(fw.G13MicroseqTimestamp)
 }
 
 fn write_g13_start_vertex(destination voidptr, v13_5 bool,
-	legacy &fw.G13MicroseqStartVertex, event_control_buffer u64) u64 {
-	unsafe {
-		if v13_5 {
-			value := fw.g13_microseq_start_vertex_v13_5(legacy, 1, event_control_buffer)
-			C.memcpy(destination, &value, sizeof(fw.G13MicroseqStartVertexV135))
-			return sizeof(fw.G13MicroseqStartVertexV135)
-		}
-		C.memcpy(destination, legacy, sizeof(fw.G13MicroseqStartVertex))
+	legacy &fw.G13MicroseqStartVertex, counter u64, event_control_buffer u64) u64 {
+	if v13_5 {
+		value := fw.g13_microseq_start_vertex_v13_5(legacy, counter, event_control_buffer)
+		value_ptr := unsafe { voidptr(&value) }
+		unsafe { C.memcpy(destination, value_ptr, sizeof(fw.G13MicroseqStartVertexV135)) }
+		return sizeof(fw.G13MicroseqStartVertexV135)
 	}
+	unsafe { C.memcpy(destination, legacy, sizeof(fw.G13MicroseqStartVertex)) }
 	return sizeof(fw.G13MicroseqStartVertex)
 }
 
 fn write_g13_finalize_vertex(destination voidptr, v13_5 bool,
 	legacy &fw.G13MicroseqFinalizeVertex) u64 {
-	unsafe {
-		if v13_5 {
-			value := fw.g13_microseq_finalize_vertex_v13_5(legacy)
-			C.memcpy(destination, &value, sizeof(fw.G13MicroseqFinalizeVertexV135))
-			return sizeof(fw.G13MicroseqFinalizeVertexV135)
-		}
-		C.memcpy(destination, legacy, sizeof(fw.G13MicroseqFinalizeVertex))
+	if v13_5 {
+		value := fw.g13_microseq_finalize_vertex_v13_5(legacy)
+		value_ptr := unsafe { voidptr(&value) }
+		unsafe { C.memcpy(destination, value_ptr, sizeof(fw.G13MicroseqFinalizeVertexV135)) }
+		return sizeof(fw.G13MicroseqFinalizeVertexV135)
 	}
+	unsafe { C.memcpy(destination, legacy, sizeof(fw.G13MicroseqFinalizeVertex)) }
 	return sizeof(fw.G13MicroseqFinalizeVertex)
 }
 
 fn write_g13_start_fragment(destination voidptr, v13_5 bool,
-	legacy &fw.G13MicroseqStartFragment, event_control_buffer u64) u64 {
-	unsafe {
-		if v13_5 {
-			value := fw.g13_microseq_start_fragment_v13_5(legacy, 0, event_control_buffer)
-			C.memcpy(destination, &value, sizeof(fw.G13MicroseqStartFragmentV135))
-			return sizeof(fw.G13MicroseqStartFragmentV135)
-		}
-		C.memcpy(destination, legacy, sizeof(fw.G13MicroseqStartFragment))
+	legacy &fw.G13MicroseqStartFragment, counter u64, event_control_buffer u64) u64 {
+	if v13_5 {
+		value := fw.g13_microseq_start_fragment_v13_5(legacy, counter, event_control_buffer)
+		value_ptr := unsafe { voidptr(&value) }
+		unsafe { C.memcpy(destination, value_ptr, sizeof(fw.G13MicroseqStartFragmentV135)) }
+		return sizeof(fw.G13MicroseqStartFragmentV135)
 	}
+	unsafe { C.memcpy(destination, legacy, sizeof(fw.G13MicroseqStartFragment)) }
 	return sizeof(fw.G13MicroseqStartFragment)
 }
 
 fn write_g13_finalize_fragment(destination voidptr, v13_5 bool,
 	legacy &fw.G13MicroseqFinalizeFragment) u64 {
-	unsafe {
-		if v13_5 {
-			value := fw.g13_microseq_finalize_fragment_v13_5(legacy)
-			C.memcpy(destination, &value, sizeof(fw.G13MicroseqFinalizeFragmentV135))
-			return sizeof(fw.G13MicroseqFinalizeFragmentV135)
-		}
-		C.memcpy(destination, legacy, sizeof(fw.G13MicroseqFinalizeFragment))
+	if v13_5 {
+		value := fw.g13_microseq_finalize_fragment_v13_5(legacy)
+		value_ptr := unsafe { voidptr(&value) }
+		unsafe { C.memcpy(destination, value_ptr, sizeof(fw.G13MicroseqFinalizeFragmentV135)) }
+		return sizeof(fw.G13MicroseqFinalizeFragmentV135)
 	}
+	unsafe { C.memcpy(destination, legacy, sizeof(fw.G13MicroseqFinalizeFragment)) }
 	return sizeof(fw.G13MicroseqFinalizeFragment)
 }
 
 fn write_g13_start_compute(destination voidptr, v13_5 bool,
-	legacy &fw.G13MicroseqStartCompute, flag_address u64, event_control_buffer u64) u64 {
-	unsafe {
-		if v13_5 {
-			value := fw.g13_microseq_start_compute_v13_5(legacy, flag_address, 0,
-				event_control_buffer)
-			C.memcpy(destination, &value, sizeof(fw.G13MicroseqStartComputeV135))
-			return sizeof(fw.G13MicroseqStartComputeV135)
-		}
-		C.memcpy(destination, legacy, sizeof(fw.G13MicroseqStartCompute))
+	legacy &fw.G13MicroseqStartCompute, flag_address u64, counter u64, event_control_buffer u64) u64 {
+	if v13_5 {
+		value := fw.g13_microseq_start_compute_v13_5(legacy, flag_address, counter,
+			event_control_buffer)
+		value_ptr := unsafe { voidptr(&value) }
+		unsafe { C.memcpy(destination, value_ptr, sizeof(fw.G13MicroseqStartComputeV135)) }
+		return sizeof(fw.G13MicroseqStartComputeV135)
 	}
+	unsafe { C.memcpy(destination, legacy, sizeof(fw.G13MicroseqStartCompute)) }
 	return sizeof(fw.G13MicroseqStartCompute)
 }
 
 fn write_g13_finalize_compute(destination voidptr, v13_5 bool,
-	legacy &fw.G13MicroseqFinalizeCompute) u64 {
-	unsafe {
-		if v13_5 {
-			value := fw.g13_microseq_finalize_compute_v13_5(legacy)
-			C.memcpy(destination, &value, sizeof(fw.G13MicroseqFinalizeComputeV135))
-			return sizeof(fw.G13MicroseqFinalizeComputeV135)
-		}
-		C.memcpy(destination, legacy, sizeof(fw.G13MicroseqFinalizeCompute))
+	legacy &fw.G13MicroseqFinalizeCompute, flag_address u64) u64 {
+	if v13_5 {
+		value := fw.g13_microseq_finalize_compute_v13_5(legacy, flag_address)
+		value_ptr := unsafe { voidptr(&value) }
+		unsafe { C.memcpy(destination, value_ptr, sizeof(fw.G13MicroseqFinalizeComputeV135)) }
+		return sizeof(fw.G13MicroseqFinalizeComputeV135)
 	}
+	unsafe { C.memcpy(destination, legacy, sizeof(fw.G13MicroseqFinalizeCompute)) }
 	return sizeof(fw.G13MicroseqFinalizeCompute)
 }
 
@@ -127,12 +130,16 @@ mut:
 
 struct G13SubQueueResources {
 mut:
+	events     event.WorkQueueEvents
 	state      SharedBuffer
 	ring       SharedBuffer
 	gpu_buffer SharedBuffer
 	info       SharedBuffer
 	pipe_type  u32
 	is_new     bool
+	command_sequence u64
+	retired_sequence u64
+	last_command_slot u32 = fw.g13_workqueue_entries - 1 // the slot before the initial write index
 	lock       klock.Lock
 }
 
@@ -141,6 +148,12 @@ mut:
 	context       &mmu.UatContext = unsafe { nil }
 	slot          u32
 	slot_reserved bool
+	slot_token_valid bool
+	active_scenes u32
+	needs_bind    bool
+	vm_binding_epoch u64
+	bound_blocks  u32
+	tail_pointer_cache &G13TailPointerCache = unsafe { nil }
 	info          SharedBuffer
 	block_control SharedBuffer
 	counter       SharedBuffer
@@ -170,11 +183,14 @@ mut:
 }
 
 pub struct G13ComputeJobResources {
+	vm_slot u32
 pub mut:
+	error G13JobError
 	event_slot         u32
 	stamp_value        u32
 	event_sequence     u64
 	command            SharedBuffer
+	explicit_barriers  G13CommandBarriers
 	microsequence      SharedBuffer
 	timestamps         SharedBuffer
 	preempt            &mmu.UatBuffer = unsafe { nil }
@@ -185,6 +201,9 @@ pub mut:
 	quarantined        bool
 	submitted          bool
 	pending_counted    bool
+	retirement_sequence u64
+	ring_slot u32
+	retirement_published bool
 	released           bool
 	completion         fn (&G13ComputeJobResources, bool, voidptr) = unsafe { nil }
 	completion_data    voidptr
@@ -199,7 +218,7 @@ mut:
 	user_buffer        &mmu.UatBuffer = unsafe { nil }
 	heapmeta           &mmu.UatBuffer = unsafe { nil }
 	tilemap            &mmu.UatBuffer = unsafe { nil }
-	tail_pointer_cache &mmu.UatBuffer = unsafe { nil }
+	tail_pointer_cache &G13TailPointerCache = unsafe { nil }
 	preempt            &mmu.UatBuffer = unsafe { nil }
 	aux_framebuffer    &mmu.UatBuffer = unsafe { nil }
 }
@@ -217,7 +236,9 @@ pub:
 }
 
 pub struct G13RenderJobResources {
+	vm_slot u32
 pub mut:
+	error G13JobError
 	vertex_event_slot       u32
 	fragment_event_slot     u32
 	vertex_stamp_value      u32
@@ -225,6 +246,7 @@ pub mut:
 	vertex_event_sequence   u64
 	fragment_event_sequence u64
 	init_buffer             SharedBuffer
+	explicit_barriers       G13CommandBarriers
 	barrier                 SharedBuffer
 	vertex                  SharedBuffer
 	fragment                SharedBuffer
@@ -235,36 +257,122 @@ pub mut:
 	context                 &mmu.UatContext = unsafe { nil }
 	vertex_event_reserved   bool
 	fragment_event_reserved bool
+	scene_reserved          bool
 	mappings_published      bool
 	quarantined             bool
 	submitted               bool
 	pending_counted         bool
+	vertex_retirement_sequence u64
+	fragment_retirement_sequence u64
+	vertex_ring_slot u32
+	fragment_ring_slot u32
+	retirement_published bool
+	vertex_retirement_published bool
+	fragment_retirement_published bool
+	retirement_failed bool
 	released                bool
 	completion              fn (&G13RenderJobResources, bool, voidptr) = unsafe { nil }
+	stage_completion        fn (u32, voidptr) = unsafe { nil }
 	completion_data         voidptr
 	tvb_size_bytes          u64
 	completion_result       G13RenderResultValues
 	completion_result_ready bool
 }
 
+enum G13ContextRetirement { fresh queued pending complete }
+
 pub struct G13QueueResources {
 pub:
 	queue_id     u32
+	fence_context u64
 	channel_mask u32
 	priority     u32
 mut:
 	context            SharedBuffer
+	firmware_id        u64
 	notifier_list      SharedBuffer
 	threshold          SharedBuffer
 	notifier           SharedBuffer
 	subqueues          [3]G13SubQueueResources
-	event_sequences    [3]u64
 	render_buffer      G13RenderBufferResources
+	command_counter    G13CommandCounter
+	initial_events     [2]G13InitialEvent
+	file_references    u64 // ioctl, aggregate submission and recovery references
 	vm                 &mmu.UatContext = unsafe { nil }
 	mappings_published bool
+	context_retirement G13ContextRetirement
+	context_next       &G13QueueResources = unsafe { nil }
+	fence_seqno        u32
 	quarantined        bool
-	render_job_active  bool
 	released           bool
+pub mut:
+	submission_gate admission.Gate // ioctl preparation under the owning file lock
+	dispatch_blocked_in_poll bool // scratch owned by the single pending-submission poller
+}
+
+// The owning file lock serializes fence creation for this retained queue.
+// The scheduler's finished fence starts at one and wraps through zero.
+pub fn (mut queue G13QueueResources) next_fence_seqno() u32 {
+	queue.fence_seqno++
+	return queue.fence_seqno
+}
+
+// file.lock serializes ioctl captures with namespace removal. Recovery pins
+// an already-published queue from a live job under manager.lock. Metadata
+// outlives stopped physical backing until these references are released.
+pub fn (mut queue G13QueueResources) retain_file_reference() {
+	katomic.inc(mut &queue.file_references)
+}
+
+pub fn (mut queue G13QueueResources) release_file_reference() {
+	assert katomic.load(&queue.file_references) != 0
+	katomic.dec(mut &queue.file_references)
+}
+
+pub fn (queue &G13QueueResources) has_file_references() bool {
+	return katomic.load(&queue.file_references) != 0
+}
+
+// Caller holds mgr.lock. Asahi QueueInner shares this counter across all
+// subqueues: render reserves fragment then vertex, compute reserves one.
+// Failed construction may leave gaps, but cancellation never rolls it back.
+struct G13CommandCounter {
+mut:
+	next u64
+}
+
+fn (mut counter G13CommandCounter) reserve(count u64, v13_5 bool) u64 {
+	if !v13_5 { return 0 }
+	assert count == 1 || count == 2
+	value := counter.next
+	counter.next += count
+	return value
+}
+
+// Asahi SequenceIDs::queue is device-wide, independently of file-local
+// userspace handles. 0 and 1 are reserved for system work at initialization.
+struct G13QueueIds {
+mut:
+	next u64 = 2
+}
+
+fn (mut ids G13QueueIds) allocate() u64 {
+	value := ids.next
+	ids.next++
+	return value
+}
+
+// Asahi's ordinary submit policy restores the firmware's short idle delay.
+// The manager lock excludes shutdown while accessing the published Globals.
+pub fn (mut mgr GpuManager) refresh_g13_submit_globals() {
+	mgr.lock.acquire()
+	defer { mgr.lock.release() }
+	if mgr.state != .running || mgr.hw_config.gpu_gen != .g13 || mgr.g13_channels == unsafe { nil } { return }
+	globals := &mgr.g13_channels.globals
+	offset := fw.g13_globals_idle_off_delay_offset(mgr.hw_config.firmware_abi) or { return }
+	if globals.phys == 0 || globals.size < offset + sizeof(u32) { return }
+	mut field := unsafe { &u32(u64(globals.cpu_address()) + offset) }
+	katomic.store(mut field, u32(2))
 }
 
 // The firmware samples pending_submissions to decide whether the GPU may
@@ -320,45 +428,19 @@ fn (mut mgr GpuManager) end_g13_operation_locked() bool {
 	return true
 }
 
-fn (mut mgr GpuManager) flush_g13_kernel_buffer(buffer &SharedBuffer) bool {
-	if buffer == unsafe { nil } || buffer.va == 0 || buffer.size == 0 {
-		return false
-	}
-	return mgr.flush_g13_uat_range(mmu.uat_kernel_flush_slot, buffer.va, buffer.size)
+pub fn (mut mgr GpuManager) start_g13_submission_operation() int {
+	mgr.lock.acquire()
+	defer { mgr.lock.release() }
+	status := mgr.g13_submission_status_locked()
+	if status != 0 { return status }
+	return if mgr.begin_g13_operation_locked() { 0 } else { -5 }
 }
 
-fn (mut mgr GpuManager) flush_g13_queue_mappings(resources &G13QueueResources) bool {
-	if !mgr.flush_g13_kernel_buffer(&resources.context)
-		|| !mgr.flush_g13_kernel_buffer(&resources.notifier_list)
-		|| !mgr.flush_g13_kernel_buffer(&resources.threshold)
-		|| !mgr.flush_g13_kernel_buffer(&resources.notifier) {
-		return false
-	}
-	for pipe_type := u32(0); pipe_type < 3; pipe_type++ {
-		if resources.channel_mask & (u32(1) << pipe_type) == 0 {
-			continue
-		}
-		queue := &resources.subqueues[pipe_type]
-		if !mgr.flush_g13_kernel_buffer(&queue.gpu_buffer)
-			|| !mgr.flush_g13_kernel_buffer(&queue.state)
-			|| !mgr.flush_g13_kernel_buffer(&queue.ring)
-			|| !mgr.flush_g13_kernel_buffer(&queue.info) {
-			return false
-		}
-	}
-	if resources.render_buffer.initialized {
-		buffer := &resources.render_buffer
-		if !mgr.flush_g13_kernel_buffer(&buffer.info)
-			|| !mgr.flush_g13_kernel_buffer(&buffer.block_control)
-			|| !mgr.flush_g13_kernel_buffer(&buffer.counter)
-			|| !mgr.flush_g13_kernel_buffer(&buffer.stats)
-			|| !mgr.flush_g13_kernel_buffer(&buffer.kernel_buffer)
-			|| !mgr.flush_g13_uat_range(resources.vm.id, buffer.page_list.va, buffer.page_list.size)
-			|| !mgr.flush_g13_uat_range(resources.vm.id, buffer.block_list.va, buffer.block_list.size) {
-			return false
-		}
-	}
-	return true
+pub fn (mut mgr GpuManager) finish_g13_submission_operation() {
+	mgr.lock.acquire()
+	defer { mgr.lock.release() }
+	// Shutdown releases the firmware counter under this same lock.
+	if mgr.state != .stopped { mgr.end_g13_operation_locked() }
 }
 
 @[inline]
@@ -435,23 +517,74 @@ fn g13_tile_info(width u32, height u32, layers u32, utile_width u32,
 }
 
 fn (mut mgr GpuManager) reserve_g13_tvb_slot() ?u32 {
+	mut selected := fw.g13_tvb_slot_count
+	mut oldest_age := u64(0)
 	for slot := u32(0); slot < fw.g13_tvb_slot_count; slot++ {
 		if !mgr.g13_tvb_slots[slot] {
-			mgr.g13_tvb_slots[slot] = true
-			return slot
+			age := mgr.g13_tvb_release_clock - mgr.g13_tvb_free_order[slot]
+			if selected == fw.g13_tvb_slot_count || age > oldest_age {
+				selected = slot
+				oldest_age = age
+			}
 		}
 	}
-	return none
+	if selected == fw.g13_tvb_slot_count { return none }
+	mgr.g13_tvb_slots[selected] = true
+	return selected
+}
+
+// Caller holds mgr.lock. Buffer::new_scene/Scene::drop retain one shared
+// slot across overlapping scenes, and give it back after the last scene.
+fn (mut mgr GpuManager) retain_g13_scene_slot_locked(mut buffer G13RenderBufferResources) bool {
+	if buffer.active_scenes == ~u32(0) { return false }
+	if buffer.active_scenes == 0 {
+		if buffer.slot_reserved { return false }
+		if buffer.slot_token_valid && buffer.slot < fw.g13_tvb_slot_count && !mgr.g13_tvb_slots[buffer.slot]
+			&& mgr.g13_tvb_owners[buffer.slot] == buffer.info.va {
+			mgr.g13_tvb_slots[buffer.slot] = true
+		} else {
+			buffer.slot = mgr.reserve_g13_tvb_slot() or { return false }
+		}
+		if !buffer.slot_token_valid || mgr.g13_tvb_owners[buffer.slot] != buffer.info.va {
+			buffer.needs_bind = true
+		}
+		if buffer.context != unsafe { nil } && buffer.vm_binding_epoch != buffer.context.binding_epoch {
+			buffer.vm_binding_epoch = buffer.context.binding_epoch
+			buffer.needs_bind = true
+		}
+		mgr.g13_tvb_owners[buffer.slot] = buffer.info.va
+		buffer.slot_token_valid = true
+		buffer.slot_reserved = true
+	} else if !buffer.slot_reserved || buffer.slot >= fw.g13_tvb_slot_count
+		|| !mgr.g13_tvb_slots[buffer.slot] { return false }
+	buffer.active_scenes++
+	return true
+}
+
+fn (mut mgr GpuManager) release_g13_scene_slot_locked(mut buffer G13RenderBufferResources) {
+	assert buffer.active_scenes != 0 && buffer.slot_reserved
+	buffer.active_scenes--
+	if buffer.active_scenes == 0 {
+		assert buffer.slot < fw.g13_tvb_slot_count
+		mgr.g13_tvb_slots[buffer.slot] = false
+		mgr.g13_tvb_release_clock++
+		mgr.g13_tvb_free_order[buffer.slot] = mgr.g13_tvb_release_clock
+		buffer.slot_reserved = false
+	}
 }
 
 // Caller holds mgr.lock. No submitted job may still reference this buffer.
 fn (mut mgr GpuManager) free_g13_render_buffer_locked(mut buffer G13RenderBufferResources) {
+	assert buffer.active_scenes == 0
 	if !buffer.initialized && !buffer.slot_reserved && buffer.info.va == 0
 		&& buffer.page_list == unsafe { nil } {
 		return
 	}
 	if buffer.context != unsafe { nil } {
 		mut context := unsafe { buffer.context }
+		if buffer.tail_pointer_cache != unsafe { nil } { assert buffer.tail_pointer_cache.references == 1 }
+		mgr.release_g13_tpc_locked(mut context, buffer.tail_pointer_cache)
+		buffer.tail_pointer_cache = unsafe { nil }
 		for index := buffer.blocks.len - 1; index >= 0; index-- {
 			context.release_driver_buffer(buffer.blocks[index])
 		}
@@ -469,7 +602,6 @@ fn (mut mgr GpuManager) free_g13_render_buffer_locked(mut buffer G13RenderBuffer
 	}
 	unsafe { buffer.blocks.free() }
 	buffer = G13RenderBufferResources{}
-	mgr.g13_private.gc()
 	mgr.g13_shared.gc()
 }
 
@@ -484,8 +616,6 @@ fn (mut mgr GpuManager) initialize_g13_render_buffer(mut resources G13QueueResou
 	buffer.context = unsafe { ctx }
 	// Nothing slices the block list, so growing it can free the old buffer.
 	buffer.blocks.flags |= .noslices
-	buffer.slot = mgr.reserve_g13_tvb_slot() or { return false }
-	buffer.slot_reserved = true
 	mut complete := false
 	defer {
 		if !complete {
@@ -500,12 +630,21 @@ fn (mut mgr GpuManager) initialize_g13_render_buffer(mut resources G13QueueResou
 	}
 	buffer.counter = mgr.alloc_g13_shared_buffer(sizeof(fw.G13BufferCounter)) or { return false }
 	buffer.stats = mgr.alloc_g13_shared_buffer(sizeof(fw.G13BufferStats)) or { return false }
-	buffer.kernel_buffer = mgr.alloc_g13_shared_buffer(0x40) or { return false }
+	kernel_buffer_size := u64(0x40)
+	buffer.kernel_buffer = mgr.alloc_g13_shared_buffer(kernel_buffer_size) or { return false }
 	buffer.page_list = context.alloc_driver_buffer_aligned(u64(g13_tvb_max_pages) * sizeof(u32), true, fw.g13_tvb_page_size) or {
 		return false
 	}
 	buffer.block_list = context.alloc_driver_buffer_aligned(u64(g13_tvb_max_blocks) * u64(2) * sizeof(u32), true, fw.g13_tvb_page_size) or {
 		return false
+	}
+	unsafe {
+		C.memset(buffer.block_control.cpu_address(), 0, sizeof(fw.G13BufferBlockControl))
+		C.memset(buffer.counter.cpu_address(), 0, sizeof(fw.G13BufferCounter))
+		C.memset(buffer.kernel_buffer.cpu_address(), 0, kernel_buffer_size)
+		mut stats := &fw.G13BufferStats(buffer.stats.cpu_address())
+		C.memset(stats, 0, sizeof(fw.G13BufferStats))
+		stats.reset = 1
 	}
 	if !fw.initialize_g13_buffer_info(buffer.info.cpu_address(), buffer.info.size,
 		mgr.hw_config.firmware_abi, buffer.page_list.va,
@@ -514,34 +653,67 @@ fn (mut mgr GpuManager) initialize_g13_render_buffer(mut resources G13QueueResou
 		g13_tvb_max_pages, g13_tvb_max_blocks_nomemless * fw.g13_tvb_pages_per_block) {
 		return false
 	}
-	unsafe {
-		mut stats := &fw.G13BufferStats(buffer.stats.cpu_address())
-		stats.reset = 1
-	}
 	buffer.initialized = true
+	// Queue::new reserves the module's default eight TVB blocks before any
+	// scene exists. Failure must unwind the entire unpublished buffer graph.
+	if !mgr.ensure_g13_tvb_blocks(mut buffer, g13_tvb_initial_blocks, false) { return false }
 	complete = true
 	return true
 }
 
 // Grow the queue's TVB to the minimum needed by a scene. The page and block
-// tables are updated only after every new block has a valid, acknowledged UAT
-// mapping, so firmware never observes a half-committed heap extension.
+// tables are updated only after every new block has a published UAT mapping.
 fn (mut mgr GpuManager) ensure_g13_tvb_blocks(mut buffer G13RenderBufferResources,
 	minimum u32, firmware_active bool) bool {
 	if !buffer.initialized || buffer.context == unsafe { nil } || minimum == 0
 		|| minimum > g13_tvb_max_blocks || u32(buffer.blocks.len) >= minimum {
 		return buffer.initialized && u32(buffer.blocks.len) >= minimum
 	}
+	info_size := fw.g13_buffer_info_active_size(mgr.hw_config.firmware_abi) or { return false }
+	if buffer.info.phys == 0 || buffer.info.size < info_size
+		|| buffer.page_list == unsafe { nil } || buffer.block_list == unsafe { nil }
+		|| buffer.page_list.size < u64(minimum) * fw.g13_tvb_pages_per_block * sizeof(u32)
+		|| buffer.block_list.size < u64(minimum) * 2 * sizeof(u32)
+		|| buffer.block_control.phys == 0 || buffer.block_control.size < sizeof(fw.G13BufferBlockControl) {
+		return false
+	}
 	mut context := unsafe { buffer.context }
-	for u32(buffer.blocks.len) < minimum {
+	old_count := buffer.blocks.len
+	// Reserve a complete replacement pointer table before allocating GPU
+	// blocks. It is an owned, nonsliced V array over fallible raw backing;
+	// no managed-array header or second grow allocation is involved.
+	storage := memory.malloc_packed_fallible(u64(minimum) * sizeof(&mmu.UatBuffer))
+	if storage == unsafe { nil } { return false }
+	mut staged := []&mmu.UatBuffer{}
+	unsafe {
+		staged.data = storage
+		staged.len = old_count
+		staged.cap = int(minimum)
+		staged.flags = .noslices
+		if old_count != 0 { C.memcpy(storage, buffer.blocks.data, u64(old_count) * sizeof(&mmu.UatBuffer)) }
+	}
+	mut committed := false
+	defer {
+		if !committed {
+			for index := staged.len - 1; index >= old_count; index-- {
+				context.release_driver_buffer(staged[index])
+			}
+			unsafe { staged.free() }
+		}
+	}
+	// The GPU-only allocator completes the page-table update and any range
+	// TLBI for a resident VM before returning the block.
+	for u32(staged.len) < minimum {
 		block := context.alloc_driver_buffer_aligned(fw.g13_tvb_block_size, false, fw.g13_tvb_page_size) or {
 			return false
 		}
-		if !mgr.flush_g13_uat_range(context.id, block.va, block.size) {
-			context.release_driver_buffer(block)
-			return false
-		}
-		index := u32(buffer.blocks.len)
+		staged << block
+	}
+	// Asahi Buffer::ensure_blocks commits only after the entire extension
+	// exists. Allocation or mapping failure leaves both published tables and
+	// BlockControl unchanged and drops every newly staged block.
+	for index := u32(old_count); index < minimum; index++ {
+		block := staged[index]
 		unsafe {
 			mut pages := &u32(buffer.page_list.cpu_address())
 			mut blocks := &u32(buffer.block_list.cpu_address())
@@ -550,34 +722,67 @@ fn (mut mgr GpuManager) ensure_g13_tvb_blocks(mut buffer G13RenderBufferResource
 			for page := u32(0); page < fw.g13_tvb_pages_per_block; page++ {
 				pages[index * fw.g13_tvb_pages_per_block + page] = page_number + page
 			}
-			buffer.blocks << block
-			new_count := index + 1
-			page_count := new_count * fw.g13_tvb_pages_per_block
-			// Publishing wptr last makes all newly populated table entries visible
-			// before firmware is allowed to allocate from the added block.
-			mut control := &fw.G13BufferBlockControl(buffer.block_control.cpu_address())
-			katomic.store(mut &control.total, new_count)
-			katomic.store(mut &control.wptr, new_count)
-			// During a GrowTVB request firmware owns the active Info counters. It
-			// learns about added blocks exclusively through BlockControl.
-			if !firmware_active {
-				if !fw.update_g13_buffer_info_counts(buffer.info.cpu_address(),
-					mgr.hw_config.firmware_abi, page_count, new_count, page_count - 1) {
-					return false
-				}
-			}
 		}
 	}
+	unsafe {
+		buffer.blocks.free()
+		buffer.blocks = staged
+	}
+	committed = true
+	mut control := unsafe { &fw.G13BufferBlockControl(buffer.block_control.cpu_address()) }
+	katomic.store(mut &control.total, minimum)
+	katomic.store(mut &control.wptr, minimum)
+	// An active scene gives firmware ownership of Info counters. Added
+	// blocks are visible exclusively through BlockControl in that case.
+	if !firmware_active {
+		page_count := minimum * fw.g13_tvb_pages_per_block
+		return fw.update_g13_buffer_info_counts(buffer.info.cpu_address(),
+			mgr.hw_config.firmware_abi, page_count, minimum, page_count - 1)
+	}
 	return true
+}
+
+// Asahi Buffer::auto_grow reserves headroom from firmware's previous high
+// water mark: grow when twice the usage no longer fits, and target three
+// times usage. Only the non-memoryless portion participates in this policy.
+// Caller holds mgr.lock. Existing scenes retain firmware ownership of Info.
+fn (mut mgr GpuManager) auto_grow_g13_tvb_locked(mut buffer G13RenderBufferResources) bool {
+	if !buffer.initialized || buffer.stats.phys == 0
+		|| buffer.stats.size < sizeof(fw.G13BufferStats) {
+		return false
+	}
+	mut stats := unsafe { &fw.G13BufferStats(buffer.stats.cpu_address()) }
+	used_pages := u64(katomic.load(&stats.max_pages))
+	katomic.store(mut &stats.reset, u32(1))
+	pages_per_block := u64(fw.g13_tvb_pages_per_block)
+	limit := u64(g13_tvb_max_blocks_nomemless)
+	needed := (used_pages * 2 + pages_per_block - 1) / pages_per_block
+	need_blocks := if needed < limit { needed } else { limit }
+	if need_blocks <= u64(buffer.blocks.len) {
+		return true
+	}
+	wanted := (used_pages * 3 + pages_per_block - 1) / pages_per_block
+	want_blocks := if wanted < limit { wanted } else { limit }
+	return mgr.ensure_g13_tvb_blocks(mut buffer, u32(want_blocks), buffer.active_scenes != 0)
+}
+
+// Caller holds mgr.lock. Idle queues and old slot associations cannot own a
+// firmware growth request, even when their last slot number matches.
+fn (mgr &GpuManager) g13_tvb_owner_locked(vm_slot u32, buffer_slot u32) ?&G13RenderBufferResources {
+	if vm_slot == 0 || buffer_slot >= fw.g13_tvb_slot_count || !mgr.g13_tvb_slots[buffer_slot] { return none }
+	for resources in mgr.g13_queues {
+		if resources.released || resources.vm == unsafe { nil } || resources.vm.bound_slot() != vm_slot
+			|| !resources.render_buffer.initialized || !resources.render_buffer.slot_reserved
+			|| resources.render_buffer.active_scenes == 0 || resources.render_buffer.slot != buffer_slot { continue }
+		return unsafe { &resources.render_buffer }
+	}
+	return none
 }
 
 // Service firmware's synchronous tiled-buffer growth request. The ACK is
 // required even if the slot cannot be grown, otherwise the firmware remains
 // blocked forever waiting for device control.
-fn (mut mgr GpuManager) handle_g13_grow_tvb(event_msg &fw.FwGrowTVBEvent) {
-	if event_msg == unsafe { nil } {
-		return
-	}
+fn (mut mgr GpuManager) handle_g13_grow_tvb(vm_slot u32, buffer_slot u32, counter u32) {
 	mgr.lock.acquire()
 	defer {
 		mgr.lock.release()
@@ -588,39 +793,42 @@ fn (mut mgr GpuManager) handle_g13_grow_tvb(event_msg &fw.FwGrowTVBEvent) {
 
 	mut found := false
 	mut grew := false
-	if event_msg.buffer_slot < fw.g13_tvb_slot_count && event_msg.vm_slot != 0 {
-		for resources in mgr.g13_queues {
-			if resources.released || resources.vm == unsafe { nil }
-				|| resources.vm.id != event_msg.vm_slot || !resources.render_buffer.initialized
-				|| resources.render_buffer.slot != event_msg.buffer_slot {
-				continue
-			}
-			found = true
-			mut buffer := unsafe { &resources.render_buffer }
-			current := u32(buffer.blocks.len)
-			target := if current > g13_tvb_max_blocks - u32(10) {
-				g13_tvb_max_blocks
-			} else {
-				current + u32(10)
-			}
-			if target > current {
-				grew = mgr.ensure_g13_tvb_blocks(mut buffer, target, true)
-			}
-			break
+	if owner := mgr.g13_tvb_owner_locked(vm_slot, buffer_slot) {
+		found = true
+		mut buffer := unsafe { owner }
+		current := u32(buffer.blocks.len)
+		// Asahi's synchronous growth requests a full ten blocks.
+		growth := u32(10)
+		if current <= g13_tvb_max_blocks - growth {
+			grew = mgr.ensure_g13_tvb_blocks(mut buffer, current + growth, true)
 		}
 	}
 	if !found {
-		C.kprintf(c'agx: GrowTVB requested unknown slot=%llu vm=%llu\n', u64(event_msg.buffer_slot),
-			u64(event_msg.vm_slot))
+		C.kprintf(c'agx: GrowTVB requested unknown slot=%llu vm=%llu\n', u64(buffer_slot), u64(vm_slot))
 	} else if !grew {
-		C.kprintf(c'agx: failed to grow TVB slot=%llu vm=%llu\n', u64(event_msg.buffer_slot),
-			u64(event_msg.vm_slot))
+		C.kprintf(c'agx: failed to grow TVB slot=%llu vm=%llu\n', u64(buffer_slot), u64(vm_slot))
 	}
 
-	ack := fw.make_grow_tvb_ack(event_msg.buffer_slot, event_msg.vm_slot, event_msg.counter)
-	if !mgr.channels.device_ctrl.enqueue(voidptr(&ack)) || !mgr.ring_device_control() {
+	// A fatal firmware-control failure during growth has already stopped
+	// further publication. An ordinary allocation failure still needs an ACK.
+	if mgr.state != .running { return }
+	if mgr.g13_channels == unsafe { nil } || mgr.g13_channels.fw_status.phys == 0 {
+		mgr.state = .error
+		return
+	}
+	status := unsafe { &fw.G13FwStatus(mgr.g13_channels.fw_status.cpu_address()) }
+	ack := fw.make_grow_tvb_ack(mgr.hw_config.firmware_abi, buffer_slot, vm_slot, counter,
+		katomic.load[u64](&status.halt_count)) or {
+		mgr.state = .error
+		return
+	}
+	if mgr.channels.device_ctrl.enqueue(voidptr(&ack))
+		&& mgr.ring_g13_doorbell_locked(doorbell_device_control) {
+		return
+	}
+	if mgr.state == .running {
 		C.kprintf(c'agx: failed to acknowledge GrowTVB slot=%llu vm=%llu\n',
-			u64(event_msg.buffer_slot), u64(event_msg.vm_slot))
+			u64(buffer_slot), u64(vm_slot))
 		mgr.state = .error
 	}
 }
@@ -679,14 +887,11 @@ fn (mut mgr GpuManager) initialize_g13_subqueue(mut resources G13QueueResources,
 	}
 	info_size := fw.g13_workqueue_info_active_size(mgr.hw_config.firmware_abi) or { return false }
 	queue.info = mgr.alloc_g13_buffer_with_protection(info_size, pgtable.gpu_prot_fw_private_rw) or { return false }
-	priority := fw.g13_workqueue_priority(resources.priority) or { return false }
-	unsafe {
-		mut state := &fw.G13WorkQueueRingState(queue.state.cpu_address())
-		state.rb_size = fw.g13_workqueue_entries
-	}
+	priority := fw.g13_default_workqueue_priority(resources.priority, pipe_type) or { return false }
+	if !fw.initialize_g13_workqueue_ring_state(queue.state.cpu_address(), queue.state.size) { return false }
 	if !fw.initialize_g13_workqueue_info(queue.info.cpu_address(), queue.info.size,
 		mgr.hw_config.firmware_abi, queue.state.va, queue.ring.va, resources.notifier_list.va,
-		queue.gpu_buffer.va, -1, priority, resources.queue_id, resources.context.va) {
+		queue.gpu_buffer.va, -1, priority, u32(resources.firmware_id), resources.context.va) {
 		return false
 	}
 	queue.is_new = true
@@ -700,6 +905,7 @@ fn (mut mgr GpuManager) invalidate_g13_queue_mappings_locked(mut resources G13Qu
 	mut context := unsafe { resources.vm }
 	mut buffer := &resources.render_buffer
 	if buffer.initialized {
+		if !mgr.invalidate_g13_tpc_locked(mut context, buffer.tail_pointer_cache) { return false }
 		for block in buffer.blocks {
 			if !mgr.invalidate_g13_driver_buffer(mut context, block) {
 				return false
@@ -738,7 +944,8 @@ fn (mut mgr GpuManager) free_g13_queue_resources_locked(mut resources G13QueueRe
 	if resources.released {
 		return true
 	}
-	if invalidate && !mgr.invalidate_g13_queue_mappings_locked(mut resources) {
+	if invalidate && (!mgr.defer_g13_context_locked(mut resources)
+		|| !mgr.invalidate_g13_queue_mappings_locked(mut resources)) {
 		return false
 	}
 	resources.released = true
@@ -756,27 +963,50 @@ fn (mut mgr GpuManager) free_g13_queue_resources_locked(mut resources G13QueueRe
 	mgr.free_shared_buffer(mut resources.threshold)
 	mgr.free_shared_buffer(mut resources.notifier_list)
 	mgr.free_shared_buffer(mut resources.context)
-	mgr.g13_private.gc()
 	mgr.g13_shared.gc()
 	return true
 }
 
-// Publish a complete command batch into a queue-owned ring, then emit one
-// RunWorkQueue message containing the final write pointer. InitBuffer+Vertex
-// and Barrier+Fragment must become visible atomically as pairs. Holding the
+// Caller holds the manager and subqueue locks. Asahi free_space() counts
+// host-pending commands, and both can_submit()/submit() require strictly more
+// space than the complete command prefix. GPU consumption alone cannot release
+// that ownership. Preserve one additional spare entry at the admission boundary.
+fn (mut mgr GpuManager) g13_ring_has_space_locked(published u64, retired u64, count u32) bool {
+	if retired > published || published - retired >= u64(fw.g13_workqueue_entries)
+		|| published > ~u64(0) - u64(count) {
+		mgr.state = .error
+		return false
+	}
+	return u64(fw.g13_workqueue_entries) - 1 - (published - retired) > u64(count)
+}
+
+// The host owns cpu_wptr. Use the last slot recorded by the publisher to
+// reject a shared write index that would redirect the next command.
+fn g13_workqueue_write_matches(last_command_slot u32, write_ptr u32) bool {
+	return write_ptr == (last_command_slot + 1) % fw.g13_workqueue_entries
+}
+
+fn g13_workqueue_slot_before(last_command_slot u32, distance u64) u32 {
+	entries := fw.g13_workqueue_entries
+	return (last_command_slot + entries - u32(distance % u64(entries))) % entries
+}
+
+// Publish up to two prefix barriers and a command into a queue-owned ring,
+// then emit one RunWorkQueue message with the final write pointer. Holding the
 // outer ring lock across both publications prevents a full outer ring from
 // stranding already-visible inner commands.
 fn (mut mgr GpuManager) submit_g13_queue_commands(resources &G13QueueResources,
-	pipe_type u32, command_vas []u64, event_slot u32) bool {
+	pipe_type u32, command_vas [3]u64, command_count u32, event_slot u32) bool {
 	if resources == unsafe { nil } || resources.released || mgr.state != .running
-		|| mgr.hw_config.gpu_gen != .g13 || pipe_type >= 3 || command_vas.len == 0
-		|| command_vas.len >= int(fw.g13_workqueue_entries)
+		|| mgr.hw_config.gpu_gen != .g13 || pipe_type >= 3 || command_count == 0
+		|| command_count > 3
 		|| event_slot >= event.max_stamps
 		|| resources.channel_mask & (u32(1) << pipe_type) == 0
 		|| resources.priority >= 4 {
 		return false
 	}
-	for command_va in command_vas {
+	for index := u32(0); index < command_count; index++ {
+		command_va := command_vas[index]
 		if !((command_va >= alloc.g13_gpu_readonly_start
 			&& command_va < alloc.g13_gpu_readonly_end)
 			|| (command_va >= alloc.g13_private_start && command_va < alloc.g13_private_end)) {
@@ -792,7 +1022,7 @@ fn (mut mgr GpuManager) submit_g13_queue_commands(resources &G13QueueResources,
 		return false
 	}
 	outer_read := unsafe { &u32(outer.state_phys + higher_half) }
-	mut outer_write := unsafe { &u32(outer.state_phys + higher_half + outer.write_off) }
+	outer_write := unsafe { &u32(outer.state_phys + higher_half + outer.write_off) }
 	outer_wp := katomic.load(outer_write)
 	outer_rp := katomic.load(outer_read)
 	if !outer.validate_pointers(outer_rp, outer_wp) {
@@ -814,10 +1044,16 @@ fn (mut mgr GpuManager) submit_g13_queue_commands(resources &G13QueueResources,
 		outer.lock.release()
 		return false
 	}
+	if !mgr.g13_ring_has_space_locked(queue.command_sequence, queue.retired_sequence, command_count) {
+		queue.lock.release()
+		outer.lock.release()
+		return false
+	}
 	mut state := unsafe { &fw.G13WorkQueueRingState(queue.state.cpu_address()) }
 	inner_wp := katomic.load(&state.cpu_wptr)
 	inner_done := katomic.load(&state.gpu_doneptr)
-	if inner_wp >= fw.g13_workqueue_entries || inner_done >= fw.g13_workqueue_entries {
+	if katomic.load(&state.rb_size) != fw.g13_workqueue_entries
+		|| !g13_workqueue_write_matches(queue.last_command_slot, inner_wp) || inner_done >= fw.g13_workqueue_entries {
 		mgr.state = .error
 		queue.lock.release()
 		outer.lock.release()
@@ -825,35 +1061,37 @@ fn (mut mgr GpuManager) submit_g13_queue_commands(resources &G13QueueResources,
 	}
 	inner_used := (inner_wp + fw.g13_workqueue_entries - inner_done) % fw.g13_workqueue_entries
 	inner_free := fw.g13_workqueue_entries - inner_used - 1
-	if u32(command_vas.len) > inner_free {
+	if command_count > inner_free {
 		queue.lock.release()
 		outer.lock.release()
 		return false
 	}
 	mut inner_next := inner_wp
-	for command_va in command_vas {
+	for index := u32(0); index < command_count; index++ {
+		command_va := command_vas[index]
 		unsafe {
 			mut entry := &u64(queue.ring.phys + higher_half + u64(inner_next) * sizeof(u64))
 			*entry = command_va
 		}
 		inner_next = (inner_next + 1) % fw.g13_workqueue_entries
 	}
+	queue.command_sequence += u64(command_count)
+	queue.last_command_slot = (inner_next + fw.g13_workqueue_entries - 1) % fw.g13_workqueue_entries
 	katomic.sync()
 	katomic.store(mut &state.cpu_wptr, inner_next)
 
-	message := fw.FwRunWorkQueueMsg{
-		pipe_type: pipe_type
-		work_queue_addr: queue.info.va
-		write_ptr: inner_next
-		event_slot: event_slot
-		is_new: if queue.is_new { u32(1) } else { u32(0) }
-	}
 	unsafe {
-		destination := voidptr(outer.ring_phys + higher_half + u64(outer_wp) * outer.entry_size)
-		C.memcpy(destination, &message, sizeof(fw.FwRunWorkQueueMsg))
+		mut destination := &fw.FwRunWorkQueueMsg(outer.ring_phys + higher_half + u64(outer_wp) * outer.entry_size)
+		*destination = fw.FwRunWorkQueueMsg{
+			pipe_type: pipe_type
+			work_queue_addr: queue.info.va
+			write_ptr: inner_next
+			event_slot: event_slot
+			is_new: if queue.is_new { u32(1) } else { u32(0) }
+		}
 	}
 	katomic.sync()
-	katomic.store(mut outer_write, outer_next)
+	outer.publish_write_pointer_locked(outer_next)
 	queue.is_new = false
 	queue.lock.release()
 	outer.lock.release()
@@ -867,19 +1105,98 @@ fn (mut mgr GpuManager) submit_g13_queue_commands(resources &G13QueueResources,
 	return true
 }
 
+// Prefix barriers and RunCompute become visible in a single ring transaction.
+fn (mut mgr GpuManager) publish_g13_compute_job_locked(job &G13ComputeJobResources) bool {
+	if !job.explicit_barriers.publishable(&job.microsequence) { return false }
+	mut storage := [3]u64{}
+	for index := u32(0); index < job.explicit_barriers.count; index++ {
+		storage[index] = job.microsequence.va + job.explicit_barriers.offset + u64(index) * g13_barrier_stride
+	}
+	storage[job.explicit_barriers.count] = job.command.va
+	return mgr.submit_g13_queue_commands(job.queue, 2, storage, job.explicit_barriers.count + 1, job.event_slot)
+}
+
 fn (mut mgr GpuManager) submit_g13_queue_command(resources &G13QueueResources,
 	pipe_type u32, command_va u64, event_slot u32) bool {
-	// A list over the stack: a `[command_va]` literal was a heap allocation on
-	// every compute submission.
-	mut storage := [command_va]!
-	mut command_vas := []u64{}
-	unsafe {
-		command_vas.data = voidptr(&storage[0])
-		command_vas.len = 1
-		command_vas.cap = 1
-		command_vas.flags = .nogrow | .nofree
+	return mgr.submit_g13_queue_commands(resources, pipe_type, [command_va, u64(0), 0]!, 1, event_slot)
+}
+
+// Firmware's done pointer and the host's free pointer have different owners.
+// Publish the last completed command's slot, not the next write pointer, as
+// Asahi WorkQueue::signal does. Logical sequences prevent a reverse reaper
+// traversal from moving cpu_freeptr backwards across wrapped ring indices.
+fn (mut mgr GpuManager) retire_g13_subqueue_locked(resources &G13QueueResources,
+	pipe_type u32, sequence u64, slot u32) bool {
+	if resources == unsafe { nil } || resources.released || pipe_type >= 3 {
+		return false
 	}
-	return mgr.submit_g13_queue_commands(resources, pipe_type, command_vas, event_slot)
+	mut owned := unsafe { resources }
+	mut queue := &owned.subqueues[pipe_type]
+	queue.lock.acquire()
+	defer { queue.lock.release() }
+	if sequence == 0 || sequence > queue.command_sequence || slot >= fw.g13_workqueue_entries
+		|| queue.state.phys == 0 {
+		mgr.state = .error
+		return false
+	}
+	if sequence <= queue.retired_sequence { return true }
+	expected_free := if queue.retired_sequence == 0 { u32(0) } else {
+		g13_workqueue_slot_before(queue.last_command_slot, queue.command_sequence - queue.retired_sequence)
+	}
+	mut state := unsafe { &fw.G13WorkQueueRingState(queue.state.cpu_address()) }
+	if slot != g13_workqueue_slot_before(queue.last_command_slot, queue.command_sequence - sequence)
+		|| !g13_workqueue_write_matches(queue.last_command_slot, katomic.load(&state.cpu_wptr))
+		|| katomic.load(&state.gpu_doneptr) >= fw.g13_workqueue_entries
+		|| katomic.load(&state.cpu_freeptr) != expected_free {
+		mgr.state = .error
+		return false
+	}
+	katomic.sync()
+	katomic.store(mut &state.cpu_freeptr, slot)
+	queue.retired_sequence = sequence
+	return true
+}
+
+// Caller holds mgr.lock. Each firmware workqueue returns its own completed
+// ring entries, even while the other render stage still owns shared backing.
+// Return 0 while waiting, 1 after both retirements, -1 for a completed failure.
+fn (mut mgr GpuManager) retire_g13_render_stages_locked(mut job G13RenderJobResources) int {
+	if job.retirement_published { return 1 }
+	vertex_done := job.vertex_retirement_published || job.quarantined
+		|| event.stamp_value_completed(job.vertex_event_slot, job.vertex_stamp_value)
+	fragment_done := job.fragment_retirement_published || job.quarantined
+		|| event.stamp_value_completed(job.fragment_event_slot, job.fragment_stamp_value)
+	// A partial protocol failure must not trigger a callback that releases
+	// captures still used by the other stage. Report it once both are done;
+	// the existing quarantined path can then retry physical retirement.
+	if job.retirement_failed && !job.quarantined {
+		return if vertex_done && fragment_done { -1 } else { 0 }
+	}
+	if vertex_done && !job.vertex_retirement_published {
+		mut queue := unsafe { job.queue }
+		if !mgr.retire_g13_subqueue_locked(job.queue, 0, job.vertex_retirement_sequence, job.vertex_ring_slot)
+			|| !queue.subqueues[0].events.record_completion(job.vertex_event_slot, job.vertex_stamp_value) {
+			mgr.state = .error
+			job.retirement_failed = true
+			return if fragment_done { -1 } else { 0 }
+		}
+		job.vertex_retirement_published = true
+		if job.stage_completion != unsafe { nil } { job.stage_completion(0, job.completion_data) }
+	}
+	if fragment_done && !job.fragment_retirement_published {
+		mut queue := unsafe { job.queue }
+		if !mgr.retire_g13_subqueue_locked(job.queue, 1, job.fragment_retirement_sequence, job.fragment_ring_slot)
+			|| !queue.subqueues[1].events.record_completion(job.fragment_event_slot, job.fragment_stamp_value) {
+			mgr.state = .error
+			job.retirement_failed = true
+			return if vertex_done { -1 } else { 0 }
+		}
+		job.fragment_retirement_published = true
+		if job.stage_completion != unsafe { nil } { job.stage_completion(1, job.completion_data) }
+	}
+	if !job.vertex_retirement_published || !job.fragment_retirement_published { return 0 }
+	job.retirement_published = true
+	return 1
 }
 
 fn build_g13_attachments(count u32,
@@ -910,7 +1227,7 @@ fn (mut mgr GpuManager) release_g13_render_scene_backing_locked(mut scene G13Ren
 		mut context := unsafe { ctx }
 		context.release_driver_buffer(scene.aux_framebuffer)
 		context.release_driver_buffer(scene.preempt)
-		context.release_driver_buffer(scene.tail_pointer_cache)
+		mgr.release_g13_tpc_locked(mut context, scene.tail_pointer_cache)
 		context.release_driver_buffer(scene.tilemap)
 		context.release_driver_buffer(scene.heapmeta)
 		context.release_driver_buffer(scene.user_buffer)
@@ -938,7 +1255,8 @@ fn (mut mgr GpuManager) allocate_g13_render_scene_locked(resources &G13QueueReso
 		return none
 	}
 	mut buffer := unsafe { &resources.render_buffer }
-	if !mgr.ensure_g13_tvb_blocks(mut buffer, tile.min_tvb_blocks, false) {
+	if !mgr.auto_grow_g13_tvb_locked(mut buffer)
+		|| !mgr.ensure_g13_tvb_blocks(mut buffer, tile.min_tvb_blocks, buffer.active_scenes != 0) {
 		return none
 	}
 	ctx := resources.vm
@@ -955,7 +1273,7 @@ fn (mut mgr GpuManager) allocate_g13_render_scene_locked(resources &G13QueueReso
 		return none
 	}
 	scene.tilemap = context.alloc_driver_buffer_aligned(tile.tilemap_size, false, fw.g13_tvb_page_size) or { return none }
-	scene.tail_pointer_cache = context.alloc_driver_buffer_aligned(tile.tail_pointer_size, true, fw.g13_tvb_page_size) or {
+	scene.tail_pointer_cache = mgr.retain_g13_tpc_locked(mut buffer, tile.tail_pointer_size) or {
 		return none
 	}
 	preempt_size := mgr.hw_config.preempt1_size + mgr.hw_config.preempt2_size + mgr.hw_config.preempt3_size
@@ -970,6 +1288,7 @@ fn (mut mgr GpuManager) allocate_g13_render_scene_locked(resources &G13QueueReso
 		mgr.hw_config.firmware_abi, scene.user_buffer.va, resources.render_buffer.stats.va) {
 		return none
 	}
+	if !mgr.retain_g13_scene_slot_locked(mut buffer) { return none }
 	complete = true
 	return scene
 }
@@ -986,7 +1305,7 @@ fn (mut mgr GpuManager) free_g13_render_job_locked(mut job G13RenderJobResources
 		mut context := unsafe { job.context }
 		if !mgr.invalidate_g13_driver_buffer(mut context, job.scene.aux_framebuffer)
 			|| !mgr.invalidate_g13_driver_buffer(mut context, job.scene.preempt)
-			|| !mgr.invalidate_g13_driver_buffer(mut context, job.scene.tail_pointer_cache)
+			|| !mgr.invalidate_g13_tpc_locked(mut context, job.scene.tail_pointer_cache)
 			|| !mgr.invalidate_g13_driver_buffer(mut context, job.scene.tilemap)
 			|| !mgr.invalidate_g13_driver_buffer(mut context, job.scene.heapmeta)
 			|| !mgr.invalidate_g13_driver_buffer(mut context, job.scene.user_buffer)
@@ -1002,12 +1321,15 @@ fn (mut mgr GpuManager) free_g13_render_job_locked(mut job G13RenderJobResources
 		}
 	}
 	job.released = true
+	release_g13_barrier_pins(mut job.explicit_barriers)
 	if job.vertex_event_reserved {
-		event.release_stamp(job.vertex_event_slot)
+		mut queue := unsafe { job.queue }
+		queue.subqueues[0].events.release(job.vertex_event_slot, job.vertex_stamp_value, job.submitted)
 		job.vertex_event_reserved = false
 	}
 	if job.fragment_event_reserved {
-		event.release_stamp(job.fragment_event_slot)
+		mut queue := unsafe { job.queue }
+		queue.subqueues[1].events.release(job.fragment_event_slot, job.fragment_stamp_value, job.submitted)
 		job.fragment_event_reserved = false
 	}
 	if invalidate {
@@ -1026,17 +1348,20 @@ fn (mut mgr GpuManager) free_g13_render_job_locked(mut job G13RenderJobResources
 		mgr.free_shared_buffer(mut job.vertex_microsequence)
 	}
 	mgr.release_g13_render_scene_backing_locked(mut job.scene, job.context, invalidate)
-	if job.queue != unsafe { nil } {
+	if job.scene_reserved {
 		mut queue := unsafe { job.queue }
-		queue.render_job_active = false
+		mgr.release_g13_scene_slot_locked(mut queue.render_buffer)
+		job.scene_reserved = false
 	}
-	mgr.g13_gpu_readonly.gc()
-	mgr.g13_private.gc()
 	mgr.g13_shared.gc()
+	if job.vm_slot != 0 { uat_mgr.release_g13_slot(job.context, job.vm_slot) }
 	return true
 }
 
 fn complete_g13_render_job(mut job G13RenderJobResources, successful bool) {
+	// Both callbacks share completion_data. Quarantine retries may visit this
+	// job after the aggregate callback frees that backing.
+	job.stage_completion = unsafe { nil }
 	if job.completion == unsafe { nil } {
 		return
 	}
@@ -1052,7 +1377,15 @@ fn complete_g13_render_job(mut job G13RenderJobResources, successful bool) {
 // submit_g13_render_job() transfers both queue batches to firmware.
 pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 	input &agxrender.Command) ?&G13RenderJobResources {
-	if resources == unsafe { nil } || resources.released || resources.vm == unsafe { nil }
+	return mgr.prepare_g13_render_job_with_timestamps(resources, input, [2]u64{}, [2]u64{})
+}
+
+// The caller retains every nonzero destination's mapping through retirement.
+// File timestamp captures supply those owners; raw addresses do not pin them.
+pub fn (mut mgr GpuManager) prepare_g13_render_job_with_timestamps(resources &G13QueueResources,
+	input &agxrender.Command, vertex_user_timestamps [2]u64,
+	fragment_user_timestamps [2]u64) ?&G13RenderJobResources {
+	if resources == unsafe { nil } || resources.released || resources.quarantined || resources.vm == unsafe { nil }
 		|| !resources.vm.active || resources.channel_mask & g13_queue_channel_vertex == 0
 		|| resources.channel_mask & g13_queue_channel_fragment == 0
 		|| input.flags & ~agxrender.supported_flags != 0 || mgr.hw_config.num_clusters != 1
@@ -1063,19 +1396,23 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 	vertex_attachments := build_g13_attachments(input.vertex_attachment_count, input.vertex_attachments) or { return none }
 	fragment_attachments := build_g13_attachments(input.fragment_attachment_count, input.fragment_attachments) or { return none }
 	tile := g13_tile_info(input.framebuffer_width, input.framebuffer_height, input.layers, input.utile_width, input.utile_height, input.samples, input.ppp_control, input.vertex_helper_cfg) or { return none }
+	blocks_per_utile := fw.g13_fragment_tib_blocks(input.utile_width, input.utile_height,
+		input.samples, input.sample_size) or { return none }
 
 	mgr.lock.acquire()
 	defer {
 		mgr.lock.release()
 	}
 	if mgr.state != .running || mgr.hw_config.gpu_gen != .g13
-		|| mgr.g13_channels == unsafe { nil } || resources.released
-		|| resources.render_job_active {
+		|| mgr.g13_channels == unsafe { nil } || resources.released || resources.quarantined {
 		return none
 	}
+	if uat_mgr == unsafe { nil } { return none }
+	vm_slot := uat_mgr.bind_context(resources.vm)
+	if vm_slot == 0 { return none }
 	mut queue := unsafe { resources }
-	queue.render_job_active = true
 	mut job := &G13RenderJobResources{
+		vm_slot: vm_slot
 		queue: unsafe { resources }
 		context: unsafe { resources.vm }
 	}
@@ -1085,20 +1422,23 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 			if !mgr.free_g13_render_job_locked(mut job, job.mappings_published) {
 				job.quarantined = true
 				mgr.g13_render_jobs << job
+			} else {
+				unsafe { free(job) }
 			}
 		}
 	}
-	job.vertex_event_slot = event.reserve_stamp() or { return none }
+	vertex_event := queue.subqueues[0].events.retain() or { return none }
+	job.vertex_event_slot = vertex_event.slot
+	job.vertex_stamp_value = vertex_event.value
 	job.vertex_event_reserved = true
-	job.fragment_event_slot = event.reserve_stamp() or { return none }
+	fragment_event := queue.subqueues[1].events.retain() or { return none }
+	job.fragment_event_slot = fragment_event.slot
+	job.fragment_stamp_value = fragment_event.value
 	job.fragment_event_reserved = true
-	job.vertex_stamp_value = event.advance_stamp(job.vertex_event_slot) or { return none }
-	job.fragment_stamp_value = event.advance_stamp(job.fragment_event_slot) or { return none }
-	job.vertex_event_sequence = queue.event_sequences[0]
-	queue.event_sequences[0]++
-	job.fragment_event_sequence = queue.event_sequences[1]
-	queue.event_sequences[1]++
+	job.vertex_event_sequence = vertex_event.sequence
+	job.fragment_event_sequence = fragment_event.sequence
 	job.scene = mgr.allocate_g13_render_scene_locked(resources, &tile) or { return none }
+	job.scene_reserved = true
 	job.tvb_size_bytes = u64(resources.render_buffer.blocks.len) * fw.g13_tvb_block_size
 	v13_5 := mgr.hw_config.firmware_abi == .v13_5_partial
 	vertex_size := fw.g13_vertex_active_size(mgr.hw_config.firmware_abi) or { return none }
@@ -1110,6 +1450,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 	vertex_cur_ts_offset := fw.g13_vertex_cur_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	vertex_start_ts_offset := fw.g13_vertex_start_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	vertex_end_ts_offset := fw.g13_vertex_end_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
+	vertex_user_ts_offset := fw.g13_timestamp_user_ts_offset_for(mgr.hw_config.firmware_abi, fw.g13_useq_pipe_vertex) or { return none }
 	fragment_job_params_1_offset := fw.g13_fragment_job_params_1_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	fragment_job_params_2_offset := fw.g13_fragment_job_params_2_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	fragment_unk_758_flag_offset := fw.g13_fragment_unk_758_flag_offset_for(mgr.hw_config.firmware_abi) or { return none }
@@ -1120,25 +1461,28 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 	fragment_cur_ts_offset := fw.g13_fragment_cur_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	fragment_start_ts_offset := fw.g13_fragment_start_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	fragment_end_ts_offset := fw.g13_fragment_end_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
+	fragment_user_ts_offset := fw.g13_timestamp_user_ts_offset_for(mgr.hw_config.firmware_abi, fw.g13_useq_pipe_fragment) or { return none }
 
-	job.init_buffer = mgr.alloc_g13_buffer_with_protection(sizeof(fw.G13InitBufferCommand), pgtable.gpu_prot_fw_private_rw) or { return none }
+	job.explicit_barriers.offset = g13_barrier_tail_offset(sizeof(fw.G13InitBufferCommand))
+	job.init_buffer = mgr.alloc_g13_buffer_with_protection(job.explicit_barriers.offset + g13_barrier_tail_size, pgtable.gpu_prot_fw_private_rw) or { return none }
 	job.barrier = mgr.alloc_g13_buffer_with_protection(sizeof(fw.G13BarrierCommand), pgtable.gpu_prot_fw_private_rw) or { return none }
 	job.vertex = mgr.alloc_g13_buffer_with_protection(vertex_size, pgtable.gpu_prot_gpu_ro_fw_private_rw) or { return none }
 	job.fragment = mgr.alloc_g13_buffer_with_protection(fragment_size, pgtable.gpu_prot_gpu_ro_fw_private_rw) or { return none }
+	vertex_timestamps := input.has_result || vertex_user_timestamps[0] != 0 || vertex_user_timestamps[1] != 0
+	fragment_timestamps := input.has_result || fragment_user_timestamps[0] != 0 || fragment_user_timestamps[1] != 0
 	vertex_microsequence_size := if v13_5 {
-		if input.has_result { u64(0x290) } else { u64(0x218) }
+		if vertex_timestamps { u64(0x290) } else { u64(0x218) }
 	} else {
-		if input.has_result { u64(0x260) } else { u64(0x1f8) }
+		if vertex_timestamps { u64(0x260) } else { u64(0x1f8) }
 	}
 	fragment_microsequence_size := if v13_5 {
-		if input.has_result { u64(0x2e0) } else { u64(0x268) }
+		if fragment_timestamps { u64(0x2e0) } else { u64(0x268) }
 	} else {
-		if input.has_result { u64(0x2a0) } else { u64(0x238) }
+		if fragment_timestamps { u64(0x2a0) } else { u64(0x238) }
 	}
 	job.vertex_microsequence = mgr.alloc_g13_buffer_with_protection(vertex_microsequence_size, pgtable.gpu_prot_fw_private_rw) or { return none }
 	job.fragment_microsequence = mgr.alloc_g13_buffer_with_protection(fragment_microsequence_size, pgtable.gpu_prot_fw_private_rw) or { return none }
 
-	ctx := resources.vm
 	buffer := &resources.render_buffer
 	vertex_queue := &resources.subqueues[0]
 	fragment_queue := &resources.subqueues[1]
@@ -1159,11 +1503,13 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 		width: input.framebuffer_width
 		height: input.framebuffer_height
 	}
+	fragment_counter := queue.command_counter.reserve(2, v13_5)
+	vertex_counter := fragment_counter + u64(1)
 	unsafe {
 		mut init := &fw.G13InitBufferCommand(job.init_buffer.cpu_address())
 		*init = fw.G13InitBufferCommand{
 			tag: fw.cmd_type_init_buffer
-			vm_slot: ctx.id
+			vm_slot: job.vm_slot
 			buffer_slot: buffer.slot
 			block_count: u32(buffer.blocks.len)
 			buffer: buffer.info.va
@@ -1182,7 +1528,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 		mut vertex := &fw.G13RunVertex(job.vertex.cpu_address())
 		*vertex = fw.G13RunVertex{
 			tag: fw.cmd_type_run_vertex
-			vm_slot: ctx.id
+			vm_slot: job.vm_slot
 			notifier: resources.notifier.va
 			buffer_slot: buffer.slot
 			buffer: buffer.info.va
@@ -1193,7 +1539,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 				unk_8: 0x1e3ce508
 				unk_c: 0x1e3ce508
 				tvb_tilemap: job.scene.tilemap.va
-				tail_pointer_cache: job.scene.tail_pointer_cache.va
+				tail_pointer_cache: job.scene.tail_pointer_cache.buffer.va
 				tvb_heapmeta: job.scene.heapmeta.va | u64(0x8000000000000000)
 				iogpu_unk_54: 0x3a0012006b0003
 				iogpu_unk_56: 1
@@ -1214,7 +1560,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 				unk_118: 0x1c
 			}
 			tiling_params: tile.params
-			tail_pointer_cache: job.scene.tail_pointer_cache.va
+				tail_pointer_cache: job.scene.tail_pointer_cache.buffer.va
 			tail_pointer_size: tile.tail_pointer_size
 			microsequence: job.vertex_microsequence.va
 			microsequence_size: u32(vertex_microsequence_size)
@@ -1247,14 +1593,14 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 			}
 			start_ts: job.scene.timestamps.va
 			end_ts: job.scene.timestamps.va + u64(8)
-			client_sequence: u8(resources.queue_id & 0xff)
+			client_sequence: u8(resources.firmware_id & 0xff)
 		}
 		vertex.job_params_1.core_mask[0] = mgr.hw_config.core_mask_list[0]
 
 		mut fragment := &fw.G13RunFragment(job.fragment.cpu_address())
 		*fragment = fw.G13RunFragment{
 			tag: fw.cmd_type_run_fragment
-			vm_slot: ctx.id
+			vm_slot: job.vm_slot
 			microsequence: job.fragment_microsequence.va
 			microsequence_size: u32(fragment_microsequence_size)
 			notifier: resources.notifier.va
@@ -1318,7 +1664,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 				utiles_per_mtile_y: u16(tile.utiles_per_mtile_y)
 				utiles_per_mtile_x: u16(tile.utiles_per_mtile_x)
 				tile_counts: ((tile.tiles_y - 1) << 12) | (tile.tiles_x - 1)
-				tib_blocks: input.tib_blocks
+				tib_blocks: blocks_per_utile
 				isp_bgobjdepth: input.isp_bgobjdepth
 				isp_bgobjvals: input.isp_bgobjvals | 0x400
 				unk_3c: 1
@@ -1353,7 +1699,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 				stencil_buffer_ptr_2: input.stencil_buffer_store
 				stencil_buffer_ptr_3: input.stencil_buffer_partial
 				stencil_meta_buffer_ptr_3: input.stencil_meta_buffer_partial
-				tib_blocks: input.tib_blocks
+				tib_blocks: blocks_per_utile
 				aux_fb_info: aux_info
 				tile_config: tile_config
 				unk_partial_store_pipeline: fw.g13_store_pipeline_binding(input.partial_store_pipeline_bind, input.partial_store_pipeline)
@@ -1403,46 +1749,54 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 			unk_buf_10: 1
 			start_ts: job.scene.timestamps.va + u64(0x10)
 			end_ts: job.scene.timestamps.va + u64(0x18)
-			client_sequence: u8(resources.queue_id & 0xff)
+			client_sequence: u8(resources.firmware_id & 0xff)
 		}
 		if v13_5 {
-			vertex_v13_5 := fw.make_g13_vertex_v13_5(vertex)
-			fragment_v13_5 := fw.make_g13_fragment_v13_5(fragment)
+			vertex_v13_5 := fw.make_g13_vertex_v13_5(vertex, vertex_counter)
+			fragment_v13_5 := fw.make_g13_fragment_v13_5(fragment, fragment_counter)
 			C.memcpy(voidptr(vertex), &vertex_v13_5, sizeof(fw.G13RunVertexV135))
 			C.memcpy(voidptr(fragment), &fragment_v13_5, sizeof(fw.G13RunFragmentV135))
 		}
+		write_g13_timestamp_pair(voidptr(u64(job.vertex.cpu_address()) + vertex_user_ts_offset), vertex_user_timestamps)
+		write_g13_timestamp_pair(voidptr(u64(job.fragment.cpu_address()) + fragment_user_ts_offset), fragment_user_timestamps)
+	}
 
-		vertex_start := fw.G13MicroseqStartVertex{
-			header: fw.g13_useq_start_vertex
-			tiling_params: job.vertex.va + vertex_tiling_params_offset
-			job_params_1: job.vertex.va + vertex_job_params_1_offset
-			buffer: buffer.info.va
-			scene: job.scene.scene.va
-			stats: mgr.g13_channels.stats_vertex.va + u64(4)
-			work_queue: vertex_queue.info.va
-			vm_slot: ctx.id
-			unk_38: 1
-			event_generation: resources.queue_id
-			buffer_slot: buffer.slot
-			event_sequence: job.vertex_event_sequence
-			unk_pointer: job.vertex.va + vertex_unk_pointee_offset
-			unk_job_buffer: job.vertex.va + vertex_unk_buf_0_offset
-			uuid: input.vertex_command_id
-			attachments: vertex_attachments
-			// This word is padding in the macOS 12.3 microsequence ABI. The
-			// single-cluster marker only occupies it starting with 13.0 beta 4.
-			unk_178: 0
-		}
-		mut vertex_offset := u64(0)
-		vertex_offset += write_g13_start_vertex(voidptr(job.vertex_microsequence.phys + higher_half + vertex_offset),
-			v13_5, &vertex_start, resources.notifier.va + u64(0xa8))
-		if input.has_result {
+	vertex_start := fw.G13MicroseqStartVertex{
+		header: fw.g13_useq_start_vertex
+		tiling_params: job.vertex.va + vertex_tiling_params_offset
+		job_params_1: job.vertex.va + vertex_job_params_1_offset
+		buffer: buffer.info.va
+		scene: job.scene.scene.va
+		stats: mgr.g13_channels.stats_vertex.va + u64(4)
+		work_queue: vertex_queue.info.va
+		vm_slot: job.vm_slot
+		unk_38: 1
+		event_generation: u32(resources.firmware_id)
+		buffer_slot: buffer.slot
+		event_sequence: job.vertex_event_sequence
+		unk_pointer: job.vertex.va + vertex_unk_pointee_offset
+		unk_job_buffer: job.vertex.va + vertex_unk_buf_0_offset
+		uuid: input.vertex_command_id
+		attachments: vertex_attachments
+		// This word is padding in the macOS 12.3 microsequence ABI. The
+		// single-cluster marker only occupies it starting with 13.0 beta 4.
+		unk_178: if v13_5 { u32(1) } else { u32(0) }
+	}
+	mut vertex_offset := u64(0)
+	vertex_offset += write_g13_start_vertex(unsafe { voidptr(job.vertex_microsequence.phys + higher_half + vertex_offset) },
+		v13_5, unsafe { &vertex_start }, vertex_counter, resources.notifier.va + u64(0xa8))
+	retire := fw.G13MicroseqSimpleOp{
+		header: fw.g13_useq_retire_stamp
+	}
+	unsafe {
+		if vertex_timestamps {
 			vertex_ts_start := fw.G13MicroseqTimestamp{
 				header: fw.g13_useq_timestamp | (u32(1) << 31)
 				cur_ts: job.vertex.va + vertex_cur_ts_offset
 				start_ts: job.vertex.va + vertex_start_ts_offset
 				update_ts: job.vertex.va + vertex_start_ts_offset
 				work_queue: vertex_queue.info.va
+				user_ts_pointers: job.vertex.va + vertex_user_ts_offset
 				uuid: input.vertex_command_id
 			}
 			vertex_offset += write_g13_timestamp(voidptr(job.vertex_microsequence.phys + higher_half + vertex_offset),
@@ -1453,13 +1807,14 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 		}
 		C.memcpy(voidptr(job.vertex_microsequence.phys + higher_half + vertex_offset), voidptr(&vertex_wait), sizeof(fw.G13MicroseqSimpleOp))
 		vertex_offset += sizeof(fw.G13MicroseqSimpleOp)
-		if input.has_result {
+		if vertex_timestamps {
 			vertex_ts_end := fw.G13MicroseqTimestamp{
 				header: fw.g13_useq_timestamp
 				cur_ts: job.vertex.va + vertex_cur_ts_offset
 				start_ts: job.vertex.va + vertex_start_ts_offset
 				update_ts: job.vertex.va + vertex_end_ts_offset
 				work_queue: vertex_queue.info.va
+				user_ts_pointers: job.vertex.va + vertex_user_ts_offset
 				uuid: input.vertex_command_id
 			}
 			vertex_offset += write_g13_timestamp(voidptr(job.vertex_microsequence.phys + higher_half + vertex_offset),
@@ -1471,7 +1826,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 			buffer: buffer.info.va
 			stats: mgr.g13_channels.stats_vertex.va + u64(4)
 			work_queue: vertex_queue.info.va
-			vm_slot: ctx.id
+			vm_slot: job.vm_slot
 			unk_pointer: job.vertex.va + vertex_unk_pointee_offset
 			uuid: input.vertex_command_id
 			fw_stamp: event.firmware_stamp_address(job.vertex_event_slot)
@@ -1481,46 +1836,46 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 		}
 		vertex_offset += write_g13_finalize_vertex(voidptr(job.vertex_microsequence.phys + higher_half + vertex_offset),
 			v13_5, &vertex_finalize)
-		retire := fw.G13MicroseqSimpleOp{
-			header: fw.g13_useq_retire_stamp
-		}
 		C.memcpy(voidptr(job.vertex_microsequence.phys + higher_half + vertex_offset), voidptr(&retire), sizeof(fw.G13MicroseqSimpleOp))
 		vertex_offset += sizeof(fw.G13MicroseqSimpleOp)
 		if vertex_offset != vertex_microsequence_size {
 			return none
 		}
-
-		fragment_start := fw.G13MicroseqStartFragment{
-			header: fw.g13_useq_start_fragment
-			job_params_2: job.fragment.va + fragment_job_params_2_offset
-			job_params_1: job.fragment.va + fragment_job_params_1_offset
-			scene: job.scene.scene.va
-			stats: mgr.g13_channels.stats_fragment.va + u64(8)
-			busy_flag: job.fragment.va + fragment_busy_flag_offset
-			tvb_overflow_count: job.fragment.va + fragment_overflow_count_offset
-			unk_pointer: job.fragment.va + fragment_unk_pointee_offset
-			work_queue: fragment_queue.info.va
-			work_item: job.fragment.va
-			vm_slot: ctx.id
-			unk_50: 1
-			event_generation: resources.queue_id
-			buffer_slot: buffer.slot
-			event_sequence: job.fragment_event_sequence
-			unk_758_flag: job.fragment.va + fragment_unk_758_flag_offset
-			unk_job_buffer: job.fragment.va + fragment_unk_buf_0_offset
-			uuid: input.fragment_command_id
-			attachments: fragment_attachments
-		}
-		mut fragment_offset := u64(0)
-		fragment_offset += write_g13_start_fragment(voidptr(job.fragment_microsequence.phys + higher_half + fragment_offset),
-			v13_5, &fragment_start, resources.notifier.va + u64(0xa8))
-		if input.has_result {
+	}
+	// Outside the unsafe block, so V keeps this fixed-array holder on the stack.
+	fragment_start := fw.G13MicroseqStartFragment{
+		header: fw.g13_useq_start_fragment
+		job_params_2: job.fragment.va + fragment_job_params_2_offset
+		job_params_1: job.fragment.va + fragment_job_params_1_offset
+		scene: job.scene.scene.va
+		stats: mgr.g13_channels.stats_fragment.va + u64(8)
+		busy_flag: job.fragment.va + fragment_busy_flag_offset
+		tvb_overflow_count: job.fragment.va + fragment_overflow_count_offset
+		unk_pointer: job.fragment.va + fragment_unk_pointee_offset
+		work_queue: fragment_queue.info.va
+		work_item: job.fragment.va
+		vm_slot: job.vm_slot
+		unk_50: 1
+		event_generation: u32(resources.firmware_id)
+		buffer_slot: buffer.slot
+		event_sequence: job.fragment_event_sequence
+		unk_758_flag: job.fragment.va + fragment_unk_758_flag_offset
+		unk_job_buffer: job.fragment.va + fragment_unk_buf_0_offset
+		uuid: input.fragment_command_id
+		attachments: fragment_attachments
+	}
+	mut fragment_offset := u64(0)
+	fragment_offset += write_g13_start_fragment(unsafe { voidptr(job.fragment_microsequence.phys + higher_half + fragment_offset) },
+		v13_5, unsafe { &fragment_start }, fragment_counter, resources.notifier.va + u64(0xa8))
+	unsafe {
+		if fragment_timestamps {
 			fragment_ts_start := fw.G13MicroseqTimestamp{
 				header: fw.g13_useq_timestamp | (u32(1) << 31)
 				cur_ts: job.fragment.va + fragment_cur_ts_offset
 				start_ts: job.fragment.va + fragment_start_ts_offset
 				update_ts: job.fragment.va + fragment_start_ts_offset
 				work_queue: fragment_queue.info.va
+				user_ts_pointers: job.fragment.va + fragment_user_ts_offset
 				uuid: input.fragment_command_id
 			}
 			fragment_offset += write_g13_timestamp(voidptr(job.fragment_microsequence.phys + higher_half + fragment_offset),
@@ -1531,13 +1886,14 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 		}
 		C.memcpy(voidptr(job.fragment_microsequence.phys + higher_half + fragment_offset), voidptr(&fragment_wait), sizeof(fw.G13MicroseqSimpleOp))
 		fragment_offset += sizeof(fw.G13MicroseqSimpleOp)
-		if input.has_result {
+		if fragment_timestamps {
 			fragment_ts_end := fw.G13MicroseqTimestamp{
 				header: fw.g13_useq_timestamp
 				cur_ts: job.fragment.va + fragment_cur_ts_offset
 				start_ts: job.fragment.va + fragment_start_ts_offset
 				update_ts: job.fragment.va + fragment_end_ts_offset
 				work_queue: fragment_queue.info.va
+				user_ts_pointers: job.fragment.va + fragment_user_ts_offset
 				uuid: input.fragment_command_id
 			}
 			fragment_offset += write_g13_timestamp(voidptr(job.fragment_microsequence.phys + higher_half + fragment_offset),
@@ -1556,7 +1912,7 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 			busy_flag: job.fragment.va + fragment_busy_flag_offset
 			work_queue: fragment_queue.info.va
 			work_item: job.fragment.va
-			vm_slot: ctx.id
+			vm_slot: job.vm_slot
 			unk_758_flag: job.fragment.va + fragment_unk_758_flag_offset
 			restart_branch_offset: -i32(fragment_offset)
 			has_attachments: if input.fragment_attachment_count != 0 { u32(1) } else { u32(0) }
@@ -1570,25 +1926,10 @@ pub fn (mut mgr GpuManager) prepare_g13_render_job(resources &G13QueueResources,
 		}
 	}
 
-	// From the first flush onward, cancellation must invalidate the complete
-	// graph before its physical backing can be reused.
+	// Submission publishes the prepared commands through the work rings.
+	// Keep the full mapping cleanup path for returned jobs.
 	job.mappings_published = true
-	if !mgr.flush_g13_uat_range(ctx.id, job.scene.user_buffer.va, job.scene.user_buffer.size)
-		|| !mgr.flush_g13_uat_range(ctx.id, job.scene.heapmeta.va, job.scene.heapmeta.size)
-		|| !mgr.flush_g13_uat_range(ctx.id, job.scene.tilemap.va, job.scene.tilemap.size)
-		|| !mgr.flush_g13_uat_range(ctx.id, job.scene.tail_pointer_cache.va, job.scene.tail_pointer_cache.size)
-		|| !mgr.flush_g13_uat_range(ctx.id, job.scene.preempt.va, job.scene.preempt.size)
-		|| !mgr.flush_g13_uat_range(ctx.id, job.scene.aux_framebuffer.va, job.scene.aux_framebuffer.size)
-		|| !mgr.flush_g13_kernel_buffer(&job.scene.scene)
-		|| !mgr.flush_g13_kernel_buffer(&job.scene.timestamps)
-		|| !mgr.flush_g13_kernel_buffer(&job.init_buffer)
-		|| !mgr.flush_g13_kernel_buffer(&job.barrier)
-		|| !mgr.flush_g13_kernel_buffer(&job.vertex)
-		|| !mgr.flush_g13_kernel_buffer(&job.fragment)
-		|| !mgr.flush_g13_kernel_buffer(&job.vertex_microsequence)
-		|| !mgr.flush_g13_kernel_buffer(&job.fragment_microsequence) {
-		return none
-	}
+	mgr.g13_render_jobs << job
 	complete = true
 	return job
 }
@@ -1602,13 +1943,12 @@ pub fn (mut mgr GpuManager) release_g13_render_job(job &G13RenderJobResources) {
 	if !owned.submitted {
 		complete_g13_render_job(mut owned, false)
 		if mgr.free_g13_render_job_locked(mut owned, owned.mappings_published) {
-			// The caller gives the job up; a quarantined one is still listed.
-			if !owned.quarantined {
-				unsafe { free(owned) }
+			for index, candidate in mgr.g13_render_jobs {
+				if candidate == owned { mgr.g13_render_jobs.delete(index); break }
 			}
-		} else if !owned.quarantined {
+			unsafe { free(owned) }
+		} else {
 			owned.quarantined = true
-			mgr.g13_render_jobs << owned
 		}
 	}
 	mgr.lock.release()
@@ -1617,8 +1957,10 @@ pub fn (mut mgr GpuManager) release_g13_render_job(job &G13RenderJobResources) {
 // Install the one-shot completion callback before publishing a prepared job.
 // The callback runs with the manager lock held, while the firmware result
 // backing is still valid. It must not call back into GpuManager.
+// Stage notifications share data's owner and may only publish private state;
+// aggregate completion clears them before releasing that owner.
 pub fn (mut mgr GpuManager) set_g13_render_completion(job &G13RenderJobResources,
-	callback fn (&G13RenderJobResources, bool, voidptr), data voidptr) bool {
+	callback fn (&G13RenderJobResources, bool, voidptr), stage_callback fn (u32, voidptr), data voidptr) bool {
 	if job == unsafe { nil } || callback == unsafe { nil } {
 		return false
 	}
@@ -1632,6 +1974,7 @@ pub fn (mut mgr GpuManager) set_g13_render_completion(job &G13RenderJobResources
 		return false
 	}
 	owned.completion = callback
+	owned.stage_completion = stage_callback
 	owned.completion_data = data
 	return true
 }
@@ -1641,10 +1984,11 @@ pub fn (mut mgr GpuManager) set_g13_render_completion(job &G13RenderJobResources
 // ordering; its barrier keeps it asleep until the vertex stamp retires.
 fn (mut mgr GpuManager) publish_g13_render_job_locked(mut job G13RenderJobResources) bool {
 	if job.queue == unsafe { nil } || job.context == unsafe { nil } || !job.context.active
-		|| job.queue.released || job.queue.priority >= 4 || mgr.state != .running
+		|| job.queue.released || job.queue.quarantined || job.queue.priority >= 4 || mgr.state != .running
 		|| mgr.g13_channels == unsafe { nil } {
 		return false
 	}
+	if !job.explicit_barriers.publishable(&job.init_buffer) { return false }
 	queue := job.queue
 	vertex_outer_index := pipe_index(queue.priority, 0)
 	fragment_outer_index := pipe_index(queue.priority, 1)
@@ -1654,6 +1998,9 @@ fn (mut mgr GpuManager) publish_g13_render_job_locked(mut job G13RenderJobResour
 	fragment_outer.lock.acquire()
 
 	mut owned_queue := unsafe { queue }
+	block_count := u32(job.tvb_size_bytes / fw.g13_tvb_block_size)
+	include_init := owned_queue.render_buffer.needs_bind || owned_queue.render_buffer.bound_blocks < block_count
+	vertex_count := job.explicit_barriers.count + if include_init { u32(2) } else { u32(1) }
 	mut vertex_queue := &owned_queue.subqueues[0]
 	mut fragment_queue := &owned_queue.subqueues[1]
 	vertex_queue.lock.acquire()
@@ -1678,6 +2025,10 @@ fn (mut mgr GpuManager) publish_g13_render_job_locked(mut job G13RenderJobResour
 	mut vertex_inner_next := u32(0)
 	mut fragment_inner_wp := u32(0)
 	mut fragment_inner_next := u32(0)
+	if valid {
+		valid = mgr.g13_ring_has_space_locked(vertex_queue.command_sequence, vertex_queue.retired_sequence, vertex_count)
+			&& mgr.g13_ring_has_space_locked(fragment_queue.command_sequence, fragment_queue.retired_sequence, 2)
+	}
 	if valid {
 		vertex_outer_read := unsafe { &u32(vertex_outer.state_phys + higher_half) }
 		vertex_outer_write := unsafe {
@@ -1712,16 +2063,19 @@ fn (mut mgr GpuManager) publish_g13_render_job_locked(mut job G13RenderJobResour
 		fragment_inner_wp = katomic.load(&fragment_state.cpu_wptr)
 		vertex_done := katomic.load(&vertex_state.gpu_doneptr)
 		fragment_done := katomic.load(&fragment_state.gpu_doneptr)
-		valid = vertex_inner_wp < fw.g13_workqueue_entries && vertex_done < fw.g13_workqueue_entries
-			&& fragment_inner_wp < fw.g13_workqueue_entries && fragment_done < fw.g13_workqueue_entries
+		valid = katomic.load(&vertex_state.rb_size) == fw.g13_workqueue_entries
+			&& katomic.load(&fragment_state.rb_size) == fw.g13_workqueue_entries
+			&& g13_workqueue_write_matches(vertex_queue.last_command_slot, vertex_inner_wp)
+			&& g13_workqueue_write_matches(fragment_queue.last_command_slot, fragment_inner_wp)
+			&& vertex_done < fw.g13_workqueue_entries && fragment_done < fw.g13_workqueue_entries
 		if !valid {
 			mgr.state = .error
 		} else {
 			vertex_used := (vertex_inner_wp + fw.g13_workqueue_entries - vertex_done) % fw.g13_workqueue_entries
 			fragment_used := (fragment_inner_wp + fw.g13_workqueue_entries - fragment_done) % fw.g13_workqueue_entries
-			valid = fw.g13_workqueue_entries - vertex_used - 1 >= 2
+			valid = fw.g13_workqueue_entries - vertex_used - 1 >= vertex_count
 				&& fw.g13_workqueue_entries - fragment_used - 1 >= 2
-			vertex_inner_next = (vertex_inner_wp + 2) % fw.g13_workqueue_entries
+			vertex_inner_next = (vertex_inner_wp + vertex_count) % fw.g13_workqueue_entries
 			fragment_inner_next = (fragment_inner_wp + 2) % fw.g13_workqueue_entries
 		}
 	}
@@ -1733,15 +2087,31 @@ fn (mut mgr GpuManager) publish_g13_render_job_locked(mut job G13RenderJobResour
 		return false
 	}
 
+	vertex_queue.command_sequence += vertex_count
+	fragment_queue.command_sequence += 2
+	vertex_queue.last_command_slot = (vertex_inner_next + fw.g13_workqueue_entries - 1) % fw.g13_workqueue_entries
+	fragment_queue.last_command_slot = (fragment_inner_next + fw.g13_workqueue_entries - 1) % fw.g13_workqueue_entries
+	job.vertex_ring_slot = vertex_queue.last_command_slot
+	job.fragment_ring_slot = fragment_queue.last_command_slot
+	job.vertex_retirement_sequence = vertex_queue.command_sequence
+	job.fragment_retirement_sequence = fragment_queue.command_sequence
+
 	unsafe {
 		mut fragment_entry_0 := &u64(fragment_queue.ring.phys + higher_half + u64(fragment_inner_wp) * sizeof(u64))
 		mut fragment_entry_1 := &u64(fragment_queue.ring.phys + higher_half + u64((fragment_inner_wp + 1) % fw.g13_workqueue_entries) * sizeof(u64))
 		*fragment_entry_0 = job.barrier.va
 		*fragment_entry_1 = job.fragment.va
-		mut vertex_entry_0 := &u64(vertex_queue.ring.phys + higher_half + u64(vertex_inner_wp) * sizeof(u64))
-		mut vertex_entry_1 := &u64(vertex_queue.ring.phys + higher_half + u64((vertex_inner_wp + 1) % fw.g13_workqueue_entries) * sizeof(u64))
-		*vertex_entry_0 = job.init_buffer.va
-		*vertex_entry_1 = job.vertex.va
+		for index := u32(0); index < job.explicit_barriers.count; index++ {
+			mut entry := &u64(vertex_queue.ring.phys + higher_half + u64((vertex_inner_wp + index) % fw.g13_workqueue_entries) * sizeof(u64))
+			*entry = job.init_buffer.va + job.explicit_barriers.offset + u64(index) * g13_barrier_stride
+		}
+		command_wp := (vertex_inner_wp + job.explicit_barriers.count) % fw.g13_workqueue_entries
+		mut vertex_entry_0 := &u64(vertex_queue.ring.phys + higher_half + u64(command_wp) * sizeof(u64))
+		if include_init {
+			mut vertex_entry_1 := &u64(vertex_queue.ring.phys + higher_half + u64((command_wp + 1) % fw.g13_workqueue_entries) * sizeof(u64))
+			*vertex_entry_0 = job.init_buffer.va
+			*vertex_entry_1 = job.vertex.va
+		} else { *vertex_entry_0 = job.vertex.va }
 	}
 	mut fragment_state := unsafe {
 		&fw.G13WorkQueueRingState(fragment_queue.state.cpu_address())
@@ -1750,36 +2120,32 @@ fn (mut mgr GpuManager) publish_g13_render_job_locked(mut job G13RenderJobResour
 	katomic.sync()
 	katomic.store(mut &fragment_state.cpu_wptr, fragment_inner_next)
 	katomic.store(mut &vertex_state.cpu_wptr, vertex_inner_next)
+	if include_init {
+		owned_queue.render_buffer.bound_blocks = block_count
+		owned_queue.render_buffer.needs_bind = false
+	}
 
-	fragment_message := fw.FwRunWorkQueueMsg{
-		pipe_type: 1
-		work_queue_addr: fragment_queue.info.va
-		write_ptr: fragment_inner_next
-		event_slot: job.fragment_event_slot
-		is_new: if fragment_queue.is_new { u32(1) } else { u32(0) }
-	}
-	vertex_message := fw.FwRunWorkQueueMsg{
-		pipe_type: 0
-		work_queue_addr: vertex_queue.info.va
-		write_ptr: vertex_inner_next
-		event_slot: job.vertex_event_slot
-		is_new: if vertex_queue.is_new { u32(1) } else { u32(0) }
-	}
 	unsafe {
-		fragment_destination := voidptr(fragment_outer.ring_phys + higher_half + u64(fragment_outer_wp) * fragment_outer.entry_size)
-		C.memcpy(fragment_destination, &fragment_message, sizeof(fw.FwRunWorkQueueMsg))
-		vertex_destination := voidptr(vertex_outer.ring_phys + higher_half + u64(vertex_outer_wp) * vertex_outer.entry_size)
-		C.memcpy(vertex_destination, &vertex_message, sizeof(fw.FwRunWorkQueueMsg))
-	}
-	mut fragment_outer_write := unsafe {
-		&u32(fragment_outer.state_phys + higher_half + fragment_outer.write_off)
-	}
-	mut vertex_outer_write := unsafe {
-		&u32(vertex_outer.state_phys + higher_half + vertex_outer.write_off)
+		mut fragment_destination := &fw.FwRunWorkQueueMsg(fragment_outer.ring_phys + higher_half + u64(fragment_outer_wp) * fragment_outer.entry_size)
+		*fragment_destination = fw.FwRunWorkQueueMsg{
+			pipe_type: 1
+			work_queue_addr: fragment_queue.info.va
+			write_ptr: fragment_inner_next
+			event_slot: job.fragment_event_slot
+			is_new: if fragment_queue.is_new { u32(1) } else { u32(0) }
+		}
+		mut vertex_destination := &fw.FwRunWorkQueueMsg(vertex_outer.ring_phys + higher_half + u64(vertex_outer_wp) * vertex_outer.entry_size)
+		*vertex_destination = fw.FwRunWorkQueueMsg{
+			pipe_type: 0
+			work_queue_addr: vertex_queue.info.va
+			write_ptr: vertex_inner_next
+			event_slot: job.vertex_event_slot
+			is_new: if vertex_queue.is_new { u32(1) } else { u32(0) }
+		}
 	}
 	katomic.sync()
-	katomic.store(mut fragment_outer_write, fragment_outer_next)
-	katomic.store(mut vertex_outer_write, vertex_outer_next)
+	fragment_outer.publish_write_pointer_locked(fragment_outer_next)
+	vertex_outer.publish_write_pointer_locked(vertex_outer_next)
 	fragment_queue.is_new = false
 	vertex_queue.is_new = false
 
@@ -1813,10 +2179,18 @@ pub fn (mut mgr GpuManager) submit_g13_render_job(job &G13RenderJobResources) bo
 	if owned.released || owned.submitted || owned.quarantined
 		|| !owned.vertex_event_reserved
 		|| !owned.fragment_event_reserved || owned.queue == unsafe { nil }
-		|| owned.queue.released || owned.context == unsafe { nil } || !owned.context.active
+		|| owned.queue.released || owned.queue.quarantined || owned.context == unsafe { nil } || !owned.context.active
 		|| owned.queue.threshold.phys == 0 || owned.queue.render_buffer.counter.phys == 0 {
 		return false
 	}
+	if mgr.g13_queue_dispatch_blocked_locked(owned.queue) { return false }
+	mut queue := unsafe { owned.queue }
+	if !queue.subqueues[0].events.can_publish(owned.vertex_event_slot, owned.vertex_stamp_value)
+		|| !queue.subqueues[1].events.can_publish(owned.fragment_event_slot, owned.fragment_stamp_value) {
+		return false
+	}
+	if !mgr.resolve_g13_initial_barriers_locked(mut owned.explicit_barriers, mut owned.init_buffer,
+		owned.queue, owned.vertex_stamp_value) { return false }
 	mut threshold := unsafe { &u64(owned.queue.threshold.cpu_address()) }
 	old_threshold := katomic.load(threshold)
 	katomic.store(mut threshold, old_threshold + u64(2))
@@ -1837,7 +2211,10 @@ pub fn (mut mgr GpuManager) submit_g13_render_job(job &G13RenderJobResources) bo
 		return false
 	}
 	owned.submitted = true
-	mgr.g13_render_jobs << owned
+	if !queue.subqueues[0].events.publish(owned.vertex_event_slot, owned.vertex_stamp_value)
+		|| !queue.subqueues[1].events.publish(owned.fragment_event_slot, owned.fragment_stamp_value) {
+		mgr.state = .error
+	}
 	return true
 }
 
@@ -1845,25 +2222,44 @@ fn (mut mgr GpuManager) reap_g13_render_jobs() {
 	mgr.lock.acquire()
 	for index := mgr.g13_render_jobs.len - 1; index >= 0; index-- {
 		job := mgr.g13_render_jobs[index]
-		if !job.quarantined && (!event.stamp_completed(job.vertex_event_slot)
-			|| !event.stamp_completed(job.fragment_event_slot)) {
+		if !job.submitted {
+			// No ring ever owned this command. A failed UAT invalidation may
+			// retain it, but must not invent a firmware retirement sequence.
+			if job.quarantined {
+				mut abandoned := unsafe { job }
+				if mgr.free_g13_render_job_locked(mut abandoned, true) {
+					mgr.g13_render_jobs.delete(index)
+					complete_g13_render_job(mut abandoned, false)
+					unsafe { free(abandoned) }
+				}
+			}
 			continue
 		}
 		mut owned := unsafe { job }
-		owned.completion_result = read_g13_render_result(owned)
-		owned.completion_result_ready = true
+		retirement := mgr.retire_g13_render_stages_locked(mut owned)
+		if retirement == 0 { continue }
+		if retirement < 0 {
+			owned.quarantined = true
+			complete_g13_render_job(mut owned, false)
+			continue
+		}
+		if !owned.completion_result_ready {
+			owned.completion_result = read_g13_render_result(owned)
+			owned.completion_result_ready = true
+		}
 		if owned.pending_counted {
 			mgr.end_g13_operation_locked()
 			owned.pending_counted = false
 		}
+		// Firmware completion determines the result. Deferred backing cleanup
+		// retains the graph without turning completed work into a failed job.
+		complete_g13_render_job(mut owned, owned.error.status == 0)
 		if mgr.free_g13_render_job_locked(mut owned, true) {
 			mgr.g13_render_jobs.delete(index)
-			complete_g13_render_job(mut owned, true)
-			// The completion was the last user of the job.
+			// Completion and backing cleanup have both released their users.
 			unsafe { free(owned) }
 		} else {
 			owned.quarantined = true
-			complete_g13_render_job(mut owned, false)
 		}
 	}
 	mgr.lock.release()
@@ -1874,12 +2270,16 @@ fn (mut mgr GpuManager) reap_g13_render_jobs() {
 fn (mut mgr GpuManager) release_all_g13_render_jobs() {
 	for index := mgr.g13_render_jobs.len - 1; index >= 0; index-- {
 		mut job := unsafe { mgr.g13_render_jobs[index] }
+		if job.error.status == 0 { job.error = G13JobError{status: 6} }
 		if job.pending_counted {
 			mgr.end_g13_operation_locked()
 			job.pending_counted = false
 		}
 		complete_g13_render_job(mut job, false)
 		mgr.free_g13_render_job_locked(mut job, false)
+		// Prepared jobs remain caller-owned; successful publication transfers
+		// the object to the manager, just as in the normal reaper.
+		if job.submitted || job.quarantined { unsafe { free(job) } }
 	}
 	mgr.g13_render_jobs.clear()
 }
@@ -1939,8 +2339,10 @@ fn (mut mgr GpuManager) free_g13_compute_job_locked(mut job G13ComputeJobResourc
 		}
 	}
 	job.released = true
+	release_g13_barrier_pins(mut job.explicit_barriers)
 	if job.event_reserved {
-		event.release_stamp(job.event_slot)
+		mut queue := unsafe { job.queue }
+		queue.subqueues[2].events.release(job.event_slot, job.stamp_value, job.submitted)
 		job.event_reserved = false
 	}
 	if job.context != unsafe { nil } && job.preempt != unsafe { nil } {
@@ -1956,9 +2358,8 @@ fn (mut mgr GpuManager) free_g13_compute_job_locked(mut job G13ComputeJobResourc
 		mgr.free_shared_buffer(mut job.microsequence)
 		mgr.free_shared_buffer(mut job.timestamps)
 	}
-	mgr.g13_gpu_readonly.gc()
-	mgr.g13_private.gc()
 	mgr.g13_shared.gc()
+	if job.vm_slot != 0 { uat_mgr.release_g13_slot(job.context, job.vm_slot) }
 	return true
 }
 
@@ -1978,7 +2379,14 @@ fn complete_g13_compute_job(mut job G13ComputeJobResources, successful bool) {
 // completion and explicitly publish it with submit_g13_compute_job().
 pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources,
 	ctx &mmu.UatContext, input &agxcompute.Command) ?&G13ComputeJobResources {
-	if resources == unsafe { nil } || resources.released || ctx == unsafe { nil }
+	return mgr.prepare_g13_compute_job_with_timestamps(resources, ctx, input, [2]u64{})
+}
+
+// Destination mappings remain caller-owned until the job has retired.
+pub fn (mut mgr GpuManager) prepare_g13_compute_job_with_timestamps(resources &G13QueueResources,
+	ctx &mmu.UatContext, input &agxcompute.Command,
+	user_timestamps [2]u64) ?&G13ComputeJobResources {
+	if resources == unsafe { nil } || resources.released || resources.quarantined || ctx == unsafe { nil }
 		|| !ctx.active || ctx.id == 0 || input.flags & ~agxcompute.supported_flags != 0
 		|| resources.channel_mask & g13_queue_channel_compute == 0
 		|| mgr.hw_config.compute_preempt1_size == 0 || !fw.validate_g13_compute_layouts()
@@ -1992,10 +2400,14 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 		mgr.lock.release()
 	}
 	if mgr.state != .running || mgr.hw_config.gpu_gen != .g13
-		|| mgr.g13_channels == unsafe { nil } || resources.released {
+		|| mgr.g13_channels == unsafe { nil } || resources.released || resources.quarantined {
 		return none
 	}
+	if uat_mgr == unsafe { nil } { return none }
+	vm_slot := uat_mgr.bind_context(ctx)
+	if vm_slot == 0 { return none }
 	mut job := &G13ComputeJobResources{
+		vm_slot: vm_slot
 		context: unsafe { ctx }
 		queue: unsafe { resources }
 	}
@@ -2005,13 +2417,17 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 			if !mgr.free_g13_compute_job_locked(mut job, job.mappings_published) {
 				job.quarantined = true
 				mgr.g13_compute_jobs << job
+			} else {
+				unsafe { free(job) }
 			}
 		}
 	}
 
-	job.event_slot = event.reserve_stamp() or { return none }
+	mut event_queue := unsafe { resources }
+	compute_event := event_queue.subqueues[2].events.retain() or { return none }
+	job.event_slot = compute_event.slot
+	job.stamp_value = compute_event.value
 	job.event_reserved = true
-	job.stamp_value = event.advance_stamp(job.event_slot) or { return none }
 	preempt_size := mgr.hw_config.compute_preempt1_size + u64(32)
 	v13_5 := mgr.hw_config.firmware_abi == .v13_5_partial
 	compute_size := fw.g13_compute_active_size(mgr.hw_config.firmware_abi) or { return none }
@@ -2021,20 +2437,22 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 	compute_cur_ts_offset := fw.g13_compute_cur_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	compute_start_ts_offset := fw.g13_compute_start_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
 	compute_end_ts_offset := fw.g13_compute_end_ts_offset_for(mgr.hw_config.firmware_abi) or { return none }
+	compute_user_ts_offset := fw.g13_timestamp_user_ts_offset_for(mgr.hw_config.firmware_abi, fw.g13_useq_pipe_compute) or { return none }
 	mut user_context := unsafe { ctx }
 	job.preempt = user_context.alloc_driver_buffer_aligned(preempt_size, false, fw.g13_tvb_page_size) or { return none }
 	job.command = mgr.alloc_g13_buffer_with_protection(compute_size, pgtable.gpu_prot_gpu_ro_fw_private_rw) or { return none }
+	compute_timestamps := input.has_result || user_timestamps[0] != 0 || user_timestamps[1] != 0
 	logical_microsequence_size := if v13_5 {
-		if input.has_result { u64(0x268) } else { u64(0x1f0) }
+		if compute_timestamps { u64(0x268) } else { u64(0x1f0) }
 	} else {
-		if input.has_result { u64(0x228) } else { u64(0x1c0) }
+		if compute_timestamps { u64(0x228) } else { u64(0x1c0) }
 	}
-	job.microsequence = mgr.alloc_g13_buffer_with_protection(logical_microsequence_size, pgtable.gpu_prot_fw_private_rw) or { return none }
+	job.explicit_barriers.offset = g13_barrier_tail_offset(logical_microsequence_size)
+	job.microsequence = mgr.alloc_g13_buffer_with_protection(job.explicit_barriers.offset + g13_barrier_tail_size, pgtable.gpu_prot_fw_private_rw) or { return none }
 	job.timestamps = mgr.alloc_g13_shared_buffer(sizeof(fw.G13JobTimestamps)) or { return none }
 
 	mut owned_queue := unsafe { resources }
-	job.event_sequence = owned_queue.event_sequences[2]
-	owned_queue.event_sequences[2]++
+	job.event_sequence = compute_event.sequence
 	compute_queue := &owned_queue.subqueues[2]
 	stats_compute := mgr.g13_channels.stats_compute.va
 	if compute_queue.info.va == 0 || stats_compute == 0 {
@@ -2045,11 +2463,12 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 	preempt_3_offset := preempt_2_offset + u64(8)
 	preempt_4_offset := preempt_3_offset + u64(8)
 	preempt_5_offset := preempt_4_offset + u64(8)
+	compute_counter := owned_queue.command_counter.reserve(1, v13_5)
 	unsafe {
 		mut run := &fw.G13RunCompute(job.command.cpu_address())
 		*run = fw.G13RunCompute{
 			tag: fw.cmd_type_run_compute
-			vm_slot: ctx.id
+			vm_slot: job.vm_slot
 			notifier: resources.notifier.va
 			job_params_1: fw.G13ComputeJobParameters1{
 				preempt_buf_1: job.preempt.va
@@ -2095,37 +2514,41 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 			}
 			start_ts: job.timestamps.va
 			end_ts: job.timestamps.va + u64(8)
-			client_sequence: u8(resources.queue_id & 0xff)
+			client_sequence: u8(resources.firmware_id & 0xff)
 		}
 		if v13_5 {
-			run_v13_5 := fw.make_g13_compute_v13_5(run)
+			run_v13_5 := fw.make_g13_compute_v13_5(run, compute_counter)
 			C.memcpy(voidptr(run), &run_v13_5, sizeof(fw.G13RunComputeV135))
 		}
-
-		start := fw.G13MicroseqStartCompute{
-			header: fw.g13_useq_start_compute
-			unk_pointer: job.command.va + compute_unk_pointee_offset
-			job_params_1: job.command.va + compute_job_params_1_offset
-			stats: stats_compute
-			work_queue: compute_queue.info.va
-			vm_slot: ctx.id
-			unk_28: 1
-			event_generation: resources.queue_id
-			event_sequence: job.event_sequence
-			job_params_2: job.command.va + compute_job_params_2_offset
-			uuid: input.command_id
-			attachments: attachments
-		}
-		mut micro_offset := u64(0)
-		micro_offset += write_g13_start_compute(voidptr(job.microsequence.phys + higher_half + micro_offset),
-			v13_5, &start, job.command.va + u64(0x305), resources.notifier.va + u64(0xa8))
-		if input.has_result {
+		write_g13_timestamp_pair(voidptr(u64(job.command.cpu_address()) + compute_user_ts_offset), user_timestamps)
+	}
+	// Outside the unsafe block, so V keeps this fixed-array holder on the stack.
+	start := fw.G13MicroseqStartCompute{
+		header: fw.g13_useq_start_compute
+		unk_pointer: job.command.va + compute_unk_pointee_offset
+		job_params_1: job.command.va + compute_job_params_1_offset
+		stats: stats_compute
+		work_queue: compute_queue.info.va
+		vm_slot: job.vm_slot
+		unk_28: 1
+		event_generation: u32(resources.firmware_id)
+		event_sequence: job.event_sequence
+		job_params_2: job.command.va + compute_job_params_2_offset
+		uuid: input.command_id
+		attachments: attachments
+	}
+	mut micro_offset := u64(0)
+	micro_offset += write_g13_start_compute(unsafe { voidptr(job.microsequence.phys + higher_half + micro_offset) },
+		v13_5, unsafe { &start }, job.command.va + fw.g13_compute_v13_5_flag_offset, compute_counter, resources.notifier.va + u64(0xa8))
+	unsafe {
+		if compute_timestamps {
 			start_timestamp := fw.G13MicroseqTimestamp{
 				header: fw.g13_useq_timestamp | (u32(1) << 31)
 				cur_ts: job.command.va + compute_cur_ts_offset
 				start_ts: job.command.va + compute_start_ts_offset
 				update_ts: job.command.va + compute_start_ts_offset
 				work_queue: compute_queue.info.va
+				user_ts_pointers: job.command.va + compute_user_ts_offset
 				uuid: input.command_id
 			}
 			micro_offset += write_g13_timestamp(voidptr(job.microsequence.phys + higher_half + micro_offset),
@@ -2136,13 +2559,14 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 		}
 		C.memcpy(voidptr(job.microsequence.phys + higher_half + micro_offset), voidptr(&wait), sizeof(fw.G13MicroseqSimpleOp))
 		micro_offset += sizeof(fw.G13MicroseqSimpleOp)
-		if input.has_result {
+		if compute_timestamps {
 			end_timestamp := fw.G13MicroseqTimestamp{
 				header: fw.g13_useq_timestamp
 				cur_ts: job.command.va + compute_cur_ts_offset
 				start_ts: job.command.va + compute_start_ts_offset
 				update_ts: job.command.va + compute_end_ts_offset
 				work_queue: compute_queue.info.va
+				user_ts_pointers: job.command.va + compute_user_ts_offset
 				uuid: input.command_id
 			}
 			micro_offset += write_g13_timestamp(voidptr(job.microsequence.phys + higher_half + micro_offset),
@@ -2152,7 +2576,7 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 			header: fw.g13_useq_finalize_compute
 			stats: stats_compute
 			work_queue: compute_queue.info.va
-			vm_slot: ctx.id
+			vm_slot: job.vm_slot
 			job_params_2: job.command.va + compute_job_params_2_offset
 			uuid: input.command_id
 			fw_stamp: event.firmware_stamp_address(job.event_slot)
@@ -2161,7 +2585,7 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 			has_attachments: if input.attachment_count != 0 { u32(1) } else { u32(0) }
 		}
 		micro_offset += write_g13_finalize_compute(voidptr(job.microsequence.phys + higher_half + micro_offset),
-			v13_5, &finalize)
+			v13_5, &finalize, job.command.va + fw.g13_compute_v13_5_flag_offset)
 		retire := fw.G13MicroseqSimpleOp{
 			header: fw.g13_useq_retire_stamp
 		}
@@ -2173,12 +2597,7 @@ pub fn (mut mgr GpuManager) prepare_g13_compute_job(resources &G13QueueResources
 	}
 
 	job.mappings_published = true
-	if !mgr.flush_g13_uat_range(ctx.id, job.preempt.va, job.preempt.size)
-		|| !mgr.flush_g13_kernel_buffer(&job.command)
-		|| !mgr.flush_g13_kernel_buffer(&job.microsequence)
-		|| !mgr.flush_g13_kernel_buffer(&job.timestamps) {
-		return none
-	}
+	mgr.g13_compute_jobs << job
 	complete = true
 	return job
 }
@@ -2192,13 +2611,12 @@ pub fn (mut mgr GpuManager) release_g13_compute_job(job &G13ComputeJobResources)
 	if !owned.submitted {
 		complete_g13_compute_job(mut owned, false)
 		if mgr.free_g13_compute_job_locked(mut owned, owned.mappings_published) {
-			// The caller gives the job up; a quarantined one is still listed.
-			if !owned.quarantined {
-				unsafe { free(owned) }
+			for index, candidate in mgr.g13_compute_jobs {
+				if candidate == owned { mgr.g13_compute_jobs.delete(index); break }
 			}
-		} else if !owned.quarantined {
+			unsafe { free(owned) }
+		} else {
 			owned.quarantined = true
-			mgr.g13_compute_jobs << owned
 		}
 	}
 	mgr.lock.release()
@@ -2238,14 +2656,18 @@ pub fn (mut mgr GpuManager) submit_g13_compute_job(job &G13ComputeJobResources) 
 	}
 	mut owned := unsafe { job }
 	if owned.released || owned.submitted || owned.quarantined || !owned.event_reserved
-		|| owned.queue == unsafe { nil } || owned.queue.released
+		|| owned.queue == unsafe { nil } || owned.queue.released || owned.queue.quarantined
 		|| owned.context == unsafe { nil } || !owned.context.active {
 		return false
 	}
-	queue := owned.queue
+	if mgr.g13_queue_dispatch_blocked_locked(owned.queue) { return false }
+	mut queue := unsafe { owned.queue }
 	if queue.threshold.phys == 0 {
 		return false
 	}
+	if !queue.subqueues[2].events.can_publish(owned.event_slot, owned.stamp_value) { return false }
+	if !mgr.resolve_g13_initial_barriers_locked(mut owned.explicit_barriers, mut owned.microsequence,
+		owned.queue, owned.stamp_value) { return false }
 	mut threshold := unsafe { &u64(queue.threshold.cpu_address()) }
 	old_threshold := katomic.load(threshold)
 	katomic.store(mut threshold, old_threshold + u64(1))
@@ -2254,14 +2676,16 @@ pub fn (mut mgr GpuManager) submit_g13_compute_job(job &G13ComputeJobResources) 
 		return false
 	}
 	owned.pending_counted = true
-	if !mgr.submit_g13_queue_command(queue, 2, owned.command.va, owned.event_slot) {
+	if !mgr.publish_g13_compute_job_locked(owned) {
 		mgr.end_g13_operation_locked()
 		owned.pending_counted = false
 		katomic.store(mut threshold, old_threshold)
 		return false
 	}
+	owned.ring_slot = queue.subqueues[2].last_command_slot
+	owned.retirement_sequence = queue.subqueues[2].command_sequence
 	owned.submitted = true
-	mgr.g13_compute_jobs << owned
+	if !queue.subqueues[2].events.publish(owned.event_slot, owned.stamp_value) { mgr.state = .error }
 	return true
 }
 
@@ -2269,24 +2693,47 @@ fn (mut mgr GpuManager) reap_g13_compute_jobs() {
 	mgr.lock.acquire()
 	for index := mgr.g13_compute_jobs.len - 1; index >= 0; index-- {
 		job := mgr.g13_compute_jobs[index]
-		if !job.quarantined && !event.stamp_completed(job.event_slot) {
+		if !job.submitted {
+			if job.quarantined {
+				mut abandoned := unsafe { job }
+				if mgr.free_g13_compute_job_locked(mut abandoned, true) {
+					mgr.g13_compute_jobs.delete(index)
+					complete_g13_compute_job(mut abandoned, false)
+					unsafe { free(abandoned) }
+				}
+			}
+			continue
+		}
+		if !job.quarantined && !event.stamp_value_completed(job.event_slot, job.stamp_value) {
 			continue
 		}
 		mut owned := unsafe { job }
+		if !owned.retirement_published {
+			mut queue := unsafe { owned.queue }
+			if !mgr.retire_g13_subqueue_locked(owned.queue, 2, owned.retirement_sequence, owned.ring_slot)
+				|| !queue.subqueues[2].events.record_completion(owned.event_slot, owned.stamp_value) {
+				mgr.state = .error
+				owned.quarantined = true
+				complete_g13_compute_job(mut owned, false)
+				continue
+			}
+			owned.retirement_published = true
+		}
 		owned.completion_result = owned.timestamp_values()
 		owned.completion_ready = true
 		if owned.pending_counted {
 			mgr.end_g13_operation_locked()
 			owned.pending_counted = false
 		}
+		// Publish the cached hardware result before deferred destruction, as
+		// Asahi's workqueue completion does. Cleanup retries consume no callback.
+		complete_g13_compute_job(mut owned, owned.error.status == 0)
 		if mgr.free_g13_compute_job_locked(mut owned, true) {
 			mgr.g13_compute_jobs.delete(index)
-			complete_g13_compute_job(mut owned, true)
-			// The completion was the last user of the job.
+			// Completion and backing cleanup have both released their users.
 			unsafe { free(owned) }
 		} else {
 			owned.quarantined = true
-			complete_g13_compute_job(mut owned, false)
 		}
 	}
 	mgr.lock.release()
@@ -2297,12 +2744,14 @@ fn (mut mgr GpuManager) reap_g13_compute_jobs() {
 fn (mut mgr GpuManager) release_all_g13_compute_jobs() {
 	for index := mgr.g13_compute_jobs.len - 1; index >= 0; index-- {
 		mut job := unsafe { mgr.g13_compute_jobs[index] }
+		if job.error.status == 0 { job.error = G13JobError{status: 6} }
 		if job.pending_counted {
 			mgr.end_g13_operation_locked()
 			job.pending_counted = false
 		}
 		complete_g13_compute_job(mut job, false)
 		mgr.free_g13_compute_job_locked(mut job, false)
+		if job.submitted || job.quarantined { unsafe { free(job) } }
 	}
 	mgr.g13_compute_jobs.clear()
 }
@@ -2327,8 +2776,22 @@ pub fn (job &G13ComputeJobResources) timestamp_values() fw.G13JobTimestamps {
 	return unsafe { *&fw.G13JobTimestamps(job.timestamps.cpu_address()) }
 }
 
+// Caller holds the final file-owner lock, has removed its ownership row and
+// has completed logical queue destruction. Backing release alone leaves this
+// record live for close retries and submission captures.
+pub fn free_g13_queue_record(resources &G13QueueResources) {
+	assert resources != unsafe { nil } && resources.released, 'queue record metadata must wait for backing release'
+	assert !resources.has_file_references(), 'queue record metadata must retain captured references'
+	assert resources.context_next == unsafe { nil }, 'queue record metadata must leave the deferred context list'
+	unsafe { free(resources) }
+}
+
+// The caller holds the VM's file lock. Failed invalidation transfers the
+// record through retained before unlocking, even if shutdown drains backing
+// before the caller installs its ownership row.
 pub fn (mut mgr GpuManager) create_g13_queue_resources(queue_id u32,
-	channel_mask u32, priority u32, vm &mmu.UatContext) ?&G13QueueResources {
+	channel_mask u32, priority u32, vm &mmu.UatContext, retained &&G13QueueResources) ?&G13QueueResources {
+	unsafe { *retained = nil }
 	if queue_id == 0 || channel_mask == 0 || channel_mask & ~g13_queue_channel_mask != 0
 		|| priority >= 4 || !fw.validate_g13_workqueue_layouts()
 		|| !fw.validate_g13_event_layouts() || vm == unsafe { nil } || !vm.active
@@ -2344,18 +2807,25 @@ pub fn (mut mgr GpuManager) create_g13_queue_resources(queue_id u32,
 		return none
 	}
 
+	fence_context := syncobj.new_queue_context() or { return none }
 	mut resources := &G13QueueResources{
 		queue_id: queue_id
+		fence_context: fence_context
+		firmware_id: mgr.g13_queue_ids.allocate()
 		channel_mask: channel_mask
 		priority: priority
 		vm: unsafe { vm }
-	}
+	} @[freed]
 	mut complete := false
 	defer {
 		if !complete {
 			if !mgr.free_g13_queue_resources_locked(mut resources, resources.mappings_published) {
 				resources.quarantined = true
 				mgr.g13_queues << resources
+				unsafe { *retained = resources }
+			} else {
+				// No caller or manager owns this unreturned, fully unwound record.
+				unsafe { free(resources) }
 			}
 		}
 	}
@@ -2371,13 +2841,15 @@ pub fn (mut mgr GpuManager) create_g13_queue_resources(queue_id u32,
 	}
 	unsafe {
 		mut list := &fw.G13NotifierList(resources.notifier_list.cpu_address())
-		list.list_head.next = resources.notifier_list.va + 8
+		C.memset(list, 0, sizeof(fw.G13NotifierList))
+		list.list_head.next = resources.notifier_list.va
 	}
 	resources.threshold = mgr.alloc_g13_shared_buffer(sizeof(u64)) or { return none }
+	unsafe { C.memset(resources.threshold.cpu_address(), 0, sizeof(u64)) }
 	notifier_size := fw.g13_notifier_active_size(mgr.hw_config.firmware_abi) or { return none }
 	resources.notifier = mgr.alloc_g13_buffer_with_protection(notifier_size, pgtable.gpu_prot_fw_private_rw) or { return none }
 	if !fw.initialize_g13_notifier(resources.notifier.cpu_address(), resources.notifier.size,
-		mgr.hw_config.firmware_abi, resources.threshold.va, queue_id) {
+		mgr.hw_config.firmware_abi, resources.threshold.va, u32(resources.firmware_id)) {
 		return none
 	}
 
@@ -2391,10 +2863,9 @@ pub fn (mut mgr GpuManager) create_g13_queue_resources(queue_id u32,
 		&& !mgr.initialize_g13_render_buffer(mut resources, vm) {
 		return none
 	}
+	// UAT has installed the mappings. The first work-queue message exposes
+	// the descriptor to firmware. Returned queues keep the full cleanup path.
 	resources.mappings_published = true
-	if !mgr.flush_g13_queue_mappings(resources) {
-		return none
-	}
 	mgr.g13_queues << resources
 	complete = true
 	return resources
@@ -2412,9 +2883,9 @@ pub fn (mut mgr GpuManager) release_g13_queue_resources(resources &G13QueueResou
 	if owned.released {
 		return true
 	}
-	if owned.quarantined {
-		return false
-	}
+	if owned.has_file_references() { return false }
+	// Quarantine blocks preparation/publication, but idempotent teardown
+	// may retry after an interrupted UAT invalidation.
 	for job in mgr.g13_render_jobs {
 		if !job.released && voidptr(job.queue) == voidptr(resources) {
 			return false
@@ -2438,10 +2909,9 @@ pub fn (mut mgr GpuManager) release_g13_queue_resources(resources &G13QueueResou
 	return true
 }
 
-// Vinix currently serializes native G13 submissions per userspace queue. This
-// preserves the DRM scheduler's implicit ordering until multi-command barrier
-// objects and independent TVB scene slots are implemented.
-pub fn (mut mgr GpuManager) g13_queue_busy(resources &G13QueueResources) bool {
+// Quarantined backing must retire before another command can be published.
+// Submitted jobs may overlap; event tickets preserve subqueue publication order.
+pub fn (mut mgr GpuManager) g13_queue_dispatch_blocked(resources &G13QueueResources) bool {
 	if resources == unsafe { nil } {
 		return true
 	}
@@ -2449,16 +2919,22 @@ pub fn (mut mgr GpuManager) g13_queue_busy(resources &G13QueueResources) bool {
 	defer {
 		mgr.lock.release()
 	}
+	return mgr.g13_queue_dispatch_blocked_locked(resources)
+}
+
+// Also checked under the publication lock to close the poll-to-submit race.
+fn (mgr &GpuManager) g13_queue_dispatch_blocked_locked(resources &G13QueueResources) bool {
+	if resources == unsafe { nil } { return true }
 	if resources.released || resources.quarantined {
 		return true
 	}
 	for job in mgr.g13_render_jobs {
-		if !job.released && voidptr(job.queue) == voidptr(resources) {
+		if !job.released && job.quarantined && voidptr(job.queue) == voidptr(resources) {
 			return true
 		}
 	}
 	for job in mgr.g13_compute_jobs {
-		if !job.released && voidptr(job.queue) == voidptr(resources) {
+		if !job.released && job.quarantined && voidptr(job.queue) == voidptr(resources) {
 			return true
 		}
 	}
@@ -2467,8 +2943,12 @@ pub fn (mut mgr GpuManager) g13_queue_busy(resources &G13QueueResources) bool {
 
 // Caller holds the manager lock during shutdown.
 fn (mut mgr GpuManager) release_all_g13_queue_resources() {
+	// Firmware has stopped. Drop the deferred list before bypassing retirement.
+	mgr.g13_context_head = unsafe { nil }
+	mgr.g13_context_tail = unsafe { nil }
 	for index := mgr.g13_queues.len - 1; index >= 0; index-- {
 		mut resources := unsafe { mgr.g13_queues[index] }
+		resources.context_next = unsafe { nil }
 		mgr.free_g13_queue_resources_locked(mut resources, false)
 	}
 	mgr.g13_queues.clear()

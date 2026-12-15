@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import json2
@@ -173,6 +174,184 @@ fn test_refresh_replies_outlive_configuration_and_other_replies() {
 		assert second.packages[0].package.dependencies[0].before == '3.0.0' && second.packages[0].package.window_protocol == 2
 		second.close(); second.close(); unsafe { expected.free(); actual.free() }
 		println('REFRESH REQUEST independently owned publisher identities and nested manifests survive configuration and sibling reply retirement PASS')
+	}
+}
+
+fn test_targeted_refresh_keeps_authenticated_unselected_repositories() {
+	for arch in ['aarch64', 'x86_64']! {
+		work := os.temp_dir() + '/vinix-targeted-refresh-' + os.getpid().str() + '-' + arch
+		defer { os.rmdir_all(work) or {} }
+		root := work + '/root'
+		config_path := root + '/etc/vinix-packages/config.json'
+		directory := state_directory(root)
+		cache := directory + '/catalog.json'
+		history := directory + '/trust-history.json'
+		os.mkdir_all(os.dir(config_path))!
+		os.mkdir_all(work + '/local')!
+		private := signing.new_key_from_seed([]u8{len: 32, init: 7})
+		key := private.public_key().hex()
+		local := Repository{ id: 'local', url: 'file://' + work + '/local', public_key: key }
+		remote := Repository{ id: 'remote', url: 'https://127.0.0.1:1/remote', public_key: key }
+		save_configuration(config_path, Config{ architecture: arch, repositories: [local, remote] })!
+		guard := acquire(directory)!
+		guard.release()
+		now := time.now().unix()
+		old_local, old_local_sig := refresh_request_signed(local, arch, 'local-app', 1, now + 3600, '')!
+		new_local, new_local_sig := refresh_request_signed(local, arch, 'local-app', 2, now + 3600, '')!
+		remote_text, remote_sig := refresh_request_signed(remote, arch, 'remote-app', 7, now + 3600, '')!
+		local_snapshot := Snapshot{ repository: local, text: old_local, signature: old_local_sig }
+		remote_snapshot := Snapshot{ repository: remote, text: remote_text, signature: remote_sig }
+		os.write_file(cache, json2.encode([local_snapshot, remote_snapshot]))!
+		os.write_file(work + '/local/index.json', new_local)!
+		os.write_file(work + '/local/index.sig', new_local_sig)!
+		offline := Service{root: root, offline: true}
+		if _ := offline.refresh() { assert false }
+		else { assert err.msg().contains('offline mode') }
+		assert !os.exists(history)
+		fingerprint := pkgprotocol.repository_refresh_fingerprint(pkgprotocol.Repository{
+			id: local.id, url: local.url, public_key: local.public_key
+		})
+		cached := os.read_file(cache)!
+		for repositories in [[Repository{ ...local, url: local.url + '-new' }, remote],
+			[Repository{ ...local, public_key: 'b'.repeat(64) }, remote], [remote]] {
+			save_configuration(config_path, Config{ architecture: arch, repositories: repositories })!
+			guarded := Service{ ...offline, progress: fn (_ pkgprotocol.Progress) {
+				panic('a changed repository identity must refuse before reporting any fetch progress')
+			} }
+			if _ := guarded.refresh_repository_with_identity(local.id, fingerprint) {
+				assert false, 'refresh accepted different configured trust'
+			} else {
+				assert err.msg().contains('repository identity changed')
+			}
+			assert os.read_file(cache)! == cached && !os.exists(history) && !os.exists(directory + '/refresh')
+		}
+		save_configuration(config_path, Config{ architecture: arch, repositories: [local, remote] })!
+		if _ := offline.refresh_repository_with_identity(local.id, 'broken') { assert false }
+		else { assert err.msg().contains('invalid repository identity fingerprint') }
+		for _ in 0 .. 2 {
+			mut catalog := offline.refresh_repository_with_identity(local.id, fingerprint)!
+			assert catalog.packages.len == 2 && catalog.packages[0].sequence == 2 && catalog.packages[1].sequence == 7
+			catalog.close()
+		}
+		snapshots := read_snapshots(directory)!
+		assert snapshots[0].text == new_local && snapshots[1] == remote_snapshot
+		configuration := os.read_file(config_path)!
+		valid_history := os.read_file(history)!
+		stale_text, stale_sig := refresh_request_signed(remote, arch, 'remote-app', 6, now + 3600, '')!
+		expired_text, expired_sig := refresh_request_signed(remote, arch, 'remote-app', 8, now - 60, '')!
+		for mode in ['missing', 'duplicate', 'changed-url', 'bad-signature', 'stale', 'expired']! {
+			unselected := match mode {
+				'missing' { []Snapshot{} }
+				'duplicate' { [remote_snapshot, remote_snapshot] }
+				'changed-url' { [Snapshot{ ...remote_snapshot, repository: Repository{ ...remote, url: remote.url + '/wrong' } }] }
+				'bad-signature' { [Snapshot{ ...remote_snapshot, signature: '0'.repeat(128) }] }
+				'stale' { [Snapshot{ ...remote_snapshot, text: stale_text, signature: stale_sig }] }
+				else { [Snapshot{ ...remote_snapshot, text: expired_text, signature: expired_sig }] }
+			}
+			before := json2.encode([snapshots[0], ...unselected])
+			os.write_file(cache, before)!
+			if _ := offline.refresh_repository('local') { assert false }
+			else {
+				expected := match mode {
+					'duplicate' { 'duplicate cached repository identity' }
+					'bad-signature' { 'signature verification failed' }
+					'stale' { 'repository rollback or sequence equivocation refused' }
+					'expired' { 'expired' }
+					else { 'no authenticated cached index' }
+				}
+				assert err.msg().contains(expected), mode + ': ' + err.msg()
+			}
+			assert os.read_file(cache)! == before && os.read_file(history)! == valid_history
+			assert os.read_file(config_path)! == configuration && !os.exists(directory + '/refresh')
+		}
+		if _ := offline.refresh_repository('unknown') { assert false }
+		else { assert err.msg().contains('repository is not configured') }
+	}
+	println('TARGETED REFRESH retains exact cached HTTPS identity and refuses missing, mismatched, invalid, stale or expired snapshots PASS')
+}
+
+fn refresh_workspace_replacement(event pkgprotocol.Progress) {
+	mode := os.getenv('VINIX_REFRESH_WORKSPACE_MODE')
+	if mode == 'metadata' {
+		if event.phase != 'metadata' || event.path != 'index.json' || event.current == 0 { return }
+	} else if event.phase != 'verify' {
+		return
+	}
+	directory := os.getenv('VINIX_REFRESH_WORKSPACE_DIRECTORY')
+	work := directory + '/refresh'
+	if mode == 'parent' {
+		os.rename(directory, directory + '-saved') or { panic(err) }
+	} else {
+		os.rename(work, directory + '/saved-work') or { panic(err) }
+	}
+	os.mkdir_all(work) or { panic(err) }
+	if mode == 'metadata' {
+		// Preserve the open output file's identity at its original pathname.
+		// The enclosing directory has changed even though the file check passes.
+		os.rename(directory + '/saved-work/index.json', work + '/index.json') or { panic(err) }
+	}
+	os.write_file(work + '/index.sig', 'replacement signature') or { panic(err) }
+}
+
+fn test_refresh_preserves_replaced_workspaces_and_authenticated_state() {
+	for mode in ['metadata', 'verify', 'parent']! {
+		work := os.real_path(os.temp_dir()) + '/vinix-refresh-replace-' + os.getpid().str() + '-' + mode
+		defer { os.rmdir_all(work) or {} }
+		root := work + '/root'
+		config_path := root + '/etc/vinix-packages/config.json'
+		directory := state_directory(root)
+		os.mkdir_all(os.dir(config_path))!
+		os.mkdir_all(work + '/source')!
+		private := signing.new_key_from_seed([]u8{len: 32, init: 7})
+		repository := Repository{ id: 'fixture', url: 'file://' + work + '/source',
+			public_key: private.public_key().hex() }
+		save_configuration(config_path, Config{ architecture: 'aarch64', repositories: [repository] })!
+		expires := time.now().unix() + 3600
+		first, first_sig := refresh_request_signed(repository, 'aarch64', 'app', 1, expires, '')!
+		next, next_sig := refresh_request_signed(repository, 'aarch64', 'app', 2, expires, '')!
+		os.write_file(work + '/source/index.json', first)!
+		os.write_file(work + '/source/index.sig', first_sig)!
+		service := Service{ root: root, offline: true }
+		mut initial := service.refresh()!
+		initial.close()
+		configuration := os.read_file(config_path)!
+		catalog := os.read_file(directory + '/catalog.json')!
+		history := os.read_file(directory + '/trust-history.json')!
+		os.write_file(work + '/source/index.json', next)!
+		os.write_file(work + '/source/index.sig', next_sig)!
+
+		os.setenv('VINIX_REFRESH_WORKSPACE_MODE', mode, true)
+		os.setenv('VINIX_REFRESH_WORKSPACE_DIRECTORY', directory, true)
+		defer {
+			os.unsetenv('VINIX_REFRESH_WORKSPACE_MODE')
+			os.unsetenv('VINIX_REFRESH_WORKSPACE_DIRECTORY')
+		}
+		fault := Service{ ...service, progress: refresh_workspace_replacement }
+		if _ := fault.refresh_repository(repository.id) {
+			assert false, 'refresh accepted a replacement directory'
+		} else {
+			expected := if mode == 'parent' { 'refresh workspace parent changed' } else { 'refresh workspace identity changed' }
+			assert err.msg().contains(expected), err.msg()
+		}
+		assert os.read_file(directory + '/refresh/index.sig')! == 'replacement signature'
+		assert os.read_file(config_path)! == configuration
+		saved := if mode == 'parent' { directory + '-saved' } else { directory }
+		assert os.read_file(saved + '/catalog.json')! == catalog
+		assert os.read_file(saved + '/trust-history.json')! == history
+		if mode == 'parent' {
+			assert !os.exists(directory + '/catalog.json') && !os.exists(directory + '/trust-history.json')
+			assert !os.exists(saved + '/refresh')
+			os.rmdir_all(directory)!
+			os.rename(saved, directory)!
+		} else {
+			assert os.is_dir(directory + '/saved-work')
+			os.rmdir_all(directory + '/refresh')!
+			os.rename(directory + '/saved-work', directory + '/refresh')!
+		}
+		mut recovered := service.refresh_repository(repository.id)!
+		assert recovered.packages.len == 1 && recovered.packages[0].sequence == 2
+		recovered.close()
+		assert !os.exists(directory + '/refresh')
 	}
 }
 

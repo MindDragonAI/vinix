@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import crypto.sha256
@@ -16,6 +17,12 @@ pub fn hash_file(path string) !string {
 
 pub fn verified_file(path string, payload Payload) bool {
 	return verified_file_with(path, payload, HashReadOptions{})
+}
+
+// The caller owns the captured regular file at offset zero and checks its
+// pathname identity before using the authenticated bytes.
+pub fn hash_captured_payload(fd int, bytes u64, label string) !string {
+	return hash_opened(fd, bytes, label, HashReadOptions{})
 }
 
 fn verified_file_with(path string, payload Payload, options HashReadOptions) bool {
@@ -68,7 +75,10 @@ fn hash_file_with(path string, options HashReadOptions) !string {
 // checks its named identity. Packing uses its captured parent for that check.
 fn hash_opened(fd int, expected u64, path string, options HashReadOptions) !string {
 	mut hash := sha256.new()
-	mut buffer := []u8{len: 64 * 1024}
+	// Small manifests should not force a 64 KiB allocation for each tiny asset.
+	// Keep one byte for the EOF sentinel even when the admitted file is empty.
+	buffer_size := if expected == 0 { 1 } else if expected < 64 * 1024 { int(expected) } else { 64 * 1024 }
+	mut buffer := []u8{len: buffer_size}
 	defer {
 		unsafe { buffer.free(); hash.free(); free(hash) }
 	}
@@ -76,7 +86,7 @@ fn hash_opened(fd int, expected u64, path string, options HashReadOptions) !stri
 	for done < expected {
 		remaining := expected - done
 		amount := if remaining < u64(buffer.len) { int(remaining) } else { buffer.len }
-		count := C.read(fd, buffer.data, usize(amount))
+		count := C.read(fd, buffer.data, uint(amount))
 		if count < 0 && C.errno == C.EINTR { continue }
 		if count < 0 { return error('cannot read payload: ${path}') }
 		if count == 0 { return error('payload changed size while hashing: ${path}') }

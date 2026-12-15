@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import json2
 import os
-import ui2
+import ui
 import desktop.packagecore
 import tools.packages.pkgprotocol
 import tools.packages.appsdk
@@ -54,6 +55,7 @@ mut:
 	details_mode    bool
 	catalog_browser_mode bool
 	catalog_browser_notice bool
+	maintenance_mode bool
 	report_reader_mode bool
 	details_review  bool
 	details_pages   []SoftwareDetailsPage
@@ -75,10 +77,24 @@ mut:
 	snapshot_ready bool
 	snapshot_pending string
 	snapshot_saved pkgprotocol.DeploymentSnapshotSaved
+	snapshot_media_saved pkgprotocol.DeploymentMediaSaved
+	snapshot_media bool
+	snapshot_media_source string
+	snapshot_receipt bool
+	snapshot_receipt_path []u8
+	snapshot_import_result pkgprotocol.MediaImportResult
+	snapshot_import_result_invalid bool
+	snapshot_import_source string
+	snapshot_import_sha256 string
+	snapshot_media_sha256 []u8
+	snapshot_sha256_focus bool
+	snapshot_pending_sha256 string
 	audit_mode bool
+	audit_additions bool
 	audit_ready bool
 	audit_snapshot pkgprotocol.DeploymentAudit
 	audit_path string
+	audit_expected_sha256 string
 	audit_summary string
 	audit_results string
 	audit_matching []int
@@ -143,9 +159,11 @@ mut:
 	launch_label    string = 'Launch'
 	service_path    string = '/usr/bin/vinix-package'
 	offline         bool
+	offline_requested bool
 	repository_mode bool
 	repository_status pkgprotocol.RepositoryConfiguration
 	repository_selected int = -1
+	repository_browse_index int = -1
 	repository_scroll int
 	repository_focus int
 	repository_id []u8
@@ -166,11 +184,19 @@ mut:
 	deployment_form_compact bool
 	deployment_action int
 	deployment_path []u8
+	deployment_digest_mode bool
+	deployment_digest_input []u8
+	deployment_saved_media_path string
+	deployment_saved_media_sha256 string
 	deployment_pending string // frozen file path for deployment-review/apply
+	deployment_pending_sha256 string
 	deployment_choice_pending bool
 	deployment_choice_current bool // intervening input/navigation invalidates a late selection
 	release_deployment_path string = pkgprotocol.image_applications_path
 	release_deployment_available bool
+	release_review_requested bool
+	release_catalog_mode bool
+	release_catalog_additions bool
 	mirror_mode bool
 	mirror_path []u8
 	mirror_all bool
@@ -181,6 +207,7 @@ mut:
 	mirror_lock_sha256 string
 	mirror_source string
 	mirror_source_sha256 string
+	mirror_from_media bool
 	mirror_pending string
 	mirror_snapshot pkgprotocol.MirrorReview // review rows are owned by review_snapshot
 	mirror_details bool
@@ -191,6 +218,7 @@ mut:
 	mirror_summary string
 	worker_mirror bool
 	terminal_app &TerminalApp = unsafe { nil }
+	hosted_app &HostedX11App = unsafe { nil }
 	launch_mode bool
 	launch_read_file int = -1
 	launch_id string
@@ -199,10 +227,13 @@ mut:
 	launch_file []u8
 	launch_documents []string
 	launch_focus int
+	launch_compact bool
+	launch_page int
 	launch_file_selected int = -1
 	launch_file_scroll int
 	launch_data_cwd bool = true
 	launch_files_allowed bool
+	launch_hosted_display bool
 	window_mode bool
 	window_protocol int = 1
 	window_frame appsdk.WindowFrame
@@ -266,6 +297,7 @@ fn (mut a SoftwareApp) start(arguments []string, view bool) {
 	a.output_truncated = false
 	a.failure_mode = false
 	a.clear_progress()
+	a.clear_media_import_result()
 	a.worker_failed = false
 	a.worker_view = view
 	a.worker_review = false
@@ -280,20 +312,24 @@ fn (mut a SoftwareApp) start(arguments []string, view bool) {
 	a.policy_worker = .none
 	a.cleanup_worker = .none
 	a.worker = os.new_process(a.service_path.clone())
-	mut owned := []string{cap: arguments.len + 1}
+	mut owned := []string{cap: arguments.len + 3}
 	authorized := a.administration_required && pkgadmin.administrative(arguments)
 	if authorized { owned << 'admin'.clone() }
 	if software_progress_command(arguments) { owned << '--progress'.clone() }
+	if a.offline_requested && arguments.len > 0
+		&& arguments[0] !in ['run', 'run-args', 'run-window', 'run-terminal', 'run-terminal-args']! {
+		owned << '--offline'.clone()
+	}
 	for argument in arguments { owned << argument.clone() }
 	a.worker.set_args(owned)
 	if a.worker_health { a.worker.set_redirect_stdio() } else { a.worker.set_redirect_stdio_merged() }
 	a.worker.run()
-	if authorized { a.begin_admin_prompt() }
 	a.set_status(if view {
 		'Reading the software catalog…'
 	} else {
 		'Package operation started…'
 	})
+	if authorized { a.begin_admin_prompt() }
 }
 
 fn software_free_row(row SoftwareRow) {
@@ -380,7 +416,7 @@ fn (mut a SoftwareApp) filter_rows() {
 	for i, row in a.rows {
 		if a.filter == 1 && row.installed_version == '' { continue }
 		if a.filter == 2 && !row.updatable { continue }
-		combined := '${row.id} ${row.name} ${row.description}'
+		combined := '${row.id} ${row.name} ${row.installed_name} ${row.description}'
 		text := software_search_lower(combined)
 		if query.len == 0 || text.contains(query) { a.matching << i }
 		unsafe {
@@ -392,19 +428,21 @@ fn (mut a SoftwareApp) filter_rows() {
 	if a.catalog_browser_mode { a.catalog_browser_notice = false; a.select_catalog_package(0) }
 }
 
-fn (mut a SoftwareApp) load_view() {
+fn (mut a SoftwareApp) load_view() bool {
 	a.catalog_browser_mode = false
+	a.maintenance_mode = false
 	a.clear_details()
 	a.clear_launch_options()
 	a.clear_review()
-	a.deployment_mode = false
+	// Keep Deployment beneath its release and offline media refresh forms.
+	if !a.release_catalog_mode && !a.snapshot_mode { a.deployment_mode = false }
 	a.mirror_mode = false
 	text := editor_bytes_text(a.output)
 	view := pkgprotocol.decode_software_view(text) or {
 		message := 'Invalid response from the package service: ' + err.msg() + '. Reload the catalog or check its configuration.'
 		a.set_status(message)
 		unsafe { message.free(); err.free() }
-		return
+		return false
 	}
 	for row in a.rows { software_free_row(row) }
 	a.rows.clear()
@@ -436,6 +474,7 @@ fn (mut a SoftwareApp) load_view() {
 			'Select an application to review its publisher, license and permissions.'
 		})
 	}
+	return true
 }
 
 fn (mut a SoftwareApp) clear_review() {
@@ -448,11 +487,13 @@ fn (mut a SoftwareApp) clear_review() {
 		(&array(&a.review_names)).free()
 		a.review_summary.free()
 		a.deployment_pending.free()
+		a.deployment_pending_sha256.free()
 	}
 	a.review = ''
 	a.review_names = []string{}
 	a.review_summary = ''
 	a.deployment_pending = ''
+	a.deployment_pending_sha256 = ''
 	a.review_ready = false
 	a.review_selected = -1
 	a.review_read_item = -1
@@ -477,7 +518,8 @@ fn (mut a SoftwareApp) load_review() {
 			changed_source := err.msg() == software_saved_deployment_changed
 			unsafe { err.free() }
 			a.clear_review()
-			a.set_status(if changed_source { 'The saved deployment file changed. Save a new snapshot before exporting it.' }
+			a.set_status(if changed_source && a.mirror_from_media { 'The saved deployment file changed. Restore the exact lock or check its trusted SHA-256 in Deployment.' }
+				else if changed_source { 'The saved deployment file changed. Save a new snapshot before exporting it.' }
 				else { 'Unsupported or different offline export review. Review the export again.' })
 			return
 		}
@@ -532,7 +574,12 @@ fn (mut a SoftwareApp) load_review() {
 			'Review the destination, deployment source and digest, then every application and dependency. Export preserves the exact locked versions and bundles _deployment.json.'
 		} else { 'Review the destination and every application and dependency. Export uses the authenticated catalog versions; it preserves the installed application set.' })
 	} else if a.deployment_pending != '' {
-		message := 'Deployment file: ' + a.deployment_pending + '\nReview all dependencies and removals. This replaces the installed application set; personal data stays on disk.'
+		scope := if a.review == 'deploy-add' {
+			'Existing application selections are kept. Review the signed versions, shared dependency changes and any dependencies no longer needed.'
+		} else {
+			'Review all dependencies and removals. This replaces the installed application set; personal data stays on disk.'
+		}
+		message := 'Deployment file: ' + a.deployment_pending + '\n' + scope
 		a.set_status(message)
 		unsafe { message.free() }
 	} else if a.review == 'repair' {
@@ -582,6 +629,7 @@ fn (mut a SoftwareApp) retire_worker() {
 fn (mut a SoftwareApp) poll() bool {
 	choice_changed := a.poll_deployment_choice()
 	if a.window_mode { return a.poll_window() || choice_changed }
+	if a.hosted_app != unsafe { nil } { return a.hosted_app.poll() || choice_changed }
 	if a.terminal_app != unsafe { nil } { return a.terminal_app.poll() || choice_changed }
 	if a.worker == unsafe { nil } { return choice_changed }
 	mut changed := choice_changed
@@ -661,6 +709,9 @@ fn (mut a SoftwareApp) poll() bool {
 		a.operation_line('Verification ended without a complete result. Retry Verify installed.')
 		a.worker_failed = true
 	}
+	if a.repository_worker == .media_import {
+		a.finish_media_import(code)
+	}
 	if code != 0 || a.worker_failed { a.capture_failure(a.worker.args, code) }
 	view := a.worker_view
 	reviewing := a.worker_review
@@ -672,9 +723,15 @@ fn (mut a SoftwareApp) poll() bool {
 	policy_worker := a.policy_worker
 	cleanup_worker := a.cleanup_worker
 	mirroring := a.worker_mirror
+	if repository_worker == .enroll && code == 0 && !a.worker_failed {
+		a.refresh_after_enrollment()
+		return true
+	}
 	a.retire_worker()
+	if repository_worker in [.targeted_refresh, .media_import, .media_catalog] { a.repository_worker = .none }
 	a.clear_admin_prompt()
-	if code != 0 || ((verifying || health || cleanup_worker != .none) && a.worker_failed) {
+	if code != 0 || ((verifying || health || cleanup_worker != .none
+		|| repository_worker in [.enroll, .refresh, .targeted_refresh, .media_import, .media_catalog]) && a.worker_failed) {
 		if data_worker == .purge && a.data_ready { a.prepare_personal_data_details() }
 		if cleanup_worker != .none { a.clear_cleanup_review() }
 		if policy_worker == .review { a.clear_policy_review(); a.prepare_policy_pages(false) }
@@ -684,7 +741,7 @@ fn (mut a SoftwareApp) poll() bool {
 		diagnostic := software_output_tail(a.output)
 		if repository_worker == .refresh {
 			unsafe { a.repository_result.free() }
-			a.repository_result = 'Repository trust was saved, but catalog refresh failed: ' + diagnostic
+			a.repository_result = 'Repository trust was saved, but catalog refresh failed. Use Refresh in the catalog to refresh all repositories.\n' + diagnostic
 			a.read_repositories()
 			unsafe { diagnostic.free() }
 			return true
@@ -700,6 +757,7 @@ fn (mut a SoftwareApp) poll() bool {
 			'The package service failed. Check administrator access, repository configuration and disk space.'
 		}) }
 		unsafe { diagnostic.free() }
+		if repository_worker == .media_catalog { a.media_catalog_failed() }
 	} else if health {
 		// The report was admitted only after both pipes drained and exit 0.
 	} else if cleanup_worker == .review {
@@ -726,18 +784,31 @@ fn (mut a SoftwareApp) poll() bool {
 		if !a.worker_failed { a.load_repositories() }
 	} else if repository_worker == .review {
 		if a.worker_failed { a.clear_repository_review() } else { a.load_repository_review() }
-	} else if repository_worker == .enroll {
-		a.start(['update'], false)
-		if a.worker != unsafe { nil } { a.repository_worker = .refresh }
-		a.set_status('Repository trust was saved. Refreshing authenticated catalogs…')
+	} else if repository_worker == .targeted_refresh {
+		a.clear_failure()
+		a.set_status('Selected repository refreshed.')
+	} else if repository_worker == .media_import {
+		a.reload_imported_media_catalog()
 	} else if repository_worker in [.revoke, .refresh] {
 		unsafe { a.repository_result.free() }
 		a.repository_result = if repository_worker == .revoke {
 			'Repository revoked. Installed payloads, personal data and trust history were retained.'.clone()
-		} else { 'Repository trusted and authenticated catalogs refreshed.'.clone() }
+		} else { 'Repository trusted and its catalog refreshed.'.clone() }
 		a.read_repositories()
 	} else if view {
-		if !a.worker_failed { a.load_view() }
+		loaded := !a.worker_failed && a.load_view()
+		if repository_worker == .media_catalog {
+			if loaded && a.catalog_error == '' {
+				a.set_status('Media imported. Software is offline. Save the media lock if the bundle includes one.')
+			} else { a.media_catalog_failed() }
+			return true
+		}
+		if loaded && a.release_catalog_mode && a.catalog_error == '' {
+			a.release_catalog_mode = false
+			additions := a.release_catalog_additions
+			a.release_catalog_additions = false
+			a.open_release_deployment_review_mode(additions)
+		}
 	} else if reviewing {
 		if a.worker_failed { a.clear_review() } else { a.load_review() }
 	} else if running {
@@ -753,6 +824,7 @@ fn (mut a SoftwareApp) poll() bool {
 	} else {
 		a.start(['view'], true)
 	}
+	if view && a.release_review_requested { a.take_first_run_release_review() }
 	if view && a.launch_request.len > 0 { a.run_requested() }
 	return true
 }
@@ -787,6 +859,10 @@ fn (mut a SoftwareApp) run_requested() {
 			a.open_window(request, row.installed_window_protocol) or { a.set_status(err.msg()); unsafe { err.free() } }
 			return
 		}
+		if row.id == request.id && row.installed_version != '' && 'display' in row.installed_permissions {
+			a.open_hosted_package(request) or { a.set_status(err.msg()); unsafe { err.free() } }
+			return
+		}
 	}
 	a.start(if request.document.len > 0 {
 		['run', request.id, request.document]
@@ -799,7 +875,7 @@ fn (mut a SoftwareApp) run_requested() {
 	}
 }
 
-fn (a &SoftwareApp) next_poll_ms() u64 { return 100 }
+fn (a &SoftwareApp) next_poll_ms() u64 { return if a.hosted_app != unsafe { nil } { 20 } else { 100 } }
 
 fn (mut a SoftwareApp) handle(event_id string) ! {
 	if a.deployment_choice_pending && event_id != 'software.deployment.choose' {
@@ -807,6 +883,13 @@ fn (mut a SoftwareApp) handle(event_id string) ! {
 	}
 	if a.admin_prompt { a.handle_admin(event_id); return }
 	if a.window_mode { a.handle_window(event_id); return }
+	if a.hosted_app != unsafe { nil } {
+		if event_id == 'software.hosted-back' && a.hosted_app.failed {
+			a.close_hosted_package()
+			a.load_view()
+		}
+		return
+	}
 	if a.terminal_app != unsafe { nil } {
 		if event_id == 'software.terminal-back' {
 			if !a.terminal_app.exited { a.set_status('Exit the application before returning to Software.'); return }
@@ -822,14 +905,18 @@ fn (mut a SoftwareApp) handle(event_id string) ! {
 	if a.policy_mode && a.policy_reader_mode { a.handle_policy_reader(event_id); return }
 	if a.report_reader_mode { a.handle_report_reader(event_id); return }
 	if a.status_reader.mode { a.status_reader.handle(event_id); return }
+	if a.deployment_digest_mode { a.handle_deployment_digest(event_id); return }
+	if a.maintenance_mode { a.handle_maintenance(event_id)!; return }
 	if event_id == 'software.status' { a.open_status_reader(); return }
 	if a.catalog_browser_mode { a.handle_catalog_browser(event_id); return }
+	if event_id == 'software.maintenance' { a.open_maintenance(); return }
 	if event_id == 'software.catalog.browse' { a.open_catalog_browser(); return }
 	if event_id == 'software.report.read' { a.open_report_reader(); return }
 	if event_id == 'software.failure' {
 		if a.worker == unsafe { nil } && a.failure_pages.len > 0 { a.failure_mode = true; a.focus = false }
 		return
 	}
+	if a.release_catalog_mode { a.handle_release_catalog(event_id); return }
 	if a.snapshot_mode { a.handle_deployment_snapshot(event_id); return }
 	if a.audit_mode { a.handle_deployment_audit(event_id); return }
 	if a.health_mode {
@@ -866,11 +953,15 @@ fn (mut a SoftwareApp) handle(event_id string) ! {
 		a.stop_verification()
 		return
 	}
+	if event_id == software_first_run_release_action {
+		a.request_first_run_release_review()
+		return
+	}
 	if event_id.starts_with(packagecore.request_prefix) {
 		if a.policy_mode { a.set_status('Return to the catalog before opening an application.'); return }
 		if a.data_mode { a.set_status('Return to the catalog before opening an application.'); return }
 		if a.launch_mode { a.set_status('Close launch options before opening another application.'); return }
-		if a.launch_request.len > 0 || (a.worker != unsafe { nil } && !a.worker_view) {
+		if a.release_review_requested || a.launch_request.len > 0 || (a.worker != unsafe { nil } && !a.worker_view) {
 			a.set_status('An operation is already running in this window.')
 			return
 		}
@@ -883,6 +974,7 @@ fn (mut a SoftwareApp) handle(event_id string) ! {
 	}
 	if event_id == 'software.search' && a.review == '' && (a.worker == unsafe { nil } || a.worker_view)
 		&& !a.policy_mode && !a.data_mode && !a.deployment_mode && !a.mirror_mode {
+		a.release_review_requested = false
 		a.focus = true
 		return
 	}
@@ -952,7 +1044,9 @@ fn (mut a SoftwareApp) handle(event_id string) ! {
 		a.find_release_deployment()
 		a.focus = false
 		a.select_all = false
-		a.set_status('Enter an absolute deployment file path. Review the complete application set and removals before applying it.')
+		a.set_status(if a.saved_media_deployment_digest() != '' {
+			'Check coverage or review additions for the saved media lock.'
+		} else { 'Enter an absolute deployment file path. Review the complete application set and removals before applying it.' })
 		return
 	}
 	if a.deployment_mode && a.review == '' { a.handle_deployment(event_id); return }
@@ -1002,6 +1096,10 @@ fn (mut a SoftwareApp) handle(event_id string) ! {
 			a.filter = 2
 			a.filter_rows()
 			if a.update_error.len > 0 { a.set_update_status() }
+		}
+		'software.offline' {
+			if !a.catalog_browsable() { return }
+			a.toggle_offline()
 		}
 		'software.refresh' {
 			a.clear_review()
@@ -1079,12 +1177,18 @@ fn (mut a SoftwareApp) handle(event_id string) ! {
 					return
 				}
 				mirroring := a.mirror_pending != ''
-				a.start(if a.mirror_lock_pending != '' {
+				a.start(if a.mirror_lock_pending != '' && a.mirror_source_sha256 != '' {
+					['mirror-deployment-apply', a.review_snapshot.fingerprint, a.mirror_pending, a.mirror_lock_pending,
+						a.mirror_source_sha256]
+				} else if a.mirror_lock_pending != '' {
 					['mirror-deployment-apply', a.review_snapshot.fingerprint, a.mirror_pending, a.mirror_lock_pending]
 				} else if mirroring {
 					['mirror-apply', a.review_snapshot.fingerprint, a.mirror_pending, ...a.review_snapshot.names]
+				} else if a.deployment_pending_sha256 != '' {
+					['deployment-add-apply', a.review_snapshot.fingerprint, a.deployment_pending, a.deployment_pending_sha256]
 				} else if a.deployment_pending != '' {
-					['deployment-apply', a.review_snapshot.fingerprint, a.deployment_pending]
+					[if a.review == 'deploy-add' { 'deployment-add-apply' } else { 'deployment-apply' },
+						a.review_snapshot.fingerprint, a.deployment_pending]
 				} else {
 					['apply', a.review_snapshot.fingerprint, a.review_snapshot.operation,
 						...a.review_snapshot.names]
@@ -1108,13 +1212,22 @@ fn (mut a SoftwareApp) key_input(input string) {
 	if input != '' { a.deployment_choice_current = false }
 	if a.admin_prompt { a.admin_key_input(input); return }
 	if a.window_mode { a.window_key_input(input); return }
+	if a.hosted_app != unsafe { nil } { a.hosted_app.key_input(input); return }
 	if a.terminal_app != unsafe { nil } { a.terminal_app.key_input(input); return }
 	if a.failure_mode { a.failure_key_input(input); return }
 	if a.status_reader.mode { a.status_reader.key_input(input); return }
+	if a.release_catalog_mode {
+		if input == '\x1b' { a.handle_release_catalog('software.release.catalog.back') }
+		return
+	}
 	if a.report_reader_mode { a.report_reader_key_input(input); return }
 	if a.snapshot_mode { a.snapshot_key_input(input); return }
 	if a.audit_mode { a.audit_key_input(input); return }
 	if a.details_mode { a.details_key_input(input); return }
+	if a.maintenance_mode {
+		if input == '\x1b' { a.maintenance_mode = false }
+		return
+	}
 	if a.catalog_browser_mode {
 		if input == '\x1b' { a.close_catalog_browser(); return }
 		if !a.focus {
@@ -1161,9 +1274,12 @@ fn (mut a SoftwareApp) paste_input(input string) {
 	if input != '' { a.deployment_choice_current = false }
 	if a.admin_prompt { a.admin_paste_input(input); return }
 	if a.window_mode { a.window_paste_input(input); return }
+	if a.hosted_app != unsafe { nil } { a.hosted_app.paste_input(input); return }
 	if a.terminal_app != unsafe { nil } { a.terminal_app.paste_input(input); return }
 	if a.failure_mode { return }
 	if a.status_reader.mode { return }
+	if a.maintenance_mode { return }
+	if a.release_catalog_mode { return }
 	if a.report_reader_mode { return }
 	if a.snapshot_mode { a.snapshot_paste_input(input); return }
 	if a.audit_mode { a.audit_paste_input(input); return }
@@ -1180,7 +1296,7 @@ fn (mut a SoftwareApp) paste_input(input string) {
 	} else { a.search_paste_input(input) }
 }
 
-fn software_label(text string, x int, y int, width int, height int, owned bool) ui2.Element {
+fn software_label(text string, x int, y int, width int, height int, owned bool) ui.Element {
 	if height > 30 {
 		// The native renderer draws one line per label. Borrow slices from the
 		// container's text; free_tree retires children before its owned text.
@@ -1197,24 +1313,24 @@ fn software_label(text string, x int, y int, width int, height int, owned bool) 
 			truncated := row + 1 == rows && next < text.len
 			if truncated { end = software_label_line_end(text, position, columns - 3) }
 			line := unsafe { tos(text.str + position, end - position) }
-			children << ui2.label('', line, ui2.rect(0, f64(row * 18), f64(width), 18),
-				ui2.TextStyle{ color: body_text, size: 12, font_family: 'mono' })
+			children << ui.label('', line, ui.rect(0, f64(row * 18), f64(width), 18),
+				ui.TextStyle{ color: body_text, size: 12, font_family: 'mono' })
 			if truncated {
-				children << ui2.label('', '…', ui2.rect(f64(if width > 16 { width - 16 } else { 0 }), f64(row * 18), 16, 18),
-					ui2.TextStyle{ color: body_text, size: 12, font_family: 'mono' })
+				children << ui.label('', '…', ui.rect(f64(if width > 16 { width - 16 } else { 0 }), f64(row * 18), 16, 18),
+					ui.TextStyle{ color: body_text, size: 12, font_family: 'mono' })
 			}
 			position = next
 		}
-		return ui2.Element{
-			...ui2.view('', ui2.rect(f64(x), f64(y), f64(width), f64(height)), ui2.BoxStyle{ transparent: true }, children)
+		return ui.Element{
+			...ui.view('', ui.rect(f64(x), f64(y), f64(width), f64(height)), ui.BoxStyle{ transparent: true }, children)
 			text: text
 			accessibility_label: text
 			key: if owned { workflow_owned_text_key } else { '' }
 		}
 	}
-	return ui2.Element{
-		...ui2.label('', text, ui2.rect(f64(x), f64(y), f64(width), f64(height)),
-			ui2.TextStyle{ color: body_text, size: 12 })
+	return ui.Element{
+		...ui.label('', text, ui.rect(f64(x), f64(y), f64(width), f64(height)),
+			ui.TextStyle{ color: body_text, size: 12 })
 		key: if owned { workflow_owned_text_key } else { '' }
 	}
 }
@@ -1240,9 +1356,9 @@ fn software_label_line_end(text string, start int, columns int) int {
 	return end
 }
 
-fn software_button(id string, text string, x int, y int, width int) ui2.Element {
-	return ui2.button(id, text, ui2.rect(f64(x), f64(y), f64(width), 28),
-		ui2.BoxStyle{ bg: body_panel, radius: 4 }, ui2.TextStyle{ color: body_text, size: 12, align: .center })
+fn software_button(id string, text string, x int, y int, width int) ui.Element {
+	return control_button(id, text, ui.rect(f64(x), f64(y), f64(width), control_height), .normal,
+		true)
 }
 
 fn software_review_row(row pkgprotocol.ReviewPackage) SoftwareRow {
@@ -1265,19 +1381,23 @@ fn software_review_row(row pkgprotocol.ReviewPackage) SoftwareRow {
 	}
 }
 
-fn (mut a SoftwareApp) build(size ui2.Rect) !ui2.Element {
+fn (mut a SoftwareApp) build(size ui.Rect) !ui.Element {
 	if a.admin_prompt { return a.build_admin(size) }
 	if a.window_mode { return a.build_window(size) }
+	if a.hosted_app != unsafe { nil } { return a.build_hosted_package(size) }
 	if a.terminal_app != unsafe { nil } { return a.build_terminal(size) }
 	if a.failure_mode { return a.build_failure(size) }
 	if a.status_reader.mode { return a.status_reader.build(size) }
 	width := int(size.width)
 	height := int(size.height)
+	if a.release_catalog_mode { return a.build_release_catalog(width, height) }
 	if a.details_mode { return a.build_details(width, height) }
 	if a.policy_mode && a.policy_reader_mode { return a.build_policy_reader(width, height) }
 	if a.report_reader_mode { return a.build_report_reader(width, height) }
 	if a.catalog_browser_mode { return a.build_catalog_browser(width, height) }
+	if a.maintenance_mode { return a.build_maintenance(width, height) }
 	if a.snapshot_mode { return a.build_deployment_snapshot(width, height) }
+	if a.deployment_digest_mode { return a.build_deployment_digest(width, height) }
 	if a.mirror_mode && (width < 640 || height < 610) { return a.build_mirror_compact(width, height) }
 	if a.audit_mode && (width < 640 || height < 610) { return a.build_deployment_audit_compact(width, height) }
 	if a.health_mode && (width < 640 || height < 610) { return a.build_health_compact(width, height) }
@@ -1293,7 +1413,7 @@ fn (mut a SoftwareApp) build(size ui2.Rect) !ui2.Element {
 		compact << software_label('Software', 14, 8, width - 28, 28, false)
 		compact << software_label('Enlarge this window to view package details and controls.',
 			14, 40, width - 28, 60, false)
-		return ui2.screen(app_surface, compact)
+		return ui.screen(app_surface, compact)
 	}
 	if !a.audit_mode {
 		previous_size := a.page_rows
@@ -1316,7 +1436,8 @@ fn (mut a SoftwareApp) build(size ui2.Rect) !ui2.Element {
 	reviewing := a.review.len > 0
 	children << software_label('Software', 14, 8, 150, 28, false)
 	if reviewing {
-		children << software_label(if a.deployment_pending != '' { 'Review deployment'.clone() } else {
+		children << software_label(if a.review == 'deploy-add' { 'Review release additions'.clone() }
+		else if a.deployment_pending != '' { 'Review deployment'.clone() } else {
 			'Review ${a.review}'
 		}, 170, 8, if a.mirror_pending != '' { width - 340 } else { width - 188 }, 28, true)
 		children << software_label(a.review_summary, 14, 40, width - 28, 44, false)
@@ -1326,26 +1447,31 @@ fn (mut a SoftwareApp) build(size ui2.Rect) !ui2.Element {
 		children << software_button('software.mirror', 'Export offline', width - 308, 8, 98)
 		children << software_button('software.deployment', 'Deployment', width - 202, 8, 96)
 		children << software_button('software.refresh', 'Refresh', width - 98, 8, 84)
-		children << software_button('software.catalog', 'Catalog', 14, 46, 90)
-		children << software_button('software.installed', 'Installed', 112, 46, 90)
-		children << software_button('software.updates', 'Updates', 210, 46, 90)
+		// The three views, as one segmented control.
+		control_segment_groove(mut children, 14, 46, 286, 3, a.filter)
+		children << control_segment('software.catalog', 'Catalog', 14, 46, 286, 3, 0, a.filter == 0)
+		children << control_segment('software.installed', 'Installed', 14, 46, 286, 3, 1, a.filter == 1)
+		children << control_segment('software.updates', 'Updates', 14, 46, 286, 3, 2, a.filter == 2)
 		children << software_button('software.reload', 'Reload', 308, 46, 90)
 		children << software_button('software.repositories', 'Repositories', 406, 46, 142)
+		if a.catalog_browsable() {
+			children << a.offline_button(556, 46, 70)
+		}
 	}
 	for slot in 0 .. a.page_rows {
 		if reviewing {
 			index := a.review_scroll + slot
 			if !a.review_ready || index >= a.review_snapshot.rows.len { break }
 			row := a.review_snapshot.rows[index]
-			children << ui2.Element{
-				...ui2.button(software_row_actions[slot], '${if a.review == 'repair' && row.action == 'update' { 'repair' } else { row.action }}: ${row.name}',
-					ui2.rect(14, f64(90 + slot * 30), 236, 28),
-					ui2.BoxStyle{ bg: if index == a.review_selected {
+			children << ui.Element{
+				...ui.button(software_row_actions[slot], '${if a.review == 'repair' && row.action == 'update' { 'repair' } else { row.action }}: ${row.name}',
+					ui.rect(14, f64(90 + slot * 30), 236, 28),
+					ui.BoxStyle{ bg: if index == a.review_selected {
 						settings_choice_bg
 					} else {
 						body_panel
 					}, radius: 3 },
-					ui2.TextStyle{ color: body_text, size: 12, align: .left })
+					ui.TextStyle{ color: body_text, size: 12, align: .left })
 				key: workflow_owned_text_key
 			}
 		} else {
@@ -1353,14 +1479,14 @@ fn (mut a SoftwareApp) build(size ui2.Rect) !ui2.Element {
 			if index >= a.matching.len { break }
 			row_index := a.matching[index]
 			row := a.rows[row_index]
-			children << ui2.button(software_row_actions[slot], row.name,
-				ui2.rect(14, f64(90 + slot * 30), 236, 28),
-				ui2.BoxStyle{ bg: if row_index == a.selected {
+			children << ui.button(software_row_actions[slot], row.name,
+				ui.rect(14, f64(90 + slot * 30), 236, 28),
+				ui.BoxStyle{ bg: if row_index == a.selected {
 					settings_choice_bg
 				} else {
 					body_panel
 				}, radius: 3 },
-				ui2.TextStyle{ color: body_text, size: 12, align: .left })
+				ui.TextStyle{ color: body_text, size: 12, align: .left })
 		}
 	}
 	children << software_button('software.up', 'Previous', 14, height - 138, 110)
@@ -1440,7 +1566,7 @@ fn (mut a SoftwareApp) build(size ui2.Rect) !ui2.Element {
 	}
 	if a.progress_seen { children << a.progress_bar(width, height) }
 	a.add_status_footer(mut children, width, height, a.progress_seen)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }
 
 fn (mut a SoftwareApp) prepare_close() bool {
@@ -1471,6 +1597,7 @@ fn (mut a SoftwareApp) prepare_close() bool {
 }
 
 fn (mut a SoftwareApp) close_app() {
+	a.close_hosted_package()
 	a.clear_admin_prompt()
 	a.clear_window()
 	a.clear_launch_options()
@@ -1497,6 +1624,8 @@ fn (mut a SoftwareApp) close_app() {
 	a.clear_cleanup()
 	a.clear_deployment_audit()
 	a.clear_deployment_snapshot()
+	a.clear_imported_media_pin()
+	a.clear_saved_media_deployment()
 	a.clear_mirror_source()
 	unsafe {
 		a.launch_request.free()
@@ -1515,6 +1644,9 @@ fn (mut a SoftwareApp) close_app() {
 		a.repository_key.free()
 		a.repository_result.free()
 		a.deployment_path.free()
+		a.deployment_digest_input.free()
+		a.snapshot_receipt_path.free()
+		a.snapshot_media_sha256.free()
 		a.release_deployment_path.free()
 		a.mirror_path.free()
 		a.mirror_lock_path.free()

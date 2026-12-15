@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module devcore
 
 import json2
@@ -89,6 +90,13 @@ fn test_tree_hash_preserves_internal_symlinks_modes_and_refuses_escape() {
 	copy_tree(root + '/source', root + '/copy')!
 	assert os.is_link(root + '/copy/sub/link')
 	assert tree_hash(root + '/copy')! == original
+	os.write_file(root + '/copy/file', 'private modification')!
+	assert os.read_file(root + '/source/file')! == 'content'
+	assert tree_hash(root + '/source')! == original
+	copy_tree(root + '/source/file', root + '/copy/file') or {
+		assert os.read_file(root + '/copy/file')! == 'private modification'
+	}
+	assert os.read_file(root + '/copy/file')! == 'private modification'
 	$if macos {
 		assert C.lchmod(unsafe { &char((root + '/source/sub/link').str) }, 0o755) == 0
 		assert tree_hash(root + '/source')! == original

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+
 module alpinecore
 
 import encoding.utf8
@@ -80,7 +83,11 @@ pub fn parse_text(text string, repository string) ![]Package {
 	for block in blocks {
 		mut fields := map[string]string{}
 		for line in lines(block) {
-			if line.len >= 2 && line[1] == `:` { fields[line[..1]] = line[2..] }
+			if line.len < 2 || line[1] != `:` { continue }
+			name := line[..1]
+			// A signed package selection requires an unambiguous archive identity.
+			// Raw selections do not use this field.
+			fields[name] = if name == 'C' && name in fields { '' } else { line[2..] }
 		}
 		if 'P' !in fields || 'V' !in fields { continue }
 		packages << Package{
@@ -89,6 +96,7 @@ pub fn parse_text(text string, repository string) ![]Package {
 			dependencies: words(fields['D'])
 			provides:     words(fields['p'])
 			repository:   repository
+			archive_identity: fields['C']
 		}
 	}
 	return packages

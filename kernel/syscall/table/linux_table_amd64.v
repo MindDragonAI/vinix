@@ -15,6 +15,7 @@ module table
 import errno
 import file
 import fs
+import futex
 import memory
 import memory.mmap
 import numa
@@ -237,7 +238,8 @@ fn syscall_linux_getpgrp(gpr_state voidptr) (u64, u64) {
 
 // epoll_create(size): epoll_create1(0), once size has been checked. The size
 // has been a hint only since Linux 2.6.8, but it still has to be positive.
-fn syscall_linux_epoll_create(gpr_state voidptr, size int) (u64, u64) {
+fn syscall_linux_epoll_create(gpr_state voidptr, size_word int) (u64, u64) {
+	size := int(i32(size_word))
 	if size <= 0 {
 		return errno.err, errno.einval
 	}
@@ -405,7 +407,26 @@ pub fn init_syscall_table() {
 	syscall_table[199] = voidptr(fs.syscall_fremovexattr) // fremovexattr
 	syscall_table[217] = voidptr(syscall_linux_getdents64) // getdents64
 	syscall_table[221] = voidptr(file.syscall_fadvise64) // fadvise64
+	syscall_table[187] = voidptr(file.syscall_readahead) // readahead
+	syscall_table[449] = voidptr(futex.syscall_waitv) // futex_waitv
+	syscall_table[450] = voidptr(mmap.syscall_set_mempolicy_home_node) // set_mempolicy_home_node
+	syscall_table[451] = voidptr(fs.syscall_cachestat) // cachestat
+	syscall_table[452] = voidptr(fs.syscall_fchmodat2) // fchmodat2
+	syscall_table[454] = voidptr(futex.syscall_futex2_wake) // futex_wake
+	syscall_table[455] = voidptr(futex.syscall_futex2_wait) // futex_wait
+	syscall_table[456] = voidptr(futex.syscall_futex2_requeue) // futex_requeue
+	syscall_table[457] = voidptr(fs.syscall_statmount) // statmount
+	syscall_table[458] = voidptr(fs.syscall_listmount) // listmount
+	syscall_table[462] = voidptr(mmap.syscall_mseal) // mseal
 	syscall_table[235] = voidptr(syscall_linux_utimes) // utimes
+	syscall_table[135] = voidptr(proc.syscall_personality) // personality
+	syscall_table[103] = voidptr(syscall_syslog) // syslog
+	syscall_table[219] = voidptr(syscall_restart_syscall) // restart_syscall
+	syscall_table[129] = voidptr(userland.syscall_rt_sigqueueinfo) // rt_sigqueueinfo
+	syscall_table[297] = voidptr(userland.syscall_rt_tgsigqueueinfo) // rt_tgsigqueueinfo
+	syscall_table[298] = voidptr(file.syscall_perf_event_open) // perf_event_open
+	syscall_table[251] = voidptr(proc.syscall_ioprio_set) // ioprio_set
+	syscall_table[252] = voidptr(proc.syscall_ioprio_get) // ioprio_get
 	syscall_table[253] = voidptr(syscall_linux_inotify_init) // inotify_init
 	syscall_table[254] = voidptr(fs.syscall_inotify_add_watch) // inotify_add_watch
 	syscall_table[255] = voidptr(fs.syscall_inotify_rm_watch) // inotify_rm_watch
@@ -451,8 +472,11 @@ pub fn init_syscall_table() {
 	syscall_table[328] = voidptr(syscall_linux_pwritev2) // pwritev2
 	syscall_table[332] = voidptr(syscall_linux_statx) // statx
 	syscall_table[436] = voidptr(file.syscall_close_range) // close_range
+	syscall_table[428] = voidptr(fs.syscall_open_tree) // open_tree
+	syscall_table[429] = voidptr(fs.syscall_move_mount) // move_mount
 	syscall_table[437] = voidptr(syscall_linux_openat2) // openat2
 	syscall_table[439] = voidptr(syscall_linux_faccessat2) // faccessat2
+	syscall_table[440] = voidptr(syscall_linux_process_madvise) // process_madvise
 
 	// epoll
 	syscall_table[213] = voidptr(syscall_linux_epoll_create) // epoll_create
@@ -468,6 +492,7 @@ pub fn init_syscall_table() {
 	syscall_table[11] = voidptr(mmap.syscall_munmap) // munmap
 	syscall_table[12] = voidptr(mmap.syscall_brk) // brk
 	syscall_table[25] = voidptr(mmap.syscall_mremap) // mremap
+	syscall_table[216] = voidptr(mmap.syscall_remap_file_pages) // remap_file_pages
 	syscall_table[26] = voidptr(mmap.syscall_msync) // msync
 	syscall_table[27] = voidptr(mmap.syscall_mincore) // mincore
 	syscall_table[28] = voidptr(mmap.syscall_madvise) // madvise
@@ -483,9 +508,10 @@ pub fn init_syscall_table() {
 	syscall_table[150] = voidptr(mmap.syscall_munlock) // munlock
 	syscall_table[151] = voidptr(mmap.syscall_mlockall) // mlockall
 	syscall_table[152] = voidptr(mmap.syscall_munlockall) // munlockall
-	syscall_table[237] = voidptr(numa.syscall_mbind) // mbind
+	syscall_table[237] = voidptr(mmap.syscall_mbind) // mbind
 	syscall_table[238] = voidptr(numa.syscall_set_mempolicy) // set_mempolicy
-	syscall_table[239] = voidptr(numa.syscall_get_mempolicy) // get_mempolicy
+	syscall_table[239] = voidptr(syscall_linux_get_mempolicy) // get_mempolicy
+	syscall_table[279] = voidptr(syscall_linux_move_pages) // move_pages
 	syscall_table[324] = voidptr(syscall_linux_membarrier) // membarrier
 	syscall_table[325] = voidptr(mmap.syscall_mlock2) // mlock2
 
@@ -532,6 +558,7 @@ pub fn init_syscall_table() {
 	syscall_table[97] = voidptr(syscall_linux_getrlimit) // getrlimit
 	syscall_table[98] = voidptr(sys.syscall_getrusage) // getrusage
 	syscall_table[99] = voidptr(sys.syscall_sysinfo) // sysinfo
+	syscall_table[101] = voidptr(userland.syscall_ptrace) // ptrace
 	syscall_table[102] = voidptr(userland.syscall_getuid) // getuid
 	syscall_table[104] = voidptr(userland.syscall_getgid) // getgid
 	syscall_table[105] = voidptr(userland.syscall_setuid) // setuid
@@ -551,6 +578,8 @@ pub fn init_syscall_table() {
 	syscall_table[119] = voidptr(userland.syscall_setresgid) // setresgid
 	syscall_table[120] = voidptr(userland.syscall_getresgid) // getresgid
 	syscall_table[121] = voidptr(syscall_linux_getpgid) // getpgid
+	syscall_table[122] = voidptr(proc.syscall_setfsuid) // setfsuid
+	syscall_table[123] = voidptr(proc.syscall_setfsgid) // setfsgid
 	syscall_table[124] = voidptr(userland.syscall_getsid) // getsid
 	syscall_table[140] = voidptr(syscall_linux_getpriority) // getpriority
 	syscall_table[141] = voidptr(syscall_linux_setpriority) // setpriority
@@ -580,6 +609,7 @@ pub fn init_syscall_table() {
 	syscall_table[309] = voidptr(numa.syscall_getcpu) // getcpu
 	syscall_table[310] = voidptr(syscall_linux_process_vm_readv) // process_vm_readv
 	syscall_table[311] = voidptr(syscall_linux_process_vm_writev) // process_vm_writev
+	syscall_table[312] = voidptr(userland.syscall_kcmp) // kcmp
 	syscall_table[314] = voidptr(syscall_linux_sched_setattr) // sched_setattr
 	syscall_table[315] = voidptr(syscall_linux_sched_getattr) // sched_getattr
 	syscall_table[318] = voidptr(syscall_linux_getrandom) // getrandom
@@ -588,6 +618,7 @@ pub fn init_syscall_table() {
 	syscall_table[435] = voidptr(userland.syscall_clone3) // clone3
 	syscall_table[424] = voidptr(userland.syscall_pidfd_send_signal)
 	syscall_table[434] = voidptr(userland.syscall_pidfd_open)
+	syscall_table[438] = voidptr(userland.syscall_pidfd_getfd)
 
 	// Sockets
 	syscall_table[41] = voidptr(socket.syscall_socket) // socket
@@ -622,6 +653,7 @@ pub fn init_syscall_table() {
 	syscall_table[167] = voidptr(fs.syscall_swapon) // swapon
 	syscall_table[168] = voidptr(fs.syscall_swapoff) // swapoff
 	syscall_table[166] = voidptr(fs.syscall_umount) // umount2
+	syscall_table[442] = voidptr(fs.syscall_mount_setattr) // mount_setattr
 	syscall_table[272] = voidptr(fs.syscall_unshare) // unshare
 	syscall_table[308] = voidptr(fs.syscall_setns) // setns
 	syscall_table[321] = voidptr(syscall_linux_bpf) // bpf

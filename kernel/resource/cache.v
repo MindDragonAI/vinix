@@ -90,6 +90,25 @@ mut:
 	uncached_mapping_page(page u64, physical voidptr) bool
 }
 
+pub fn tracks_mapping_dirty(res Resource) bool {
+	return res is MappingDirtyResource
+}
+
+// The backend revokes mappings before releasing cache frames on shrink. Its
+// immutable, nonzero inode ID also identifies shared futexes across refaults.
+pub interface MappingTruncateResource {
+	mapping_truncate_id() u64
+}
+
+pub fn mapping_truncate_id(mut res Resource) u64 {
+	if mut res is MappingTruncateResource {
+		capability := MappingTruncateResource(res)
+		stack := unsafe { &capability }
+		return stack.mapping_truncate_id()
+	}
+	return 0
+}
+
 pub interface MappingPageoutResource {
 mut:
 	pageout_mapping(page u64) u64
@@ -152,6 +171,40 @@ mut:
 	release_mapping_range(handle voidptr, offset u64, length u64, flags int)
 }
 
+// New ranges may require authorization that an existing VMA no longer needs.
+pub struct MappingAdmission {
+pub mut:
+	flags int
+	writable bool
+}
+
+pub interface MappingAdmissionResource {
+mut:
+	admit_mapping_range(handle voidptr, offset u64, length u64, mut request MappingAdmission) bool
+	mapping_can_grow() bool
+}
+
+pub fn admit_mapping_range(mut res Resource, handle voidptr, offset u64, length u64,
+	mut request MappingAdmission) bool {
+	if mut res is MappingAdmissionResource {
+		errno.set(errno.einval)
+		mut admission := MappingAdmissionResource(res)
+		mut stack_admission := unsafe { &admission }
+		admitted := stack_admission.admit_mapping_range(handle, offset, length, mut request)
+		return admitted
+	}
+	return retain_mapping_range(mut res, handle, offset, length, request.flags)
+}
+
+pub fn mapping_can_grow(mut res Resource) bool {
+	if mut res is MappingAdmissionResource {
+		mut admission := MappingAdmissionResource(res)
+		mut stack_admission := unsafe { &admission }
+		return stack_admission.mapping_can_grow()
+	}
+	return true
+}
+
 pub fn retain_mapping_range(mut res Resource, handle voidptr, offset u64, length u64, flags int) bool {
 	if mut res is MappingLifetimeResource {
 		errno.set(errno.einval)
@@ -180,6 +233,7 @@ pub mut:
 	bavail  u64
 	files   u64
 	ffree   u64
+	fsid    u64
 	namelen u64 = 255
 	frsize  u64
 	flags   u64
@@ -193,6 +247,18 @@ mut:
 struct FileSystemStatCall {
 mut:
 	resource FileSystemStatResource
+}
+
+// Network filesystems can fail even on an already open descriptor. Keep the
+// infallible capability for providers whose statistics are entirely local.
+pub interface FallibleFileSystemStatResource {
+mut:
+	try_filesystem_stat() ?FileSystemStat
+}
+
+struct FallibleFileSystemStatCall {
+mut:
+	resource FallibleFileSystemStatResource
 }
 
 pub fn sync_resource(mut res Resource, handle voidptr) ? {
@@ -312,21 +378,40 @@ mut:
 	add_seals(seals u32) ?
 }
 
+struct SealCall {
+mut:
+	resource SealableResource
+}
+
+// As for statfs below: dispatching through the narrowed interface allocated
+// an unfreed wrapper on every fcntl, so keep it in caller-frame storage.
 pub fn get_seals(mut res Resource) ?u32 {
 	if mut res is SealableResource {
-		return res.get_seals()
+		mut call := unsafe { &SealCall(C.vinix_stack_alloc(sizeof(SealCall))) }
+		unsafe { call.resource = SealableResource(res) }
+		mut backend := unsafe { &call.resource }
+		return backend.get_seals()
 	}
 	return none
 }
 
 pub fn add_seals(mut res Resource, seals u32) ? {
 	if mut res is SealableResource {
-		return res.add_seals(seals)
+		mut call := unsafe { &SealCall(C.vinix_stack_alloc(sizeof(SealCall))) }
+		unsafe { call.resource = SealableResource(res) }
+		mut backend := unsafe { &call.resource }
+		return backend.add_seals(seals)
 	}
 	return none
 }
 
-pub fn filesystem_stat(mut res Resource) FileSystemStat {
+pub fn filesystem_stat(mut res Resource) ?FileSystemStat {
+	if mut res is FallibleFileSystemStatResource {
+		mut call := unsafe { &FallibleFileSystemStatCall(C.vinix_stack_alloc(sizeof(FallibleFileSystemStatCall))) }
+		unsafe { call.resource = FallibleFileSystemStatResource(res) }
+		mut backend := unsafe { &call.resource }
+		return backend.try_filesystem_stat()
+	}
 	if mut res is FileSystemStatResource {
 		// The synchronous callback borrows the backend; narrowed-interface
 		// dispatch would allocate an unfreed wrapper on every statfs call.

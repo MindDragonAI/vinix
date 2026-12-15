@@ -67,14 +67,14 @@ fn resume_sigreturn(context cpulocal.GPRState, old_mask u64) {
 		cli
 	}
 
-	t.gpr_state = context
 	t.masked_signals = old_mask & ~unblockable_mask()
 
 	// A signal the restored mask lets through runs now, as on arm64, whose
 	// rt_sigreturn goes back through the syscall exit: one that had waited
 	// for the handler to finish was otherwise left for the next syscall.
 	mut resumed := context
-	dispatch_signal(&resumed, 0, 0, 0)
+	dispatch_a_signal(&resumed)
+	t.gpr_state = resumed
 
 	sched.resume_saved_context()
 
@@ -104,7 +104,7 @@ pub fn prepare_syscall_restart(context &cpulocal.GPRState) {
 // An interrupt returning to userspace sends `t` into the kernel for an
 // unblocked signal, a pending exit, or a process stop that must park it.
 fn owes_async_work(t &proc.Thread) bool {
-	if katomic.load(&t.must_exit) || owes_job_stop(t) {
+	if katomic.load(&t.must_exit) || owes_job_stop(t) || owes_exec_trace_stop(t) {
 		return true
 	}
 	pending := proc.pending_signals(t)
@@ -162,7 +162,7 @@ fn bad_segment_entry() {
 	mut t := proc.current_thread()
 	mut context := t.async_context
 	sendsig(t, u8(sigsegv))
-	dispatch_a_signal_info(&context, sigsegv, 128, 0) // SI_KERNEL
+	dispatch_signal(&context, sigsegv, 128, 0, false) // SI_KERNEL
 	exit_with_fatal_signal(u8(sigsegv))
 }
 
@@ -177,15 +177,17 @@ fn async_signal_entry() {
 	// stack before that frame can return to userspace again.
 	sched.park_for_cgroup()
 	exit_if_told_to()
-	dispatch_signal(&context, 0, 0, 0)
+	dispatch_a_signal(&context)
 	// Nothing was delivered after all: go back where the thread was.
 	t.gpr_state = context
 	sched.resume_saved_context()
 	for {}
 }
 
-fn dispatch_signal(context &cpulocal.GPRState, info_signum int, info_code int, info_addr u64) {
+fn dispatch_signal(context &cpulocal.GPRState, info_signum int, info_code int, info_addr u64,
+	hardware_fault bool) {
 	job_boundary()
+	trace_exec_at(voidptr(context))
 	mut t := unsafe { proc.current_thread() }
 	restarting := t.restarting_syscall
 	t.restarting_syscall = false
@@ -195,19 +197,19 @@ fn dispatch_signal(context &cpulocal.GPRState, info_signum int, info_code int, i
 		return
 	}
 
-	dispatch_linux_signal(context, which, info_signum, info_code, info_addr, restarting, shared)
+	dispatch_linux_signal(context, which, info_signum, info_code, info_addr, restarting, shared, hardware_fault)
 }
 
 // Dispatch a signal to _self_, this is called from the scheduler or at the
 // end of syscalls.
 pub fn dispatch_a_signal(context &cpulocal.GPRState) {
-	dispatch_signal(context, 0, 0, 0)
+	dispatch_signal(context, 0, 0, 0, false)
 }
 
 // Synchronous CPU faults carry information that Wine's exception dispatcher
 // reads from siginfo and ucontext.
-pub fn dispatch_a_signal_info(context &cpulocal.GPRState, signal int, code int, addr u64) {
-	dispatch_signal(context, signal, code, addr)
+pub fn dispatch_hardware_fault(context &cpulocal.GPRState, signal int, code int, addr u64) {
+	dispatch_signal(context, signal, code, addr, true)
 }
 
 pub fn syscall_execve(_ voidptr, _path charptr, _argv &charptr, _envp &charptr) (u64, u64) {
@@ -248,8 +250,8 @@ pub fn start_program(execve bool, dir &fs.VFSNode, _path string, argv []string, 
 	parent := if execve {
 		fs.parent_and_mount_for(fs.at_fdcwd, _path, prog_mount) or { free_exec_arguments(_path, argv, envp); return none }
 	} else { unsafe { dir } }
-	prog_node := if execve { fs.get_node_on_mount(parent, _path, true, prog_mount) }
-		else { fs.get_node_and_mount(parent, _path, true, prog_mount) } or {
+	held := if execve { fs.retain_path_target_on_mount(parent, _path, true, prog_mount) }
+		else { fs.retain_path_target_and_mount(parent, _path, prog_mount) } or {
 		if execve { free_exec_arguments(_path, argv, envp) }
 		return none
 	}
@@ -257,7 +259,7 @@ pub fn start_program(execve bool, dir &fs.VFSNode, _path string, argv []string, 
 	if execve && path.str != _path.str && !argv.any(it.str == _path.str) {
 		unsafe { _path.free() }
 	}
-	return start_program_node(execve, dir, prog_node, prog_mount, path, argv, envp, stdin_path,
+	return load_program_node(execve, dir, held, prog_mount, path, argv, envp, stdin_path,
 		stdout_path, stderr_path, false)
 }
 
@@ -265,14 +267,17 @@ pub fn start_program(execve bool, dir &fs.VFSNode, _path string, argv []string, 
 // descriptor comes here directly: a memfd has no name to be found by. What an
 // exec was handed is freed here when it fails, unless load_program_image()
 // has handed it on to a script interpreter's exec, which frees it.
-pub fn start_program_node(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, description bool) ?&proc.Process {
+fn load_program_node(execve bool, dir &fs.VFSNode, held fs.PathTarget, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, description bool) ?&proc.Process {
 	mut mac_thread := proc.current_thread()
 	mac_previous := mac_thread.mac_loading
 	if execve { mac_thread.mac_loading = true }
 	defer { mac_thread.mac_loading = mac_previous }
 	handed_on := unsafe { &bool(C.vinix_stack_alloc(sizeof(bool))) }
 	unsafe { *handed_on = false }
-	process := load_program_image(execve, dir, prog_node, prog_mount, path, argv, envp, stdin_path,
+	mut image := unsafe { &ExecImage(C.vinix_stack_alloc(sizeof(ExecImage))) }
+	unsafe { *image = ExecImage{target: held} }
+	defer { image.release() }
+	process := load_program_image(execve, dir, mut image, prog_mount, path, argv, envp, stdin_path,
 		stdout_path, stderr_path, handed_on, description) or {
 		if execve && !unsafe { *handed_on } {
 			free_exec_arguments(path, argv, envp)
@@ -282,7 +287,7 @@ pub fn start_program_node(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, p
 	return process
 }
 
-fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, handed_on &bool, description bool) ?&proc.Process {
+fn load_program_image(execve bool, dir &fs.VFSNode, mut image ExecImage, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, handed_on &bool, description bool) ?&proc.Process {
  mut loading_thread := proc.current_thread()
  if loading_thread.exec_depth >= 8 { errno.set(errno.eloop); return none }
  loading_thread.exec_depth++
@@ -296,16 +301,18 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 
 	// The program, or a script's interpreter, is subject to pledge(2) and
 	// unveil(2); the ELF interpreter the kernel loads for it is not.
+	prog_node := image.target.node
 	if execve && !fs.policy_check(prog_node, proc.policy_exec) {
 		return none
 	}
-	if !stat.isreg(prog_node.resource.stat.mode)
+	mut prog := image.target.res
+	if !stat.isreg(prog.stat.mode)
 		|| (if description_mount { fs.raw_mount_flags(prog_mount) } else { fs.mount_flags(prog_mount) }) & fs.ms_noexec != 0 {
 		errno.set(errno.eacces)
 		return none
 	}
-	fs.check_access(prog_node, fs.access_exec, true)?
-	mut prog := prog_node.resource
+	fs.check_exec_access(image.target)?
+	image.access.acquire(prog, true)?
 	allow_wx := envp.contains('VINIX_ALLOW_WX=1')
 	if allow_wx && !fs.wx_exec_allowed(prog_mount, description_mount) {
 		errno.set(errno.eperm)
@@ -313,9 +320,10 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 	}
 
 	// Check for shebang before proceeding as if it was an ELF.
-	mut shebang := [2]char{}
-	prog.read(0, &shebang[0], 0, 2)?
-	if shebang[0] == char(`#`) && shebang[1] == char(`!`) {
+	mut shebang := unsafe { &char(C.vinix_stack_alloc(2)) }
+	unsafe { shebang[0] = 0; shebang[1] = 0 }
+	prog.read(0, shebang, 0, 2)?
+	if unsafe { shebang[0] } == char(`#`) && unsafe { shebang[1] } == char(`!`) {
 		relative_name := !description && loading_thread.exec_depth == 1
 			&& loading_thread.exec_descriptor != unsafe { nil }
 		name_budget := if relative_name { u64(path.len) * 2 + 64 } else { u64(0) }
@@ -323,31 +331,32 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
   real_path, arg := parse_shebang(mut prog)?
 		if loading_thread.exec_depth == 1 && exec_descriptor_cloexec() {
 			// A valid script cannot outlive the descriptor naming it.
-			unsafe { real_path.free(); arg.free() }
+			free_exec_text(real_path)
+			free_exec_text(arg)
 			errno.set(errno.enoent)
 			return none
 		}
-		// Room for the interpreter, its argument and the script. `<<` copies
-		// a string, so the list owns all of its strings.
+		// Room for the interpreter, its argument and the script. Clone each
+		// borrowed string because this list outlives the original arguments.
 		mut final_argv := []string{cap: argv.len + 2} @[freed]
-		final_argv << real_path
+		final_argv.flags |= .noslices
+		final_argv << real_path.clone()
 		if arg != '' {
-			final_argv << arg
+			final_argv << arg.clone()
 		}
 		if relative_name {
 			script_path := exec_relative_script_name(path) @[freed]
-			final_argv << script_path
-			unsafe { script_path.free() }
+			final_argv << script_path.clone()
+			free_exec_text(script_path)
 		} else {
-			final_argv << path
+			final_argv << path.clone()
 		}
 		for i := 1; i < argv.len; i++ {
-			final_argv << argv[i]
+			final_argv << argv[i].clone()
 		}
-		unsafe {
-			real_path.free()
-			arg.free()
-		}
+		free_exec_text(real_path)
+		free_exec_text(arg)
+		image.release()
 
 		if execve {
 			// The interpreter's exec frees final_argv and envp; the rest of
@@ -358,7 +367,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 			path_in_argv := argv.any(it.str == path.str)
 			unsafe {
 				if !path_in_argv {
-					path.free()
+					free_exec_text(path)
 				}
 				argv.free()
 			}
@@ -375,15 +384,59 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		return process
 	}
 
-	// Only x86-64 programs run here. arm64 hands x86 programs to a
-	// translator; there is none for the other way round, and no 32-bit
-	// support, so anything else is not an executable to this machine.
 	architecture := elf.architecture(prog) or { return exec_format_error(err) }
+	// The Steam launcher opts its i386 processes into the userspace translator.
+	// The x86-64 helpers and other native programs still execute directly.
+	if architecture == elf.arch_i386 && envp.contains('VINIX_X86_MULTIARCH=1') {
+		return start_x86_translator(architecture, execve, mut image, path, argv, envp,
+			stdin_path, stdout_path, stderr_path, handed_on)
+	}
 	if architecture != elf.arch_x86_64 {
 		errno.set(errno.enoexec)
 		return none
 	}
 
+	return load_native_program_image(execve, mut image, prog_mount, path, argv, envp,
+		stdin_path, stdout_path, stderr_path, allow_wx)
+}
+
+// Interpreter recursion must not retain the native loader's large frame.
+@[noinline]
+fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.MountContext,
+	path string, argv []string, envp []string, stdin_path string, stdout_path string,
+	stderr_path string, allow_wx bool) ?&proc.Process {
+	prog_node := image.target.node
+	prog := image.target.res
+	// personality(ADDR_NO_RANDOMIZE) in the exec'ing thread fixes the new layout.
+	randomize := proc.exec_randomizes()
+	mut program_envp := envp
+	omit_guest_loader := inherits_x86_preload(envp)
+	omit_i386_drivers := envp.contains('VINIX_X86_MULTIARCH=1')
+		&& envp.any(it.starts_with('LIBGL_DRIVERS_PATH=') && it.ends_with('/i386-linux-gnu/dri'))
+	sanitize_guest_env := omit_guest_loader || omit_i386_drivers
+	if sanitize_guest_env {
+		if !grow_exec_scratch(exec_strings_size(envp) * 4 + u64(envp.len) * 128 + 4096) {
+			return none
+		}
+		program_envp = []string{cap: envp.len} @[freed]
+		for entry in envp {
+			if omit_guest_loader && (entry.starts_with('LD_PRELOAD=')
+				|| entry.starts_with('LD_LIBRARY_PATH=')) {
+				continue
+			}
+			// A native Mesa loader must use its own default DRI directory.
+			if omit_i386_drivers && entry.starts_with('LIBGL_DRIVERS_PATH=')
+				&& entry.ends_with('/i386-linux-gnu/dri') {
+				continue
+			}
+			program_envp << entry.clone()
+		}
+	}
+	defer {
+		if sanitize_guest_env {
+			unsafe { program_envp.free() }
+		}
+	}
 	// Made after the shebang check: a script never used it, and lost it.
 	mut new_pagemap := memory.new_user_pagemap(proc.kernel_owner())?
  mut map_transferred := false
@@ -394,9 +447,14 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
    errno.set(saved_error)
   }
  }
+	mmap.retain_executable(mut new_pagemap, prog, voidptr(prog_node))?
+	image.access.release()
 
-	mut auxval, ld_path := elf.load(new_pagemap, prog, 0) or { return exec_format_error(err) }
- defer { unsafe { ld_path.free() } }
+	loaded_auxval, loaded_path := elf.load_layout(new_pagemap, prog, 0, randomize) or { return exec_format_error(err) }
+	mut auxval := unsafe { &elf.Auxval(C.vinix_stack_alloc(sizeof(elf.Auxval))) }
+	unsafe { *auxval = loaded_auxval }
+	mut ld_path := loaded_path
+ defer { free_exec_text(ld_path) }
 
 	mut entry_point := unsafe { nil }
 
@@ -406,43 +464,48 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		// Found from the root of the process that runs it -- a container's,
 		// after pivot_root -- as on arm64.
 		ld_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
-		ld_node := fs.get_node_and_mount(fs.process_root(proc.current_thread().process), ld_path, true, ld_mount) or {
+		ld_target := fs.retain_path_target_and_mount(fs.process_root(proc.current_thread().process), ld_path, ld_mount) or {
 			failure := errno.get()
 
 			errno.set(failure)
 			return none
 		}
-		if !stat.isreg(ld_node.resource.stat.mode)
+		mut interpreter := unsafe { &ExecImage(C.vinix_stack_alloc(sizeof(ExecImage))) }
+		unsafe { *interpreter = ExecImage{target: ld_target} }
+		defer { interpreter.release() }
+		ld := ld_target.res
+		if !stat.isreg(ld.stat.mode)
 			|| fs.mount_flags(ld_mount) & fs.ms_noexec != 0 {
 
 			errno.set(errno.eacces)
 			return none
 		}
-		fs.check_access(ld_node, fs.access_exec, true) or {
+		fs.check_exec_access(ld_target) or {
 			failure := errno.get()
 
 			errno.set(failure)
 			return none
 		}
-		ld := ld_node.resource
+		interpreter.access.acquire(ld, true)?
 
-		ld_auxval, interp := elf.load(new_pagemap, ld, elf.interpreter_load_base()) or {
+		ld_auxval, interp := elf.load(new_pagemap, ld, elf.interpreter_load_base(randomize)) or {
 			return exec_format_error(err)
 		}
 
 		if interp != '' {
-			unsafe { interp.free() }
+			free_exec_text(interp)
 		}
 
 		entry_point = voidptr(ld_auxval.at_entry)
 		auxval.at_base = ld_auxval.at_base
+		interpreter.release()
 
 
 	}
 
 	// Successful exec never returns through its defers. The interpreter
 	// pathname is no longer needed once both images have loaded.
-	unsafe { ld_path.free() }
+	free_exec_text(ld_path)
 	ld_path = ''
 
 	if execve == false {
@@ -462,6 +525,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		new_process.name = proc.process_name(path, new_process.pid)
 		new_process.executable_path = fs.program_path(prog_node, path)
 		proc.set_executable_fs(mut new_process, voidptr(prog_node), prog_mount)
+		image.release()
 		new_process.allow_wx = allow_wx
 		new_process.sigcookie = proc.new_sigcookie()
 
@@ -504,7 +568,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		defer { if !started { proc.clear_command_line(mut new_process) } }
 
 		sched.new_user_thread(new_process, true, entry_point, unsafe { nil }, 0, argv,
-			envp, auxval, true)?
+			program_envp, auxval, true)?
 		started = true
  process_started = true
  map_transferred = true
@@ -523,7 +587,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		// in is replaced, and before the close-on-exec descriptors go. POSIX
 		// timers do not survive an exec either.
 		kill_sibling_threads(mut process, t)
-		begin_exec_signals(mut process, t)
+		former_tid := begin_exec_signals(mut process, t)
 		posixtimer.remove_process_timers(process)
 
 		// Close the O_CLOEXEC descriptors, as execve(2) promises. A pipe end
@@ -580,6 +644,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		proc.install_command_line(mut process, command)
   command_transferred = true
 		proc.set_executable_fs(mut process, voidptr(prog_node), prog_mount)
+		image.release()
 		// The replacement mappings now own their inode references, and the
 		// executable node is recorded before its final descriptor goes.
 		release_exec_descriptor(mut t)
@@ -598,18 +663,22 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		// Exec retains the calling task's accounting even though Vinix builds
 		// a replacement Thread. Finish its old-process CPU turn before detach.
 		proc.charge_cpu_time(mut t, proc.cpu_time_now_ns())
+		proc.pause_task_perf_clock_for_exec(mut t)
 		inherited_usage := t.usage
 		inherited_user_ns := t.cpu_user_ns
 		inherited_system_ns := t.cpu_system_ns
+		inherited_nice := proc.nice_value(t)
 		t.process = kernel_process
 
 		mmap.delete_pagemap(mut old_pagemap) or {
+			if sanitize_guest_env { unsafe { program_envp.free() } }
 			free_exec_arguments(path, argv, envp)
 			abort_exec(mut process, mut t)
 		}
 
-		process.thread_stack_top = elf.initial_stack_top()
-		process.mmap_anon_non_fixed_base = elf.initial_mmap_base()
+		process.thread_stack_top = elf.initial_stack_top(randomize)
+		process.mmap_anon_non_fixed_base = elf.initial_mmap_base(randomize)
+		process.layout_fixed = !randomize
 		// The old program's break went with its page map; the new one
 		// reserves its own arena on its first brk().
 		complete_vfork(mut process)
@@ -629,7 +698,8 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		// installed before the thread is enqueued: `chrt -f 50 ./program`.
 		inherited_sched := t.sched
 		mut new_thread := sched.new_user_thread(process, true, entry_point, unsafe { nil },
-			0, argv, envp, auxval, false) or {
+			0, argv, program_envp, auxval, false) or {
+			if sanitize_guest_env { unsafe { program_envp.free() } }
 			free_exec_arguments(path, argv, envp)
 			abort_exec(mut process, mut t)
 		}
@@ -640,8 +710,15 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		new_thread.cpu_user_ns = inherited_user_ns
 		new_thread.cpu_system_ns = inherited_system_ns
 		new_thread.cpu_time_ns = inherited_user_ns + inherited_system_ns
+		proc.transfer_task_perf_clock(mut t, mut new_thread)
+		new_thread.sched_nice_override = inherited_nice
+		new_thread.sched_has_nice_override = true
 		proc.set_thread_sched_params_with_util(new_thread.tid, inherited_sched, true)
 		new_thread.timer_slack_ns = katomic.load(&t.timer_slack_ns)
+		proc.carry_io_context(mut new_thread, t)
+		new_thread.personality = proc.exec_personality(t)
+		new_thread.numa_policy = t.numa_policy
+		new_thread.numa_interleave = t.numa_interleave
 
 		// execve keeps the signal mask and what was ignored; only handlers,
 		// which pointed into the old program, go back to the default.
@@ -651,10 +728,11 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 				new_thread.sigactions[i].sa_sigaction = voidptr(linux_sig_ign)
 			}
 		}
-		finish_exec_signals(mut process, mut new_thread, t, false)
+		finish_exec_signals(mut process, mut new_thread, t, former_tid, false)
 
 		// This never returns, so the caller cannot free what the exec was
 		// handed; the path was lost with every exec.
+		if sanitize_guest_env { unsafe { program_envp.free() } }
 		free_exec_arguments(path, argv, envp)
   release_exec_scratch()
 		sched.dequeue_and_die()
@@ -691,7 +769,9 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 	mut directory := &fs.VFSNode(unsafe { nil })
 	mut target := path
 
-	mut direct_node := &fs.VFSNode(unsafe { nil })
+	mut direct_target := fs.PathTarget{}
+	mut target_transferred := false
+	defer { if !target_transferred { fs.release_path_target(direct_target) } }
 	direct_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
 	lib.copy_mount_context(direct_mount, unsafe { nil })
 	if path.len == 0 {
@@ -707,7 +787,7 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 		if node == unsafe { nil } {
 			return errno.err, errno.eacces
 		}
-		direct_node = node
+		direct_target = fs.pin_path_target(node, fd.handle.resource)
 		directory = if node.parent != unsafe { nil } {
 			node.parent
 		} else {
@@ -739,14 +819,14 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 				return errno.err, errno.get()
 			}
 		}
-		direct_node = fs.get_node_on_mount(directory, path, call_flags & fs.at_symlink_nofollow == 0, direct_mount) or {
+		direct_target = fs.retain_path_target_on_mount(directory, path, call_flags & fs.at_symlink_nofollow == 0, direct_mount) or {
 			unsafe { path.free() }
 			return errno.err, errno.get()
 		}
 	}
 
 	// A final link left by NOFOLLOW (or an O_PATH link description) is ELOOP.
-	if direct_node != unsafe { nil } && stat.islnk(direct_node.resource.stat.mode) {
+	if direct_target.node != unsafe { nil } && stat.islnk(direct_target.res.stat.mode) {
 		unsafe { target.free() }
 		return errno.err, errno.eloop
 	}
@@ -765,8 +845,9 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 
 	// The path and both vectors are the exec's now, freed whether it works or
 	// not.
-	if direct_node != unsafe { nil } {
-		start_program_node(true, directory, direct_node, direct_mount, target, argv, envp, '', '', '', description) or {
+	if direct_target.node != unsafe { nil } {
+		target_transferred = true
+		load_program_node(true, directory, direct_target, direct_mount, target, argv, envp, '', '', '', description) or {
 			return errno.err, errno.get()
 		}
 		return errno.err, errno.get()

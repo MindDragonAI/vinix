@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 fn invoke_action(target u64, selector u64, sender u64) {
@@ -19,7 +20,9 @@ fn invoke_action(target u64, selector u64, sender u64) {
 }
 
 fn ui_current_controller() u64 {
+	if ios_runtime.window == 0 { return 0 }
 	mut controller := obj_header(ios_runtime.window).fields[7]
+	if controller == 0 { return 0 }
 	for _ in 0 .. 32 {
 		presented := obj_header(controller).fields[8]
 		if presented == 0 { return controller }
@@ -28,13 +31,61 @@ fn ui_current_controller() u64 {
 	panic('iOS: presentation hierarchy exceeds limit')
 }
 
-fn ui_load_controller(controller u64) {
-	mut header := obj_header(controller)
-	if header.fields[6] == 0 {
-		header.fields[6] = objc_allocate(ios_runtime.names['UIView'])
-		mut view := obj_header(header.fields[6])
-		view.frame = ObjRect{0, 0, 390, 680}
+fn ui_set_root_controller(window u64, controller u64) {
+	old := obj_header(window).fields[7]
+	if old == controller { return }
+	// Retain the replacement before removing the previous view hierarchy.
+	objc_retain(controller)
+	if old != 0 {
+		view := obj_header(old).fields[6]
+		if view != 0 && obj_header(view).parent_view == window { ui_remove_child(view) }
 	}
+	store_field(window, 7, controller)
+	objc_release(controller)
+	if window == ios_runtime.window && controller != 0 { ui_load_controller(controller) }
+}
+
+fn ui_set_controller_view(controller u64, view u64) {
+	old := obj_header(controller).fields[6]
+	if old == view { return }
+	if old != 0 && obj_header(old).view_controller == controller {
+		objc_store_weak(unsafe { &obj_header(old).view_controller }, 0)
+	}
+	if old != 0 { ui_remove_child(old) }
+	store_field(controller, 6, view)
+	if view != 0 { objc_store_weak(unsafe { &obj_header(view).view_controller }, controller) }
+}
+
+fn ui_controller_view(controller u64) u64 {
+	if obj_header(controller).fields[6] == 0 {
+		view_object := objc_allocate(ios_runtime.names['UIView'])
+		mut view := obj_header(view_object)
+		view.frame = ObjRect{0, 0, 390, 680}
+		ui_set_controller_view(controller, view_object)
+		objc_release(view_object)
+	}
+	return obj_header(controller).fields[6]
+}
+
+fn ui_next_responder(object u64) u64 {
+	header := obj_header(object)
+	if objc_is_kind(object, ios_runtime.names['UIWindow']) { return ios_runtime.application }
+	if objc_is_kind(object, ios_runtime.names['UIView']) {
+		return if header.view_controller != 0 { header.view_controller } else { header.parent_view }
+	}
+	if objc_is_kind(object, ios_runtime.names['UIViewController']) {
+		return if header.fields[6] == 0 { u64(0) } else { obj_header(header.fields[6]).parent_view }
+	}
+	if objc_is_kind(object, ios_runtime.names['UIApplication']) {
+		delegate := header.fields[0]
+		return if delegate != 0 && objc_is_kind(delegate, ios_runtime.names['UIResponder']) { delegate } else { u64(0) }
+	}
+	return 0
+}
+
+fn ui_load_controller(controller u64) {
+	ui_controller_view(controller)
+	mut header := obj_header(controller)
 	if !header.loaded {
 		header.loaded = true
 		invoke_void(controller, c'viewDidLoad')
@@ -91,6 +142,34 @@ fn ui_contains(root u64, object u64, depth int) bool {
 		if ui_contains(header.children[i], object, depth + 1) { return true }
 	}
 	return false
+}
+
+fn ui_view_with_tag(root u64, tag i64) u64 {
+	// Walk in subview order, including the receiver. Parent links let deep
+	// hierarchies use constant space without retaining or allocating views.
+	mut view := root
+	for {
+		header := obj_header(view)
+		if header.tag == tag { return view }
+		if header.child_count != 0 {
+			view = header.children[0]
+			continue
+		}
+		for {
+			if view == root { return 0 }
+			parent := obj_header(view).parent_view
+			header_parent := obj_header(parent)
+			mut index := 0
+			for index < header_parent.child_count && header_parent.children[index] != view { index++ }
+			if index == header_parent.child_count { panic('iOS: inconsistent UIView parent') }
+			if index + 1 < header_parent.child_count {
+				view = header_parent.children[index + 1]
+				break
+			}
+			view = parent
+		}
+	}
+	return 0
 }
 
 fn ui_swipe(root u64, direction i64, depth int) bool {

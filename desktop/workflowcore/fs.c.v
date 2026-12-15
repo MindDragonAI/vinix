@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Shared descriptor-based boundary for document and file services.
 module workflowcore
 
@@ -38,11 +39,11 @@ fn C.unlinkat(int, &char, int) int
 fn C.fsync(int) int
 fn C.flock(int, int) int
 fn C.lseek(int, i64, int) i64
-fn C.read(int, voidptr, usize) isize
-fn C.write(int, voidptr, usize) isize
+fn C.read(int, voidptr, uint) int
+fn C.write(int, voidptr, uint) int
 fn C.close(int) int
 fn C.access(&char, int) int
-fn C.readlinkat(int, &char, &char, usize) isize
+fn C.readlinkat(int, &char, &char, uint) int
 fn C.symlinkat(&char, int, &char) int
 fn C.futimens(int, &C.timespec) int
 
@@ -148,7 +149,7 @@ fn copy_metadata(fd int, id Identity) ! {
 fn write_all(fd int, bytes []u8) ! {
 	mut at := 0
 	for at < bytes.len {
-		count := C.write(fd, unsafe { &u8(bytes.data) + at }, usize(bytes.len - at))
+		count := C.write(fd, unsafe { &u8(bytes.data) + at }, uint(bytes.len - at))
 		if count < 0 && C.errno == C.EINTR { continue }
 		if count <= 0 { return error('write failed (${C.errno})') }
 		at += int(count)
@@ -166,7 +167,7 @@ pub fn read_regular(path string, limit int) ![]u8 {
 	mut bytes := []u8{len: int(before.size)}
 	mut at := 0
 	for at < bytes.len {
-		count := C.read(fd, unsafe { &u8(bytes.data) + at }, usize(bytes.len - at))
+		count := C.read(fd, unsafe { &u8(bytes.data) + at }, uint(bytes.len - at))
 		if count < 0 && C.errno == C.EINTR { continue }
 		if count <= 0 { unsafe { bytes.free() }; return error('read interrupted') }
 		at += int(count)
@@ -180,6 +181,7 @@ pub struct SaveOptions {
 pub:
 	expected ?Identity
 	create_only bool
+	directory_owner ?u32
 }
 
 // Write on the destination filesystem, sync, then publish a whole new inode.
@@ -212,6 +214,11 @@ pub fn begin_atomic_save(path string, options SaveOptions) !AtomicWriter {
 	mut ready := false
 	defer { if !ready { C.close(parent); unsafe { leaf.free() } } }
 	root := identify_fd(parent)!
+	if owner := options.directory_owner {
+		if root.uid != owner || root.mode & 0o022 != 0 {
+			return error('destination folder must be writable only by its owner')
+		}
+	}
 	mut original := ?Identity(none)
 	if old := identify_at(parent, leaf) {
 		if !old.regular() { return error('destination is not a regular file') }

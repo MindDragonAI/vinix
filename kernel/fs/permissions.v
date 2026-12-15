@@ -12,7 +12,7 @@ pub const access_write = u32(2)
 pub const access_read = u32(4)
 
 fn credential_in_group(process &proc.Process, gid u32, effective bool) bool {
-	primary := if effective { process.egid } else { process.gid }
+	primary := if effective { process.fsgid } else { process.gid }
 	if primary == gid {
 		return true
 	}
@@ -25,6 +25,11 @@ fn credential_in_group(process &proc.Process, gid u32, effective bool) bool {
 // Whether the caller holds `cap`. access(2) asks with the real credentials,
 // for which Linux counts a real uid of zero as holding the permitted set.
 fn holds_capability(process &proc.Process, cap int, effective bool) bool {
+	// Files belong to the initial user namespace; capabilities held in a child
+	// one never override their modes (Linux capable_wrt_inode_uidgid).
+	if !proc.is_initial_namespace(process.ns.user) {
+		return false
+	}
 	caps := if effective {
 		process.caps.effective
 	} else if process.uid == 0 {
@@ -48,18 +53,28 @@ pub fn check_access(node &VFSNode, requested u32, effective bool) ? {
 		errno.set(errno.eacces)
 		return none
 	}
+	check_access_on_resource(node, node.resource, requested, effective)?
+}
+
+// An executable loader holds a snapshot of the file, even if an overlay
+// lookup now reaches a different backing inode.
+pub fn check_exec_access(target PathTarget) ? {
+	check_access_on_resource(target.node, target.res, access_exec, true)?
+}
+
+fn check_access_on_resource(node &VFSNode, target &resource.Resource, requested u32, effective bool) ? {
 	if requested == 0 { return }
 	mut mandatory := u32(0)
 	if requested & access_read != 0 { mandatory |= proc.mac_read }
 	if requested & access_write != 0 { mandatory |= proc.mac_write }
 	if requested & access_exec != 0 {
-		mandatory |= if stat.isdir(node.resource.stat.mode) { proc.mac_search } else { proc.mac_execute }
+		mandatory |= if stat.isdir(target.stat.mode) { proc.mac_search } else { proc.mac_execute }
 	}
 	mac_node(node, mandatory)?
 	process := proc.current_thread().process
-	uid := if effective { process.euid } else { process.uid }
-	gid := if effective { process.egid } else { process.gid }
-	mut res := unsafe { node.resource }
+	uid := if effective { process.fsuid } else { process.uid }
+	gid := if effective { process.fsgid } else { process.gid }
+	mut res := unsafe { target }
 	mut acl := []u8{} @[freed]
 	acl.flags |= .noslices
 	defer { unsafe { acl.free() } }
@@ -111,14 +126,14 @@ fn may_remove(parent &VFSNode, target &VFSNode) ? {
 	}
 	process := proc.current_thread().process
 	if holds_capability(process, proc.cap_fowner, true)
-		|| process.euid == parent.resource.stat.uid || process.euid == target.resource.stat.uid { return }
+		|| process.fsuid == parent.resource.stat.uid || process.fsuid == target.resource.stat.uid { return }
 	errno.set(errno.eperm)
 	return none
 }
 
 fn owns_resource(uid u32) bool {
 	process := proc.current_thread().process
-	return holds_capability(process, proc.cap_fowner, true) || process.euid == uid
+	return holds_capability(process, proc.cap_fowner, true) || process.fsuid == uid
 }
 
 fn may_keep_setgid(gid u32) bool {
@@ -131,12 +146,28 @@ fn chmod_permissions(mode u32, gid u32) u32 {
 	return if may_keep_setgid(gid) { mode } else { mode & ~u32(0o2000) }
 }
 
+// A regular file modified without CAP_FSETID loses setuid. Setgid also
+// drops if group execute is set or the caller is outside the file's group.
+pub fn mode_after_write(mode u32, gid u32) u32 {
+	if mode & 0o6000 == 0 || !stat.isreg(mode) { return mode }
+	task := proc.current_thread()
+	if task == unsafe { nil } || task.process == unsafe { nil }
+		|| holds_capability(task.process, proc.cap_fsetid, true) {
+		return mode
+	}
+	mut clear := u32(0o4000)
+	if mode & 0o2000 != 0 && (mode & 0o010 != 0 || !credential_in_group(task.process, gid, true)) {
+		clear |= 0o2000
+	}
+	return mode & ~clear
+}
+
 fn may_chown(uid u32, new_uid u32, new_gid u32) bool {
 	process := proc.current_thread().process
 	if holds_capability(process, proc.cap_chown, true) {
 		return true
 	}
-	if process.euid != uid || (new_uid != u32(-1) && new_uid != uid) {
+	if process.fsuid != uid || (new_uid != u32(-1) && new_uid != uid) {
 		return false
 	}
 	return new_gid == u32(-1) || credential_in_group(process, new_gid, true)
@@ -148,21 +179,26 @@ fn apply_creation_identity(mut node VFSNode, parent &VFSNode) ? {
 	desired_gid := if parent.resource.stat.mode & 0o2000 != 0 {
 		parent.resource.stat.gid
 	} else {
-		process.egid
+		process.fsgid
 	}
 	mut desired_mode := node.resource.stat.mode
 	if stat.isdir(node.resource.stat.mode) && parent.resource.stat.mode & 0o2000 != 0 {
 		desired_mode |= 0o2000
 	}
-	if node.resource.stat.uid == process.euid && node.resource.stat.gid == desired_gid
+	if node.resource.stat.uid == process.fsuid && node.resource.stat.gid == desired_gid
 		&& node.resource.stat.mode == desired_mode {
 		return
 	}
-	node.resource.stat.uid = process.euid
-	node.resource.stat.gid = desired_gid
-	node.resource.stat.mode = desired_mode
 	mut res := node.resource
-	resource.persist_metadata(mut res)?
+	update := resource.MetadataUpdate{
+		uid_set: res.stat.uid != process.fsuid
+		uid: process.fsuid
+		gid_set: res.stat.gid != desired_gid
+		gid: desired_gid
+		mode_set: res.stat.mode != desired_mode
+		mode: desired_mode
+	}
+	resource.update_metadata(mut res, unsafe { &update })?
 }
 
 pub fn syscall_umask(_ voidptr, mask u32) (u64, u64) {
@@ -182,7 +218,7 @@ pub fn syscall_umask(_ voidptr, mask u32) (u64, u64) {
 fn may_link(node &VFSNode) ? {
 	process := proc.current_thread().process
 	mode := node.resource.stat.mode
-	if holds_capability(process, proc.cap_fowner, true) || process.euid == node.resource.stat.uid {
+	if holds_capability(process, proc.cap_fowner, true) || process.fsuid == node.resource.stat.uid {
 		return
 	}
 	if !stat.isreg(mode) || mode & 0o4000 != 0 || mode & 0o2010 == 0o2010 {

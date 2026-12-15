@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sessiondaemon
 
+import desktop.activityhistory
 import desktop.sessioncore
 import desktop.sessionipc
 import desktop.serviceprocess
+import desktop.diagnosticlog
 import os
 import time
 
@@ -40,6 +43,9 @@ mut:
 	offers             [8]sessioncore.Clip
 	operation_lease    int
 	service_leases     [32]int
+	diagnostics        diagnosticlog.Journal
+	desktop_started_ms i64
+	desktop_polled_ms  i64
 }
 
 struct SessionDialogTicket {
@@ -125,6 +131,7 @@ pub fn run(home string, control int) {
 	}
 	os.chmod(path, 0o600) or { return }
 	mut daemon := &SessionDaemon{ home: home }
+	daemon.diagnostics = diagnosticlog.session(home) or { diagnosticlog.Journal{} }
 	mut control_live := true
 	daemon.exchange = &sessioncore.Exchange{}
 	policy_path := '${home}/.vinix-shell-policy'
@@ -150,6 +157,9 @@ pub fn run(home string, control int) {
 		record.free()
 	}
 	if !sessionipc.session_send_message(control, 'ready') { return }
+	daemon.desktop_started_ms = sessionipc.monotonic_millis()
+	mut activity := &activityhistory.Collector{}
+	defer { unsafe { free(activity) } }
 	for {
 		if daemon.policy.timezone.len > 0 { daemon.policy.timezone_minutes = time.offset() / 60 }
 		if unsafe { session_daemon_stop } {
@@ -170,8 +180,9 @@ pub fn run(home string, control int) {
 		}
 		mut readiness := [C.pollfd{ fd: fd, events: C.POLLIN },
 			C.pollfd{ fd: if control_live { control } else { -1 }, events: C.POLLIN }]!
-		if C.poll(unsafe { &readiness[0] }, 2, 100) <= 0 { continue }
-		if control_live && readiness[1].revents != 0 {
+		ready := C.poll(unsafe { &readiness[0] }, 2, 100)
+		if ready < 0 { continue }
+		if ready > 0 && control_live && readiness[1].revents != 0 {
 			if readiness[1].revents & (C.POLLHUP | C.POLLERR | C.POLLNVAL) != 0
 				|| !daemon.serve_request(control, control_peer, true) {
 				// No public connection can take over after EOF, a partial frame,
@@ -182,6 +193,14 @@ pub fn run(home string, control int) {
 				daemon.supervisor.stopping = true
 			}
 		}
+		if control_live && !daemon.stop && !unsafe { session_daemon_stop } {
+			now := sessionipc.monotonic_millis()
+			if now > 0 && activity.due(u64(now)) {
+				seconds, nanos := sessionipc.desktop_realtime()
+				activity.tick(home, u64(now), activityhistory.wall_millis(seconds, nanos))
+			}
+		}
+		if ready == 0 { continue }
 		if readiness[0].revents & C.POLLIN == 0 { continue }
 		client := C.accept(fd, unsafe { nil }, unsafe { nil })
 		if client < 0 { continue }
@@ -193,9 +212,10 @@ pub fn run(home string, control int) {
 
 fn (mut daemon SessionDaemon) serve_client(client int) {
 	defer { sessionipc.desktop_close(client) }
-	peer := sessionipc.session_peer(client) or {
+	peer := sessionipc.session_socket_credentials(client) or {
 		return
 	}
+	if peer.uid != C.getuid() && peer.uid != 0 { return }
 	_ = daemon.serve_request(client, peer, false)
 }
 
@@ -226,6 +246,20 @@ fn (mut daemon SessionDaemon) serve_request(client int, peer sessionipc.SessionC
 		}
 	}
 	return sent
+}
+
+fn (daemon &SessionDaemon) report_service_restart(service &sessioncore.Service, outcome sessioncore.RestartOutcome, pid int, now i64) {
+	match outcome {
+		.no_restart {}
+		.scheduled {
+			daemon.diagnostics.report(diagnosticlog.event(.service_restart_scheduled, service.name.str(),
+				pid, int(service.deadline - now)))
+		}
+		.exhausted {
+			daemon.diagnostics.report(diagnosticlog.event(.service_restart_exhausted, service.name.str(),
+				pid, service.failures))
+		}
+	}
 }
 
 fn (mut daemon SessionDaemon) services_tick() {
@@ -277,20 +311,37 @@ fn (mut daemon SessionDaemon) services_tick() {
 			daemon.service_leases[i] = 0
 			// A dead service leader must not strand descendants through restart.
 			C.kill(-pid, C.SIGKILL)
-			daemon.supervisor.exited(i, status, now)
+			service := unsafe { &daemon.supervisor.services[i] }
+			if service.state != .stopping && !daemon.stop && service.requested() {
+				if event := diagnosticlog.process_failure(service.name.str(), pid, status) {
+					daemon.diagnostics.report(event)
+				}
+			}
+			daemon.diagnostics.report(diagnosticlog.event(.service_exited, service.name.str(), pid, status))
+			outcome := daemon.supervisor.exited(i, status, now)
+			daemon.report_service_restart(service, outcome, pid, now)
 		}
 	}
 	commands := daemon.supervisor.tick(now)
 	for slot in 0 .. commands.count {
 		command := commands.items[slot]
-		service := daemon.supervisor.services[command.index]
+		service := unsafe { &daemon.supervisor.services[command.index] }
 		match command.operation {
 			.terminate { C.kill(-service.pid, C.SIGTERM) }
-			.kill { C.kill(-service.pid, C.SIGKILL) }
+			.kill {
+				C.kill(-service.pid, C.SIGKILL)
+				daemon.diagnostics.report(diagnosticlog.event(.service_stop_timeout, service.name.str(), service.pid, 0))
+			}
 			.start {
 				process := serviceprocess.start(service, daemon.home)
 				daemon.service_leases[command.index] = process.lease
-				daemon.supervisor.started(command.index, process.pid, now)
+				outcome := daemon.supervisor.started(command.index, process.pid, now)
+				if process.pid > 0 {
+					daemon.diagnostics.report(diagnosticlog.event(.service_started, service.name.str(), process.pid, 0))
+				} else {
+					daemon.diagnostics.report(diagnosticlog.event(.service_start_failed, service.name.str(), 0, 0))
+					daemon.report_service_restart(service, outcome, 0, now)
+				}
 			}
 		}
 	}
@@ -341,7 +392,7 @@ fn session_limit_service_log(home string, name string) {
 	if fd < 0 { return }
 	defer { sessionipc.desktop_close(fd) }
 	message := 'vinix-session: log exceeded 1 MiB; older output discarded\n'
-	C.write(fd, message.str, usize(message.len))
+	C.write(fd, message.str, uint(message.len))
 }
 
 fn session_random_token() !u64 {

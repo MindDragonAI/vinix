@@ -6,6 +6,15 @@ link desktop internals or write the database. Breaking changes require a new
 `format`/`sdk` value; unknown versions are rejected. This does not freeze kernel,
 Apple or internal compositor interfaces.
 
+Call `vinix-package capabilities` to discover accepted package, application SDK,
+native window and deployment versions before choosing an interface. The command
+always emits JSON, reads no configuration and changes no package state. Match
+versions by exact membership; compatibility still requires ordinary package,
+architecture, policy and signature admission. The
+[discovery contract](CAPABILITIES.md) includes a bounded V decoder, ownership
+rules and qualification evidence. Runtime availability and publisher trust are
+separate from interface support.
+
 Installed `state.json` files are service-generated records, rather than publisher
 templates. Every state envelope field is required; duplicate/unknown nested
 fields, invalid provenance, orphaned packages and inconsistent runtime/root
@@ -168,11 +177,12 @@ an owned frame that wipes and frees it. Approval errors own their diagnostic
 after the reply is retired, including service-provided refusal text. See
 [administrator client checks](../../tests/packages/admin-client-check.md).
 
-Allowed operations are `update`, reviewed `apply` for install/remove/upgrade/
-repair/rollback, `repo-apply`, `deployment-apply`, `policy-apply`, `mirror-apply` and
-`mirror-deployment-apply`. Every operation except refresh requires its exact
-64-digit review fingerprint; normal service validation repeats under the writer
-lock. IDs and absolute file/destination paths are checked before authorization.
+Allowed operations are `update`, `update-media`, reviewed `apply` for install/remove/upgrade/
+repair/rollback, `repo-apply`, `deployment-apply`, `deployment-add-apply`,
+`policy-apply`, `mirror-apply` and `mirror-deployment-apply`. Every operation
+except refresh requires its exact 64-digit review fingerprint. The service
+validates it again under the writer lock. IDs and absolute file/destination
+paths are checked before authorization.
 Raw install/remove/upgrade/repair/rollback, alternate roots, arbitrary executables,
 publisher tooling, application launches and nested administration are refused.
 Read-only review/status commands remain available directly to ordinary users.
@@ -212,6 +222,23 @@ desktop/security staging path also reads `VINIX_PACKAGE_IMAGE_CONFIG`; an explic
 `--config` wins. Use an absolute source path. The desktop image cache key includes
 both that selection and the source contents.
 
+A paired ISO build can select package inputs independently. Append `_AARCH64`
+or `_X86_64` to `VINIX_PACKAGE_IMAGE_CONFIG`, `VINIX_PACKAGE_IMAGE_REPOSITORIES`
+or `VINIX_PACKAGE_IMAGE_APPLICATIONS` to supply an absolute path for that
+target. The stager uses a nonempty target setting ahead of the shared setting.
+Explicit stager options have the highest precedence. For example, a signed bundle
+with both architectures can be shared across two reviewed configurations and
+application locks.
+
+```sh
+VINIX_PACKAGE_IMAGE_CONFIG_AARCH64=/release/aarch64/config.json \
+VINIX_PACKAGE_IMAGE_CONFIG_X86_64=/release/x86_64/config.json \
+VINIX_PACKAGE_IMAGE_REPOSITORIES=/release/signed-repositories \
+VINIX_PACKAGE_IMAGE_APPLICATIONS_AARCH64=/release/aarch64/applications.json \
+VINIX_PACKAGE_IMAGE_APPLICATIONS_X86_64=/release/x86_64/applications.json \
+./scripts/deploy-iso.sh --no-publish
+```
+
 The document uses the normal `architecture`, `repositories` (`id`, `url`,
 `public_key`), `policy` and `launch_user` fields. Defaults are the existing
 format-1 defaults; proprietary-license acceptance and firmware permission require
@@ -224,9 +251,12 @@ image's account setup before application launch.
 Staging captures one bounded regular input before compilation and holds its
 validated canonical bytes until publication. Changed/deleted input cannot alter
 that prepared configuration. The target architecture must match. Image roots and
-configuration parents must be ordinary controlled directories; links and shared
-write access refuse. Publication uses a flushed private temporary and exclusive
-atomic rename to a 0644 new file. Concurrently created configuration is preserved.
+configuration parents must be ordinary controlled directories. Publication opens
+each configuration directory relative to the captured image root and refuses
+aliases, shared write access or a replaced directory. It rechecks for retained
+package state before creating trust. A flushed private temporary is published
+with an exclusive atomic rename to a 0644 new file. Concurrently created
+configuration is preserved.
 
 Existing valid configuration is retained byte-for-byte and the release input is
 ignored, including when that input is absent. Invalid or wrong-architecture
@@ -272,6 +302,8 @@ Files use flushed mode-0644 temporaries; links use exclusive random temporary
 names and atomic renames. Replacing a leaf alias never changes its target.
 Existing action and application-registration overrides are retained, including
 dangling aliases; an override appearing during publication refuses the build.
+Before reporting success, the stager checks that every preserved override and
+newly published integration entry still has the expected identity.
 The Software launcher is atomically replaced. Existing controlled state-directory
 permissions are retained, and no consumer package state is initialized.
 
@@ -293,9 +325,25 @@ login/runtime acceptance remain release responsibilities.
 `tests/packages/native-catalog-check.v --software` additionally exercises the
 actual Software controller as ordinary administrator and standard accounts
 against those staged services and real native applications. It requires headless
-ui2 through `VINIX_PACKAGE_TEST_UI2`; see [the integration check](../../tests/packages/software-image-check.md).
+ui through `VINIX_PACKAGE_TEST_UI2`; see [the integration check](../../tests/packages/software-image-check.md).
 Its UI trees and service transports are qualified separately from graphical
 login, compositor presentation and foreign display/audio brokers.
+
+The [ordinary-account session check](../../tests/packages/software-session-check.md)
+adds native compositor execution, private readiness, broker peer checks and
+external framebuffer acknowledgements on both architectures. The
+[installed graphical Software check](../../tests/packages/software-graphical-check.md)
+uses the production compositor and actual review/administrator dialogs to install
+signed Counter and retain its private data across an installed-root reboot.
+The [installed graphical maintenance check](../../tests/packages/software-maintenance-native-check.md)
+adds visible refresh, update, rollback, uninstall and cache-only reinstall with
+separate approvals on both architectures. Five independent complete proposals
+preserve activation and approval state; two boots preserve private Counter data.
+Its retained proof binds all frozen compositor inputs, screenshots and guest
+shutdowns, with 50 altered-proof refusals per target.
+These fixtures use their own publisher and account configuration; release builders
+must still select reviewed production trust and catalogs. Graphical login,
+foreign runtime services and broader device/crash acceptance remain open.
 
 ### Offline repository bundles in release images
 
@@ -306,13 +354,14 @@ configuration-only behavior. The desktop cache hashes the selected directory and
 all its contents, including payload bytes; timestamp restoration cannot hide a
 changed object.
 
-The reviewed configuration must explicitly enroll each bundled publisher at
+The reviewed configuration must explicitly enroll each bundled publisher with
+its ID and key at an HTTPS URL or at
 `file:///usr/share/vinix-packages/repositories/ID`. Put its complete
 `publish-release` export under `DIRECTORY/ID`, containing only `index.json`,
-`index.sig` and `objects/HASH`. Every configuration entry using that fixed prefix
-must be present, and unconfigured bundle entries refuse. Other configured online
-or removable repositories are unchanged. Supply absolute paths to the builder;
-the signed repository URLs refer to the target filesystem, not the host.
+`index.sig` and `objects/HASH`. Include every configuration entry using the
+fixed file prefix. HTTPS publishers can be included individually. Unconfigured
+bundle entries refuse. Supply absolute paths to the builder. The fixed file
+URLs refer to the target filesystem.
 
 Inputs must be controlled by the builder: ordinary owned directories without
 shared write access, release directories 0755, metadata/objects ordinary
@@ -328,12 +377,14 @@ to redistribute their selected payloads and notices.
 Before compiling, staging captures the authenticated bytes in a private temporary
 directory. Source changes or removal cannot redirect the capture. Both temporary
 and destination space are checked with 64 MiB of build headroom, including the
-two simultaneous copies when they share a filesystem. The final image bundle is
-verified again, flushed and published with an exclusive atomic directory rename.
-Expiry is rechecked before publication. Failed copies or validation retire the
-captured ordinary image stage and preserve any existing bundle. An identical destination
-is verified and retained; different or damaged contents refuse rather than being
-updated. Retry with the same valid source or rebuild a fresh staging image.
+two simultaneous copies when they share a filesystem. Staging holds the
+destination ancestor used for the space check and opens any remaining directories
+relative to it. It verifies and flushes the final bundle before an exclusive
+atomic directory rename. Expiry is rechecked before publication. Failed copies
+or validation retire the captured ordinary image stage and preserve any existing
+bundle. An identical destination is verified and retained only while its
+directory still matches the captured identity. Different or damaged contents
+refuse. Retry with the same valid source or rebuild a fresh staging image.
 
 For V image builders, call `configuration.prepare_repositories(source)` after
 `prepare_image_configuration`, publish the returned `ImageRepositories` before
@@ -365,12 +416,100 @@ reports and saved declarations survive plan closure. Both guests exercise ten
 selected modes. Target compilation and production catalog/graphical/runtime
 acceptance remain separate.
 
-No consumer catalog, replay floor, generation or installed state is created by
-bundling. After boot, normal Refresh authenticates the bundled index and normal
-review/install creates package state. Signed updates and runtime versions keep
-their existing review and rollback rules. This is an initial offline source;
-later signed media or reviewed repository enrollment supplies new releases.
-See [bundle qualification](../../tests/packages/image-repositories-check.md).
+After boot, refresh authenticates the bundled index in offline mode. Reviewed
+installation creates the application generation. Signed updates and runtime
+versions keep their existing review and rollback rules. File-only repositories
+can receive newer releases from signed media or reviewed enrollment. See
+[bundle qualification](../../tests/packages/image-repositories-check.md).
+
+#### Use a bundled baseline with HTTPS updates
+
+Enroll the publisher's HTTPS URL in the image configuration and include its
+matching signed export in `--repositories`. The package tools use that bundle
+when run with `--offline` or when the organization policy requires offline
+operation. The cached catalog retains the configured HTTPS URL and publisher
+key. The same configuration supports online refresh when the policy allows it.
+
+```sh
+vinix-package --offline update
+vinix-package --offline deployment-review /usr/share/vinix-packages/applications.json
+vinix-package --offline deployment-apply REVIEW_FINGERPRINT /usr/share/vinix-packages/applications.json
+vinix-package update
+```
+
+The deployment commands use the application lock staged with the bundle.
+Offline refresh applies the same signature, expiry and replay checks as
+HTTPS refresh. After a newer index is accepted, an older bundled index is
+refused and the current cache and trust history stay intact. Offline acquisition
+can still use verified cached objects and bundled objects that match the current
+signed manifests. See [installed guest qualification](../../tests/packages/release-origin-check.md#bundled-https-publisher).
+
+Online refresh reads metadata from the configured HTTPS origin. During an
+online install or upgrade, a missing cache object can be copied from the
+image bundle when its length and SHA-256 match the current signed manifest.
+An unavailable or invalid bundled object is fetched over HTTPS. A retained
+download prefix continues through the HTTPS resume path. See
+[online upgrade qualification](../../tests/packages/release-origin-check.md#bundled-payload-reuse-during-online-upgrades).
+
+#### Refresh one repository
+
+Pass an enrolled repository ID to refresh only that source. This is useful
+when a local repository has new signed metadata and the system already has a
+newer cached HTTPS index than the one bundled with the image.
+
+In Software, open **Repositories**, select the source, choose **Go offline**
+if needed, and choose **Refresh selected**. Confirm the administrator prompt.
+
+```sh
+vinix-package --offline update field
+vinix-package admin --offline update field
+```
+
+To bind the command to a previously displayed repository, supply its identity
+fingerprint as the second operand after `update field`. Use
+`pkgprotocol.repository_refresh_fingerprint` or compute lowercase SHA-256
+over these UTF-8 lines, each followed by a newline. The first line is
+`vinix-package repository refresh 1`, followed by the literal repository ID,
+URL and publisher key. The service checks the fingerprint under the writer
+lock and refuses a changed or removed identity before fetching metadata.
+Software uses this form for **Refresh selected** and the refresh after
+enrollment.
+
+Every other configured repository must already have an authenticated cached
+index for its exact configured URL and publisher key. A missing, expired,
+invalid or replayed index prevents publication of the combined catalog.
+Use `update` without an ID to refresh all configured repositories.
+See [installed guest qualification](../../tests/packages/release-origin-check.md#targeted-offline-refresh).
+
+#### Move a bundled publisher to its HTTPS repository
+
+After the initial offline install, use the **Repositories** page in Software to
+review enrollment with the existing repository ID and independently verified
+publisher key at the publisher's HTTPS URL. The review shows the previous and
+proposed URLs and the signed index sequence. Confirm the change and approve
+catalog refresh separately. The organization policy must allow online access.
+
+The same reviewed workflow is available from the CLI.
+
+```sh
+vinix-package repo-review enroll REPOSITORY_ID HTTPS_URL PUBLIC_KEY_HEX
+vinix-package repo-apply REVIEW_FINGERPRINT enroll REPOSITORY_ID HTTPS_URL PUBLIC_KEY_HEX
+vinix-package update
+vinix-package review upgrade
+vinix-package apply UPGRADE_FINGERPRINT upgrade
+```
+
+The HTTPS source must serve an index signed by that same key. A sequence already
+recorded on the installed system requires identical signed index bytes. A newer
+sequence can offer new package versions. If the signed index changes between
+review and apply, review the origin again before approving. Enrollment preserves
+the installed generation and leaves catalog refresh as a separate operation.
+
+The shipped application lock still describes the versions and manifest digests
+selected for the image. An upgrade can therefore appear as drift in **Check
+release apps**. A reviewed package rollback can restore that baseline from
+retained payloads while the newer publisher sequence remains recorded. See the
+[release origin qualification](../../tests/packages/release-origin-check.md).
 
 ### Check release image package inputs
 
@@ -432,6 +571,40 @@ both plans. Free the text and close both plans on every path. Neither the method
 nor `--check` publishes a bundle/configuration or creates consumer package state.
 See [preflight qualification](../../tests/packages/image-input-check.md).
 
+### Pin a reviewed repository index
+
+Pass the repository ID and lowercase `index_sha256` from a reviewed
+`check-release-export` receipt to both preflight and normal staging.
+
+```sh
+v run tools/packages/stage.v --check --arch aarch64 --staging /build/fresh-root \
+  --config /release/reviewed-packages.json --repositories /release/bundle \
+  --require-index company INDEX_SHA256
+```
+
+Repeat `--require-index` for each publisher you want to pin. Staging requires
+each selected publisher to be present in the bundle and compares the exact
+authenticated index bytes before copying the bundle or looking up any compiler.
+A newer release signed by the same publisher has a different digest and fails
+the pin. The privately captured bundle carries the admitted bytes into publication.
+The normal preflight report already includes the verified digest for each bundle.
+
+For desktop and ISO builds, set `VINIX_PACKAGE_IMAGE_INDEXES` to an absolute
+pin file path. `VINIX_PACKAGE_IMAGE_INDEXES_AARCH64` and
+`VINIX_PACKAGE_IMAGE_INDEXES_X86_64` override the generic file for their
+respective targets. Write one repository ID and its lowercase SHA-256 digest
+per line. Hosted pins include the reviewed HTTPS base URL as a third field.
+Separate fields with a single space. The file supports 1–4096 distinct IDs,
+up to 8 MiB total, and LF or CRLF line endings. A final newline is optional.
+
+Use `vinix-package write-release-index-pins` to produce this file from the
+[signed release exports](#write-image-index-pins-from-signed-exports).
+
+Explicit `--require-index` flags replace the environment file in direct
+staging. Otherwise a selected file must be readable and valid. Desktop cache
+keys include the effective file path and bytes. ISO preflight applies the same
+pins before building and checks the finished ISO against the admitted selection.
+
 ### Require an advertised application catalog
 
 Repeat `--require-app ID` for every application an image release advertises:
@@ -479,8 +652,8 @@ runtime, graphical and device compatibility must still be qualified. See
 
 Use `--applications FILE`, or set `VINIX_PACKAGE_IMAGE_APPLICATIONS` to an
 absolute file path, to carry the release's advertised application set through
-the existing desktop/security package staging path. The file is an existing
-**format-1 deployment root manifest**, with all three fields required:
+the existing desktop/security package staging path. A **format-1 deployment
+root manifest** names the applications to resolve from the signed bundle:
 
 ```json
 {"format":1,"architecture":"aarch64","packages":["org.vinix.counter","org.vinix.memo"]}
@@ -490,9 +663,14 @@ Select the matching architecture for each build. The set must contain 1–4096
 distinct valid application IDs. The bounded regular-file reader and strict
 deployment decoder reject leaf links, special/oversized files, duplicate or
 unknown keys, missing/wrongly typed fields, trailing documents, wrong hosts and
-invalid/empty sets. A format-2 exact deployment lock is explicitly refused;
-reducing it to roots would silently discard its version and publisher pins.
-Use normal deployment review/apply for those exact locks.
+invalid or empty sets.
+
+Supply a **format-2 deployment lock**, such as one saved by `--export-deployment`,
+to build from a previously reviewed set. The signed bundle must contain every
+pinned version, architecture, publisher key and manifest digest. Each signed
+index must meet the reviewed minimum sequence. The stage checks the complete
+dependency and runtime closure against current organization policy and carries
+the reviewed pins and sequence floors into the canonical image declaration.
 
 An explicit `--applications FILE` wins over the environment file. Repeated
 `--require-app ID` options also override the environment file and use inline IDs.
@@ -502,7 +680,7 @@ the existing behavior; an invalid selected file fails instead of disabling the
 release gate. Unset the environment variable to remove that selection.
 
 The stager reads the selected file once before compiler lookup or image writes.
-The same captured bytes supply both resolution roots and
+The same captured bytes supply the roots or lock pins and
 `application_requirements_sha256` in the report. Reordering fields/roots or
 changing whitespace can retain the same resolved deployment while changing
 that source digest. Inline requests and calls without requirements report an
@@ -513,15 +691,489 @@ owned-result and plan cleanup contract as `check_applications`.
 The native desktop image cache includes the selected path and file contents,
 including same-size edits with restored timestamps. Changing the selection,
 creating/removing its file or selecting identical bytes at another path changes
-the cache key. The existing desktop/security stager inherits this environment
-and applies the normal signed-bundle gate on either target. Requirements still
-apply when existing image configuration/bundles are preserved; supplying a
-different release configuration cannot override retained trust or policy.
+the cache key. The AArch64 builder also keys its assembled image root from the
+effective target configuration, bundle and requirements so an input change can
+stage into a fresh root. The existing desktop/security stager inherits this
+environment and applies the normal signed-bundle gate on either target.
+Requirements still apply when existing image configuration/bundles are
+preserved, and the retained trust and policy govern the check.
 
-This file is a build input. It is not copied into the image, installed as
-consumer state, or automatically authorized as a deployment. A successful
-preflight's `application_deployment` remains the exact format-2 lock for later
-ordinary review. See [file/cache qualification](../../tests/packages/image-requirements-check.md).
+`scripts/deploy-iso.sh` preflights the selected inputs before building and
+compares them with the package configuration, signed bundles and declaration
+inside private copies of the finished ISOs. The receipt hashes the same copy
+the verifier extracts. The check reauthenticates the complete embedded
+bundles and verifies their payloads. It streams the POSIX USTAR initramfs from
+one gzip member, checks the CRC and uncompressed size, and requires EOF after
+the trailer. Package directories must be readable and searchable by ordinary
+accounts and appear before the files they contain. Each checked ISO
+has a `vinix-packages-ARCH.json` receipt with the ISO and package metadata hashes,
+bundled publisher keys and sequences, and selected application IDs. The release
+notes link to the receipts and list their reviewed HTTPS origins by target
+when present. `SHA256SUMS` covers the receipt bytes used to produce that list.
+The check also runs with `--no-test` and `--no-publish`. The host helper uses
+`xorriso` and links libarchive and zlib.
+
+The verifier checks the exact repository member names in the archive before
+creating the host scratch tree. Publisher IDs, index and signature filenames,
+and lowercase object digests follow the existing signed repository layout.
+Initramfs hard links must name earlier regular files outside the protected
+package paths. The verifier refuses archive entries under symbolic-link parents.
+
+Build the local verification helper with V:
+
+```sh
+v -backend c -prod -cc cc -path '@vlib|@vmodules|.|build-support|tools/accounts' \
+    -o /tmp/vinix-package-receipt build-support/isoboot/package-receipt.v
+```
+
+Downloaders can repeat package verification with the ISO and its published
+receipt. First compare both files with the release's trusted `SHA256SUMS`.
+Then run the host helper against the two local files:
+
+```sh
+/tmp/vinix-package-receipt verify-receipt vinix-arm64.iso vinix-packages-arm64.json
+```
+
+The helper checks the captured ISO's digest before extracting it. It then
+checks the embedded configuration, signed indexes and payloads, reviewed
+HTTPS origins, and application declaration offline. Successful verification
+prints the resulting receipt. Bundled signed indexes must still be current.
+
+For a historical audit, obtain the release timestamp from a trusted release
+record and supply it as Unix seconds:
+
+```sh
+/tmp/vinix-package-receipt verify-archive vinix-arm64.iso vinix-packages-arm64.json RELEASE_UNIX_TIME
+```
+
+Archive verification checks the same ISO digest, signatures, payloads and
+package inputs, and evaluates index expiry at the supplied release time.
+The result records that time alongside the verified receipt. Use trusted
+release checksums and a trusted timestamp. Normal image staging, receipt
+verification and package operations evaluate expiry at the current time.
+
+To check release coverage from another machine, save the installed system's
+complete metadata and keep the saved receipt with it:
+
+```sh
+vinix-package --json deployment-snapshot-save installed.json > installed-receipt.json
+/tmp/vinix-package-receipt verify-installed vinix-arm64.iso vinix-packages-arm64.json \
+    installed.json installed-receipt.json
+```
+
+Use the ISO and package receipt from the trusted release checksums, and the
+snapshot and saved receipt from the installed system. The verifier checks
+the ISO and its embedded release lock, then checks the snapshot's exact
+bytes, architecture and counts against the saved receipt. The snapshot
+and saved receipt can be copied under new filenames.
+
+The JSON result includes the verified ISO receipt, snapshot SHA-256,
+recorded generation and release coverage rows. Extra installed apps are
+allowed. Exit status 0 means all release pins and roots are present, 3
+reports missing or changed metadata, and 1 indicates input or verification
+failure. An optional final `RELEASE_UNIX_TIME` checks bundled index expiry
+at the trusted historical release time and includes it in the result.
+Use payload health checks to verify the installed files themselves.
+
+To recover the exact release lock from the verified ISO for a new review:
+
+```sh
+/tmp/vinix-package-receipt export-deployment vinix-arm64.iso vinix-packages-arm64.json release.json
+vinix-package deployment-add-review release.json
+```
+
+The exporter saves the embedded format-2 lock to a new file and prints its
+destination, architecture, ISO digest and lock digest. Existing destinations
+are preserved. An optional final `RELEASE_UNIX_TIME` enables historical
+verification. The installed system checks current publisher trust and policy
+when reviewing the exported lock. Applying the proposal requires separate
+confirmation and administrator approval.
+
+For a disconnected installation, export the verified repositories and lock
+together. This copies every repository bundled in the ISO, including its
+original signed index, signature and authenticated objects. The new directory
+contains those repositories under their publisher IDs and the exact lock as
+`_deployment.json`.
+
+```sh
+/tmp/vinix-package-receipt export-offline vinix-arm64.iso vinix-packages-arm64.json /media/usb/release-apps
+```
+
+The command needs current indexes and a release application declaration. It
+publishes a new directory atomically and prints the destination and verified
+ISO package receipt. Choose a filesystem that supports exclusive atomic rename.
+Use `TMPDIR` for verifier scratch space. The export also needs room for the
+complete bundle on the output filesystem.
+
+After copying the exported directory, verify the copy against the ISO package
+receipt from the trusted release checksums. Keep the original file modes and
+use a copy whose directories are owned by the account running the check.
+
+```sh
+/tmp/vinix-package-receipt verify-offline /media/usb/release-apps vinix-packages-arm64.json
+```
+
+This read-only check needs only the copied directory and the trusted receipt.
+It compares the lock and application list and verifies each bundled publisher's
+index, signature, sequence, expiry and complete object inventory. Each listed
+application must have a lock record, and each locked record must match the
+corresponding signed index in the copy. The exact locked set must resolve
+every requested application and all of its dependencies, including runtime
+entrypoints. Success reports the ISO digest named by the receipt,
+architecture, deployment digest, application IDs and repository IDs.
+Enrollment and deployment still require their own reviews on the destination
+system.
+
+For a retained copy whose indexes have expired, pass the independently
+established Unix release timestamp as the last operand. The checker verifies
+the copy at that time and adds `release_time` to the report. Release export,
+media import, and consumer refresh still require current signed indexes.
+
+```sh
+/tmp/vinix-package-receipt verify-offline /archive/release-apps vinix-packages-arm64.json RELEASE_UNIX_TIME
+```
+
+For already enrolled publishers, import an entire exported directory into the
+installed system's catalog and object cache. Its publisher subdirectories
+must match the enrolled IDs. A bundle may also contain `_deployment.json`.
+Import keeps the configured URLs and uses the existing keys and replay
+history. Any enrolled publisher absent from the directory needs a current
+cached snapshot.
+
+A deployment mirror carries complete signed indexes and payloads for its
+locked closure. If an indexed object is missing from both the bundle and the
+local cache, plain bundle import validates the nonempty format-2 lock against
+the delivered signed indexes and caches the locked closure allowed by policy.
+A required payload still missing from both sources prevents publication. The
+catalog retains the signed indexes for later reviews. Complete bundles,
+explicit publisher-directory pairs and ISO-receipt imports keep their full
+payload acquisition checks.
+
+```sh
+vinix-package admin update-media /media/usb/release-apps
+vinix_deployment="$PWD/release-lock.json"
+vinix-package --offline deployment-media-save /media/usb/release-apps "$vinix_deployment"
+vinix-package --offline deployment-add-review "$vinix_deployment"
+vinix-package admin --offline deployment-add-apply DEPLOYMENT_FINGERPRINT "$vinix_deployment"
+```
+
+To bind the import itself to the reviewed release, pass the absolute path to
+its ISO package receipt and the receipt's SHA-256 from the trusted release
+checksums. The import checks the exact receipt bytes, target architecture,
+deployment lock, publisher set and enrolled keys. Before acquiring payloads,
+it matches every locked package version, architecture, publisher, metadata
+SHA-256 and minimum sequence against the bundled signed indexes and resolves
+the complete dependency closure from those exact records. Acquisition and
+deployment use the installed system's policy. Use the receipt's
+`deployment_sha256` again when saving the lock and reviewing its deployment
+on the installed system.
+
+```sh
+vinix-package admin update-media /media/usb/release-apps /review/vinix-packages-arm64.json RECEIPT_SHA256
+```
+
+With `--progress`, a receipt-bound import also emits a
+`VINIX-PACKAGE-MEDIA-RESULT` line followed by a format-1 JSON object with
+`receipt_sha256` and `deployment_sha256`. The JSON body is limited to 512
+bytes, including when using the administrator transport. Use the result
+after the command exits successfully.
+
+`deployment-media-save MEDIA_DIRECTORY NEW_FILE [EXPECTED_SHA256]` checks the
+bundle's nonempty format-2 lock against the current authenticated catalog and
+saves its exact bytes to a new file outside the bundle. Supply
+`deployment_sha256` from the trusted release receipt to verify and save the
+complete release lock even when local policy or installed packages block its
+deployment. Without a digest, saving requires a valid additive plan under the
+current policy and installed state. `--json` reports the destination,
+architecture, digest and root and package counts. Run it directly as the owner
+of the destination. After it succeeds you can disconnect the media and review
+the local file.
+In Software, open **Deployment → Offline media…** and enter the media
+directory. **Import media** uses the enrolled keys and asks for administrator
+approval. Choose **Import with receipt…** to bind the import to a reviewed ISO
+release. Enter the absolute receipt path and **Receipt SHA-256** from the
+trusted release checksums, then approve **Import media**. After a successful
+import, Software reloads its catalog in offline mode. If the bundle includes a
+deployment lock, choose **Save media lock** and enter a new local filename.
+After a receipt-bound import, Software remembers the approved directory while
+the window stays open. Returning to **Offline media** fills in that directory
+and saving from it requires the verified deployment SHA-256. A successful
+subsequent import supersedes this selection. When saving from another
+directory, enter `deployment_sha256` from its trusted release receipt into
+**Expected SHA-256** to require the exact lock. The save receipt shows the saved
+digest.
+**Check coverage**, **Review additions**, and the separately approved apply
+carry that digest forward. The Deployment form can keep one saved media file
+bound to its digest while Software is open. It offers the additive actions
+when that path is selected, including on retry after a failed review. In a
+new Software window, choose the saved file in **Deployment**, select **Use
+lock SHA-256…**, and enter the digest from the save receipt or
+`deployment_sha256` from the trusted release receipt. This restores **Check
+coverage** and **Review additions** for that file. Applying a reviewed
+change still requires separate administrator approval.
+
+To package that lock and its payloads for another drive, choose **Export
+offline…** from its save receipt or from **Deployment** while the lock's
+trusted digest is set. Choose a new destination directory. Software refuses
+an export review if the lock's bytes have changed. The reviewed fingerprint
+binds the same bytes at apply. The export includes the exact lock, current
+signed repository metadata, and payloads for the locked applications and
+runtimes. Publication requires separate administrator approval. Verification
+against the original ISO receipt also requires its exact publisher set and
+index digests.
+
+The equivalent CLI commands `deployment-add-audit FILE`, `deployment-add-review
+FILE` and `deployment-add-apply REVIEW_FINGERPRINT FILE` each accept an optional
+trailing `EXPECTED_SHA256`. With that argument, the service verifies the exact
+bytes it decodes. If the review used a digest, apply must include the same digest
+alongside the review fingerprint.
+
+Use explicit repository and directory pairs to select individual publishers
+or import from several locations:
+
+```sh
+vinix-package admin update-media PUBLISHER /media/usb/release-apps/PUBLISHER SUPPORT /media/usb/release-apps/SUPPORT
+```
+
+`update-media` works offline independently of the configured URL. It caches
+the verified payloads for this architecture and architecture-independent
+packages allowed by current organization policy. It checks space for the
+complete batch and publishes one refreshed catalog after acquisition. Use
+absolute paths to controlled ordinary directories. The bundle directory must
+be owned by the importing administrator.
+If acquisition fails, verified cache objects remain available for retry.
+Enrollment and installed generations keep their existing state during import.
+
+On the destination system, use the verified publisher ID and independently
+trusted public key to review any publisher that still needs enrollment at its
+local media URL.
+Apply the reviewed repository changes, refresh offline and review the copied
+lock. For example, with one publisher:
+
+```sh
+vinix-package --offline repo-review enroll PUBLISHER file:///media/usb/release-apps/PUBLISHER PUBLIC_KEY_HEX
+vinix-package admin --offline repo-apply REPO_FINGERPRINT enroll PUBLISHER file:///media/usb/release-apps/PUBLISHER PUBLIC_KEY_HEX
+vinix-package admin --offline update PUBLISHER
+vinix-package --offline deployment-add-review /media/usb/release-apps/_deployment.json
+vinix-package admin --offline deployment-add-apply DEPLOYMENT_FINGERPRINT /media/usb/release-apps/_deployment.json
+```
+
+The destination enforces its current trust, replay history and organization
+policy. An older ISO can be audited or used to export its lock at the trusted
+release time. Offline acquisition requires currently valid signed indexes.
+
+For a release that advertises the same catalog on both architectures, generate
+both plans with the candidate package input environment:
+
+```sh
+/tmp/vinix-package-receipt plan-pair reviewed-package-plans
+```
+
+Select an application requirements file or deployment lock for each target.
+The command checks both signed bundles and requires the same nonempty set of
+application IDs on both targets. It writes `amd64.json` and `arm64.json` into
+a new directory as one atomic publication. Each file has the same bytes as
+its standalone `plan` output, with its own target-specific configuration,
+publisher and dependency resolution. Existing destinations are preserved.
+
+For a single target, a catalog that varies by target, or a review without
+application requirements, generate one plan per target:
+
+```sh
+mkdir reviewed-package-plans
+/tmp/vinix-package-receipt plan x86_64 > reviewed-package-plans/amd64.json
+/tmp/vinix-package-receipt plan aarch64 > reviewed-package-plans/arm64.json
+```
+
+Review the application IDs, configuration and deployment digests, and each
+publisher's public key, signed index digest and sequence. When a hosted pin
+selects a publisher, review its `reviewed_origin` as well. Final verification
+checks this exact URL against the embedded configuration and includes it in
+the public receipt. Keep the reviewed plan files as emitted. Pass the directory
+to the release driver with
+`--package-review=reviewed-package-plans`. It requires a populated, identical
+plan for every requested target before it checks out the release source.
+Before boot testing, the driver records `SHA256SUMS` for the complete asset
+list, including X11 and iOS payloads and their checksum sidecars. It checks
+each sidecar against its payload and carries the verified ISO and package
+receipt digests into the list. The driver rechecks the assets after boot
+testing. Package verification, boot testing, and publication use the same
+private ISO copies. The driver rechecks the public assets and checksum list
+before publication. When both package verification and boot testing are
+skipped, the driver prepares verified copies at publication. GitHub reads the
+verified assets, the recorded checksum list, and the generated release notes
+from the private directory. Before capture or upload staging, the driver
+compares the bytes it needs to copy with the space available under
+`build-release/work`. Keep additional free space for filesystem overhead,
+package receipt verification and boot testing. Copy and flush errors still
+stop the release if available space changes during staging.
+Each GitHub release asset must be smaller than 2 GiB. The driver checks
+initial asset sizes before capture or checksum generation and checks
+the staged payloads before creating the tag and draft. Draft recovery
+applies the same limit to assets that still need to be sent.
+The driver holds an exclusive lock on `build-release/work` through publication
+or build-only completion. A second invocation in the same workspace exits
+before creating its tag output directory. Use a workspace filesystem that
+supports directory `flock`.
+For publication, the driver checks that an existing GitHub tag resolves to the
+built commit. It reads every page of the release list before building.
+Automatic tag selection skips names reserved by a tag, draft or published
+release. Before creating a tag or draft, it refreshes the release list.
+A failed lookup or an occupied release name stops publication. After
+confirmation and asset verification the driver creates any missing tag
+at the built commit and checks the resulting ref. The driver
+creates a draft and checks the upload URL returned for its repository and draft
+ID. The driver streams the assets to that URL, then reads the draft by its
+numeric ID. It checks the tag name, title, notes, prerelease setting, and exact
+set of uploaded assets against the local SHA-256 digests, including
+`SHA256SUMS`.
+It rechecks the tag's commit after upload and publishes that draft by ID.
+`--draft` keeps the verified release as a draft. An upload or verification
+failure leaves the draft available for inspection.
+
+To separate building and publishing, run
+`./scripts/deploy-iso.sh --prepare-only --tag=TAG --repo=OWNER/NAME`.
+The driver runs the selected checks and saves the commit, repository, tag,
+prerelease setting, checksums and notes in
+`build-release/TAG/.prepared-release.json`. The saved destination defaults
+to `vinixorg/vinix` on GitHub.com. The embedded release tag must match the
+selected tag.
+
+Run `./scripts/deploy-iso.sh --verify-prepared=TAG` for a local check before
+publication. It verifies the saved metadata and reads each asset in place.
+The JSON report includes the repository, tag, commit, prerelease setting,
+hashes of the checksum list and notes, and the name, byte count and SHA-256
+of each asset. Use `--repo=OWNER/NAME` to check the recorded destination.
+For older handoffs, verification recognizes one trailing draft attempt
+marker with the recorded manifest digest and reports the digest of the
+original notes. It leaves the local notes file as it found it. Resume an
+existing release attempt with `--resume-create` or `--resume-draft`.
+
+Run `./scripts/deploy-iso.sh --publish-prepared=TAG` from the same checkout.
+The driver verifies the saved metadata and original assets and checks
+the recorded commit and tag on GitHub. It uploads private copies of the
+verified assets and uses the original release notes. Pass `--draft` to
+keep the verified release as a draft. The saved record protects the
+output directory from a second build with that tag. The local notes keep
+their reviewed bytes through publication and recovery. GitHub's notes and
+the recovery records also carry the draft attempt marker. You can rerun
+`--verify-prepared=TAG` after a publication attempt to verify the same handoff.
+
+To require a reviewed handoff, save the JSON from `--verify-prepared=TAG`
+and pass `--prepared-review=FILE` when publishing it. The driver captures
+the supplied file at startup and compares its exact bytes with a report
+for the verified upload staging files. Keep the original JSON, including
+its final newline. Any difference stops the run before tag or draft
+creation.
+
+To resume an interrupted upload, run
+`./scripts/deploy-iso.sh --resume-draft=ID` from the same checkout. Before the
+first upload the driver saves the repository, tag, commit, checksum manifest,
+and notes in `build-release/work/draft-ID.json`. Keep that record and the
+original asset files under `build-release/TAG`. Resume verifies those files
+against the saved manifest and checks the draft and tag again. It skips
+already uploaded assets with matching digests when making private upload
+copies and stages the missing files for the same draft ID. A complete draft
+requires only checksum reads of the original files. An unexpected asset, an
+incomplete upload, or a digest mismatch stops the run for inspection.
+If an upload command fails, the driver reads back the draft. It continues
+when the entire recorded asset set and the tag verify. Otherwise the
+saved draft remains available for recovery with `--resume-draft=ID`.
+Use `--draft` to finish the uploads
+while keeping the release unpublished. A complete draft can also be published
+with the same resume command.
+
+After the publish request, the driver reads the release by ID and checks its
+published state, metadata, asset digests and tag before reporting success. If
+the confirmation is interrupted, run `--resume-draft=ID` again with the same
+recovery record and original assets. The driver verifies an already published
+release without uploading files or sending another publish request.
+Successful ID recovery also removes a leftover `.draft-creation.json` when
+its bytes exactly match the creation record reconstructed from the saved
+draft. A different or unreadable file is kept and reported for inspection.
+
+Before creating a GitHub draft, the driver saves
+`build-release/TAG/.draft-creation.json` with the verified manifest and
+notes. An HTML comment in the notes ties the draft to that creation attempt
+and manifest. If the creation response is lost or cannot be verified, the
+driver looks for the draft by exact tag and reads it by ID before adopting
+it. If the lookup is interrupted or the draft is temporarily missing, use
+`--resume-create=TAG` from the same checkout. Keep the creation record and
+original assets. This command finds a single release with matching metadata
+and a verified tag commit. With an exact ID-based recovery record, it
+verifies uploaded assets and stages only missing files. Otherwise the draft
+must be empty before the driver writes an ID-based record and starts the
+upload. A conflicting ID-based record stops recovery. The creation record
+protects the original assets by blocking a fresh build for the same tag.
+If GitHub already published the release, tag recovery requires the matching
+ID-based record, verifies the original and uploaded assets, and confirms the
+release without another publish request. Use this without `--draft`.
+If the creation record has already been removed, `--resume-create=TAG`
+looks for a single valid saved ID record for that exact tag and resumes by
+ID. Pass `--repo=OWNER/NAME` to narrow the lookup. If multiple records match,
+use `--resume-draft=ID`.
+Run `./scripts/deploy-iso.sh --inspect-recovery=TAG` to see the local choices
+without contacting GitHub or changing records and assets. Its JSON lists the
+pending creation record first, with an empty `draft_id` string, then saved
+records in numeric ID order. Each record has the repository, commit,
+prerelease setting, and the SHA-256 digests of the recorded checksum manifest
+and notes. An empty `records` array means there are no matching local records.
+`--repo=OWNER/NAME` filters the report. Recovery still verifies
+the original files and remote release.
+Run `./scripts/deploy-iso.sh --verify-draft=ID` to check the original files
+against a saved draft ID record before resuming. Its JSON includes the
+`draft_id` string and a `release` report with the saved destination, commit,
+metadata digests, and verified asset names, sizes and digests. It uses the
+manifest and notes from the saved record and leaves the local files untouched.
+Use `--repo=OWNER/NAME` to check the recorded destination. Remote checks run
+during recovery.
+Run `./scripts/deploy-iso.sh --inspect-draft=ID` to check the GitHub release
+against the saved record. The JSON reports whether it is a `draft` or
+`published` and lists verified `uploaded` and `missing` asset names in
+sorted order, including `SHA256SUMS`. Inspection verifies the remote tag
+and refuses unexpected assets, digest mismatches, or missing assets on a
+published release. On a draft, it puts empty GitHub `starter` assets in the
+`incomplete` list with their names and asset IDs. These entries block upload
+recovery until removed from GitHub. See the
+[GitHub release asset documentation](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset).
+Inspection makes read requests only. Use `--verify-draft=ID`
+to check the local files.
+While `.draft-creation.json` is present, `--inspect-creation=TAG` can find
+the release by tag and produce the same report without adopting it. It
+checks the recorded destination and metadata, requires a unique match, and
+requires a matching saved ID record if the release is published or has
+uploads. After the creation record has been removed, use `--inspect-draft=ID`.
+If a draft ID has yet to be saved, run
+`./scripts/deploy-iso.sh --verify-creation=TAG`. It checks the local assets
+against `.draft-creation.json` and reports the recorded destination, commit,
+metadata digests, and verified asset names, sizes and digests as JSON.
+It uses the manifest and notes in the creation record. Pass
+`--repo=OWNER/NAME` to check the destination. Once the creation record has
+been removed, use `--verify-draft=ID`.
+Draft adoption uses the exact creation record captured before the GitHub
+request or lookup. If that record changes during the attempt, the driver
+stops and preserves the changed file for inspection.
+If GitHub has no release for a pending creation record, use
+`./scripts/deploy-iso.sh --retry-create=TAG` to explicitly resend the
+creation request. It uses the original notes and attempt marker, verifies
+the original assets and remote tag, and rechecks release availability
+before sending the request. A release already visible on GitHub or a
+matching saved draft ID blocks the retry. Use `--draft` to keep the
+resulting release unpublished.
+
+Release publication targets GitHub.com. The driver checks the host of the
+repository inferred by `gh`. In a checkout that defaults to another host,
+pass `--repo=OWNER/NAME` to select the GitHub.com repository explicitly.
+Authentication, tag and draft operations, and asset uploads all use the
+GitHub.com selection even when `GH_HOST` names another host.
+
+Set `TMPDIR` to a filesystem with room for ISO extraction and signed bundle
+verification when the system temporary filesystem is small. Standalone
+`package-receipt verify` also keeps its private ISO copy in that filesystem.
+
+The staged format-2 declaration is available for ordinary Software review
+after boot. Installation still requires confirmation and administrator approval.
+See [file/cache qualification](../../tests/packages/image-requirements-check.md).
 
 ### Export an image application deployment
 
@@ -543,7 +1195,9 @@ from that captured result. It requires no target compiler and changes no image,
 consumer state, trust or policy.
 
 Choose a **new file outside the target image** in an existing controlled parent
-directory. Relative filenames resolve through their actual parent. Directory
+directory. Relative filenames resolve through their actual parent. The export
+keeps that directory open through lock preparation and refuses if the parent
+or image root has been replaced before publication. Directory
 identity checks reject image descendants reached directly or through aliases,
 including alias/parent traversal; a path that resolves outside the image remains
 usable. Parent aliases resolve once. Keep image and output ancestors controlled
@@ -607,9 +1261,11 @@ An identical controlled ordinary single-link file is preserved. Different
 contents, aliases, special files, shared-write parents or unexpected modes
 refuse before replacement. Publication rechecks the captured root, unchanged
 configuration, current signed bundle and payloads, and available space with
-64 MiB headroom. Errors after publication report that the file was saved; a
-retry preserves its complete bytes. A changed release set needs a fresh staging
-root rather than overwriting an existing declaration.
+64 MiB headroom. It holds the declaration parent and published repository
+directory open during verification and refuses a replacement before writing
+or reporting preservation. If a later step fails after publication, the error
+reports the saved file. A retry preserves its complete bytes. A changed release
+set requires a fresh staging root.
 
 In Software, **Deployment → Review release apps** discovers this optional file
 and starts the ordinary read-only review. It discloses the full resulting set,
@@ -618,6 +1274,58 @@ administrator approval. Current publisher trust, policy and exact metadata pins
 remain mandatory. Missing declarations leave manual/file-dialog workflows
 available. This does not enroll a production publisher or migrate the legacy
 Alpine/vendor catalog.
+
+On an ordinary account's first desktop start, a staged declaration also enables
+the **Review release applications / Skip for now** choice without requiring
+legacy registration or `/usr/bin/pkg`. A saved per-home decision prevents the
+prompt returning after reboot. Review hands the exact complete set to Software
+after its initial catalog read; it cannot apply changes or request approval
+until the user confirms the resulting proposal. Images without the declaration
+retain the legacy first-run picker.
+
+On an existing installation, **Deployment → Add release apps** uses the same
+signed release declaration and keeps all currently selected application roots.
+Review the release versions, shared dependencies and any unused dependencies
+the transaction would remove. Applications and dependencies outside the lock
+retain their installed versions and publisher provenance when still required.
+If the combined set conflicts, or a required retained version is unavailable
+from the authenticated catalog, the review refuses.
+
+Use a nonempty format-2 lock for the equivalent CLI operation.
+
+```sh
+vinix-package deployment-add-review /usr/share/vinix-packages/applications.json
+vinix-package admin deployment-add-apply REVIEW_FINGERPRINT /usr/share/vinix-packages/applications.json
+```
+
+The additive review binds approval to the installed state, authenticated plan
+and lock. If those inputs change, review again. Use the matching additive
+fingerprint when applying. **Review release apps** remains the full-set
+deployment workflow for an administrator who intends to replace the installed
+set.
+
+**Deployment → Check release coverage** compares the pinned release records
+with the active generation. Every release root must still be explicitly
+requested. Installed dependencies may also be explicit selections, and apps
+outside the lock are allowed. Choose **Review release additions** from the
+report to open a fresh additive review with separate confirmation and approval.
+
+```sh
+vinix-package --json deployment-add-audit /usr/share/vinix-packages/applications.json
+```
+
+The command accepts a nonempty format-2 lock and returns the deployment audit
+JSON schema. Rows cover the supplied pins. Exit status 0 means coverage,
+3 means missing or changed records, and 1 means the request failed. The
+comparison reads recorded installed metadata as an ordinary user. Payload
+health, current publisher trust and permission to install have their own checks.
+
+The [native first-run check](../../tests/packages/software-first-run-native-check.md)
+drives this flow on both installed target systems without legacy registration
+or `pkg`. It checks the real proposal plus an independent production CLI review,
+unchanged package state and approval audit before confirmation, the signed
+Counter install after password approval, and the private Review choice across
+reboot. Host checks additionally cover saved Skip and failed publication.
 
 **Deployment → Check release apps** compares recorded installed metadata with
 the same exact image lock as an ordinary user, without administrator approval
@@ -822,6 +1530,84 @@ failure reports that the complete directory exists but its durability is uncerta
 Upload this complete release to a new remote directory, then switch the server's
 release route. Serving a mutable workspace can expose a torn metadata pair.
 
+#### Check a local release export
+
+```sh
+vinix-package check-release-export RELEASE_DIRECTORY REPOSITORY_ID PUBLIC_KEY_HEX
+```
+
+Use the independently verified publisher key to verify a saved export before
+uploading it or including it in an image. The command checks the signed index,
+expiry, complete dependency closures and exact object inventory, including each
+payload's size and digest. It emits the same format-1 JSON fields as
+`publish-release`, so the index digest and publisher identity can be compared
+with the reviewed publication receipt. A copy reports its own absolute directory.
+The check runs locally without a signing seed, an installed package system or
+network access.
+
+#### Write image index pins from signed exports
+
+```sh
+vinix-package --offline write-release-index-pins /release/reviewed-indexes.txt \
+  /release/bundle/company company COMPANY_PUBLIC_KEY_HEX \
+  /release/bundle/tools tools TOOLS_PUBLIC_KEY_HEX
+```
+
+Supply one release directory, repository ID and independently verified public
+key per publisher. The command verifies every complete export locally and then
+publishes the new pin file atomically. The destination's parent must already
+exist outside the release directories. The command keeps the same captured
+output directory throughout verification and publication and refuses a
+replacement directory. Repository IDs are unique and sorted,
+so repeating the command with the same signed inputs produces identical bytes.
+
+Point `VINIX_PACKAGE_IMAGE_INDEXES` or its target-specific override at the
+saved file. The file pins the exact authenticated index bytes. Publisher trust
+and image policy still come from the reviewed staging configuration.
+
+#### Check the hosted release
+
+Run `check-release-origin` with the reviewed `publish-release` directory, the
+repository ID, and an independently verified publisher public key.
+
+```sh
+vinix-package check-release-origin RELEASE_DIRECTORY REPOSITORY_ID PUBLIC_KEY_HEX HTTPS_URL
+```
+
+The command authenticates the local export and verifies its complete dependency
+closure and payloads. It compares the hosted index and signature byte for byte,
+downloads each distinct signed object once, and checks its length and SHA-256.
+It reads the hosted index and signature again after the last object to detect a
+release switch during the downloads. The HTTPS requests use the normal package
+transport and certificate checks.
+
+Success emits format-1 JSON with `url` and `release`. The latter matches the
+`publish-release` receipt for those signed bytes. Transfers use a private
+temporary directory and retain at most one response at a time. The command
+preserves the export, publisher history, consumer configuration and installed
+state. See [released repository readback qualification](../../tests/packages/release-origin-readback-check.md).
+
+To require HTTPS readback before saving the pins used by a release build, supply
+each reviewed export and its intended origin in one command:
+
+```sh
+vinix-package write-hosted-release-index-pins /release/reviewed-indexes.txt \
+  /release/bundle/company company COMPANY_PUBLIC_KEY_HEX https://packages.example.org/company \
+  /release/bundle/tools tools TOOLS_PUBLIC_KEY_HEX https://packages.example.org/tools
+```
+
+Each origin must pass the same complete readback as `check-release-origin`.
+The command writes sorted rows with the repository ID, index digest and exact
+HTTPS URL only after every origin passes. A readback refusal leaves the new
+destination absent, and a directory flush failure after publication reports
+the saved file. Set `VINIX_PACKAGE_IMAGE_INDEXES` to the pin file. Preflight
+and staging require each URL to match the effective image configuration
+exactly, including the path and trailing slash. Previously saved two-field
+rows still pin the index digest. Each HTTPS check verifies the bytes served
+during that run.
+
+#### Publication and recovery
+
 Complete-stage verification runs before directory flushing/sequence reservation
 and again after reservation immediately before publication. It requires the exact
 captured signed metadata, root/object namespace, authenticated payload lengths
@@ -873,6 +1659,25 @@ from abandoned staging. Keep client enrollment/replay checks in place as well.
 command for development and existing callers. It replaces the signature and
 index separately and does not maintain publisher release history or check a
 self-contained dependency closure. Use `publish-release` for distribution.
+
+Both commands check a present workspace `catalog.json` before signing. Its
+complete package declarations must match the manifest set, including payload
+hashes, lengths, executable flags and launch metadata. Package, architecture,
+file, dependency, permission and association order and JSON formatting do not
+change the comparison. Launch argument order remains significant.
+Extra, missing or changed rows refuse before index replacement or release-sequence
+reservation. Rebuild the reviewed catalog workspace after changing declarations.
+
+The lock is captured through a nonblocking, no-follow descriptor and bounded to
+8 MiB. It must be a regular single-link file owned by the effective publisher,
+without group/other write access; final identity, size and permission checks
+refuse replacement or removal. An absent lock preserves plain `pack`/`pack-root`
+workspaces; other unsafe or unreadable entries refuse. The lock is not shipped
+in the consumer release. This detects declaration drift, without authenticating
+human review or preventing its owner from deliberately changing/removing it.
+Keep publisher inputs stable. See [host publication qualification](../../tests/packages/catalog-publication-check.md)
+for both APIs, unchanged signed bytes, explicit production refusals and measured
+reader/comparison ownership; target application execution remains separate.
 
 `pack` inventories ordinary payload files with paths, lengths, SHA-256 and
 executable bits, and copies verified content into the repository. It replaces the
@@ -1165,7 +1970,8 @@ Expose the release directory to consumers and enroll its authenticated public ke
 through the existing repository workflow. Catalog construction emits no signed
 index, generates no key and accepts no license on behalf of consumers. The
 canonical workspace lock records that import; later manual `pack`/`pack-root`
-changes require a newly reviewed lock/build for reproducible catalog assembly.
+changes must still match its declarations before either publication command can
+sign. Rebuild the reviewed lock/workspace for a changed catalog.
 This publisher workflow does not authenticate upstream archives or qualify the
 applications' executable/runtime ABI or graphical sessions.
 
@@ -1182,9 +1988,9 @@ combined catalog. Composition retains every manifest and selector unchanged.
 Sources acquire the profile prefix: `aarch64` from `sqlite` becomes
 `sqlite/aarch64`. This keeps unrelated loaders and libraries in separate prepared
 roots, even when they share filenames. Existing scoped sources can be composed
-again within the eight-component bound. Prepare ordinary directories matching
-these prefixes; links to profile/architecture directories are refused. Guest
-payload aliases inside each captured architecture root retain `pack-root` rules.
+again within the eight-component bound. For a grouped `pack-catalog` import,
+prepare ordinary directories matching these prefixes. Guest payload aliases
+inside each captured architecture root retain `pack-root` rules.
 
 `compose-catalog-for ARCH NEW_LOCK_DIRECTORY PROFILE CATALOG.json [PROFILE CATALOG.json...]`
 explicitly builds a single-host catalog from complete inputs with different
@@ -1236,6 +2042,33 @@ vinix-package compose-catalog /build/combined-lock sqlite /build/sqlite-lock/cat
 vinix-package pack-catalog /build/combined-lock/catalog.json /build/roots /build/combined-workspace
 vinix-package publish-release /build/combined-workspace company /secure/publisher.seed 1 EXPIRES_UNIX /build/combined-release
 ```
+
+#### Pack from independent profile directories
+
+`pack-catalog-profiles CATALOG.json NEW_WORKSPACE PROFILE PREPARED_ROOTS...`
+packs a composed lock directly from the existing prepared roots. Supply one
+directory for each outer profile prefix in the lock. For example, if `sqlite`
+and `media` already have prepared roots in different directories, use the
+combined lock from `compose-catalog` with the following command.
+
+```sh
+vinix-package pack-catalog-profiles /build/combined-lock/catalog.json /build/combined-workspace \
+  sqlite /build/sqlite-inputs/base media /build/ffmpeg-inputs/roots
+```
+
+`sqlite/aarch64` resolves to `aarch64` inside the supplied `sqlite` directory.
+Nested names such as `media/ffmpeg/x86_64` resolve under `media` and still require
+ordinary directories for each remaining component. A selected-host lock requires
+only its selected architecture and any shared sources. Missing, duplicate or
+unused profile mappings and unscoped sources refuse. Packing captures the roots,
+verifies the same inventory pins and publishes the same canonical workspace as
+the grouped import. Review and sign it through the existing publisher workflow.
+
+V callers use `pkgcore.pack_catalog_profiles` with an array of
+`pkgcore.CatalogProfileRoot` values. `CatalogInfo.close()` retires the owned
+reply. See [composition and packing qualification](../../tests/packages/composition-target-check.md).
+
+#### Composition receipts and ownership
 
 The composer checks destination space plus a 64 MiB reserve and atomically
 publishes a new private 0700 directory with `catalog.json` and `composition.json`.
@@ -1390,6 +2223,13 @@ at most 1 MiB.
 The imported inventory must contain every declared file at its exact path, with
 notice sizes checked again. A directory substituted after preflight cannot
 replace a required notice, executable or library in the catalog lock.
+SQLite and FFmpeg additionally check every packaged `DT_NEEDED` dependency
+against the application and its declared runtime's library directories. Missing
+or ambiguous basenames/SONAMEs, invalid dynamic metadata, differing musl loader
+aliases and ambient search paths refuse publication. Only bounded `$ORIGIN`
+paths into those same packaged directories are accepted. See
+[ELF dependency admission](../../tests/packages/elf-closure-check.md) for limits,
+both-target real-input checks and ownership measurements.
 This structural check does not identify an arbitrary file as genuine SQLite,
 authenticate its source or certify its library ABI. The publisher declares the
 numeric SQLite version and a runtime version in `>=1.0.0,<2.0.0`, and must build
@@ -1580,6 +2420,60 @@ Authenticate upstream delivery and review the configuration before public
 publication. [Qualification](../../tests/packages/ffmpeg-profile-check.md)
 covers the retained compiler/kernel tuple and enabled media subset.
 
+### Neovim terminal publisher profile
+
+`neovim-catalog RUNTIME_VERSION PREPARED_ROOTS NEW_LOCK_DIRECTORY` pins Neovim
+**0.12.5** as `org.neovim.editor` and its separately versioned
+`org.vinix.neovim-runtime` on AArch64 and x86_64. The application declares
+`files` and `process`, requires runtime `>=1.0.0,<2.0.0`, and requests no network
+or display access. Both editor and V adapter must be static target ELF files;
+the profile checks their captured load/entry structure and refuses dynamic
+metadata before and after import.
+
+The [V builder](neovim-build.v) acquires eight SHA-pinned upstream archives,
+extracts fresh target source trees and builds with host generators and target
+musl tools. It retains source inventories, literal build commands and licenses,
+including the GCC runtime exception. Each prepared architecture root contains
+`bin/nvim`, `bin/vinix-neovim-runner`, the complete installed
+`share/nvim/runtime`, redistribution notices and the pinned sources/build tools.
+The profile checks required runtime data, nonexecutable data modes, bounded
+notices and exact archive pins through the captured importer. `pack-catalog`
+then rechecks the resulting lock's complete file inventory.
+
+The signed manifest supplies generation-specific runtime data and editor paths
+to the adapter. It sets `VIMRUNTIME`, removes ambient `VIM` and executes the
+editor directly with literal user arguments, preserving `/proc/self/exe` for
+the TUI subprocess. The build selects libuv's existing no-io_uring fallback
+through one exact, drift-checked branch change without changing sandbox grants.
+Lua 5.1, LPeg, Vimscript syntax and tree-sitter core are included; grammar DSOs,
+LuaJIT, external providers and language servers are not bundled.
+
+See [build, publication and qualification commands](../../tests/packages/neovim-check.md).
+The paired native check covers real ordinary-user terminal input, resize and
+save, live generation leases, signed runtime update/rollback and offline cached
+reinstall with retained documents. Its kernels require the PTY epoll correction
+in `a83652ec9`. Retained source/tool/output pins do not establish a hermetic
+toolchain build, and these raw-initramfs fixtures do not qualify release-image
+boot or the whole advertised catalog. Publisher enrollment remains separate.
+
+An explicit `org.neovim.editor` root and matching lock in the protected format-2
+target release declaration selects signed acquisition for legacy `neovim` setup
+requests. The explicit installer and pending-request execution both recheck it
+and ask Software to show its existing read-only release review. The fixed
+same-account broker action accepts no package, path, confirmation or apply
+argument. Invalid declarations and failed delivery refuse fallback; absent
+declarations and unrelated legacy choices keep their existing behavior. The
+service validates the signed closure and still requires confirmation and
+administrator approval. See [routing qualification](../../tests/packages/signed-legacy-routing-check.md)
+for host behavior, sanitizer coverage and both target builds; this does not
+enroll a publisher or qualify a new native routing UI workflow.
+
+The compositor admits that review action for any nonempty protected release
+set whose advertised roots all have exact locks, including native applications
+without a legacy picker mapping. It checks the complete captured declaration
+and rejects additional action fields before opening it. This read-only route
+does not extend the legacy `neovim` mapping or grant install approval.
+
 ### Wine Win64 publisher profile
 
 `wine-catalog RECIPE_DIRECTORY PREPARED_ROOTS NEW_LOCK_DIRECTORY` inventories a
@@ -1698,6 +2592,647 @@ contract. The launcher must keep generation leases valid while child processes
 use runtime files and must not depend on host-global paths or unrequested grants.
 Wine IPC, display, process lifetime, translated execution and real upstream
 applications still require target qualification. See [profile checks](../../tests/packages/wine-profile-check.md).
+
+The [local Win64 probe producer](../../tests/packages/wine-pe-check.md) compiles
+an actual Windows API program using the pinned V Windows C backend and MinGW.
+It checks the AMD64 PE32+ console header and retains source, generated C, PE,
+link map, literal build commands and before/after V-library and MinGW inventories.
+Its production-mode source binding and [refusal checks](../../tests/packages/wine-pe-refusals.md)
+qualify the producer boundary. A produced executable is an input to a separate
+signed runtime check, not evidence that Wine executes it. Host system libraries
+and transitive tools are not a hermetic compiler closure.
+
+`wineadapter.admit_local_pe_proof(directory, program_source, producer_source)`
+checks a producer receipt before a runtime qualification uses its executable.
+The [local admission check](../../tests/packages/wine-pe-admission-check.md)
+verifies the exact canonical receipt, literal environment/commands, complete
+compiler/MinGW inventories and all fourteen declared output files. It checks
+the PE header on the bytes it hashes and refuses altered, aliased, overlapping
+or resealed inconsistent inputs. The returned executable path and artifact map
+are independently owned; read them before calling repeatable `close()`.
+Measured host checks, sanitizers and admission of the real producer receipt
+qualify this local provenance boundary. They do not authenticate a publisher,
+freeze every concurrent filesystem mutation or execute the PE.
+
+The [V Win64 calculator probe](../../tests/packages/wine-calculator-check.md)
+adds real USER32 display/button controls using fixed application storage and
+the producer's existing linker inputs. Host arithmetic, bounded input and
+formatting checks pass in normal/production/sanitizer builds, with 10,000
+zero-retained V allocation cycles and an altered-arithmetic refusal. The real
+PE build and receipt admission pass. Generated-C stack/callback lifetime review
+supplements these checks; Windows resources, Wine painting, input and window
+close still require guest execution.
+
+For runtime adapter authors, `wineadapter.prepare_prefix()` admits a nonroot
+identity's private SDK data directory through captured no-follow ancestors and
+prepares private prefix/server directories and fixed builtins. The
+[host prefix/patch checks](../../tests/packages/wine-prefix-check.md) also cover
+exact pinned Wine IPC-path patches and an AArch64 QEMU patch that requires
+separate writable/executable translation mappings. Wrong, altered, duplicate or
+already-patched inputs refuse; no W+X exception is granted. Normal, tracked and
+sanitizer checks cover these helpers only, without Wine execution qualification.
+
+The SDK `wine-runner` has an opt-in `-d wine_owned_manager` staging build for
+the x86_64 top-level entrypoint. It captures the application's initial working
+directory, holds a private prefix launch guard, refuses existing servers,
+starts/authenticates a direct foreground server and transfers its connected
+socket to the client with an explicit environment snapshot. It returns the
+initial client's status after direct server retirement. Nested aliases remain
+exec bridges; an enabled top-level entry on other architectures refuses.
+Default builds retain the existing bridge. This mode alone does not retain a
+generation lease or establish descendant retirement: an outer qualified holder
+is still required. Package core built with the same flag passes its verified
+Windows generation lease to that holder from both ordinary and prepared-service
+launches. Missing leases refuse; non-Windows dispatch keeps its existing path.
+If a verified close-on-exec lease occupies FD 0–2, package dispatch retains a
+private close-on-exec duplicate above stdio for the holder; the caller's
+descriptor and lock stay intact. An inheritable low descriptor still refuses.
+Both components remain opt-in. Local x86 qualification can pass
+`--owned-manager` to both `wine-build` and `wine-native-check`; the producer
+records the build mode and the controller refuses mismatched/unmarked runtime
+inputs before signing. This rebuilds and locally signs the runtime/application
+and exercises the current owned package-to-SDK path. Pin the same V compiler
+with `V` for the native controller. Append `--collection-probe` after
+`--owned-manager` on `wine-native-check` for the separate local console lifetime
+check: an initial Windows client exits 37 while its child/server survive, real
+remove/rollback makes its installed generation obsolete, and three `gc` calls
+retain it until natural retirement. A fourth collection removes it afterward.
+This check uses 3 GiB to stage another complete runtime generation in tmpfs;
+the ordinary Win64 API check remains separate. Default enablement, ARM owned
+execution, fresh owned graphics, broader lifetime/refusal controls and holder
+SIGKILL retention remain open. See the [owned launch qualification](../../tests/packages/wine-lease-supervision-plan.md#fresh-signed-owned-x86-launch-2026-11-13)
+and [collection qualification](../../tests/packages/wine-lease-supervision-plan.md#collection-after-initial-client-exit-2026-11-13).
+
+`--owned-manager --caller-death-probe` on `wine-native-check` selects the local
+signed x86 caller-death check. It identifies the ordinary package caller and
+private holder by credentials, argv and parent relationships, then ties the
+holder to the actual SDK manager/server chain before killing the caller.
+Collection must retain the obsolete generation while that holder and Wine
+survive. After natural retirement, fixture PID1 collects only the adopted
+holder and requires its saved status 37; the outer caller reports SIGKILL (137).
+This uses the same 3 GiB fixture and is mutually exclusive with
+`--collection-probe`. The [caller-death report](../../tests/packages/wine-lease-supervision-plan.md#signed-caller-death-2026-11-13)
+records its scope; holder SIGKILL, full session teardown and broader lifetime
+guarantees remain open.
+
+Package frontends may additionally opt into `-d wine_kernel_lease` alongside
+`-d wine_owned_manager`. Before forking its client, the private generation
+holder requires Vinix's kernel-owned shared lease. Unsupported kernels and
+invalid source locks fail at setup stage 9 before client exec, without a
+userspace-only fallback. The caller remains outside the workload, and its
+borrowed descriptor stays intact. Descendants inherit membership across exec,
+double-fork and new sessions; holder `SIGKILL` returns status 137 to its caller
+while a surviving member still retains the generation. Final member retirement
+releases the kernel lock. Ordinary holder completion still returns the initial
+client's saved status.
+
+The [native holder integration](../../tests/packages/workload-holder-check.md)
+qualifies this primitive on both architectures and the opt-in package dispatch
+on x86_64, including low descriptors. It does not qualify a signed Wine workload
+under holder death or change default enablement. The existing `wine-build` and
+`wine-native-check` owned-mode receipts do not imply this additional flag.
+
+`--owned-manager --holder-death-probe` on `wine-native-check` selects the
+[signed kernel-lease holder-death check](../../tests/packages/wine-holder-death-check.md).
+The controller builds the package frontend with `wine_kernel_lease`. After
+authenticating the ordinary caller/holder/manager/server chain, the fixture
+kills and reaps caller and holder, makes the running generation obsolete, and
+requires three collections to preserve its bytes while Wine remains live.
+After the Windows child handshake completes, PID1 collects identified adopted
+runtime processes, requires manager status 37 and a free lease, then checks
+that collection removes the obsolete generation. This remains an explicit
+x86_64 qualification mode; it shares the existing 3 GiB collection fixture
+and selects one lifetime probe per invocation.
+
+The [full owned holder-death retainer](../../tests/packages/wine-owned-retain-check.md)
+uses `wine-native-retain RUN PREPARED_BUILD x86_64 OUTPUT --owned-holder-death`.
+It requires the complete recorded producer/native evidence and emits a receipt
+scoped to that lifetime case. Ordinary console and fork-safe receipts keep
+their separate contracts. The bridge/native producers and retainer now admit the
+[explicit Clang resource-header selection and complete include tree](../../tests/packages/wine-resource-headers-check.md).
+Both guest and package native C builds retain separate snapshots and select
+the recorded resource directory explicitly. Original and copied evidence
+baselines and forty-nine resealed refusal cases
+exercise this explicit mode. The [observed C input check](../../tests/packages/wine-c-inputs-check.md)
+binds matching discovery/actual include observations, resolved targets and hashes
+for bridge, guest and package builds. Their
+[captured linker inputs](../../tests/packages/wine-link-inputs-check.md) retain
+transient objects/startup files/library archives and must replay to identical
+executable bytes using the explicitly selected linker. Their
+[host image/environment check](../../tests/packages/wine-host-images-check.md)
+binds observed ordinary non-system Clang/LLD images and closed child environments;
+OS shared-cache bytes remain unadmitted. The selected
+[V source-generation children](../../tests/packages/wine-v-host-check.md) also
+use closed environments and observed image admission. Host controller, producer
+and retainer qualification executables now require
+[host-build receipts](../../tests/packages/wine-host-required-check.md) and retain
+their selected V/C/input/image graphs. Complete host linker/library closure,
+full dependency/hermetic admission, default
+activation and owned ARM/GUI remain open.
+
+The `--caller-death-probe` and `--idle-server-probe` cases also attempt a second
+actual package launch before remove/rollback. It must return 126 within fifteen
+seconds at the managed-prefix guard while the original caller stays gone, holder/server/worker
+remain live, generation bytes survive and the lease stays busy. See the
+[signed contention check](../../tests/packages/wine-lease-supervision-plan.md#signed-prefix-contention-after-caller-death-2026-11-14).
+The separate manager-death case below covers refusal of a surviving server.
+
+`--owned-manager --idle-server-probe` extends the signed x86 caller-death
+case through zero live Wine clients. A positive control first matches the
+known live worker. After release, the observer excludes retired Z/X processes
+and requires zero live clients, a live server/holder, the caller gone, and a
+busy lease before and after another actual collection. Generation bytes must
+survive; after natural retirement, holder status 37 and final removal are
+required. Retired zombies can still await their owner during the idle check.
+The runtime's server command is unchanged, with no persistence extension or
+pause. All five lifetime probe flags are mutually exclusive and require owned
+mode; this case also uses 3 GiB. See the [idle-server qualification](../../tests/packages/wine-lease-supervision-plan.md#idle-server-after-client-retirement-2026-11-13)
+for the bounded local result and remaining lifetime gates.
+
+`--owned-manager --manager-death-probe` selects a separate signed x86 case:
+after caller SIGKILL it verifies and kills the SDK manager, requires the live
+server adopted by the holder, then requires a second package launch to return
+126 at the surviving server's lock-owner gate. This end-to-end recovery check
+uses a sixty-second refusal bound and the same 3 GiB fixture. Existing prefix
+contention modes retain fifteen seconds. Collection must retain the obsolete
+generation until natural Wine retirement; the holder then returns the killed
+manager's status 137. This case does not preserve initial application status 37
+across manager death. See the [manager-death qualification](../../tests/packages/wine-lease-supervision-plan.md#signed-sdk-manager-death-2026-11-14)
+for exact inputs, earlier failed attempts and remaining lifetime gates.
+
+`--owned-manager --relaunch-probe` separately qualifies same-generation prefix
+reuse after the killed manager's surviving workload retires. It requires the
+old holder's status 137 and released lease, then a fresh real package launch
+returning 37 with private sentinel data preserved, no runtime processes left
+and the lease free again. Generation 1 remains active until both launches
+retire; remove/rollback and final collection follow. This case uses 3 GiB and
+a 180-second positive-launch bound. See the [signed relaunch report](../../tests/packages/wine-lease-supervision-plan.md#signed-prefix-relaunch-2026-11-14).
+Runtime-generation builtin-link migration remains a separate open gate.
+
+`wine-prefix-review PACKAGE_STORE PRIVATE_DATA NEW_BUILTINS` runs as the prefix
+owner and prints format-1 JSON describing existing builtin links and proposed
+targets. Build its source at `tools/packages/wine-prefix-review.v` with the
+repository module path. The selected builtin directory must use the canonical
+package-store generation/runtime layout. A review accepts selected-generation
+links plus at most one prior generation of the same runtime; `prior_generation`
+is zero when no existing reviewed link selects a prior generation. Each row's
+`operation` is `keep` for the selected generation, `replace` for a prior
+generation, or `create` for an absent prefix entry. A `create` row has empty
+`observed` text and the proposed `replacement`; review does not create it.
+Zero `prior_generation` can therefore accompany pending additions. Linked
+directory components, linked new assets, ordinary files replacing prefix links,
+foreign stores/runtimes and inconsistent target basenames are refused.
+The prefix's system32 inventory is bounded to 4096 entries. Extra absolute
+links into the selected store's generation namespace are refused when their
+names are absent from the selected builtin inventory, including dangling links
+to removed DLLs. Ordinary private additions and links outside that namespace
+remain intact. This does not classify arbitrary user links as signed builtins.
+
+This is a read-only structural review: it creates no prefix directories and
+rewrites no bindings. It neither authenticates runtimes nor authorizes migration,
+and provides no snapshot against concurrent mutation. Library callers own the
+`wineadapter.review_prefix_bindings()` result and release it with repeatable
+`close()`. Applying migration still requires authenticated inputs, idle-server
+admission, lease/launch serialization, fresh rechecks and interruption recovery.
+See the [binding review qualification](../../tests/packages/wine-lease-supervision-plan.md#runtime-binding-review-2026-11-14)
+for host controls and cross-build limits.
+
+`wine-prefix-review PACKAGE_STORE PRIVATE_DATA NEW_BUILTINS --idle` opts into
+managed-launch coordination. It requires an existing private prefix, acquires
+its launch guard, captures the private Wine server namespace and requires no
+server lock owner or socket entry before and after review. Unlike the default
+inspection command, this mode may create coordination files and directories.
+It changes no builtin links and starts no Wine processes. Its guard is released
+when the command exits; printed JSON does not retain admission for a later tool.
+
+Library callers can retain `wineadapter.capture_idle_binding_review()` while
+working, call its `recheck()` to require the same binding rows and an idle,
+unchanged server namespace, then call repeatable `close()`. The capture retains
+system32 and builtin directory descriptors and checks their device/inode
+identities around review, refusing replacement even with identical contents.
+It also records SHA-256 digests through no-follow asset opens and rechecks byte
+continuity, with limits of 64 MiB per nonempty file and 1 GiB per inventory.
+This detects observed changes since capture; it does not authenticate initial
+bytes, retain individual asset descriptors or freeze concurrent writes. The capture has one
+owner: do not copy it, close it concurrently, or transfer its borrowed `review`.
+It excludes cooperating managed launches while held, and does not exclude
+arbitrary same-account writers or establish runtime authenticity. As with server
+startup admission, the caller must hold no POSIX locks on the server lock file;
+F_GETLK cannot report the caller's own locks. This remains a migration prerequisite;
+binding application, fresh authentication and interruption recovery remain open.
+
+`capture.require_builtin_inventory(runtime, generation, expected)` rechecks the
+capture and compares an exact inventory of `BuiltinExpectation{name, sha256,
+bytes}` entries. Names must be unique and match every selected builtin, with
+matching SHA-256 and byte counts. Expectations are borrowed only during the
+call. The caller must authenticate their source and retain the generation lease;
+comparison alone does not establish provenance or authorize migration.
+
+`pkgcore.Service.wine_admission(application_id)` requires the installed real
+root and an ordinary account, selects the Windows application's explicit runtime
+dependency and performs the same policy, publisher-key, namespace and payload
+checks as launch. Its single-owner `WineAdmission` retains the prepared state
+and shared generation lease until repeatable `close()`. The exposed runtime
+manifest borrows that state: do not copy the admission or use metadata after
+close. Admission does not lock a prefix, start Wine or authorize migration;
+combining it with idle review and recovery remains required.
+
+`Service.wine_prefix_review(application_id, private_data)` combines runtime
+admission and idle prefix capture in a single-owner `WinePrefixReview`. It
+derives the selected builtin path and exact expectations from the admitted
+runtime manifest, refusing empty/nested inventories and digest mismatches.
+The owner retains the generation lease and prefix guard together; `close()`
+releases prefix coordination before admission. Its `review` is borrowed until
+close. This API changes no links; signed installed-state qualification,
+migration application and interruption recovery remain required.
+
+Call `WinePrefixReview.recheck()` for service-level freshness: under a package
+reader lock it reloads configuration, requires the retained generation to remain
+active, repeats launch payload/publisher/policy verification, and rechecks prefix
+continuity. Canonical encodings of decoded active and retained state must match,
+so same-generation metadata changes refuse while JSON whitespace is immaterial.
+Construction performs this check before returning. Calling only
+`owner.review.recheck()` checks the adapter capture and does not refresh package
+trust or activation. Successful recheck supplies no authority for a later write;
+application and interruption recovery remain separate requirements.
+
+`vinix-package wine-prefix-review ID PRIVATE_DATA` exposes this combined review
+for an installed Windows application, as the ordinary prefix owner. It always
+prints JSON (`--json` is also accepted), rejects `--root`, `--offline` and
+`--progress`, and repeats service-level recheck before output. Private data must
+be an absolute existing account-owned directory. The command may create launch
+and server coordination files/directories, but changes no builtin links and
+starts no Wine process. Exit releases the generation lease and prefix guard;
+the JSON report carries no retained admission for a later command.
+
+`WinePrefixReview.document()` repeats service-level recheck and returns a borrowed
+JSON view, valid until its owner closes or mutates the review. Do not free the
+view independently. The three public prefix commands serialize this view with
+the existing format-1 fields plus `runtime_version`: the selected runtime's
+authenticated manifest version, not the application's version. It does not infer
+the previous runtime version from old link paths. The added field preserves
+structural consumers that ignore unknown JSON fields; it supplies no authority
+for a later write.
+
+The service document's `scope` identifies an authenticated current-runtime
+review with no retained admission or later-write authorization. The lower-level
+adapter report keeps its structural-only scope because it does not authenticate
+package trust or runtime payloads. Consumers must not treat either scope string
+as an authorization token; service freshness checks still run for every write.
+
+The write commands accept trailing `--generation N`, where N is a canonical
+positive decimal generation from the review JSON. A mismatch refuses before
+any binding write. The library counterparts are `complete_additions_at(N)` and
+`migrate_bindings_at(N)`; both reject zero. The comparison and fresh admission
+checks run under the package reader lock retained throughout the operation, so
+an intervening activation cannot silently select an unreviewed generation.
+Without the option the commands retain their current-generation behavior.
+This pins the selected generation only: prefix contents must still pass fresh
+checks, and no previously observed link set or old runtime version is authorized.
+
+A package rollback restores the old runtime version into a new generation.
+Obtain a fresh prefix review and use its generation for pinned writes; the
+original generation number for that version is stale. If the newer runtime
+introduced builtin links absent from the restored inventory, review refuses
+and preserves them. An owner must inspect those entries before explicitly
+removing known obsolete links; migration never deletes personal or unknown data.
+The signed-repository host regression covers this package/prefix workflow with
+marker payloads, including stale pins and preserved private files. It does not
+establish compatibility of an actual Wine prefix across runtime downgrades.
+
+`WinePrefixReview.complete_additions()` is an explicit library write operation
+for additions-only captures. It retains package reader/lease and prefix guards,
+rechecks service admission, refuses any existing link needing replacement, and
+creates missing symlinks exclusively through the captured system32 descriptor.
+It never overwrites or deletes an entry. The directory is synchronized before
+success. A failure or interruption may leave a subset created; a fresh review
+recognizes matching links as `keep` and can finish the remainder. This is not an
+atomic multi-link transaction. The lower-level adapter method requires the
+caller to authenticate its inventory and retain the generation lease.
+The additions-only operation refuses existing-link retargeting.
+Full inventory checks bracket creation and synchronization. Before each link,
+the operation checks idle/namespace continuity and that target's digest rather
+than rehashing the whole inventory. Changes to other entries during creation
+may be detected at the final full check, leaving resumable partial additions.
+
+`vinix-package wine-prefix-additions ID PRIVATE_DATA` explicitly applies this
+additions-only operation to an installed application's existing private prefix.
+It uses the same real-root/ordinary-account admission as review and prints the
+resulting JSON report. Existing links requiring retargeting cause refusal before
+creation. Existing files are never overwritten. On partial failure, inspect a
+fresh `wine-prefix-review` and rerun additions to finish matching missing links.
+The review command continues to perform inspection without creating builtin links.
+
+`WinePrefixReview.migrate_bindings()` explicitly retargets reviewed old-generation
+links, then completes additions. It retains package reader/lease and prefix
+guards and repeats admission. Each replacement stages a selected-runtime symlink
+at `wine/.vinix-builtin-next`, synchronizes it, rechecks the old binding, and
+atomically renames the staged link into captured system32. Both directories are
+synchronized. A fresh capture can resume mixed old/current links and a matching
+pending stage; unknown stage files/targets are preserved and refused. Repeated
+completed calls are supported. This library operation requires cooperating
+prefix writers to honor the guard: it cannot make check-and-rename atomic
+against arbitrary same-account writes. It is not atomic across all bindings.
+Full structural and payload checks bracket migration. Before each replacement,
+the exact old link, captured directory identities, idle-server admission and
+that replacement's target bytes are rechecked. Unrelated inventory, binding or
+payload changes are detected by the final full check and may therefore refuse
+after recoverable partial progress. Cooperating writers must honor the retained
+prefix guard throughout.
+Automatic launch migration remains disabled. Host tests cover
+signed upgrade, simulated staged recovery and actual adapter-writer SIGKILL
+with partial retargets. Signed marker-runtime migrations also pass under ordinary
+real-root service admission in x86_64 and AArch64 guests, including subsequent
+public review and prefix preparation. Both guests also pass migration-owner
+SIGKILL recovery: the live owner retains its prefix guard and generation lease,
+death releases both, and fresh admitted migration resumes partial work. A local
+owned x86 Wine console check also passes generation-path relocation and Win64
+relaunch. Broader Wine version-upgrade/GUI and power-loss qualification remain
+required.
+
+`vinix-package wine-prefix-migrate ID PRIVATE_DATA` explicitly invokes staged
+retargeting and additions under fresh real-root service admission. It shares
+the review command's ordinary-account, path and option restrictions and prints
+the completed JSON report. Interrupted work is resumed by invoking the command
+again against the same selected runtime; unknown staging data is preserved and
+refused. Cooperating prefix writers must honor the guard throughout migration.
+This is not an atomic multi-link transaction or a power-loss durability claim.
+
+If a runtime rollback removes a builtin, its old package-generation link in the
+prefix makes review, additions and migration refuse before changing bindings.
+Migration does not delete that entry automatically. The signed marker fixture
+checks this on both architectures, then explicitly removes its own obsolete
+link and verifies migration to the restored inventory and repetition. This
+tests safe refusal and controlled recovery with marker assets; Wine-version
+compatibility and general cleanup of user prefixes remain separate work.
+
+`tests/packages/wine-binding-heap.v` measures V-managed adapter allocations with
+the compiler's `-d track_heap` hooks. Build with `-gc none -manualfree
+-enable-globals -prod`, then run `HEAP FRESH_ROOT [ROWS]` (1–900 rows). Its fixed
+tracker checks allocation/free hooks, 100 structural reviews, 100 idle rechecks,
+100 capture/idempotent-migration/close cycles and one complete retarget/close.
+It also checks 100 refusals each for personal DLLs, empty assets, competing
+captures and personal stage files, releasing each returned error. These phases
+require zero retained objects/bytes, unchanged descriptor availability under a
+verified process-local 32-FD soft limit, preserved personal contents and a
+successful fresh capture afterward. A held-descriptor control calibrates the
+descriptor counter. This single-thread host probe excludes fixture setup, libc
+allocations, package-service admission and kernel memory. It does not establish
+whole-launch leak freedom or cover every error path.
+
+The probe also sweeps every initially available descriptor headroom, including
+zero, by retaining its own `/dev/null` descriptors around capture. It clears
+`errno` before each operation and requires `EMFILE` on refusal, zero retained
+V allocations, unchanged descriptor availability and successful fresh capture
+after restoring the budget. Both refusal and success controls must occur.
+
+A second sweep keeps an existing owner live while rechecking at every available
+headroom. After each attempt it requires a successful retry on that same owner
+and a competing capture refusal. Closing the owner must restore descriptor
+availability and permit fresh capture. Thus a temporary resource refusal must
+preserve the existing guard as well as release temporary allocations and FDs.
+
+`tests/packages/wine-service-heap.v` adds a PID1-only guest probe for the public
+real-root service boundary. Built with `-d track_heap -gc none -manualfree -prod
+-enable-globals`, it publishes/installs signed marker packages, enters UID/GID
+1000 and measures 100 review/recheck/close cycles after warmup. Run it with
+`wine-service-heap-check FRESH_WORK ARCH KERNEL COMPILED_GUEST`. The controller
+requires zero retained V objects/bytes and a generation lease that is busy while
+an owner lives and available after close, under a 120-second guest bound. A
+one-cycle diagnostic build cannot satisfy its required 100-cycle marker. Marker
+code is never executed; setup, cold startup, libc/kernel heap and Wine execution
+remain outside this measurement.
+
+For refused operations, add `-d wine_service_heap_refusals` to the guest build
+and `--refusals` to the controller invocation. This separate mode requires 100
+attempts each for missing applications, runtime/application kind mismatch,
+personal DLL collisions and personal stage migration refusal. Each phase must
+retain zero measured V allocations. Coordination probes require temporary store
+reader locks and failed-admission leases to be released, while failed migration
+keeps the live owner's lease and guard. Explicit fixture cleanup must permit
+retry and fresh capture; personal contents must survive. All modes keep the
+120-second bound and their own required completion markers.
+
+For successful writes, build with `-d wine_service_heap_writes` and run the
+controller with `--writes`. It installs a signed marker-runtime upgrade with
+distinct builtin bytes, then requires 100 idempotent public migration cycles,
+100 additions cycles that recreate two fixture-owned missing links, and 100
+retarget cycles from the retained prior generation. Each retarget capture must
+report two replacements and the exact prior generation; after migration both
+links must select the upgraded signed bytes while prior bytes remain intact.
+Every cycle must produce the selected signed targets, pass full recheck and
+release the generation lease and store reader lock after owner close. All three
+phases must retain zero measured V allocations, preserve a private sentinel and leave no
+stage. Write/refusal guest modes and controller options are mutually exclusive;
+the write mode also keeps the 120-second bound.
+
+For a 741-row public-service workload, also build with
+`-d wine_service_heap_scaled` and select `--scaled-writes`. This separate mode
+requires 10 cycles per write phase, all 741 bindings on each cycle, and zero
+retained tracked V allocations. After each fixture reset it waits six seconds
+outside the measured operation for deferred kernel reclamation. This is a
+paced row-count probe; unpaced ARM resets can exhaust the unchanged owner
+budget. Its explicit bound is 600 seconds; two-row modes retain their 100-cycle
+requirements and 120-second bound. The scaled
+define requires write mode. Both inventories contain signed marker bytes;
+this measures row-count scaling and does not execute Wine or model its full
+payload size.
+
+`tests/packages/wine-prefix-sync-fault.v` checks synchronous directory-sync
+failure recovery in the adapter. Build with `-enable-globals` and
+`-cflags -Dfsync=vinix_wine_probe_fsync`; run the host binary with a fresh root.
+For a guest, also define `wine_sync_guest` and pass the same `-Dfsync` alias to
+the final C compiler. The fixture injects one `EIO` at each of eight migration
+sync calls and at the direct additions sync. Other calls reach the OS through
+the real fsync syscall. Every refusal must leave the exact expected links and
+stage, then fresh capture must resume, repeat and preserve private data.
+`wine-prefix-sync-check.v FRESH_WORK ARCH KERNEL SYNC_GUEST` requires all nine
+case markers, input hash rechecks and completion within 120 seconds. The
+uninstrumented fixture must fail its injection assertion. These reconstructed
+adapter cases do not exercise signed service admission or actual power loss.
+
+`tests/packages/wine-prefix-powercut.v` instead runs across two VM boots on a
+prepared disk. Compile with `-enable-globals` and the test-only
+`-Dfsync=vinix_wine_cut_fsync` alias at the final C compile. The wrapper pauses
+after a real successful sync at the first stage, destination-after-rename or
+source-directory boundary. The controller kills QEMU with `SIGKILL`, reboots
+the same image, and requires ordinary-account inspection, fresh capture,
+idempotent completion, private-data preservation and final guest poweroff.
+Recovery includes a six-second deferred-unlink grace before final sync/shutdown;
+the interrupted boot never performs that grace or an orderly shutdown.
+
+Build `tests/native-disk-tools/wine-prefix-image.v` with the native-disk-tools
+directory on the module path for the established journal formatter and clean
+inspection exporter. Set `VINIX_WINE_IMAGE_HELPER` to that binary, then invoke
+`wine-prefix-powercut-check.v FRESH_WORK ARCH KERNEL POWERCUT_GUEST --vjfs`.
+It runs three fresh-disk cases with 120 seconds per two-boot case, verifies
+selected input hashes, exports recovered VJFS to a separate inspection image
+only when its commit marker is clear, and requires read-only `e2fsck -f -n`
+to exit zero. `VINIX_MKE2FS` and `VINIX_E2FSCK` select the host utilities.
+Without `--vjfs`, it runs the plain-ext2 comparison: observed post-rename cuts
+leave allocated orphan inodes/blocks and fail the same strict filesystem check.
+No disk repair is performed. A guest compiled without interception must fail
+before its requested cut. Image creation refuses an existing output; export
+refuses source/destination identity aliases.
+
+For signed-service recovery, additionally compile the guest with
+`-d wine_cut_service`, including the repository/account modules on the V path,
+and add `--service` after `--vjfs` on the controller. Root setup locally signs,
+installs and upgrades marker packages, seeds the old prefix as UID 1000, and
+persists the configuration, trust/catalog metadata and both generations on
+VJFS. Each boot bind-mounts those trees at the normal package paths; the service
+uses no alternate root. The fixture checks that configuration, active state
+and private data have the persistent volume's device identity. After reboot,
+fresh `Service.wine_prefix_review()` admission must recover migration, retain
+the generation lease while live and release lease/reader coordination on close.
+The controller requires both fresh/cold signed-store markers and signed-service
+completion; an adapter-only guest cannot satisfy that mode. The packages contain
+marker bytes, so this does not execute Wine or establish Wine-version compatibility.
+
+For public-command recovery, run `wine-prefix-cli-cut-build.v ORIGINAL_MAIN.v
+FRESH_CLI_SOURCE` with `tools/packages/main.v` as the original. It copies that
+entry point byte-for-byte beside a test-only hook and records source hashes;
+existing build directories are refused. Compile the copied directory for the
+guest architecture with `-enable-globals` and the normal manual-free profile,
+using `-Dfsync=vinix_wine_cli_cut_fsync` at the final C compile. The dispatcher
+source remains unchanged; the resulting CLI is a test build with interception.
+Compile the guest with both `wine_cut_cli` and `wine_cut_service`, retaining
+its separate `vinix_wine_cut_fsync` alias, then append
+`--vjfs --service --cli COMPILED_CLI` to the controller arguments.
+
+The interrupted ordinary child closes its preliminary owner and execs the
+actual `wine-prefix-migrate` command. A tmpfs arm file activates the CLI hook
+only in that boot; the hook waits for a migration stage before counting syncs.
+After reboot, public review must first report the exact interrupted namespace:
+each old/current/missing target and its `replace`/`keep`/`create` operation,
+generation 2, the expected prior generation, runtime `wine` and version `2.0.0`.
+If old bindings remain, public additions must refuse. Neither command may
+change any builtin target, pending stage or private sentinel. Migration,
+repeated migration, public review and idempotent additions must then return exit
+zero and JSON with prior generation zero and all three exact current `keep`
+targets, retaining the same runtime version. Replies are retained in serial output.
+The fixture also invokes both write commands with generation 1 while generation
+2 is active, requiring refusal and unchanged interrupted state. Successful cold
+write replies use `--generation 2`; the interrupted warm migration retains the
+original unpinned command, covering both interfaces.
+Independent service admission, lease/reader probes and filesystem inspection
+still follow. CLI-specific markers reject a service-only guest, while a CLI
+compiled without interception is rejected for ending before the requested cut.
+
+Append `--all-syncs` after the selected mode's arguments to run all eight sync
+boundaries in this two-replacement/one-addition fixture. Points 1–3 bracket the
+first rename, 4–6 bracket the second, 7 follows the additions sync and 8 follows the final
+prefix-directory sync. The cold guest requires the exact count of replaced
+links, presence or absence of the addition, and exact pending stage or its
+absence before it invokes recovery. Points 7 and 8 cover completed filesystem
+writes whose command has not yet returned; public retry must remain idempotent.
+Each case uses a fresh disk and the same 120-second cap. Omitting this option
+retains the original three-case mode. This option works with the direct adapter,
+signed-service and public CLI modes; each still requires its matching guest build.
+
+For selected large-prefix cuts, compile the adapter guest with
+`-d wine_cut_scaled` and pass trailing `--scaled` instead of `--all-syncs`.
+This creates 740 old builtin links and one missing addition (741 selected rows),
+then cuts after the middle replacement's destination sync (1112), the last
+replacement's destination sync (2219), the additions sync (2221) and the final
+prefix-directory sync (2222). Cold inspection requires exactly 371 or 740
+replaced links, the expected addition state and no pending stage before fresh
+capture and idempotent recovery. The 32 MiB home, 4 MiB VJFS journal and
+120-second case limit remain unchanged. For signed-service scale, additionally
+compile with `-d wine_cut_service` and use `--vjfs --service --scaled`. The
+fixture signs, installs and upgrades all marker rows at the real package paths,
+then requires fresh public service admission, exact cold state, recovery and
+lease/reader coordination release. For scaled public-command checks, also compile
+the guest with `wine_cut_cli`, build the copied dispatcher with the current CLI
+cut hook, and use `--vjfs --service --cli COMPILED_CLI --scaled`. Migration,
+repetition and review must return JSON with all 741 exact current `keep` targets;
+the independent signed-service and lease/reader checks still follow.
+Optional trailing `--prepared` (after `--scaled`, in service or CLI mode) installs
+and verifies the signed baseline in one separate boot, capped at 120 seconds,
+then cleanly exports/checks it before cloning its disk for each cut. Each
+writer/recovery case still has its own 120-second two-boot cap and full signed
+admission, exact namespace and coordination checks. The template hash must remain
+unchanged. This separates baseline installation from migration timing; its
+preparation boot is additional work, and the original per-case installation mode
+remains available. It is not a claim that installation plus recovery fits one cap.
+It samples four boundaries, not all 2222 syncs or a real Wine payload upgrade.
+
+For a focused diagnostic, append `--point=N` last. The point must be a canonical
+member of the selected matrix (for example `--scaled --prepared --point=2222`);
+the default three-point matrix does not admit point 4 unless `--all-syncs` is set.
+The controller records `selection.json`, verifies it as an input and reports
+`FOCUSED PASS` separately from a full matrix pass. Compile the guest with
+`-d wine_cut_timing` for optional per-phase monotonic timestamps, then use
+`wine-prefix-powercut-timing.v SERIAL_LOG...` to report within-boot deltas. These
+guest timings are diagnostic; the host's case deadline remains authoritative.
+
+These tests qualify selected acknowledged-sync boundaries on journaled VJFS
+with QEMU writeback caching. Host storage caches survive the VM kill. They do
+not establish physical power-loss/torn-write handling, every interruption point
+or actual Wine execution compatibility. Signed-service and CLI admission are
+covered only by their explicit modes described above.
+
+The experimental `wine-native-check ... --owned-manager --migration-probe`
+requires x86_64 and attempts a real Win64 relaunch after explicit public-command
+migration to a newly installed generation of the same signed Wine payload.
+This is a generation-path relocation check, not a Wine version-upgrade check.
+The local x86 case passes migration of 741 builtin links, Win64 status 37,
+private-data preservation, process retirement and generation-lease release.
+The smaller `wine-prefix-migration-scale.v`
+probe can be built with `-d wine_scale_guest` for x86 PID1 execution and run with
+`wine-prefix-scale-check FRESH_WORK X86_KERNEL COMPILED_GUEST`. It drops to
+UID/GID 1000, migrates 741 one-byte assets and records resource-budget counters
+on refusal. Its 741-link migration and repetition now pass without budget
+denials in the retained 1 GiB guest. Both runners require actual completion;
+see the [acceptance report](../../tests/packages/wine-lease-supervision-plan.md#resource-bounded-migration-and-real-wine-relaunch-2026-11-14)
+and [earlier refusal checkpoint](../../tests/packages/wine-lease-supervision-plan.md#real-wine-migration-budget-refusal-2026-11-14).
+
+`wine-native-check ... --owned-manager --rollback-probe` extends that case through
+a real remove/rollback transition, a second explicit prefix migration and another
+Win64 relaunch. It requires status 37, preserved private data, retired runtime
+processes, a free restored-generation lease and a full public review after
+collection. The Wine payload stays unchanged: this tests package-generation
+rollback rather than compatibility between Wine versions. This longer mode has
+a 900-second guest bound; existing modes and per-command deadlines retain their
+established bounds.
+
+For a local macOS/APFS diagnostic without rebuilding a large signed image,
+`wine-rollback-check FRESH_WORK BASELINE_ISO ISO_SHA256 KERNEL KERNEL_SHA256 SYSROOT GCC_INSTALL`
+builds the same observer and patches only the original init member in a fresh
+copy-on-write image clone. It checks explicit image/kernel pins, the embedded
+kernel, parsed guest sources and complete logical-byte equality outside that
+member before and after execution. It reuses the pinned image's signed package
+state; it does not replace fresh signing/install qualification.
+`wine-rollback-refusal-check FRESH_WORK CONTROLLER [BASELINE_ISO ISO_SHA256]`
+checks early usage/path/pin refusals and, with an image, embedded-kernel mismatch
+before building a guest or changing an image.
+
+`wine-native-check --check-owned-build x86_64 PREPARED_BUILD` runs read-only
+ownership receipt admission before the full controller creates build/signing
+output. It checks the current runner-source hash, separate compiler ownership
+flag, marker/output binding and actual runner digest. Receipt files and their
+parent directories are opened from a captured prepared-directory descriptor
+without following symlinks. Mode JSON is capped at 8 KiB, outputs JSON at 1 MiB,
+compiler argv at 64 KiB/512 elements, and the ordinary runner file at 32 MiB.
+Only the producer's three mode fields are accepted. This checks ownership
+bindings; complete payload, producer, signing and guest checks remain required.
+The [receipt controls](../../tests/packages/wine-owned-receipt-check.v) take
+`FRESH_OUTPUT CONTROLLER V OWNED_PREPARED`, generate stale/non-production
+controller variants, and require exact exits and messages for refusals. See the
+[preflight report](../../tests/packages/wine-lease-supervision-plan.md#owned-build-receipt-preflight-2026-11-13).
+
+`pkgprotocol.decode_local_source_offer()` and
+`wineadapter.admit_local_source_offer()` support only format-1
+`local-qualification-only` evidence with `source_closure_complete: false`.
+The [bounded admission contract](../../tests/packages/local-source-evidence-check.md)
+covers strict metadata, at most 256 flat artifacts, 16 MiB per file and 64 MiB
+total, captured directory-relative opens, exact inventories and hashes, and
+required application/runtime notices. Reference URLs are recorded, not fetched.
+Callers own the decoded/admitted reply and retire it with repeatable `close()`.
+Admission does not freeze concurrent in-place writes: capture/recheck inputs
+before publication or use. It supplies no complete corresponding-source offer,
+redistribution permission or publisher enrollment. Wine/translation and graphical
+catalog acceptance remain open.
 
 ### Apple iOS ARM64 publisher profile
 
@@ -1837,7 +3372,8 @@ update to present these apps.
 It repeats current policy/trust/payload validation and holds the normal generation
 lease until the child exits. Root delegates through `launch_user`; the ordinary
 process gets `VINIX_WINDOW_PROTOCOL=1` alongside its normal SDK context. This mode
-does not unveil X11 sockets or grant Unix/TTY/display-device access. Documents
+does not unveil X11 sockets or add TTY/display-device access. The separate
+`process` grant still permits local Unix IPC. Documents
 still require declared `files` permission and ordinary-account accessibility.
 Do not combine this stream with terminal mode or shell commands.
 
@@ -1936,8 +3472,8 @@ package-manager operations: their IDs remain inside the broker's own namespace.
 payloads with SDK/V/musl notices for both targets, commits typed replacements and
 explicitly saves private data. [Text-entry qualification](../../tests/packages/window-input-check.md)
 records host codec/broker checks, repeated heap measurements and actual signed
-ordinary-account guest execution. This adds a bounded native interface; graphical
-foreign runtimes and full ordinary-user desktop login still need qualification.
+ordinary-account guest execution. This adds a bounded native interface; broader
+foreign runtime compatibility and complete installed login acceptance remain open.
 
 | Kind | Requirements |
 | --- | --- |
@@ -1982,12 +3518,18 @@ explicit qualified runner. Bundling libraries alone does not supply every Linux
 syscall, service, plugin/data search path or graphics API.
 
 The explicit environment includes `HOME`, `TMPDIR`, `WINEPREFIX`, `PATH`,
-`LD_LIBRARY_PATH`, `LANG`, and declared `DISPLAY`. Argument substitutions
+`LD_LIBRARY_PATH`, `LANG`, and, for hosted X11, the validated `DISPLAY` and
+`XAUTHORITY`. Argument substitutions
 `@APP@`, `@DATA@`, `@RUNTIME@` are literal paths, never shell evaluation. Supplied
 document paths follow those arguments. Apps receive read/execute payload/runtime
 access and write/create private-data access, including advisory file locking.
-`files` grants supplied documents, not the entire home; `network`, `process`,
-`display`, `audio` request corresponding sandbox promises/device or IPC paths.
+`files` grants supplied documents, not the entire home. `process` grants child
+creation (`proc`) and local Unix IPC (`unix`), including socket pairs and local
+RPC used by multiprocess applications. It adds no filesystem paths, network
+promises, display authority or devices. Pathname sockets remain subject to
+unveil; abstract Unix sockets have no filesystem path. `network` and `display`
+request their corresponding sandbox promises or IPC paths. `audio` selects the
+admitted PCM portal described below; it grants no raw sound-device path.
 Organization policy can refuse requests.
 See [actual enforcement limits](../sandbox/README.md).
 
@@ -2028,7 +3570,12 @@ remain alive while children use runtime files.
 
 Installed apps register automatically in Start and Quick Launch. A declared
 `associations` MIME type plus the `files` permission makes an app available in
-the shared Open With chooser. Documents are appended as literal arguments;
+the shared Open With chooser. Associations are bare `type/subtype` names, at
+most 128 ASCII bytes in total. Both components start with a letter or digit;
+remaining characters may also be `!#$&-^_.+`. Vendor names, structured suffixes
+and `x-scheme-handler/https` are supported. Parameters, whitespace, wildcards,
+backslashes and additional slashes are refused. Literal case is preserved.
+Documents are appended as literal arguments;
 install/upgrade never changes user defaults. Uninstall removes active handlers,
 with user preferences retained for rollback/reinstall. Desktop launches use a
 Software output/diagnostic window and the same `run` contract; terminal input
@@ -2037,8 +3584,32 @@ supplementary groups. An administrator may configure `launch_user` for the root
 desktop: the session runner drops credentials before re-executing the service,
 and the ordinary service rechecks trust and acquires its own generation lease.
 The chosen account cannot come from a package, an argument or an environment
-variable. This profile does not acquire the hardware seat; display/audio runtimes
-still require broker qualification. An ordinary caller uses its own identity.
+variable. This profile does not acquire the hardware seat. An ordinary caller
+uses its own identity. Display-capable foreign packages can use the
+[authenticated X11 bridge](../../tests/wine-host/README.md); audio and broader
+runtime compatibility remain separate qualification boundaries.
+
+For hosted X11, Software creates an exclusive 0700 surface beneath
+`/run/user/UID/vinix-hosted-x11/` and a 0600 `Xauthority` with a fresh kernel-random
+MIT cookie. Xvfb receives `-auth`; the launcher validates the authority and
+selected local display socket before granting those exact paths. The isolated
+account request uses format 2 only for `run`/`run-args` with a canonical local
+display and account-owned authority; format 1 retains its existing byte contract
+and clears ambient display variables. The authorization worker and isolated
+package CLI both revalidate the pair. Closing the hosted window reaps Xvfb and
+waits briefly for the launcher; it does not terminate a surviving package child,
+which keeps its generation lease until natural exit.
+
+The [native Software interaction check](../../tests/software-hosted-x11/README.md)
+qualifies visible Launch and pointer input against a real signed Xlib client on
+both installed targets. Actual framebuffer colors distinguish initial painting
+from ButtonPress repaint. Window close must reap the bridge and Xvfb and remove
+the private authority/socket while the deliberately surviving child retains its
+lease; natural child exit and actual reap must release it. The check retains
+four screenshots and forty altered-evidence refusals per target, plus independent
+guest-shutdown/QEMU-exit records. Its application is preinstalled from a local
+test publisher and its ordinary session starts directly. It does not establish
+acquisition, arbitrary foreign runtime compatibility or production enrollment.
 
 Ordinary login sessions retain their account memberships. If the package CLI
 finds supplementary groups, every launch mode automatically uses the fixed
@@ -2084,8 +3655,51 @@ the application starts. Correcting the entry permits retry with existing content
 retained. See [launch-data qualification](../../tests/packages/launch-data-check.md).
 
 The built-in `NativeApp` V interface and VAPP version 11 remain internal desktop
-contracts. Third-party ui2 clients need compositor adapter qualification. Importing
+contracts. Third-party ui clients need compositor adapter qualification. Importing
 `desktop/app_process.v` is not a supported standalone UI SDK protocol.
+
+### PCM audio interface
+
+Signed applications requesting `audio` can use `tools.packages.audiopcm` for
+output-only S16LE stereo PCM at 48 kHz. Organization policy must also allow the
+permission. Each nonempty write contains complete four-byte stereo frames and
+at most 4096 bytes. The client waits for the worker's acknowledgement before
+returning; `drain()` sends a zero-length frame and waits for hardware drain.
+
+```v
+import tools.packages.audiopcm
+
+fn play(chunk []u8) ! {
+    mut output := audiopcm.connect()!
+    defer { output.close() }
+    output.write(chunk)!
+    output.drain()!
+}
+```
+
+The normal ordinary-account launch creates a fresh private socket while holding
+the selected signed generation lease. The account service checks the active
+seat, immutable cached kernel login labels, and the exact worker/socket identity,
+then passes a one-use authenticated bootstrap to the isolated launcher. Package
+ID, generation and canonical manifest digest bind the stream. Applications use
+`connect()` rather than constructing environment authority or opening `/dev/dsp`.
+An unsupported `SO_PEERLOGIN` kernel, missing permission, direct already-isolated
+launch or manually supplied ambient endpoint refuses admission.
+
+`Client.close()` is idempotent. Invalid local chunks return an error; transport
+or refusal errors close that client. The portal serves one client stream at a
+time and retires its worker and recorded endpoint before releasing the launch
+lease. It supplies no mixing, recording, ALSA/Pulse compatibility or Wine audio
+translation. Socket waits and nonblocking DSP retries have five-second deadlines
+and observe the caller lease. Handled signals interrupting a socket wait consume
+time from its original deadline. Hardware drain and final close retain the
+driver's interruption semantics. Stalled hardware is not qualified. A forced
+startup kill before endpoint identity capture can leave a private nonce socket.
+
+The [52 host checks](../../tests/packages/audio-portal-host-check.md) cover
+authority, framing, refusal, allocation ownership and production C generation
+for both targets. Actual device playback, seat switching and launch cleanup
+remain separate native qualification gates.
 
 ### Personal data cleanup
 
@@ -2324,11 +3938,19 @@ paged and removed, and an unfinished file entry must be added or cleared before
 launch. **Working folder: private app data** is the default in this form; its
 relative outputs are saved under the ordinary account's
 `~/.local/share/vinix-apps/ID`. Choose **installed app** for apps needing their
-packaged assets as the working folder. **Run** shows captured diagnostics;
-**Run in Terminal** transfers the exact vector to Software's PTY. Input, grants
+packaged assets as the working folder. **Run** opens installed display apps
+through the private authenticated X11 session and captures diagnostics for
+other apps. The display route is frozen from the installed permissions when
+the form opens; update candidates cannot select it. **Run in Terminal**
+transfers the exact vector to Software's PTY. Input, grants
 and working-folder choice cannot change while a worker is active. Returning to
 the catalog or closing clears the draft; failed batch execution retains it for
 correction. The service performs the actual file/access/trust/policy checks.
+The [hosted Launch options checks](../../tests/packages/software-hosted-options-check.md)
+cover literal forwarding and refusal in production, sanitizer and allocation
+builds; [both target builds](../../tests/packages/section14-target-build.md)
+also cross-link the compositor and actual bridge. Native guest interaction is
+qualified separately.
 
 Compact Software views retain Back, status and failure access. Editor and
 launch controls appear in the full form; resize preserves arguments, explicit
@@ -2463,6 +4085,12 @@ offline enrollment. `repo-revoke ID` disables that publisher without fetching
 metadata or deleting installed payloads/personal data; uninstall remains available.
 Key replacement also revokes launch/rollback trust for old-key installations.
 
+V callers own the configuration returned by `pkgcore.load_config()`,
+`enroll_repository()`, `revoke_repository()` and the reviewed apply variants.
+Call `Config.close()` when finished. It releases the returned identities and
+policy fields. Caller-assembled configurations still follow the lifetimes of
+their source fields.
+
 `--json repo-list` emits `{format:1,architecture,repositories,history}`.
 Repositories contain `{id,url,public_key}`; history contains
 `{id,public_key,sequence,index_sha256}` for enrolled, revoked and replaced keys.
@@ -2522,11 +4150,31 @@ they expose no confirmation and preserve URL paging/review state across resize.
 An idle Escape blurs the editor first, then returns to Software. See
 [navigation checks](../../tests/packages/software-repository-navigation-check.md).
 
+Idle compact repository forms from 180×130 also offer **Reload list**, including
+after stopped, failed or invalid reads. Reload preserves the entered ID, URL,
+key and previous valid list. Optional diagnostics require a complete row and
+status space. At 180×220, **Browse repositories** pages through configured
+identities and opens the compact administrator prompt for a selected refresh.
+The request uses the displayed identity fingerprint and preserves the
+repository editor's entered values. At widths of 320 pixels or more,
+**Go offline** is available beside **Reload list**. See
+[compact recovery checks](../../tests/packages/software-repository-recovery-check.md).
+
 The lightweight [`pkgprotocol` repository module](pkgprotocol/repositories.v)
 provides bounded `decode_repositories`, `decode_repository_review`, input/response
 validation and explicit `close()` methods for consumers with manual memory
 management. Status has at most 4096 repository/history records and encoded
 responses are bounded to 8 MiB. Unknown formats and incomplete intents fail closed.
+
+`pkgprotocol.valid_repository_url(url)` is the shared borrowed syntax check for
+service configuration and repository proposals. HTTPS bases require a nonempty
+authority, balanced nonempty host brackets, complete `%HH` escapes and an optional
+decimal port in 0..65535. Credentials, whitespace, backslashes, queries and
+fragments refuse; host resolution and certificate verification occur during
+acquisition. HTTPS bases are bounded to 4096 bytes. Literal `file:///` paths keep
+their 1024-byte suffix limit, reject empty/dot/parent components and preserve
+spaces, percent signs and Unicode without decoding. The check never normalizes
+the accepted identity. See [URL agreement checks](../../tests/packages/repository-url-check.md).
 
 V callers of `pkgcore.repository_configuration(root)` receive independently
 owned architecture/repository fields. Call `RepositoryConfiguration.close()`
@@ -2656,6 +4304,12 @@ row per line. Consumers ignore additional fields and reject unknown formats.
 Success is exit 0; failures are nonzero with stderr diagnostics. Human progress
 text is not a machine protocol.
 
+`view`, `updates`, `status`, `list` and `verify` take no operands; `info` requires
+exactly one package ID. Operand-count errors are reported before configuration
+or state reads, after global option parsing. `verify` checks the complete
+installed closure. `search` continues to accept multiple literal query words.
+See [CLI operand checks](../../tests/packages/observation-arity-check.md).
+
 V clients receive independently owned snapshots from `Service.state()` and
 `Service.verify()`, including the fresh empty state. Retire each result with
 `State.close()`; repeated close of the same owner is harmless. Configuration and
@@ -2680,8 +4334,12 @@ retire on success or refusal. See
 HTTPS request arguments and Range-fallback messages also retire on completion
 or refusal. Repeated public fetch, signed refresh and install operations against
 local TLS retain zero scoped V request/reply storage while preserving certificate,
-redirect, size, resume and activation checks. Curl/OpenSSL process memory and
-guest TLS are separate boundaries. See
+redirect, size, resume and activation checks. The
+[native TLS qualification](../../tests/packages/https-runtime-check.md) repeats
+these public calls using real target curl/OpenSSL on both architectures,
+including retrying an interrupted transfer from its exact retained prefix.
+Curl/OpenSSL process memory remains outside the scoped parent allocation
+measurement. See
 [HTTPS ownership qualification](../../tests/packages/https-owner-check.md).
 Internal activation states, low-level fresh `read_state` values and caller-built
 states can borrow metadata and retain their existing lifetimes. Public preview
@@ -2794,17 +4452,19 @@ Every projected field is explicit, typed and unique, including escaped key
 spellings. Empty strings/arrays remain explicit; null, malformed Unicode,
 trailing input, duplicate package IDs and fractional/overflowing generation
 numbers are refused. Bounds are 8 MiB, 4096 packages, five permissions and 128
-MIME associations per package, with the existing ID/text limits. Other stored
-state fields are syntax-checked with at most 32 extension nesting levels and
+MIME associations per package, with the existing ID/text limits.
+Association names follow the same bare MIME grammar and 128-byte total limit
+used for package manifests; JSON escapes are decoded before validation.
+Other stored state fields are syntax-checked with at most 32 extension nesting levels and
 retired without building a payload/provenance tree. Partial input releases its
 owned fields and arrays on refusal. The compositor also requires a canonical
 positive u64 activation target and matching snapshot generation/architecture.
 The package service remains authoritative for complete state, trust, policy and
 launch admission. See [registration qualification](../../tests/packages/registration-check.md).
 
-For live operation progress, pass `--progress` to `update`, `install`, `remove`,
-`upgrade`, `repair`, `apply`, `deploy`, `deployment-apply`, `rollback`, `verify`,
-`mirror` or `mirror-apply`. Health supports a separate stderr channel described
+For live operation progress, pass `--progress` to `update`, `update-media`, `install`, `remove`,
+`upgrade`, `repair`, `apply`, `deploy`, `deployment-apply`, `deployment-add-apply`,
+`rollback`, `verify`, `mirror` or `mirror-apply`. Health supports a separate stderr channel described
 below. Other progress commands refuse `--json`. Ordinary human output/diagnostics are retained;
 presentation records occupy complete stdout lines prefixed by
 `VINIX-PACKAGE-PROGRESS ` followed by a format-1 JSON object. The producer flushes
@@ -3127,6 +4787,23 @@ architecture and uniqueness, then authenticates catalog provenance and policy.
 Decoding alone grants no trust or deployment authority. See
 [decoder qualification](../../tests/packages/deployment-decoder-check.md).
 
+Use `DeploymentDocument.encode() !string` to write the exact schema for its
+declared format. Format 1 emits only `format`, `architecture` and `packages` and
+refuses nonempty pins; format 2 also emits `locked`, including an empty array,
+with all seven pin fields and the full `u64` sequence range. A general struct
+JSON encoder would add `locked` to format 1 and produce a refused document.
+
+The method borrows every input field and returns owned UTF-8 JSON without a
+trailing newline, preserving array order. It checks supported format, UTF-8,
+the decoder's field/count limits and the fully escaped 8 MiB output limit in
+normal and production builds. It does not sort, deduplicate or establish semantic
+authority; service identity, version, closure, provenance, policy and confirmation
+checks still apply. Do not close a caller-assembled document containing borrowed
+fields. See [the wire API](DEPLOYMENT.md) for ownership examples, measured
+encode/decode/refusal cycles, sanitizer checks, real normal/production CLI
+admission without state mutation, and both target consumer builds. That host
+qualification does not boot a target guest or claim a hermetic toolchain.
+
 The metadata digest is SHA-256 of SDK-1 JSON encoding of the complete `Package`
 struct, plus a terminating LF. Fields follow the order in [`model.v`](pkgcore/model.v),
 including empty/default fields; files sort by path, dependencies by ID,
@@ -3189,8 +4866,10 @@ destination is a literal absolute or relative path in the caller's filesystem;
 `--root` selects only the installed package store, not the export location.
 Parents must already exist. Paths are nonempty printable UTF-8 up to 4096 bytes.
 
-Publication captures an ordinary parent descriptor without following a final
-parent symlink, creates an exclusive random 0600 sibling temporary, handles short
+The snapshot captures an ordinary output parent descriptor before reading
+installed state. It refuses a final parent symlink or a replacement directory
+and preserves the literal destination in its receipt. Publication uses that
+descriptor to create an exclusive random 0600 sibling temporary, handles short
 and interrupted writes, sets 0644, flushes the file and atomically renames it with
 exclusive creation. Existing ordinary/special files, dangling aliases and
 directories fail before writing; destinations created during capture/write also
@@ -3238,15 +4917,23 @@ or receipt as authorization. Diagnostics retain postpublication failures; no
 automatic retry or overwrite is attempted. See
 [Software save qualification](../../tests/packages/software-deployment-save-check.md).
 
+The compact Save form retains the literal filename field and Save action from
+320×240 upward, along with status and idle failure access. While the writer is
+active, input, navigation and closing remain guarded until the child exits.
+Smaller windows show status and idle Back/failure controls and ask to enlarge
+for details; they preserve the draft and accepted receipt. See the
+[compact Save checks](../../tests/packages/software-snapshot-compact-check.md).
+
 For a nonempty receipt, Software's **Export offline…** action transfers owned
 copies of the captured filename and saved bytes' SHA-256 into an exact locked
 export intent, retires the receipt, and clears the destination field. It invokes
 no service until the user chooses a new directory and requests review. Source
 and scope controls are fixed for this flow; mutable form storage cannot redirect
-the captured filename. `mirror-deployment-review` must return that source and
-the saved digest as well as the requested destination. A mismatch closes the
-decoded review before exposing confirmation, retains the source pin for retry,
-and explains that a new snapshot is needed after source changes.
+the captured filename. Software supplies the saved digest to
+`mirror-deployment-review`, which checks the source bytes before resolving the
+export. Software also checks the source, digest, and destination in the reply
+before exposing confirmation. It retains the source pin on refusal and passes
+it again alongside the fingerprint at administrator-approved apply.
 
 The existing path/digest disclosure, authenticated package/license review,
 administrator confirmation, stale-input admission and atomic mirror publication
@@ -3560,6 +5247,18 @@ replaced buffers under `-gc none`; presentation instances own their fields and
 must be `.close()`d. Input policy files still use the service’s authoring contract,
 which accepts arbitrary list order and canonicalizes it for review.
 
+Use `pkgprotocol.PolicyDocument.encode() !string` to author that complete
+format-1 policy file, including every setting and both pin range endpoints.
+It borrows caller fields, preserves list order and returns owned JSON without
+a trailing newline. Format, UTF-8, field/count and escaped 8 MiB limits remain
+enabled in production. Semantic validation, sorting and approval stay in the
+service. Do not close a caller-assembled document containing borrowed fields;
+decoded documents own their fields and must be closed. The
+[policy writer check](../../tests/packages/policy-writer-check.md) covers exact
+schema/ownership, repeated zero-retention cycles, sanitizers, actual normal and
+production CLI review acceptance/refusal with unchanged state, and both target
+consumer builds. It does not qualify target execution or policy apply.
+
 Software’s **Deployment → Organization policy** workflow freezes the literal
 path and complete review, discloses all previous/proposed settings and installed
 effects, and sends `policy-apply FINGERPRINT FILE` without a shell or progress
@@ -3591,6 +5290,12 @@ before submission. The subsequent read-only reload can be stopped without
 discarding the saved result. Existing progress frames are displayed when
 emitted; command arguments and administrator transport are unchanged. See
 [navigation checks](../../tests/packages/software-policy-navigation-check.md).
+
+When a compact policy read is stopped, fails or returns invalid output, an idle
+window from 180×130 offers **Reload policy** and preserves the literal filename.
+Smaller windows preserve the draft until enlarged. Reload, diagnostics and
+progress require enough room to avoid overlapping status or controls. See
+[compact recovery checks](../../tests/packages/software-policy-recovery-check.md).
 
 `mirror-review NEW_DIRECTORY ID...` emits a format-1
 [`pkgprotocol.MirrorReview`](pkgprotocol/mirror.v) envelope. Every envelope field
@@ -3630,9 +5335,11 @@ Controlled ancestors and stable administrative inputs remain required. See
 [mirror admission qualification](../../tests/packages/mirror-admission-check.md).
 
 For a locked organization deployment use
-`mirror-deployment-review NEW_DIRECTORY LOCK.json`, followed by
-`mirror-deployment-apply FINGERPRINT NEW_DIRECTORY LOCK.json`. The lock must be
-nonempty format 2; format-1 root lists do not pin a reproducible closure.
+`mirror-deployment-review NEW_DIRECTORY LOCK.json [EXPECTED_SHA256]`, followed by
+`mirror-deployment-apply FINGERPRINT NEW_DIRECTORY LOCK.json [EXPECTED_SHA256]`.
+Supply a trusted digest on both commands to check the exact captured bytes
+before decoding or resolving the deployment. The lock must use nonempty
+format 2 to pin a reproducible closure.
 The format-1 `DeploymentMirrorReview` envelope requires `format`, literal
 `deployment` filename, `deployment_sha256` and a nested `mirror` with all fields
 of `MirrorReview`. The nested rows describe the exact authenticated versions,
@@ -3651,9 +5358,10 @@ keys, refresh local indexes and review/apply the copied lock; the document grant
 no new trust or license acceptance. Expiry and replay floors remain enforced.
 This export preserves installed state and supports `--progress` on apply.
 
-V clients use `Service.review_deployment_mirror`, `Service.apply_deployment_mirror`
-and `pkgprotocol.decode_deployment_mirror_review`. Produced/decoded envelopes own
-their presentation fields; `.close()` retires nested mirror/row storage too.
+V clients use `Service.review_deployment_mirror`, `Service.apply_deployment_mirror`,
+their `_with_digest` variants, and `pkgprotocol.decode_deployment_mirror_review`.
+Returned and decoded envelopes own their presentation fields. `.close()` also
+retires the nested mirror and package rows.
 Catalog mirrors and Software's existing export action continue to resolve current
 catalog versions; choose the deployment-specific commands for exact lock media.
 

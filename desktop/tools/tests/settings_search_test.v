@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module main
 
-import ui2
+import ui
 
 __global settings_search_device_reads = 0
 
@@ -19,7 +20,7 @@ fn settings_search_has_result(a &SettingsApp, title string) bool {
 	return false
 }
 
-fn settings_search_contains(root &ui2.Element, id string) bool {
+fn settings_search_contains(root &ui.Element, id string) bool {
 	if root.id == id { return true }
 	for child in root.children {
 		if settings_search_contains(unsafe { &child }, id) { return true }
@@ -105,7 +106,7 @@ fn test_settings_search_opens_real_controls_without_mutating_hidden_preferences_
 	app.key_input('\x06')
 	app.paste_input('brightness')
 	begin_frame_elements()
-	tree := app.build(ui2.rect(0, 0, 620, 376))!
+	tree := app.build(ui.rect(0, 0, 620, 376))!
 	assert settings_search_contains(unsafe { &tree }, 'settings.search.result.0')
 	assert !settings_search_contains(unsafe { &tree }, settings_brightness_actions[0])
 	free_tree(tree)
@@ -204,7 +205,7 @@ fn test_settings_search_fragmented_navigation_paging_and_resize_keep_selection_v
 	app.key_input('\x06')
 	app.paste_input('a')
 	begin_frame_elements()
-	first := app.build(ui2.rect(0, 0, 620, 300))!
+	first := app.build(ui.rect(0, 0, 620, 300))!
 	free_tree(first)
 	assert app.search_count > app.search_rows
 	app.key_input('\x1b')
@@ -217,7 +218,7 @@ fn test_settings_search_fragmented_navigation_paging_and_resize_keep_selection_v
 	for _ in 0 .. settings_search_entries.len { app.key_input('\x1b[B') }
 	assert app.search_selected == app.search_count - 1
 	begin_frame_elements()
-	wide := app.build(ui2.rect(0, 0, 900, 700))!
+	wide := app.build(ui.rect(0, 0, 900, 700))!
 	free_tree(wide)
 	assert app.search_selected >= app.search_page && app.search_selected < app.search_page + app.search_rows
 	app.handle('settings.search.previous')!
@@ -245,7 +246,7 @@ fn test_settings_search_escape_expires_and_clear_or_category_returns_to_controls
 	app.key_input('\x06')
 	app.paste_input('not found')
 	begin_frame_elements()
-	empty := app.build(ui2.rect(0, 0, 620, 376))!
+	empty := app.build(ui.rect(0, 0, 620, 376))!
 	assert settings_search_contains(unsafe { &empty }, 'settings.search.empty')
 	free_tree(empty)
 	app.handle('settings.search.clear')!
@@ -274,7 +275,7 @@ fn test_settings_search_language_changes_recompute_results_before_render_or_sele
 	assert app.search_count > 0
 	set_desktop_language(.ru)
 	begin_frame_elements()
-	tree := app.build(ui2.rect(0, 0, 620, 376))!
+	tree := app.build(ui.rect(0, 0, 620, 376))!
 	assert app.search_count == 0 && settings_search_contains(unsafe { &tree }, 'settings.search.empty')
 	free_tree(tree)
 	app.handle('settings.search.result.0')!
@@ -298,24 +299,80 @@ fn test_settings_search_sidebar_fits_default_content_and_keeps_pane_control_ids(
 		}
 	}
 	begin_frame_elements()
-	tree := app.build(ui2.rect(0, 0, 620, 376))!
+	tree := app.build(ui.rect(0, 0, 620, 376))!
 	assert settings_search_contains(unsafe { &tree }, 'settings.search.field')
 	assert settings_search_contains(unsafe { &tree }, 'settings.side.0')
 	field := tree.children[0].children[0]
 	assert field.children[1].text == tr('settings.search.placeholder')
 	assert field.box.bg == body_rule
 	assert tree.children[0].children.last().frame.y + tree.children[0].children.last().frame.height <= 376
-	assert tree.children[2].frame.x == 133 && tree.children[2].frame.y == 0
+	assert tree.children[2].frame.x == settings_sidebar_span(620) + 1 && tree.children[2].frame.y == 0
 	free_tree(tree)
 	app.handle('settings.search.field')!
 	app.paste_input('brightness')
 	for theme in [ThemeKind.default_, ThemeKind.macos]! {
 		desktop.settings.theme = theme
 		begin_frame_elements()
-		search := app.build(ui2.rect(0, 0, 620, 376))!
+		search := app.build(ui.rect(0, 0, 620, 376))!
 		focused := search.children[0].children[0]
 		assert focused.children[1].kind == .label && focused.children[1].text == 'brightness'
 		assert focused.box.bg == app_accent
 		free_tree(search)
 	}
+}
+
+fn test_settings_sidebar_scrolls_to_the_last_category_and_keeps_search_pinned() ! {
+	set_desktop_language(.en)
+	mut app := SettingsApp{}
+	defer { app.close_app() }
+	width := 620
+	height := 376
+	size := ui.rect(0, 0, f64(width), f64(height))
+	last := settings_category_actions[settings_categories.index(.gestures)]
+	first := settings_category_actions[settings_categories.index(.appearance)]
+	begin_frame_elements()
+	initial := app.build(size)!
+	assert settings_search_contains(unsafe { &initial }, first)
+	assert !settings_search_contains(unsafe { &initial }, last)
+	assert !settings_search_contains(unsafe { &initial }, 'settings.categories.previous')
+	assert !settings_search_contains(unsafe { &initial }, 'settings.categories.next')
+	field := initial.children[0].children[0].frame
+	free_tree(initial)
+
+	app.pointer_event(.scroll, .no_button, -1, settings_sidebar_span(width) + 10, 80, width, height)
+	assert app.category_offset == 0
+	app.pointer_event(.scroll, .no_button, -1, 30, 80, width, height)
+	assert app.category_offset > 0 && app.category_offset < settings_category_visible_rows(height)
+	app.pointer_event(.scroll, .no_button, -100, 30, 80, width, height)
+	begin_frame_elements()
+	bottom := app.build(size)!
+	assert settings_search_contains(unsafe { &bottom }, last)
+	assert !settings_search_contains(unsafe { &bottom }, first)
+	assert bottom.children[0].children[0].frame == field
+	assert app.category == .appearance
+	free_tree(bottom)
+
+	x := settings_sidebar_span(width) - 4
+	app.pointer_event(.down, .left, 0, x, height - 4, width, height)
+	assert app.pointer_moves_matter()
+	app.pointer_event(.move, .no_button, 0, x, settings_category_top, width, height)
+	app.pointer_event(.up, .left, 0, x, settings_category_top, width, height)
+	assert app.category_offset == 0 && !app.pointer_moves_matter()
+
+	app.key_input('\x06')
+	app.paste_input('Gestures & corners')
+	assert app.search_count > 0
+	app.open_search_result(0)
+	assert app.category == .gestures
+	begin_frame_elements()
+	revealed := app.build(size)!
+	assert settings_search_contains(unsafe { &revealed }, last)
+	free_tree(revealed)
+
+	begin_frame_elements()
+	tall := app.build(ui.rect(0, 0, f64(width), 900))!
+	assert settings_search_contains(unsafe { &tall }, first)
+	assert settings_search_contains(unsafe { &tall }, last)
+	assert !settings_search_contains(unsafe { &tall }, 'settings.categories.scrollbar')
+	free_tree(tall)
 }

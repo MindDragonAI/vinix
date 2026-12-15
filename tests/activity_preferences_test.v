@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import os
-import ui2
-
-fn C.mkfifo(path &char, mode u32) int
+import ui
 
 fn activity_preferences_test_home(suffix string) string {
 	pid := C.getpid().str()
@@ -18,7 +17,7 @@ fn activity_preferences_test_home(suffix string) string {
 
 fn activity_preferences_test_file(home string) string { return '${home}/${activity_preferences_filename}' }
 
-fn activity_preferences_test_find(root ui2.Element, id string) ?ui2.Element {
+fn activity_preferences_test_find(root ui.Element, id string) ?ui.Element {
 	if root.id == id { return root }
 	for child in root.children {
 		if found := activity_preferences_test_find(child, id) { return found }
@@ -27,10 +26,10 @@ fn activity_preferences_test_find(root ui2.Element, id string) ?ui2.Element {
 }
 
 fn test_activity_preferences_roundtrip_uses_stable_names_and_validates_all_choices() {
-	for sort in [ActivitySort.cpu, .memory, .name, .pid, .ppid, .threads, .cpu_time, .user, .state]! {
+	for sort in activity_columns_order {
 		for filter in [ActivityFilter.all, .applications, .user, .active, .system, .inactive, .other_users]! {
 			p := ActivityViewPreferences{sort: sort, descending: false, filter: filter, hierarchy: true,
-				columns: 511, interval_ms: 5000, view: .resources, resource_tab: .network}
+				columns: activity_all_columns, interval_ms: 5000, view: .resources, resource_tab: .network}
 			encoded := activity_encode_view_preferences(p) or { panic('valid settings rejected') }
 			decoded := activity_parse_view_preferences(encoded) or { panic('saved settings rejected') }
 			assert decoded == p
@@ -39,7 +38,7 @@ fn test_activity_preferences_roundtrip_uses_stable_names_and_validates_all_choic
 		}
 	}
 	for interval in [i64(500), 1000, 2000, 5000]! {
-		for view in [ActivityView.processes, .resources, .gpu, .energy, .startup]! {
+		for view in [ActivityView.processes, .resources, .gpu, .energy, .startup, .groups]! {
 			p := ActivityViewPreferences{interval_ms: interval, view: view}
 			text := activity_encode_view_preferences(p) or { panic('valid view rejected') }
 			assert (activity_parse_view_preferences(text) or { panic('valid view parse failed') }) == p
@@ -49,13 +48,13 @@ fn test_activity_preferences_roundtrip_uses_stable_names_and_validates_all_choic
 }
 
 fn test_activity_preferences_damaged_partial_duplicate_and_unsafe_values_are_atomic() {
-	valid := activity_encode_view_preferences(ActivityViewPreferences{}) or { panic('default encoding failed') }
+	valid := activity_encode_view_preferences(ActivityViewPreferences{columns: 15}) or { panic('encoding failed') }
 	defer { unsafe { valid.free() } }
 	for pair in [
-		['version=1', 'version=2']!, ['sort=cpu', 'sort=bogus']!,
+		['version=2', 'version=3']!, ['sort=cpu', 'sort=bogus']!,
 		['descending=1', 'descending=true']!, ['filter=all', 'filter=selected']!,
 		['tree=0', 'tree=-1']!, ['columns=15', 'columns=0']!,
-		['columns=15', 'columns=512']!, ['columns=15', 'columns=14']!,
+		['columns=15', 'columns=2049']!, ['columns=15', 'columns=14']!,
 		['columns=15', 'columns=99999999999999999999']!,
 		['interval_ms=1000', 'interval_ms=0']!, ['interval_ms=1000', 'interval_ms=1000junk']!,
 		['view=processes', 'view=unknown']!, ['resource_tab=cpu', 'resource_tab=gpu']!,
@@ -67,7 +66,7 @@ fn test_activity_preferences_damaged_partial_duplicate_and_unsafe_values_are_ato
 	for bad in ['version=1\n', 'sort=cpu\n', 'version=1\x00', 'unparseable\n']! {
 		assert activity_parse_view_preferences(bad) == none
 	}
-	for suffix in ['sort=cpu\n', 'version=1\n', 'future_semantics=1\n']! {
+	for suffix in ['sort=cpu\n', 'version=2\n', 'future_semantics=1\n']! {
 		bad := valid + suffix
 		assert activity_parse_view_preferences(bad) == none
 		unsafe { bad.free() }
@@ -76,11 +75,19 @@ fn test_activity_preferences_damaged_partial_duplicate_and_unsafe_values_are_ato
 	assert activity_parse_view_preferences(oversized) == none
 	unsafe { oversized.free() }
 	crlf := valid.replace('\n', '\r\n')
-	assert (activity_parse_view_preferences(crlf) or { panic('CRLF parse failed') }) == ActivityViewPreferences{}
+	assert (activity_parse_view_preferences(crlf) or { panic('CRLF parse failed') }).columns == 15
 	unsafe { crlf.free() }
 	assert activity_encode_view_preferences(ActivityViewPreferences{columns: 0}) == none
 	invalid_sort := activity_preference_number('99') or { panic('number parse failed') }
 	assert activity_encode_view_preferences(ActivityViewPreferences{sort: unsafe { ActivitySort(invalid_sort) }}) == none
+}
+
+fn test_activity_preferences_migrate_legacy_columns() {
+	legacy := 'version=1\nsort=cpu\ndescending=1\nfilter=all\ntree=0\ncolumns=15\ninterval_ms=1000\nview=processes\nresource_tab=cpu\n'
+	assert (activity_parse_view_preferences(legacy) or { panic('legacy settings rejected') }).columns == activity_default_columns
+	custom := legacy.replace('columns=15', 'columns=33')
+	defer { unsafe { custom.free() } }
+	assert (activity_parse_view_preferences(custom) or { panic('legacy settings rejected') }).columns == 33 | activity_gpu_columns
 }
 
 fn test_activity_preferences_native_actions_restore_registered_user_view_and_sort_behavior() {
@@ -99,7 +106,7 @@ fn test_activity_preferences_native_actions_restore_registered_user_view_and_sor
 	expected := app.view_preferences()
 	assert expected.sort == .name && expected.descending
 	assert expected.filter == .applications && expected.hierarchy
-	assert expected.columns == u32(15 | 16 | 256) && expected.interval_ms == 2000
+	assert expected.columns == activity_default_columns | u32(16 | 256) && expected.interval_ms == 2000
 	assert expected.view == .resources && expected.resource_tab == .network
 	fd := app.preferences.home_fd
 	app.close_app()
@@ -111,7 +118,7 @@ fn test_activity_preferences_native_actions_restore_registered_user_view_and_sor
 	assert !reopened.monitor.paused && reopened.monitor.selected_pid == 0
 	assert !reopened.search_focused && reopened.monitor.query.len == 0
 	begin_frame_elements()
-	tree := reopened.build(ui2.rect(0, 0, 900, 540))!
+	tree := reopened.build(ui.rect(0, 0, 900, 540))!
 	assert activity_preferences_test_find(tree, 'activity.resources') != none
 	assert activity_preferences_test_find(tree, 'activity.resources.network') != none
 	free_tree(tree)
@@ -126,7 +133,7 @@ fn test_activity_preferences_native_actions_restore_registered_user_view_and_sor
 	assert reopened.monitor.visible.len == 1
 	assert reopened.monitor.rows[reopened.monitor.visible[0].index].pid == 900001
 	begin_frame_elements()
-	process_tree := reopened.build(ui2.rect(0, 0, 900, 540))!
+	process_tree := reopened.build(ui.rect(0, 0, 900, 540))!
 	assert activity_preferences_test_find(process_tree, 'activity.sort.ppid') != none
 	assert activity_preferences_test_find(process_tree, 'activity.sort.state') != none
 	free_tree(process_tree)
@@ -194,7 +201,7 @@ fn test_activity_preferences_damaged_records_remain_untouched_while_live_view_ca
 		app.handle(activity_action_tree)!
 		assert app.monitor.hierarchy
 		begin_frame_elements()
-		tree := app.build(ui2.rect(0, 0, 900, 540))!
+		tree := app.build(ui.rect(0, 0, 900, 540))!
 		// Check the actual footer warns rather than only the model flag.
 		mut found := false
 		for child in tree.children { if child.text == tr('activity.preferences.read_failed') { found = true } }
@@ -202,7 +209,7 @@ fn test_activity_preferences_damaged_records_remain_untouched_while_live_view_ca
 		free_tree(tree)
 		app.handle('activity.view.resources')!
 		begin_frame_elements()
-		pane := app.build(ui2.rect(0, 0, 900, 540))!
+		pane := app.build(ui.rect(0, 0, 900, 540))!
 		assert activity_preferences_test_find(pane, 'activity.preferences.warning') != none
 		free_tree(pane)
 		app.close_app()

@@ -1,41 +1,40 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Stage QEMU user-mode x86 translation and optional Win64/Win32 Wine runtimes
 # for Vinix/aarch64. All runtimes use Alpine 3.21's musl ABI.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD_DIR="${VINIX_X86_64_BUILD_DIR:-$SCRIPT_DIR/build-aarch64-x86-translation}"
-DOWNLOADS="$BUILD_DIR/downloads"
-STAGING="$BUILD_DIR/staging"
-X86_ROOT="$STAGING/usr/libexec/vinix-x86_64/root"
-I386_ROOT="$STAGING/usr/libexec/vinix-i386/root"
 OFFICE2010_MEDIA="${VINIX_OFFICE2010_MEDIA:-}"
 OFFICE2010_PREFIX="${VINIX_OFFICE2010_PREFIX:-}"
 WORD2013_MEDIA="${VINIX_WORD2013_MEDIA:-}"
 WORD2013_PREFIX="${VINIX_WORD2013_PREFIX:-}"
 
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine/v3.21}"
-NATIVE_ARCH=aarch64
-GUEST_ARCH=x86_64
-GUEST32_ARCH=x86
 WITH_WINE=1
+HOST_ARCH=aarch64
 
-case "${1:-}" in
-    "") ;;
-    --translator-only) WITH_WINE=0 ;;
-    --help|-h)
-        echo "usage: $0 [--translator-only]"
-        echo "  default: stage the x86-64/i386 translators, Wine and Calculator"
-        echo "  --translator-only: omit Wine and the Windows test applications"
-        exit 0
-        ;;
-    *)
-        echo "unknown option: $1" >&2
-        exit 2
-        ;;
-esac
+for arg in "$@"; do
+    case "$arg" in
+        --translator-only) WITH_WINE=0 ;;
+        --host-arch=x86_64) HOST_ARCH=x86_64 ;;
+        --help|-h)
+            echo "usage: $0 [--translator-only [--host-arch=x86_64]]"
+            echo "  default: stage the arm64 x86-64/i386 translators, Wine and Calculator"
+            echo "  --translator-only: omit Wine and the Windows test applications"
+            exit 0
+            ;;
+        *) echo "unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+if [ "$HOST_ARCH" = x86_64 ] && [ "$WITH_WINE" -ne 0 ]; then
+    echo "--host-arch=x86_64 requires --translator-only" >&2
+    exit 2
+fi
+BUILD_DIR="${VINIX_X86_64_BUILD_DIR:-$SCRIPT_DIR/build-$HOST_ARCH-x86-translation}"
+DOWNLOADS="$BUILD_DIR/downloads"
+PUBLISHED_STAGING="$BUILD_DIR/staging"
 
-for tool in curl tar clang ld.lld file; do
+for tool in curl openssl tar cmp clang ld.lld file; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "missing build tool: $tool" >&2
         exit 1
@@ -128,105 +127,28 @@ if [ -n "$OFFICE2010_PREFIX" ]; then
 fi
 
 mkdir -p "$DOWNLOADS"
-rm -rf "$STAGING"
+work=$(mktemp -d "$BUILD_DIR/.alpine-qemu-user.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+STAGING="$work/staging"
+X86_ROOT="$STAGING/usr/libexec/vinix-x86_64/root"
+I386_ROOT="$STAGING/usr/libexec/vinix-i386/root"
 mkdir -p "$STAGING/root" "$STAGING/usr/bin" "$STAGING/usr/share/vinix" \
     "$STAGING/usr/share/wine" "$X86_ROOT" "$I386_ROOT"
 
-fetch_index() {
-    local architecture="$1" repository="$2"
-    local index="$DOWNLOADS/${architecture}_${repository}_APKINDEX"
-    local archive="$DOWNLOADS/${architecture}_${repository}_APKINDEX.tar.gz"
-    if [ ! -f "$index" ]; then
-        echo "  fetching Alpine $architecture/$repository index" >&2
-        curl -fL --retry 3 -o "$archive" \
-            "$ALPINE_MIRROR/$repository/$architecture/APKINDEX.tar.gz"
-        tar xOf "$archive" APKINDEX > "$index"
-    fi
-    printf '%s\n' "$index"
-}
-
-download_package() {
-    local architecture="$1" repository="$2" filename="$3" destination="$4"
-    local archive="$DOWNLOADS/${architecture}_${filename}"
-    if [ ! -f "$archive" ]; then
-        echo "  downloading $architecture/$filename"
-        curl -fL --retry 3 -o "$archive.partial" \
-            "$ALPINE_MIRROR/$repository/$architecture/$filename"
-        mv "$archive.partial" "$archive"
-    fi
-    echo "  extracting $architecture/$filename"
-    # APK signatures, metadata and payload are concatenated tar streams. The
-    # host tar can report the trailing stream after extracting successfully.
-    tar xzf "$archive" -C "$destination" 2>/dev/null || true
-    rm -f "$destination/.PKGINFO" "$destination/.SIGN"* \
-        "$destination/.trigger"* "$destination/.pre-"* "$destination/.post-"*
-}
-
-NATIVE_MAIN="$(fetch_index "$NATIVE_ARCH" main)"
-NATIVE_COMMUNITY="$(fetch_index "$NATIVE_ARCH" community)"
-GUEST_MAIN="$(fetch_index "$GUEST_ARCH" main)"
-GUEST_COMMUNITY="$(fetch_index "$GUEST_ARCH" community)"
-GUEST32_MAIN="$(fetch_index "$GUEST32_ARCH" main)"
-GUEST32_COMMUNITY="$(fetch_index "$GUEST32_ARCH" community)"
-
-echo "=== staging the $NATIVE_ARCH x86 translators ==="
-"$SCRIPT_DIR/build-support/alpine-resolve" \
-    --index main "$NATIVE_MAIN" \
-    --index community "$NATIVE_COMMUNITY" \
-    qemu-x86_64 qemu-i386 samba-winbind-clients > "$BUILD_DIR/native-packages"
-while IFS=$'\t' read -r repository filename; do
-    [ -n "$filename" ] || continue
-    download_package "$NATIVE_ARCH" "$repository" "$filename" "$STAGING"
-done < "$BUILD_DIR/native-packages"
+echo "=== staging authenticated Alpine x86 translation inputs ==="
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/stage-qemu-user-alpine.v" \
+    "$work" "$DOWNLOADS" "$ALPINE_MIRROR" "$WITH_WINE" "$HOST_ARCH"
 
 # Wine invokes ntlm_auth from inside the translated process environment.
 # Keep the native helper behind a trampoline which removes the x86 library
 # search paths before execing it, otherwise the AArch64 dynamic loader is
 # asked to open x86-64 libraries.
-mkdir -p "$STAGING/usr/libexec/vinix-native-helpers"
-mv "$STAGING/usr/bin/ntlm_auth" \
-    "$STAGING/usr/libexec/vinix-native-helpers/ntlm_auth"
-install -m755 "$SCRIPT_DIR/build-support/x86-translation/run-native-ntlm-auth" \
-    "$STAGING/usr/bin/ntlm_auth"
-
-guest_packages=(busybox)
 if [ "$WITH_WINE" -eq 1 ]; then
-    # Wine loads GnuTLS dynamically for bcrypt's asymmetric-key support, so
-    # it is not part of Alpine's required Wine dependency closure. Office's
-    # setup validates its product key through that API and rejects every key
-    # when the provider is absent.
-    # The X11 driver opens the Composite and Xinerama clients dynamically.
-    # They are optional from Alpine's package perspective, but Office 2013's
-    # Direct2D window remains black when either client is unavailable.
-    # Direct software rendering is required by newer Office releases.  Wine is
-    # an x86-64 process, so it must load an x86-64 DRI driver even though the
-    # X server and desktop compositor are native AArch64 processes.
-    guest_packages+=(font-carlito font-liberation gnutls libxcomposite libxinerama \
-        mesa-dri-gallium wine)
-fi
-
-echo "=== staging the $GUEST_ARCH musl runtime ==="
-"$SCRIPT_DIR/build-support/alpine-resolve" \
-    --index main "$GUEST_MAIN" \
-    --index community "$GUEST_COMMUNITY" \
-    "${guest_packages[@]}" > "$BUILD_DIR/guest-packages"
-while IFS=$'\t' read -r repository filename; do
-    [ -n "$filename" ] || continue
-    download_package "$GUEST_ARCH" "$repository" "$filename" "$X86_ROOT"
-done < "$BUILD_DIR/guest-packages"
-
-if [ "$WITH_WINE" -eq 1 ]; then
-    echo "=== staging the $GUEST32_ARCH Wine32 runtime ==="
-    "$SCRIPT_DIR/build-support/alpine-resolve" \
-        --index main "$GUEST32_MAIN" \
-        --index community "$GUEST32_COMMUNITY" \
-        busybox font-liberation gnutls libxcomposite libxinerama \
-        mesa-dri-gallium wine \
-        > "$BUILD_DIR/guest32-packages"
-    while IFS=$'\t' read -r repository filename; do
-        [ -n "$filename" ] || continue
-        download_package "$GUEST32_ARCH" "$repository" "$filename" "$I386_ROOT"
-    done < "$BUILD_DIR/guest32-packages"
+    mkdir -p "$STAGING/usr/libexec/vinix-native-helpers"
+    mv "$STAGING/usr/bin/ntlm_auth" \
+        "$STAGING/usr/libexec/vinix-native-helpers/ntlm_auth"
+    install -m755 "$SCRIPT_DIR/build-support/x86-translation/run-native-ntlm-auth" \
+        "$STAGING/usr/bin/ntlm_auth"
 fi
 
 # Absolute package symlinks would otherwise escape the private x86 root and
@@ -323,9 +245,9 @@ fi
 echo "=== building the translated Linux smoke fixture ==="
 clang --target=x86_64-linux-none -c \
     "$SCRIPT_DIR/tests/x86-translation/smoke.S" \
-    -o "$BUILD_DIR/x86-translation-smoke.o"
+    -o "$work/x86-translation-smoke.o"
 ld.lld -m elf_x86_64 -static -o "$STAGING/usr/share/vinix/x86-translation-smoke" \
-    "$BUILD_DIR/x86-translation-smoke.o"
+    "$work/x86-translation-smoke.o"
 install -m755 "$SCRIPT_DIR/build-support/x86-translation/run-x86-64" \
     "$STAGING/usr/bin/run-x86-64"
 install -m755 "$SCRIPT_DIR/build-support/x86-translation/run-x86-32" \
@@ -391,7 +313,7 @@ if [ "$WITH_WINE" -eq 1 ]; then
         -o "$STAGING/usr/share/wine/vinix-wine-smoke.exe"
     "$SCRIPT_DIR/build-support/x86-translation/compile-v-office" \
         "$STAGING/usr/share/wine/vinix-sppc-office-compat.dll" \
-        --cc x86_64-w64-mingw32-gcc --generated-dir "$BUILD_DIR/office-generated"
+        --cc x86_64-w64-mingw32-gcc --generated-dir "$work/office-generated"
     i686-w64-mingw32-gcc -Os -s \
         "$SCRIPT_DIR/tests/wine/smoke.c" \
         -o "$STAGING/usr/share/wine/vinix-wine-smoke32.exe"
@@ -488,11 +410,21 @@ if [ "$WITH_WINE" -eq 1 ]; then
         "$STAGING/root/.wine-word2013-x86_64/drive_c/windows/system32/sppc.dll"
 fi
 
-file "$STAGING/usr/bin/qemu-x86_64" \
+file "$STAGING/usr/bin/qemu-x86_64" "$STAGING/usr/bin/qemu-i386" \
     "$STAGING/usr/share/vinix/x86-translation-smoke"
+if "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/publish-alpine-layer.v" \
+    qemu-user "$BUILD_DIR" "$work"; then
+    :
+else
+    status=$?
+    if [ "$status" -eq 75 ]; then
+        trap - EXIT
+    fi
+    exit "$status"
+fi
 echo
-echo "x86-64 translation layer staged: $(du -sh "$STAGING" | cut -f1)"
-echo "output: $STAGING"
+echo "x86-64 translation layer staged: $(du -sh "$PUBLISHED_STAGING" | cut -f1)"
+echo "output: $PUBLISHED_STAGING"
 if [ "$WITH_WINE" -eq 1 ]; then
     echo "guest commands: x86-translation-smoke.sh, wine-smoke, wine-smoke32, calculator, word2010, word2013"
     echo "Office 2010 setup: office2010-setup /path/to/x64/setup.exe"

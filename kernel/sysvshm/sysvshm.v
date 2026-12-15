@@ -14,6 +14,7 @@ import klock
 import memory.mmap
 import proc
 import resource
+import time
 import usercopy
 
 const ipc_private = i32(0)
@@ -24,6 +25,7 @@ const ipc_rmid = 0
 const ipc_set = 1
 const ipc_stat = 2
 
+const shm_dest = u32(0o1000)
 const shm_rdonly = 0o10000
 const shm_rnd = 0o20000
 const shm_remap = 0o40000
@@ -77,6 +79,9 @@ mut:
 	cuid        u32
 	cgid        u32
 	size        u64
+	atime       i64
+	dtime       i64
+	ctime       i64
 	creator_pid int
 	last_pid    int
 	attachments u64
@@ -90,6 +95,11 @@ __global (
 	segments_lock klock.Lock
 	next_id       = int(1)
 )
+
+fn realtime_seconds() i64 {
+	stamp := time.clock_now(time.clock_type_realtime) or { return 0 }
+	return stamp.tv_sec
+}
 
 fn find_id_unlocked(id int) &Segment {
 	for segment in segments {
@@ -146,7 +156,6 @@ fn retain_mapping(handle voidptr) {
 	mut segment := unsafe { &Segment(handle) }
 	segments_lock.acquire()
 	segment.attachments++
-	segment.last_pid = proc.current_thread().process.pid
 	segments_lock.release()
 }
 
@@ -159,10 +168,19 @@ fn release_mapping(handle voidptr) {
 	if segment.attachments != 0 {
 		segment.attachments--
 	}
-	segment.last_pid = proc.current_thread().process.pid
 	if segment.removed && segment.attachments == 0 && segment.operations == 0 {
 		destroy_unlocked(segment)
 	}
+	segments_lock.release()
+}
+
+// Faults and /proc readers also pin the handle. Only retiring the actual
+// mapping changes the detach stamp, before its final pin is freed.
+fn mapping_unmapped(handle voidptr, pid int) {
+	mut segment := unsafe { &Segment(handle) }
+	segments_lock.acquire()
+	segment.dtime = realtime_seconds()
+	segment.last_pid = pid
 	segments_lock.release()
 }
 
@@ -203,7 +221,7 @@ fn in_group(process &proc.Process, gid u32) bool {
 	return false
 }
 
-pub fn syscall_shmget(_ voidptr, key i32, size u64, flags int) (u64, u64) {
+pub fn syscall_shmget(_ voidptr, key i32, size u64, flags i32) (u64, u64) {
 	segments_lock.acquire()
 
 	if key != ipc_private {
@@ -260,8 +278,8 @@ pub fn syscall_shmget(_ voidptr, key i32, size u64, flags int) (u64, u64) {
 		cuid: process.euid
 		cgid: process.egid
 		size: size
+		ctime: realtime_seconds()
 		creator_pid: process.pid
-		last_pid: process.pid
 		backing: backing
 	}
 	segments.flags |= .noslices
@@ -271,11 +289,9 @@ pub fn syscall_shmget(_ voidptr, key i32, size u64, flags int) (u64, u64) {
 	return u64(id), 0
 }
 
-pub fn syscall_shmat(_ voidptr, shmid int, requested_address u64, flags int) (u64, u64) {
-	if flags & ~(shm_rdonly | shm_rnd | shm_remap | shm_exec) != 0 {
-		return errno.err, errno.einval
-	}
-
+pub fn syscall_shmat(_ voidptr, shmid i32, requested_address u64, flags i32) (u64, u64) {
+	// Linux ignores unused flag bits; only the attachment flags below affect
+	// access and address selection.
 	mut address := requested_address
 	if address != 0 {
 		if flags & shm_rnd != 0 {
@@ -283,6 +299,11 @@ pub fn syscall_shmat(_ voidptr, shmid int, requested_address u64, flags int) (u6
 		} else if address & (page_size - 1) != 0 {
 			return errno.err, errno.einval
 		}
+	}
+	// SHM_REMAP replaces a fixed mapping. A null address, including one
+	// rounded down by SHM_RND, is invalid before lookup or access checks.
+	if address == 0 && flags & shm_remap != 0 {
+		return errno.err, errno.einval
 	}
 
 	segments_lock.acquire()
@@ -328,7 +349,7 @@ pub fn syscall_shmat(_ voidptr, shmid int, requested_address u64, flags int) (u6
 		}
 	}
 
-	result := mmap.mmap(process.pagemap, voidptr(address), segment.size, prot, map_flags, segment.backing, 0, voidptr(segment), retain_mapping, release_mapping) or {
+	result := mmap.mmap_notify_unmap(process.pagemap, voidptr(address), segment.size, prot, map_flags, segment.backing, 0, voidptr(segment), retain_mapping, release_mapping, mapping_unmapped) or {
 		segments_lock.acquire()
 		finish_operation_unlocked(segment)
 		segments_lock.release()
@@ -336,6 +357,8 @@ pub fn syscall_shmat(_ voidptr, shmid int, requested_address u64, flags int) (u6
 	}
 
 	segments_lock.acquire()
+	segment.atime = realtime_seconds()
+	segment.last_pid = process.pid
 	finish_operation_unlocked(segment)
 	segments_lock.release()
 	return u64(result), 0
@@ -378,7 +401,17 @@ pub fn syscall_shmdt(_ voidptr, address u64) (u64, u64) {
 	return 0, 0
 }
 
-pub fn syscall_shmctl(_ voidptr, shmid int, command int, buffer u64) (u64, u64) {
+pub fn syscall_shmctl(_ voidptr, shmid i32, command i32, buffer u64) (u64, u64) {
+	if shmid < 0 || command < 0 {
+		return errno.err, errno.einval
+	}
+	// Linux imports IPC_SET metadata before looking up a nonnegative ID or
+	// checking ownership. Keep user page-table walks outside segments_lock;
+	// no segment pointer needs to survive the copy.
+	mut input := Shmid64Ds{}
+	if command == ipc_set && !usercopy.copy_from_user(voidptr(&input), buffer, sizeof(Shmid64Ds)) {
+		return errno.err, errno.efault
+	}
 	segments_lock.acquire()
 	mut segment := find_id_unlocked(shmid)
 	if segment == unsafe { nil } {
@@ -405,6 +438,10 @@ pub fn syscall_shmctl(_ voidptr, shmid int, command int, buffer u64) (u64, u64) 
 	match command {
 		ipc_rmid {
 			segment.removed = true
+			// Linux keeps attached segments addressable by ID, with a private
+			// key and SHM_DEST in IPC_STAT until their final attachment leaves.
+			segment.key = ipc_private
+			segment.mode |= shm_dest
 			if segment.attachments == 0 && segment.operations == 0 {
 				destroy_unlocked(segment)
 			}
@@ -426,6 +463,9 @@ pub fn syscall_shmctl(_ voidptr, shmid int, command int, buffer u64) (u64, u64) 
 					mode: segment.mode
 				}
 				segsz: segment.size
+				atime: segment.atime
+				dtime: segment.dtime
+				ctime: segment.ctime
 				cpid: i32(segment.creator_pid)
 				lpid: i32(segment.last_pid)
 				nattch: segment.attachments
@@ -437,25 +477,14 @@ pub fn syscall_shmctl(_ voidptr, shmid int, command int, buffer u64) (u64, u64) 
 			return 0, 0
 		}
 		ipc_set {
-			if buffer == 0 {
+			if input.perm.uid == u32(-1) || input.perm.gid == u32(-1) {
 				segments_lock.release()
-				return errno.err, errno.efault
+				return errno.err, errno.einval
 			}
-			mut info := Shmid64Ds{}
-			// Do not hold the global spinlock while walking user page tables.
-			segment.operations++
-			segments_lock.release()
-			if !usercopy.copy_from_user(voidptr(&info), buffer, sizeof(Shmid64Ds)) {
-				segments_lock.acquire()
-				finish_operation_unlocked(segment)
-				segments_lock.release()
-				return errno.err, errno.efault
-			}
-			segments_lock.acquire()
-			segment.uid = info.perm.uid
-			segment.gid = info.perm.gid
-			segment.mode = (segment.mode & ~u32(0o777)) | (info.perm.mode & 0o777)
-			finish_operation_unlocked(segment)
+			segment.uid = input.perm.uid
+			segment.gid = input.perm.gid
+			segment.mode = (segment.mode & ~u32(0o777)) | (input.perm.mode & 0o777)
+			segment.ctime = realtime_seconds()
 			segments_lock.release()
 			return 0, 0
 		}

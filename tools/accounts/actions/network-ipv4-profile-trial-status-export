@@ -1,0 +1,5 @@
+description = Export the live static IPv4 trial status
+auth = admin
+exec = /usr/sbin/vinix-system
+arg = ipv4
+arg = profile-trial-status-export

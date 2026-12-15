@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -eu
 
 repo="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -8,12 +8,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "$work/home/desktop" "$work/home/vmodules/ui2" \
-	"$work/system/desktop" "$work/system/vmodules/ui2" "$work/bin"
+mkdir -p "$work/home/desktop" "$work/home/vmodules/ui" \
+	"$work/system/desktop" "$work/system/vmodules/ui" "$work/bin"
 printf 'module main\nfn main() {}\n' > "$work/home/desktop/main.v"
-printf 'Module { name: "ui2" }\n' > "$work/home/vmodules/ui2/v.mod"
+printf 'Module { name: "ui" }\n' > "$work/home/vmodules/ui/v.mod"
 printf 'module main\nfn main() {}\n' > "$work/system/desktop/main.v"
-printf 'Module { name: "ui2" }\n' > "$work/system/vmodules/ui2/v.mod"
+printf 'void vinix_gpu_present_frame(void) {}\n' > "$work/system/desktop/gpu-present-soft.c"
+printf 'Module { name: "ui" }\n' > "$work/system/vmodules/ui/v.mod"
 printf '%s\n' old-generation > "$work/home/.vinix-desktop-dev-version"
 printf '%s\n' current-generation > "$work/system/.source-version"
 
@@ -37,6 +38,9 @@ printf '%s\n' "${VFLAGS-unset}" > "$VINIX_DESKTOP_TEST_VFLAGS"
 cc "-B$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib" \
 	"-I$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib/include" \
 	"-L$VINIX_DESKTOP_VROOT/thirdparty/tcc/lib" -I/usr/include
+if [ -n "${VINIX_DESKTOP_TEST_FENCE_OBJECT:-}" ]; then
+	cc "$VINIX_DESKTOP_TEST_FENCE_OBJECT" "$VINIX_DESKTOP_VROOT/thirdparty/stdatomic/nix/atomic.S"
+fi
 output=
 last=
 while [ "$#" -gt 0 ]; do
@@ -57,7 +61,7 @@ fi
 EOF
 cat > "$work/bin/tcc" <<'EOF'
 #!/bin/sh
-printf '%s\n' "$*" > "$VINIX_DESKTOP_TEST_TCC_ARGS"
+printf '%s\n' "$@" > "$VINIX_DESKTOP_TEST_TCC_ARGS"
 if [ "${1:-}" = -c ]; then
 	shift
 	[ "$1" = -o ] || exit 1
@@ -73,8 +77,13 @@ cat > "$work/bin/vinix-host-sync" <<'EOF'
 #!/bin/sh
 : > "$VINIX_DESKTOP_TEST_SYNCED"
 EOF
+cat > "$work/bin/uname" <<'EOF'
+#!/bin/sh
+[ "$1" = -m ] || exit 1
+printf '%s\n' "${VINIX_DESKTOP_TEST_MACHINE:-aarch64}"
+EOF
 chmod 755 "$work/bin/v" "$work/bin/tcc" "$work/bin/python3"
-chmod 755 "$work/bin/vinix-host-sync"
+chmod 755 "$work/bin/vinix-host-sync" "$work/bin/uname"
 
 output="$(
 	PATH="$work/bin:/usr/bin:/bin" \
@@ -102,6 +111,7 @@ case "$output" in
 esac
 grep -F "$work/system/desktop" "$work/v-args" >/dev/null
 grep -F "$work/system/vmodules" "$work/v-args" >/dev/null
+grep -F -- '-arch arm64 -musl' "$work/v-args" >/dev/null
 grep -F -- "-o $work/home/.cache/vinix-desktop/build/vinix-desktop" "$work/v-args" >/dev/null
 [ -x "$work/vinix-desktop" ]
 [ "$work/vinix-desktop" -ef "$work/home/.cache/vinix-desktop/build/vinix-desktop" ]
@@ -110,6 +120,8 @@ grep -Fqx '' "$work/vflags"
 grep -Fqx "$work/home/.cache/vinix-desktop/bin/cc" "$work/cc-path"
 grep -Fqx -- '-I/usr/include' "$work/tcc-args"
 [ -f "$work/home/.cache/vinix-desktop/compat/time-autostr.o" ]
+[ -f "$work/home/.cache/vinix-desktop/compat/gpu-present-soft.o" ]
+grep -F -- "$work/home/.cache/vinix-desktop/compat/gpu-present-soft.o" "$work/v-args" >/dev/null
 grep -F -- "$work/home/.cache/vinix-desktop/compat/time-autostr.o" "$work/v-args" >/dev/null
 ln "$work/home/.cache/vinix-desktop/bin/cc" "$work/first-cc-shim"
 ln "$work/home/.cache/vinix-desktop/bin/tcc" "$work/first-tcc-shim"
@@ -117,11 +129,9 @@ ln "$work/home/.cache/vinix-desktop/compat/time-autostr.o" "$work/first-compat-o
 
 cp "$work/system/.source-version" "$work/home/.vinix-desktop-dev-version"
 PATH="$work/bin:/usr/bin:/bin" \
-VINIX_DESKTOP_HOME_DEV="$work/home" \
+HOME="$work/home" \
 VINIX_DESKTOP_SYSTEM_DEV="$work/system" \
-VINIX_DESKTOP_OUTPUT="$work/vinix-desktop" \
 VINIX_DESKTOP_V_COMPILER="$work/bin/v" \
-VINIX_DESKTOP_V3CACHE="$work/v3" \
 VINIX_DESKTOP_TEST_CACHE_PATH="$work/cache-path" \
 VINIX_DESKTOP_TEST_CC_PATH="$work/cc-path" \
 VINIX_DESKTOP_TEST_VFLAGS="$work/vflags" \
@@ -130,6 +140,8 @@ VINIX_DESKTOP_TEST_V_ARGS="$work/v-args" \
 	"$repo/build-support/vinix-desktop-build" --no-reload >/dev/null
 grep -F "$work/home/desktop" "$work/v-args" >/dev/null
 grep -F "$work/home/vmodules" "$work/v-args" >/dev/null
+grep -Fqx "$work/home/.cache/vinix-desktop/v3" "$work/cache-path"
+[ "$work/home/vinix-desktop" -ef "$work/home/.cache/vinix-desktop/build/vinix-desktop" ]
 [ "$work/first-cc-shim" -ef "$work/home/.cache/vinix-desktop/bin/cc" ]
 [ "$work/first-tcc-shim" -ef "$work/home/.cache/vinix-desktop/bin/tcc" ]
 [ "$work/first-compat-object" -ef "$work/home/.cache/vinix-desktop/compat/time-autostr.o" ]
@@ -139,7 +151,7 @@ grep -F "$work/home/vmodules" "$work/v-args" >/dev/null
 # materialized trees without invoking Python.
 host="$work/host"
 mkdir -p "$host/desktop" "$host/.vinix-build/desktop" \
-	"$host/.vinix-build/vmodules/ui2" "$host/third_party/ui2"
+	"$host/.vinix-build/vmodules/ui" "$host/third_party/ui"
 cat > "$host/desktop/main.v" <<'EOF'
 // Copyright (c) 2026 Alexander Medvednikov. All rights reserved.
 // Use of this source code is governed by a GPL v2 license
@@ -155,11 +167,17 @@ cat > "$host/.vinix-build/desktop/main.v" <<'EOF'
 module main
 fn main() {}
 EOF
-printf 'Module { name: "ui2" }\n' > "$host/.vinix-build/vmodules/ui2/v.mod"
+printf 'Module { name: "ui" }\n' > "$host/.vinix-build/vmodules/ui/v.mod"
 printf 'host service\n' > "$work/host-source-url"
+private_fence="$work/bin/vlib/sync/stdatomic/atomic_fence_amd64.S"
+legacy_fence="$work/bin/thirdparty/stdatomic/nix/atomic.S"
+cached_fence="$work/v3_thirdparty_objs/atomic_private.o"
+mkdir -p "$(dirname "$private_fence")" "$(dirname "$legacy_fence")" "$(dirname "$cached_fence")"
+touch "$private_fence" "$legacy_fence" "$cached_fence"
 PATH="$work/bin:/usr/bin:/bin" \
 VINIX_HOST_SOURCE_URL_FILE="$work/host-source-url" \
 VINIX_HOST_MOUNT="$host" \
+VINIX_DESKTOP_TEST_MACHINE=x86_64 \
 VINIX_DESKTOP_HOME_DEV="$work/home" \
 VINIX_DESKTOP_SYSTEM_DEV="$work/system" \
 VINIX_DESKTOP_OUTPUT="$work/vinix-desktop" \
@@ -169,17 +187,27 @@ VINIX_DESKTOP_TEST_CACHE_PATH="$work/cache-path" \
 VINIX_DESKTOP_TEST_CC_PATH="$work/cc-path" \
 VINIX_DESKTOP_TEST_VFLAGS="$work/vflags" \
 VINIX_DESKTOP_TEST_TCC_ARGS="$work/tcc-args" \
+VINIX_DESKTOP_TEST_FENCE_OBJECT="$cached_fence" \
 VINIX_DESKTOP_TEST_SYNCED="$work/synced" \
 VINIX_DESKTOP_TEST_V_ARGS="$work/v-args" \
 VINIX_DESKTOP_TEST_STAGED_SOURCE="$work/staged-main.v" \
 	"$repo/build-support/vinix-desktop-build" --no-reload >/dev/null
 test -f "$work/synced"
+grep -F -- '-arch amd64 -musl' "$work/v-args" >/dev/null
+grep -Fqx "$cached_fence" "$work/tcc-args"
+if grep -Fqx "$legacy_fence" "$work/tcc-args"; then
+	echo 'desktop helper passed the duplicate x86-64 fence to TinyCC' >&2
+	exit 1
+fi
 grep -F "$host|$host/third_party" "$work/v-args" >/dev/null
 if grep -Fq -- '-cc' "$work/v-args"; then
 	echo "desktop build disabled V3 module caching with an explicit C compiler" >&2
 	exit 1
 fi
-grep -F -- '-new-compiler' "$work/v-args" >/dev/null
+if grep -Fq -- '-new-compiler' "$work/v-args"; then
+	echo "desktop build passed -new-compiler, which current V rejects" >&2
+	exit 1
+fi
 grep -F -- '-no-retry-compilation' "$work/v-args" >/dev/null
 grep -F -- '-showcc' "$work/v-args" >/dev/null
 grep -F -- "-exclude @vlib/time/timer*.c.v,@vlib/sync/waitgroup*.c.v" "$work/v-args" >/dev/null
@@ -199,6 +227,25 @@ if grep -Fq 'All rights reserved.' "$work/staged-main.v"; then
 	echo "desktop build retained the V3-incompatible redundant preamble" >&2
 	exit 1
 fi
+
+invoke_cc_shim() {
+	local arch=$1
+	shift
+	VINIX_DESKTOP_ARCH="$arch" VINIX_DESKTOP_VROOT="$work/bin" \
+	VINIX_DESKTOP_REAL_TCC="$work/bin/tcc" VINIX_DESKTOP_TEST_TCC_ARGS="$work/tcc-args" \
+		"$work/home/.cache/vinix-desktop/bin/cc" "$@"
+}
+invoke_cc_shim amd64 "$legacy_fence" "$private_fence"
+grep -Fqx "$private_fence" "$work/tcc-args"
+if grep -Fqx "$legacy_fence" "$work/tcc-args"; then
+	echo 'desktop helper kept the legacy fence with the private assembly input' >&2
+	exit 1
+fi
+invoke_cc_shim arm64 "$legacy_fence"
+grep -Fqx "$legacy_fence" "$work/tcc-args"
+rm -f "$private_fence"
+invoke_cc_shim amd64 "$legacy_fence"
+grep -Fqx "$legacy_fence" "$work/tcc-args"
 
 # A successful V exit is insufficient if its C driver silently chose another
 # compiler. The helper must keep the current binary when that happens.

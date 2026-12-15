@@ -5,6 +5,18 @@ support a disposable `--root /absolute/root`. Launch uses the real root and an
 ordinary identity. The root desktop can hand off to an administrator-configured
 `launch_user` through the isolated account session runner.
 
+`vinix-package capabilities` emits the package tool's accepted package, SDK,
+native window and deployment interface versions as JSON without loading
+configuration or package state. Select exact versions from the reported lists;
+the response does not advertise installed runtimes or publisher trust. See the
+[interface discovery contract](CAPABILITIES.md).
+
+V clients can write either deployment schema with
+`pkgprotocol.DeploymentDocument.encode()`. It preserves the selected format:
+format 1 omits `locked`, while format 2 includes it even when empty. The method
+borrows its inputs and returns owned JSON; service review still validates the
+complete deployment. See the [wire API and qualification](DEPLOYMENT.md).
+
 An ordinary caller with account groups automatically uses the fixed
 `packages-launch` account action to strip them before launch. It preserves the
 caller's identity and existing standard streams, including terminals and native
@@ -20,8 +32,13 @@ v run tools/packages/stage.v --arch x86_64 --staging /path/to/root
 v run tools/packages/stage.v --arch aarch64 --staging /path/to/fresh-root --config /release/reviewed-packages.json
 v run tools/packages/stage.v --arch aarch64 --staging /path/to/fresh-root --config /release/reviewed-packages.json --repositories /release/repository-bundle
 v run tools/packages/stage.v --check --arch aarch64 --staging /path/to/fresh-root --config /release/reviewed-packages.json --repositories /release/repository-bundle
-v run tests/packages/distribution-check.v --cross --desktop
+VINIX_PROFILE_EXPORT_SOURCE=/reviewed/ffmpeg-8.0.1.tar.xz \
+  v run tests/packages/distribution-check.v --cross --desktop
 ```
+
+The host driver builds the HTTPS output fixture and passes it to the package
+tests. The FFmpeg publisher checks require the source archive pinned by the
+profile. See [FFmpeg qualification](../../tests/packages/ffmpeg-owner-check.md).
 
 Release builders can supply a reviewed format-1 package configuration with
 `--config FILE` or `VINIX_PACKAGE_IMAGE_CONFIG=/absolute/FILE`. The option takes
@@ -69,13 +86,15 @@ and [qualification](../../tests/packages/image-applications-check.md).
 
 Desktop/release builds can select the same gate declaratively with
 `VINIX_PACKAGE_IMAGE_APPLICATIONS=/absolute/requirements.json`, or use
-`stage.v --applications FILE`. This is a nonempty format-1 deployment root
-manifest for the selected architecture. Explicit file or inline-ID options
-override the environment; the two explicit forms cannot be combined. Reports
-retain the exact file digest, and the native desktop cache tracks its selection
-and contents. Exact format-2 locks are refused here so their pins cannot be
-discarded. See [the contract](SDK.md#application-requirements-files-in-desktop-builds)
-and [qualification](../../tests/packages/image-requirements-check.md).
+`stage.v --applications FILE`. Use a nonempty format-1 root manifest or a
+reviewed format-2 deployment lock for the target architecture. Staging preserves
+the lock's exact pins and minimum signed sequences. Pair an `_AARCH64` setting
+with an `_X86_64` setting to select inputs for both targets in one release build.
+An explicit file or a list of inline IDs overrides the environment. Choose one
+form per invocation. Reports retain the exact file digest, and the native desktop
+cache tracks its selection and contents.
+See [the contract](SDK.md#application-requirements-files-in-desktop-builds) and
+[qualification](../../tests/packages/image-requirements-check.md).
 
 `--check --export-deployment NEW_FILE` saves that exact resolved format-2 lock
 for ordinary Software/CLI deployment review. It requires selected app requirements
@@ -106,11 +125,20 @@ path, publish/preserve decision, byte count and digest. See
 [the contract](SDK.md#declare-release-applications-in-an-image) and
 [qualification](../../tests/packages/image-catalog-check.md).
 
+An ordinary account's first desktop start offers to review this complete release
+set or skip for now. The choice is saved per home, independently of the legacy
+`pkg` picker. Review opens Software without applying changes; confirmation and
+administrator approval remain separate, and the proposal discloses removals.
+The [native first-run check](../../tests/packages/software-first-run-native-check.md)
+drives this card, unchanged-state proposal and separate signed installation on
+both architectures, then checks the saved Review choice after an installed-root
+reboot. Host checks cover saved Skip and choice-publication failures.
+
 **Deployment → Check release apps** reports missing apps and installed metadata
 drift from that exact image lock without administrator approval or state changes.
 See [installed-release checks](../../tests/packages/release-audit-check.md).
 
-Desktop checks need generated examples under `build/app-src` and a headless ui2
+Desktop checks need generated examples under `build/app-src` and a headless ui
 overlay under `build/vmodules`; `VINIX_PACKAGE_TEST_UI2` selects another overlay
 parent. Package implementation, publishing, staging and qualification use V.
 The driver also accepts `--direct-tests` to compile/run each existing assertion
@@ -337,12 +365,27 @@ to emit a complete signed consumer repository with atomic publication, dependenc
 closure validation on each declared architecture and retained publisher sequence
 history. The legacy `publish` command remains available for workspace metadata.
 
+When the workspace contains `catalog.json`, both publication commands require
+its complete package declarations to match the manifests being signed. Changed,
+missing or extra rows refuse before index replacement or release-sequence
+reservation. Rebuild the reviewed catalog after changing it. Workspaces without
+a lock retain plain `pack`/`pack-root` behavior; an unsafe or malformed lock
+refuses. This consistency check does not authenticate human review or enroll a
+publisher. See [catalog publication checks](../../tests/packages/catalog-publication-check.md).
+
 The V reply owns its strings independently and supports idempotent
 `ReleaseInfo.close()`, preserving signed output, seed and sequence history.
 The CLI closes its reply after JSON encoding. Complete publication and
 canonical-index scratch now have measured owners across 304 calls and 448
 canonicalization cycles. See [release ownership checks](../../tests/packages/release-owner-check.md)
 for refusals, exact signed retry, both-guest coverage and retained evidence.
+
+SQLite and FFmpeg profile publication also verifies the packaged ELF library
+closure. Missing direct/transitive dependencies, conflicting library identities,
+invalid dynamic tables and ambient search paths refuse before publication.
+See [ELF dependency admission](../../tests/packages/elf-closure-check.md) for
+bounded search rules, exact restored retries and both architectures' unchanged
+real payload catalogs.
 
 Read [administration/recovery](../../docs/application-distribution.md) and
 [SDK 1](SDK.md) for enrollment, policy, packaging and limits. Release publisher
@@ -414,6 +457,11 @@ across complete transfers and refusals. Scoped repeated process checks and live
 host TLS fetch/refresh/install requests preserve byte bounds, signed state,
 output guards and child/descriptor retirement. See
 [HTTPS ownership checks](../../tests/packages/https-owner-check.md).
+The [native TLS fixture](../../tests/packages/https-runtime-check.md) also runs
+real `/usr/bin/curl` and OpenSSL on both architectures against a local signed
+repository. It measures parent request storage, certificate refusals, exact
+interrupted-prefix recovery and bounded object retries; guest creator file
+reservations settle between all 23 cases.
 
 Software releases rejected progress-frame errors under manual memory management.
 Malformed frames keep the last valid progress, and oversized lines recover at
@@ -668,6 +716,20 @@ versioned musl/library runtime, with notices, upstream source and V build tools.
 See the [profile](SDK.md#ffmpeg-local-media-publisher-profile) and
 [qualification](../../tests/packages/ffmpeg-profile-check.md).
 
+`neovim-catalog RUNTIME_VERSION PREPARED_ROOTS NEW_LOCK_DIRECTORY` pins Neovim
+0.12.5 and its complete upstream runtime for both hosts. The static editor and
+V adapter use generation-specific data, literal terminal arguments and explicit
+`files`/`process` permissions. The V builder retains eight pinned source archives,
+licenses, inventories and build commands. See the
+[profile](SDK.md#neovim-terminal-publisher-profile) and
+[real terminal qualification](../../tests/packages/neovim-check.md) for actual
+PTY save/resize, signed runtime update/rollback and offline cached reinstall.
+An explicit locked `org.neovim.editor` root in the protected target release
+declaration also routes legacy Neovim acquisition to Software's signed review;
+see [routing checks](../../tests/packages/signed-legacy-routing-check.md).
+This route preserves confirmation and approval and refuses fallback when the
+declaration or review delivery fails.
+
 `wine-catalog RECIPE_DIRECTORY PREPARED_ROOTS NEW_LOCK_DIRECTORY` pins a reviewed
 Win64 application and explicit Wine runtime for both hosts. It checks PE32+
 application structure, matching native static launchers, notices, runtime bounds
@@ -676,6 +738,20 @@ It supplies no Wine runtime or consumer license grants. See the
 [profile contract](SDK.md#wine-win64-publisher-profile) and
 [publisher qualification](../../tests/packages/wine-profile-check.md); actual
 Wine/translated/graphical execution remains a separate gate.
+
+The [pinned Win64 probe producer](../../tests/packages/wine-pe-check.md) compiles
+a real Windows API program through V and MinGW, retaining its source, generated
+C, AMD64 PE32+ console executable and build/input receipts. Its local producer
+check does not execute Wine or establish runtime compatibility.
+
+Adapter [host checks](../../tests/packages/wine-prefix-check.md) cover captured,
+private per-account prefixes and IPC paths, exact-input Wine patches and a pinned
+AArch64 translator patch requiring split writable/executable mappings. They grant
+no W+X exception. [Local source-evidence admission](../../tests/packages/local-source-evidence-check.md)
+checks bounded, exact artifact inventories and hashes, but accepts only
+`local-qualification-only` records with `source_closure_complete: false`.
+These checks supply neither complete corresponding source nor redistribution
+authority. Real Wine/translation and graphical catalog qualification remain open.
 
 `apple-catalog RECIPE_DIRECTORY PREPARED_ROOTS NEW_LOCK_DIRECTORY` produces a
 reproducible AArch64 iOS app/runtime lock. It checks thin ARM64 Mach-O mappings,
@@ -779,6 +855,9 @@ permissions and license declarations and rechecks targets and dependencies.
 `compose-catalog-for aarch64|x86_64` explicitly selects one supported host from
 complete profiles with different architecture sets, retaining shared packages
 and full input-lock provenance. Every input must support the selected host.
+`pack-catalog-profiles` packs the result directly from the prepared directory
+for each profile, with the same inventory pins and canonical workspace as
+`pack-catalog`.
 See [catalog composition](SDK.md#compose-application-catalogs) and
 [qualification](../../tests/packages/composition-check.md), including
 [explicit host selection](../../tests/packages/composition-target-check.md).
@@ -859,6 +938,39 @@ a private, kernel-peer-checked runtime socket; passwords stay off command lines
 and the desktop clears them after submission or cancellation. CLI clients use
 `vinix-package admin [--progress] [--offline] COMMAND ...` for the same bounded
 reviewed-operation transport. See [administrator qualification](../../tests/packages/admin-check.md).
+
+The [ordinary-account compositor check](../../tests/packages/software-session-check.md)
+qualifies account homes and child identity, inherited console access, private
+readiness and the production broker/external framebuffer transports on both
+targets. The [installed graphical check](../../tests/packages/software-graphical-check.md)
+drives the real Software review and approval dialogs to install signed Counter,
+save its private data and reopen it after an installed-root reboot. Retained
+screenshots and exact signed state checks cover this native example. The
+[installed maintenance check](../../tests/packages/software-maintenance-native-check.md)
+adds GUI refresh, update, rollback, removal and cache-only reinstall on both
+architectures, with separate approvals and preserved private Counter data across
+two boots. Five independent complete proposals check read-only review; sealed
+proof and 50 corruption refusals per target bind the frozen build and shutdowns.
+Complete installed login acceptance, production catalogs and foreign
+runtime/device qualification remain open.
+
+Normal init now starts the [graphical manager](../../docs/accounts.md), with
+exclusive registration, an ordinary greeter, Switch user and Log out. Its
+[paired native check](../../tests/graphical-login/check.md) drives the actual
+manager and compositor directly; complete installed login acceptance remains open.
+
+[Authenticated hosted X11](../../tests/wine-host/README.md) gives signed foreign
+display packages a fresh private authority/cookie and an exact socket grant.
+Software uses the real signed launcher with literal arguments, and the isolated
+account transport validates the display/authority pair before forwarding it.
+Both native targets check authentication refusals, account separation, framebuffer
+damage and generation lease lifetime. A separate
+[native Software interaction check](../../tests/software-hosted-x11/README.md)
+clicks Launch, admits actual Xlib painting and pointer repaint, closes the hosted
+window and verifies cleanup/reaping while the child retains its generation lease
+until natural exit. Both installed guests retain four screenshots and forty
+altered-proof refusals each. This preinstalled local fixture does not qualify
+acquisition, audio or arbitrary foreign applications.
 
 Administrator request decoding and completion receipts retire partial fields,
 hash state and temporary storage after success or refusal. Canonical bytes and

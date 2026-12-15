@@ -13,12 +13,12 @@
 // told it is out of date.
 module main
 
+import desktop.releasenotice
 import os
-import ui2
+import ui
 
 const installed_release_path = '/etc/vinix-release'
-// Written whole by the helper, and taken (removed) by the desktop, so a
-// reloaded desktop does not open the window a second time in one boot.
+// Written whole by the helper and retained for administrative status reads.
 const latest_release_path = '/run/vinix-latest-release'
 // The helper asks for up to ten minutes; a look every few seconds is plenty
 // and costs one access(2).
@@ -29,8 +29,7 @@ const outdated_window_height = 236
 
 struct VersionCheck {
 mut:
-	// Nothing more to learn this session: a development image, or the answer
-	// has been taken.
+	// Nothing more to learn this session after reading the answer.
 	done       bool
 	sampled    bool
 	sampled_ms i64
@@ -44,6 +43,12 @@ fn (mut d Desktop) poll_version_check() {
 }
 
 fn (mut d Desktop) poll_version_check_at(now i64) {
+	d.poll_version_check_files(now, installed_release_path, latest_release_path,
+		releasenotice.claim_current_boot)
+}
+
+fn (mut d Desktop) poll_version_check_files(now i64, installed_path string, latest_path string,
+	claim_notice fn () !bool) {
 	if d.version_check.done {
 		return
 	}
@@ -52,7 +57,7 @@ fn (mut d Desktop) poll_version_check_at(now i64) {
 		return
 	}
 	if !d.version_check.sampled {
-		d.version_check.installed = read_release_tag(installed_release_path)
+		d.version_check.installed = read_release_tag(installed_path)
 		if d.version_check.installed.len == 0 {
 			d.version_check.done = true
 			return
@@ -60,13 +65,20 @@ fn (mut d Desktop) poll_version_check_at(now i64) {
 	}
 	d.version_check.sampled = true
 	d.version_check.sampled_ms = now
-	if C.access(&char(latest_release_path.str), C.F_OK) != 0 {
+	if C.access(&char(latest_path.str), C.F_OK) != 0 {
 		return
 	}
-	d.version_check.latest = read_release_tag(latest_release_path)
-	os.rm(latest_release_path) or {}
+	d.version_check.latest = read_release_tag(latest_path)
 	d.version_check.done = true
-	if release_is_older(d.version_check.installed, d.version_check.latest) {
+	if !release_is_older(d.version_check.installed, d.version_check.latest) {
+		return
+	}
+	// Still show the release notice when the runtime cannot save its marker.
+	claimed := claim_notice() or {
+		unsafe { err.free() }
+		true
+	}
+	if claimed {
 		d.open_outdated_window()
 	}
 }
@@ -92,13 +104,13 @@ fn (mut d Desktop) open_outdated_window() {
 	d.clamp_to_screen(index)
 }
 
-fn outdated_page(width int, desktop &Desktop) []ui2.Element {
+fn outdated_page(width int, desktop &Desktop) []ui.Element {
 	pad := 18
 	inner := width - 2 * pad
 	versions := tr_fill2('window.outdated.versions', desktop.version_check.installed,
 		desktop.version_check.latest)
 	mut children := frame_elements(9)
-	children << ui2.view('', ui2.rect(f64(pad), 18, f64(inner), 4), ui2.BoxStyle{
+	children << ui.view('', ui.rect(f64(pad), 18, f64(inner), 4), ui.BoxStyle{
 		bg:     app_accent
 		radius: 2
 	}, [])
@@ -107,11 +119,11 @@ fn outdated_page(width int, desktop &Desktop) []ui2.Element {
 	children << body_line(tr('window.outdated.line_2'), pad, 88, inner)
 	children << body_line(tr('window.outdated.line_3'), pad, 106, inner)
 	children << body_line(tr('window.outdated.line_4'), pad, 132, inner)
-	children << ui2.view('', ui2.rect(f64(pad), 162, f64(inner), 1), ui2.BoxStyle{
+	children << ui.view('', ui.rect(f64(pad), 162, f64(inner), 1), ui.BoxStyle{
 		bg: body_rule
 	}, [])
-	children << ui2.label(frame_owned_text_id, versions, ui2.rect(f64(pad), 174, f64(inner), 16),
-		ui2.TextStyle{
+	children << ui.label(frame_owned_text_id, versions, ui.rect(f64(pad), 174, f64(inner), 16),
+		ui.TextStyle{
 		color: body_muted
 		size:  11
 	})

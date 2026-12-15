@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 // String's frozen 64-bit value witnesses. Copies acquire the bridge object
@@ -170,6 +171,11 @@ fn swift_string_metadata() u64 {
 fn swift_string_guts_metadata() u64 { return swift_string_metadata() - 16 + 648 }
 
 fn swift_metadata_stop() {
+	swift_tuple_metadata_stop()
+	swift_generic_metadata_stop()
+	swift_generic_value_metadata_stop()
+	swift_keyed_container_metadata_stop()
+	swift_coding_key_protocol_stop()
 	swift_string_protocol_stop()
 	swift_objc_bool_metadata_stop()
 	swift_dispatch_flags_stop()
@@ -177,6 +183,8 @@ fn swift_metadata_stop() {
 	// Like ARC thunks, metadata is retired only after all workers/callbacks and
 	// owned buffers have drained.
 	swift_array_stop()
+	swift_optional_stop()
+	swift_object_any_stop()
 	swift_dictionary_metadata_stop()
 	swiftui_vstack_stop()
 	swiftui_vstack_nominal_stop()
@@ -194,10 +202,14 @@ fn swift_metadata_stop() {
 	swiftui_environment_transform_stop()
 	swiftui_text_view_stop()
 	swift_nsobject_hashable_stop()
+	swift_bool_metadata_stop()
+	swift_static_string_metadata_stop()
+	swift_merge_error_metadata_stop()
 	swift_integer_stop()
 	swift_void_stop()
 	swift_unknown_value_stop()
 	swift_interpolation_stop()
+	ios_runtime.swift_print_unlocked_retired = true
 	swift_error_metadata_stop()
 	if ios_runtime.swift_metadata_arena != 0 {
 		if C.munmap(unsafe { voidptr(ios_runtime.swift_metadata_arena) }, usize(C.getpagesize()) * 2) != 0 {

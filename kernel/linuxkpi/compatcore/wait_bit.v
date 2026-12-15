@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Alexander Medvednikov
 // Hashed queues and keyed stack waiters preserve the native LinuxKPI lifetime
 // contract: finish_wait serializes with every callback before a frame returns.
 @[translated]
@@ -95,7 +96,7 @@ pub fn var_waitqueue(variable voidptr) voidptr {
 }
 
 fn bit_waiter(entry voidptr) &C.vkw_wait_bit {
-	unsafe { return &C.vkw_wait_bit(usize(entry) - __offsetof(C.vkw_wait_bit, wq_entry)) }
+	unsafe { return &C.vkw_wait_bit(uint(entry) - __offsetof(C.vkw_wait_bit, wq_entry)) }
 }
 
 @[export: 'wake_bit_function']

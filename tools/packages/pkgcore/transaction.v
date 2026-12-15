@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import os
 import strings
 import tools.packages.pkgprotocol
 
+const package_state_path = '/var/lib/vinix-packages'
+
 pub fn state_directory(root string) string {
-	return rooted_package_path(root, '/var/lib/vinix-packages')
+	return rooted_package_path(root, package_state_path)
 }
 
 // Borrow the trimmed prefix only while constructing the independent path.
@@ -216,13 +219,18 @@ fn cached_payload_progress(config Config, installed Installed, payload Payload, 
 	if repositories.len != 1 {
 		return error('${installed.package.id}: repository was revoked or its key changed')
 	}
-	prefix := repositories[0].url.trim_right('/')
-	url := prefix + '/objects/' + payload.sha256
-	defer { unsafe { prefix.free(); url.free() } }
+	mut url := ''
+	defer { unsafe { url.free() } }
 	mut resumed := false
 	event := pkgprotocol.Progress{ phase: 'download', package: installed.package.id,
 		repository: installed.repository, path: payload.path, total: payload.bytes }
-	if !verified_file(part, payload) {
+	retained_prefix := info.st_mode & 0o170000 == 0o100000 && info.st_size > 0 &&
+		u64(info.st_size) < payload.bytes
+	if !verified_file(part, payload) && (config.policy.offline || retained_prefix ||
+		!copy_bundled_payload(directory, repositories[0], payload, part, event, report)!) {
+		prefix := repository_fetch_base(directory, repositories[0], config.policy.offline, true)!
+		defer { unsafe { prefix.free() } }
+		url = prefix + '/objects/' + payload.sha256
 		number := payload.bytes.str()
 		message := 'Downloading ${installed.package.id}/${payload.path} (${number} bytes)'
 		defer { unsafe { number.free(); message.free() } }
@@ -249,14 +257,28 @@ fn cached_payload_progress(config Config, installed Installed, payload Payload, 
 	return path
 }
 
+// XDG string values interpret backslash escapes; encode boundary spaces as \s.
+// Encode directly into the existing builder; the signed metadata stays intact.
+fn desktop_entry_value(mut text strings.Builder, value string) {
+	mut first := 0
+	for first < value.len && value[first] == ` ` { first++ }
+	mut end := value.len
+	for end > first && value[end - 1] == ` ` { end-- }
+	for index, byte in value {
+		if byte == `\\` { text.write_string('\\\\') }
+		else if byte == ` ` && (index < first || index >= end) { text.write_string('\\s') }
+		else { text.write_u8(byte) }
+	}
+}
+
 fn desktop_entry(p Package) string {
-	mut capacity := 256 + p.name.len + p.description.len + 2 * p.id.len + p.runtime.len + p.associations.len
+	mut capacity := 256 + 2 * p.name.len + 2 * p.description.len + 2 * p.id.len + p.runtime.len + p.associations.len
 	for mime in p.associations { capacity += mime.len }
 	mut text := &strings.Builder(strings.new_builder(capacity))
 	// Builder is an array alias: retire both its buffer and owned descriptor.
 	defer { unsafe { text.free(); free(voidptr(text)) } }
-	text.write_string('[Desktop Entry]\nType=Application\nName='); text.write_string(p.name)
-	text.write_string('\nComment='); text.write_string(p.description)
+	text.write_string('[Desktop Entry]\nType=Application\nName='); desktop_entry_value(mut text, p.name)
+	text.write_string('\nComment='); desktop_entry_value(mut text, p.description)
 	text.write_string('\nExec=/usr/bin/vinix-package run '); text.write_string(p.id)
 	text.write_string(' %F\nTerminal=false\nMimeType=')
 	for i, mime in p.associations { if i > 0 { text.write_u8(`;`) }; text.write_string(mime) }

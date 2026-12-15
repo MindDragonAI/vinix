@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import desktop.sessioncore
+import desktop.fbdevabi
+import gfx
 
 fn open_desktop_outputs(primary_path string) !Framebuffer {
 	mut fb := open_framebuffer(primary_path) or {
@@ -66,7 +69,7 @@ fn (fb &Framebuffer) virtual_height() int {
 
 fn (fb &Framebuffer) output_geometry_changed() bool {
 	if fb.fd < 0 { return true }
-	mut geometry := FBVarScreenInfo{}
+	mut geometry := fbdevabi.Variable{}
 	if desktop_ioctl(fb.fd, fbioget_vscreeninfo, &geometry) < 0 || int(geometry.xres) != fb.width || int(geometry.yres) != fb.height {
 		return true
 	}
@@ -88,10 +91,17 @@ fn (fb &Framebuffer) output_geometry_changed() bool {
 
 fn (fb &Framebuffer) present_viewport(canvas &Canvas) {
 	if fb.fd < 0 || fb.base == unsafe { nil } { return }
+	if screen := fb.texture() {
+		mut commands := desktop_gfx()
+		frame := canvas.texture()
+		commands.copy(&frame, gfx.Rect{fb.origin_x, fb.origin_y, fb.width, fb.height}, &screen, 0, 0)
+		desktop_gfx_run(mut commands)
+		return
+	}
 	for y in 0 .. fb.height {
 		if y + fb.origin_y >= canvas.physical_height { break }
 		if fb.direct {
-			unsafe { vmemcpy(&fb.base[y * fb.stride], &canvas.pixels[(y + fb.origin_y) * canvas.stride + fb.origin_x], usize(fb.width * 4)) }
+			unsafe { vmemcpy(&fb.base[y * fb.stride], &canvas.pixels[(y + fb.origin_y) * canvas.stride + fb.origin_x], fb.width * 4) }
 		} else {
 			for x in 0 .. fb.width {
 				unsafe { fb.base[y * fb.stride + x] = fb.pack_pixel(canvas.pixels[(y + fb.origin_y) * canvas.stride + fb.origin_x + x]) }
@@ -115,12 +125,11 @@ fn (mut d Desktop) configure_display_outputs(fb &Framebuffer) {
 
 fn (mut d Desktop) recover_display_outputs(fb &Framebuffer) {
 	d.capture_shell_session()
-	old := d.canvas.pixels
 	desktop_physical_width = fb.virtual_width()
 	desktop_physical_height = fb.virtual_height()
 	scale := desktop_current_scale()
-	d.canvas = new_scaled_canvas(desktop_scaled_extent(fb.virtual_width(), scale), desktop_scaled_extent(fb.virtual_height(), scale), fb.virtual_width(), fb.virtual_height(), scale)
-	unsafe { free(voidptr(old)) }
+	d.canvas.release()
+	d.canvas = new_screen_canvas(desktop_scaled_extent(fb.virtual_width(), scale), desktop_scaled_extent(fb.virtual_height(), scale), fb.virtual_width(), fb.virtual_height(), scale)
 	d.configure_display_outputs(fb)
 	d.apply_session_placements()
 	d.pointer_x = d.canvas.width / 2
@@ -130,6 +139,23 @@ fn (mut d Desktop) recover_display_outputs(fb &Framebuffer) {
 	d.close_window_overlays()
 	d.drag = Drag{}
 	d.dirty = true
+}
+
+fn (mut d Desktop) refresh_display_outputs(mut fb Framebuffer, primary_path string, now i64) bool {
+	if now - d.session.last_output_check < 2000 { return false }
+	d.session.last_output_check = now
+	if !fb.output_geometry_changed() { return false }
+	mut next := open_desktop_outputs(primary_path) or {
+		unsafe { err.free() }
+		return false
+	}
+	// Keep the console in graphics mode while exchanging framebuffer mappings.
+	next.graphics_claimed = fb.graphics_claimed
+	fb.graphics_claimed = false
+	fb.close()
+	fb = next
+	d.recover_display_outputs(&fb)
+	return true
 }
 
 fn (d &Desktop) window_display_area(index int) sessioncore.Rect {
@@ -190,6 +216,9 @@ fn (mut d Desktop) apply_session_placements() {
 		d.windows[i].restore_width = p.restore.w
 		d.windows[i].restore_height = p.restore.h
 		d.windows[i].display = p.display
+		if d.mobile_layout() {
+			d.fit_mobile_window(i)
+		}
 	}
 }
 

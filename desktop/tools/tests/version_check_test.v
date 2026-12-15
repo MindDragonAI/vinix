@@ -5,7 +5,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module main
 
-import ui2
+import os
+import ui
 
 fn test_release_tags_are_ordered_by_date_then_same_day_number() {
 	assert release_order('iso-2026-09-29') > 0
@@ -36,6 +37,31 @@ fn test_only_an_older_release_is_out_of_date() {
 	assert !release_is_older('iso-2026-09-24', 'unknown')
 }
 
+fn test_release_notice_preserves_the_cache_when_opened_and_suppressed() ! {
+	directory := os.join_path(os.temp_dir(), 'vinix-desktop-release-notice-${os.getpid()}')
+	os.mkdir(directory, mode: 0o700)!
+	defer { os.rmdir_all(directory) or {} }
+	installed := os.join_path(directory, 'installed')
+	cached := os.join_path(directory, 'cached')
+	os.write_file(installed, 'iso-2026-11-24\n')!
+	os.write_file(cached, 'iso-2026-12-01\n')!
+	claim_notice := fn () !bool { return true }
+	already_claimed := fn () !bool { return false }
+
+	mut first := outdated_desktop()
+	first.poll_version_check_files(0, installed, cached, claim_notice)
+	assert first.version_check.done && first.windows.len == 1
+	assert first.windows[0].page == .outdated
+	assert os.read_file(cached)! == 'iso-2026-12-01\n'
+	first.poll_version_check_files(5000, installed, cached, claim_notice)
+	assert first.windows.len == 1
+
+	mut reloaded := outdated_desktop()
+	reloaded.poll_version_check_files(0, installed, cached, already_claimed)
+	assert reloaded.version_check.done && reloaded.windows.len == 0
+	assert os.read_file(cached)! == 'iso-2026-12-01\n'
+}
+
 fn outdated_desktop() Desktop {
 	mut desktop := Desktop{
 		canvas: new_canvas(1024, 768)
@@ -46,7 +72,7 @@ fn outdated_desktop() Desktop {
 	return desktop
 }
 
-fn outdated_texts(el ui2.Element, mut out []string) {
+fn outdated_texts(el ui.Element, mut out []string) {
 	if el.text.len > 0 {
 		out << el.text
 	}
@@ -55,7 +81,7 @@ fn outdated_texts(el ui2.Element, mut out []string) {
 	}
 }
 
-fn outdated_assert_fits(desktop &Desktop, el ui2.Element, context string) {
+fn outdated_assert_fits(desktop &Desktop, el ui.Element, context string) {
 	if el.text.len > 0 && el.kind == .label {
 		face := desktop.face_for(el.text_style)
 		width := face.text_width(el.text)
@@ -79,7 +105,7 @@ fn test_outdated_window_says_what_to_do_and_names_both_releases() {
 	assert window.y >= 0 && window.y + window.height <= desktop.canvas.height
 
 	mut texts := []string{}
-	outdated_texts(ui2.screen(0, window.content(window.width, window.height, &desktop)), mut
+	outdated_texts(ui.screen(0, window.content(window.width, window.height, &desktop)), mut
 		texts)
 	assert 'Your Vinix is out of date' in texts
 	assert 'Please go to vinix-os.org and download the latest ISO.' in texts
@@ -94,7 +120,7 @@ fn test_outdated_window_fits_in_every_language() {
 	for language in desktop_languages {
 		set_desktop_language(language)
 		for width in [outdated_window_width, 440] {
-			root := ui2.screen(0, outdated_page(width, &desktop))
+			root := ui.screen(0, outdated_page(width, &desktop))
 			outdated_assert_fits(&desktop, root, '${language} at ${width}px')
 		}
 	}

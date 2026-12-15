@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 
-fn start_paging_element(element ui2.Element, id string) ?ui2.Element {
+fn start_paging_element(element ui.Element, id string) ?ui.Element {
 	if element.id == id { return element }
 	for child in element.children {
 		if found := start_paging_element(child, id) { return found }
@@ -11,7 +12,7 @@ fn start_paging_element(element ui2.Element, id string) ?ui2.Element {
 	return none
 }
 
-fn start_paging_assert_readable_rows(tree ui2.Element) int {
+fn start_paging_assert_readable_rows(tree ui.Element) int {
 	pane := start_paging_element(tree, 'start.programs') or { panic('missing programs') }
 	search := start_paging_element(pane, action_start_search) or { panic('missing search') }
 	mut count := 0
@@ -44,7 +45,7 @@ fn test_start_menu_page_geometry_bounds_and_preserves_readable_rows() {
 	for count in [0, 1, 40, 41, 64]! {
 		for bottom in [0, 40, 74, 140, 489]! {
 			for requested in [-1, 0, 1, 999_999_999]! {
-				page := start_menu_page_layout(40, bottom, count, requested)
+				page := start_menu_page_layout(40, bottom, count, requested, false)
 				assert page.capacity >= 1
 				assert page.pages >= 1
 				assert page.page >= 0 && page.page < page.pages
@@ -54,7 +55,7 @@ fn test_start_menu_page_geometry_bounds_and_preserves_readable_rows() {
 			}
 		}
 	}
-	page := start_menu_page_layout(40, 489, available_apps.len, 0)
+	page := start_menu_page_layout(40, 489, available_apps.len, 0, false)
 	assert page.pages > 1
 	assert page.capacity * start_menu_row_height <= page.rows_bottom - 40
 }

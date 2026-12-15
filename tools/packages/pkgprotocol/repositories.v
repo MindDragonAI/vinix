@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgprotocol
+
+import crypto.sha256
+
+const repository_refresh_domain = 'vinix-package repository refresh 1'
 
 pub struct Repository {
 pub:
@@ -42,35 +47,33 @@ pub:
 	remembered_sequence u64
 }
 
-fn repository_url(url string) bool {
-	if !printable(url, 4096) || url.contains('?') || url.contains('#') { return false }
-	if url.starts_with('https://') { return true }
-	if !url.starts_with('file:///') || url.len <= 8 { return false }
-	mut start := 8
-	for i in 8 .. url.len + 1 {
-		if i < url.len && url[i] == `\\` { return false }
-		if i == url.len || url[i] == `/` {
-			length := i - start
-			if length == 0 || (length == 1 && url[start] == `.`)
-				|| (length == 2 && url[start] == `.` && url[start + 1] == `.`) {
-				return false
-			}
-			start = i + 1
-		}
-	}
-	return true
-}
-
 pub fn validate_repository(id string, url string, public_key string) ! {
 	if !identifier(id) {
 		return error('Use a lowercase repository ID with letters, digits, dots, hyphens or underscores.')
 	}
-	if !repository_url(url) {
+	if !valid_repository_url(url) {
 		return error('Enter an HTTPS URL or an absolute file:// repository path without parent traversal.')
 	}
 	if !digest(public_key) {
 		return error('Enter the 64-character lowercase hexadecimal publisher key obtained through a trusted channel.')
 	}
+}
+
+// Hash the literal fields of a validated repository. Validated fields exclude
+// newlines, so each is delimited without normalizing the URL or key.
+pub fn repository_refresh_fingerprint(repository Repository) string {
+	mut bytes := []u8{cap: repository_refresh_domain.len + repository.id.len + repository.url.len + repository.public_key.len + 4}
+	defer { unsafe { bytes.free() } }
+	for part in [repository_refresh_domain, repository.id, repository.url, repository.public_key]! {
+		for byte in part { bytes << byte }
+		bytes << `\n`
+	}
+	mut hash := sha256.new()
+	mut digest := []u8{len: sha256.size}
+	defer { unsafe { hash.free(); free(hash); digest.free() } }
+	hash.write(bytes) or { panic(err) }
+	hash.checksum_into(mut digest)
+	return digest.hex()
 }
 
 
@@ -89,6 +92,10 @@ fn validate_configured_repositories(format int, architecture string, repositorie
 }
 
 pub fn (status &RepositoryStatus) validate() ! {
+	validate_repository_status(status)!
+}
+
+fn validate_repository_status(status RepositoryStatus) ! {
 	validate_configured_repositories(status.format, status.architecture, status.repositories)!
 	if status.history.len > 4096 { return error('unsupported repository status') }
 	for i, floor in status.history {
@@ -106,13 +113,17 @@ pub fn (status &RepositoryStatus) validate() ! {
 
 
 pub fn (review &RepositoryReview) validate() ! {
+	validate_repository_review(review)!
+}
+
+fn validate_repository_review(review RepositoryReview) ! {
 	if review.format != 1 || review.operation !in ['enroll', 'revoke'] || !digest(review.fingerprint)
 		|| review.architecture !in ['aarch64', 'x86_64'] {
 		return error('unsupported repository review')
 	}
 	validate_repository(review.id, review.url, review.public_key)!
 	if (review.previous_url == '') != (review.previous_public_key == '')
-		|| (review.previous_url != '' && (!repository_url(review.previous_url) || !digest(review.previous_public_key))) {
+		|| (review.previous_url != '' && (!valid_repository_url(review.previous_url) || !digest(review.previous_public_key))) {
 		return error('invalid previous repository identity')
 	}
 	if review.operation == 'enroll' {
@@ -135,18 +146,28 @@ fn close_repository_floor(floor RepositoryFloor) {
 	unsafe { floor.id.free(); floor.public_key.free(); floor.index_sha256.free() }
 }
 
+fn close_repositories(repositories []Repository) {
+	for repository in repositories { close_repository(repository) }
+	unsafe { repositories.free() }
+}
+
+fn close_repository_floors(floors []RepositoryFloor) {
+	for floor in floors { close_repository_floor(floor) }
+	unsafe { floors.free() }
+}
+
+fn close_repository_status(status RepositoryStatus) {
+	unsafe { status.architecture.free() }
+	close_repositories(status.repositories)
+	close_repository_floors(status.history)
+}
+
 pub fn (mut status RepositoryStatus) close() {
-	unsafe {
-		status.architecture.free()
-		for repository in status.repositories { close_repository(repository) }
-		(&array(&status.repositories)).free()
-		for floor in status.history { close_repository_floor(floor) }
-		(&array(&status.history)).free()
-	}
+	close_repository_status(status)
 	status = RepositoryStatus{}
 }
 
-pub fn (mut review RepositoryReview) close() {
+fn close_repository_review(review RepositoryReview) {
 	unsafe {
 		review.operation.free()
 		review.architecture.free()
@@ -158,5 +179,9 @@ pub fn (mut review RepositoryReview) close() {
 		review.fingerprint.free()
 		review.index_sha256.free()
 	}
+}
+
+pub fn (mut review RepositoryReview) close() {
+	close_repository_review(review)
 	review = RepositoryReview{}
 }

@@ -10,7 +10,7 @@
 // action pipe, so no program needs a command line to be opened on something.
 module main
 
-import ui2
+import ui
 
 // Sent to an application process to open a document or folder. It is only
 // ever produced by the compositor, never forwarded from a hit target.
@@ -377,36 +377,36 @@ fn (mut d Desktop) render_jump_list() {
 		}
 	}
 	if footer_top >= 0 {
-		children << ui2.view('', ui2.rect(0, f64(footer_top), f64(jump_list_width),
-			f64(taskbar_jump_list.height - footer_top)), ui2.BoxStyle{
+		children << ui.view('', ui.rect(0, f64(footer_top), f64(jump_list_width),
+			f64(taskbar_jump_list.height - footer_top)), ui.BoxStyle{
 			bg: jump_list_footer_bg
 		}, [])
 	}
 	for entry in taskbar_jump_list.entries {
 		match entry.kind {
 			.header {
-				children << ui2.label('', entry.title, ui2.rect(12, f64(y + 4), f64(jump_list_width - 24),
-					20), ui2.TextStyle{
+				children << ui.label('', entry.title, ui.rect(12, f64(y + 4), f64(jump_list_width - 24),
+					20), ui.TextStyle{
 					color: body_muted
 					size:  11
 					bold:  true
 				})
 			}
 			.separator {
-				children << ui2.view('', ui2.rect(8, f64(y + 4), f64(jump_list_width - 16), 1),
-					ui2.BoxStyle{
+				children << ui.view('', ui.rect(8, f64(y + 4), f64(jump_list_width - 16), 1),
+					ui.BoxStyle{
 					bg: body_rule
 				}, [])
 			}
 			.item {
 				hovered := d.hover == entry.id
-				children << ui2.button_with_image(entry.id, entry.title, entry.icon, ui2.rect(f64(jump_list_padding),
+				children << ui.button_with_image(entry.id, entry.title, entry.icon, ui.rect(f64(jump_list_padding),
 					f64(y), f64(jump_list_width - 2 * jump_list_padding), f64(jump_list_row_height)),
-					ui2.BoxStyle{
+					ui.BoxStyle{
 					bg:          files_row_hover
 					radius:      5
 					transparent: !hovered
-				}, ui2.TextStyle{
+				}, ui.TextStyle{
 					color: body_text
 					size:  12
 					align: .left
@@ -415,9 +415,9 @@ fn (mut d Desktop) render_jump_list() {
 		}
 		y += jump_list_entry_height(entry.kind)
 	}
-	panel := ui2.clickable_view(create_context_panel, ui2.rect(f64(create_context_menu.x),
+	panel := ui.clickable_view(create_context_panel, ui.rect(f64(create_context_menu.x),
 		f64(create_context_menu.y), f64(jump_list_width), f64(taskbar_jump_list.height)),
-		ui2.BoxStyle{
+		ui.BoxStyle{
 		bg:            app_surface
 		radius:        7
 		border_color:  body_rule
@@ -431,22 +431,6 @@ fn (mut d Desktop) render_jump_list() {
 }
 
 // ── Commands ───────────────────────────────────────────────────────
-
-// launch_index_window starts a program and returns its new window, or 0 when
-// nothing opened (an exclusive program, a failed start, a missing package).
-fn (mut d Desktop) launch_index_window(index int) int {
-	before := d.next_id
-	d.launch_index(index)
-	if d.next_id == before {
-		return 0
-	}
-	id := d.next_id - 1
-	window_index := d.window_index(id) or { return 0 }
-	if d.windows[window_index].app_index < 0 {
-		return 0
-	}
-	return id
-}
 
 // send_to_window delivers a compositor-originated action to the application
 // behind a window, exactly as a click inside it would be.

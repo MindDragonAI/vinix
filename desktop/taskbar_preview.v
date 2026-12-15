@@ -17,7 +17,7 @@
 // cannot currently compose.
 module main
 
-import ui2
+import ui
 
 const taskbar_preview_prefix = 'preview.'
 const taskbar_preview_panel = 'taskbar.preview'
@@ -435,8 +435,8 @@ fn (d &Desktop) window_in_clear_view(index int) bool {
 // cursor is drawn, so pictures never contain the pointer. It samples on a slow
 // cadence, and every frame while the preview panel is showing its pictures.
 fn (mut d Desktop) capture_window_thumbnails() {
-	if d.peek_target() != 0 || d.start_menu_open || d.switcher.shown || d.window_overlay_active()
-		|| d.drag.kind == .move {
+	if d.screen_share_private_frame || d.peek_target() != 0 || d.start_menu_open || d.switcher.shown
+		|| d.window_overlay_active() || d.drag.kind == .move {
 		return
 	}
 	now := monotonic_millis()
@@ -477,6 +477,7 @@ fn (mut d Desktop) capture_window_thumbnail(index int) {
 	source_y := d.windows[index].y * scale
 	source_width := d.windows[index].width * scale
 	source_height := d.windows[index].height * scale
+	d.canvas.sync()
 	stride := d.canvas.stride
 	limit_x := d.canvas.physical_width - 1
 	limit_y := d.canvas.physical_height - 1
@@ -498,10 +499,10 @@ fn (mut d Desktop) capture_window_thumbnail(index int) {
 			if right > limit_x {
 				right = limit_x
 			}
-			a := unsafe { d.canvas.pixels[top * stride + left] }
-			b := unsafe { d.canvas.pixels[top * stride + right] }
-			c := unsafe { d.canvas.pixels[bottom * stride + left] }
-			e := unsafe { d.canvas.pixels[bottom * stride + right] }
+			a := d.canvas.pixel_at(top * stride + left)
+			b := d.canvas.pixel_at(top * stride + right)
+			c := d.canvas.pixel_at(bottom * stride + left)
+			e := d.canvas.pixel_at(bottom * stride + right)
 			rb := ((a & 0xff00ff) + (b & 0xff00ff) + (c & 0xff00ff) + (e & 0xff00ff)) >> 2
 			g := ((a & 0x00ff00) + (b & 0x00ff00) + (c & 0x00ff00) + (e & 0x00ff00)) >> 2
 			d.windows[index].thumbnail[row * width + column] = (rb & 0xff00ff) | (g & 0x00ff00)
@@ -560,7 +561,7 @@ fn (d &Desktop) preview_entry() ?TaskbarEntry {
 // taskbar_preview_element lays the panel out over its button: a row of
 // thumbnails when they fit, and a list of titles when there are too many, as
 // Windows 7 falls back to when its thumbnails would not fit the screen.
-fn (mut d Desktop) taskbar_preview_element() ?ui2.Element {
+fn (mut d Desktop) taskbar_preview_element() ?ui.Element {
 	entry := d.preview_entry() or {
 		d.close_taskbar_preview()
 		return none
@@ -619,8 +620,8 @@ fn (mut d Desktop) taskbar_preview_element() ?ui2.Element {
 				taskbar_preview_gap), taskbar_preview_gap, tile_width, tile_height)
 		}
 	}
-	return ui2.clickable_view(taskbar_preview_panel, ui2.rect(f64(panel_x), f64(panel_y),
-		f64(panel_width), f64(panel_height)), ui2.BoxStyle{
+	return ui.clickable_view(taskbar_preview_panel, ui.rect(f64(panel_x), f64(panel_y),
+		f64(panel_width), f64(panel_height)), ui.BoxStyle{
 		bg:     taskbar_preview_bg
 		radius: 8
 	}, children)
@@ -630,75 +631,75 @@ fn (d &Desktop) preview_tile_hovered(window &Window) bool {
 	return d.hover == window.id_preview || d.hover == window.id_preview_close
 }
 
-fn (d &Desktop) preview_close_button(window &Window, x int, y int) ui2.Element {
+fn (d &Desktop) preview_close_button(window &Window, x int, y int) ui.Element {
 	hovered := d.hover == window.id_preview_close
-	return ui2.button_with_image(window.id_preview_close, '', 'builtin:close', ui2.rect(f64(x),
-		f64(y), 20, 18), ui2.BoxStyle{
+	return ui.button_with_image(window.id_preview_close, '', 'builtin:close', ui.rect(f64(x),
+		f64(y), 20, 18), ui.BoxStyle{
 		bg:          taskbar_preview_close_hover
 		radius:      4
 		transparent: !hovered
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: 0xffffff
 	})
 }
 
-fn (d &Desktop) preview_tile(index int, x int, y int, width int, height int) ui2.Element {
+fn (d &Desktop) preview_tile(index int, x int, y int, width int, height int) ui.Element {
 	window := &d.windows[index]
 	pad := taskbar_preview_padding
 	hovered := d.preview_tile_hovered(window)
 	mut children := frame_elements(4)
-	children << ui2.button_with_image('', '', window.icon, ui2.rect(f64(pad), 5, 16, 16),
-		ui2.BoxStyle{
+	children << ui.button_with_image('', '', window.icon, ui.rect(f64(pad), 5, 16, 16),
+		ui.BoxStyle{
 		transparent: true
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: taskbar_preview_text
 	})
-	children << ui2.label('', app_title_text(window.title), ui2.rect(f64(pad + 22), 3, f64(width - 2 * pad - 46),
-		20), ui2.TextStyle{
+	children << ui.label('', d.window_display_title(window), ui.rect(f64(pad + 22), 3, f64(width - 2 * pad - 46),
+		20), ui.TextStyle{
 		color: taskbar_preview_text
 		size:  12
 	})
 	box_y := taskbar_preview_title_height + pad
 	if window.thumbnail.len > 0 {
 		thumb_width, thumb_height := thumbnail_size(window.width, window.height)
-		children << ui2.image('', window.id_thumbnail, ui2.rect(f64(pad + (thumbnail_max_width -
+		children << ui.image('', window.id_thumbnail, ui.rect(f64(pad + (thumbnail_max_width -
 			thumb_width) / 2), f64(box_y + (thumbnail_max_height - thumb_height) / 2),
 			f64(thumb_width), f64(thumb_height)))
 	} else {
 		// No picture has been taken yet -- the window opened covered, or on
 		// another workspace. Its icon on a plain card still says what it is.
-		children << ui2.view('', ui2.rect(f64(pad), f64(box_y), f64(thumbnail_max_width),
-			f64(thumbnail_max_height)), ui2.BoxStyle{
+		children << ui.view('', ui.rect(f64(pad), f64(box_y), f64(thumbnail_max_width),
+			f64(thumbnail_max_height)), ui.BoxStyle{
 			bg:     taskbar_preview_box
 			radius: 4
-		}, frame_child(ui2.button_with_image('', '', window.icon, ui2.rect(f64((thumbnail_max_width - 48) / 2),
-			f64((thumbnail_max_height - 48) / 2), 48, 48), ui2.BoxStyle{
+		}, frame_child(ui.button_with_image('', '', window.icon, ui.rect(f64((thumbnail_max_width - 48) / 2),
+			f64((thumbnail_max_height - 48) / 2), 48, 48), ui.BoxStyle{
 			transparent: true
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: taskbar_preview_text
 		})))
 	}
 	if hovered {
 		children << d.preview_close_button(window, width - pad - 18, 3)
 	}
-	return ui2.clickable_view(window.id_preview, ui2.rect(f64(x), f64(y), f64(width),
-		f64(height)), ui2.BoxStyle{
+	return ui.clickable_view(window.id_preview, ui.rect(f64(x), f64(y), f64(width),
+		f64(height)), ui.BoxStyle{
 		bg:          taskbar_preview_tile_hover
 		radius:      6
 		transparent: !hovered
 	}, children)
 }
 
-fn (d &Desktop) preview_list_row(index int, x int, y int, width int) ui2.Element {
+fn (d &Desktop) preview_list_row(index int, x int, y int, width int) ui.Element {
 	window := &d.windows[index]
 	hovered := d.preview_tile_hovered(window)
 	mut children := frame_elements(3)
-	children << ui2.button_with_image('', '', window.icon, ui2.rect(8, 7, 16, 16), ui2.BoxStyle{
+	children << ui.button_with_image('', '', window.icon, ui.rect(8, 7, 16, 16), ui.BoxStyle{
 		transparent: true
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: taskbar_preview_text
 	})
-	children << ui2.label('', app_title_text(window.title), ui2.rect(32, 5, f64(width - 64), 20), ui2.TextStyle{
+	children << ui.label('', d.window_display_title(window), ui.rect(32, 5, f64(width - 64), 20), ui.TextStyle{
 		color: taskbar_preview_text
 		size:  12
 		bold:  window.id == d.focus
@@ -706,8 +707,8 @@ fn (d &Desktop) preview_list_row(index int, x int, y int, width int) ui2.Element
 	if hovered {
 		children << d.preview_close_button(window, width - 26, 6)
 	}
-	return ui2.clickable_view(window.id_preview, ui2.rect(f64(x), f64(y), f64(width),
-		f64(taskbar_preview_list_row)), ui2.BoxStyle{
+	return ui.clickable_view(window.id_preview, ui.rect(f64(x), f64(y), f64(width),
+		f64(taskbar_preview_list_row)), ui.BoxStyle{
 		bg:          taskbar_preview_tile_hover
 		radius:      5
 		transparent: !hovered
@@ -716,14 +717,14 @@ fn (d &Desktop) preview_list_row(index int, x int, y int, width int) ui2.Element
 
 // peek_ghost_element is what a window becomes while another is peeked at:
 // only a faint pane of glass where it was, as Aero Peek draws it.
-fn (d &Desktop) peek_ghost_element(index int) ui2.Element {
-	return ui2.view(peek_ghost_id, d.windows[index].frame_rect(), ui2.BoxStyle{
+fn (d &Desktop) peek_ghost_element(index int) ui.Element {
+	return ui.view(peek_ghost_id, d.windows[index].frame_rect(), ui.BoxStyle{
 		bg:     0xffffff
 		radius: d.theme().window_radius
 	}, [])
 }
 
-fn (mut d Desktop) taskbar_tooltip_element() ?ui2.Element {
+fn (mut d Desktop) taskbar_tooltip_element() ?ui.Element {
 	if !d.taskbar_preview.tooltip_shown {
 		return none
 	}
@@ -735,7 +736,7 @@ fn (mut d Desktop) taskbar_tooltip_element() ?ui2.Element {
 	target := d.hit_target_named(action) or { return none }
 	mut width := text.len * 7 + 20
 	if d.fonts.len > 0 {
-		face := d.face_for(ui2.TextStyle{
+		face := d.face_for(ui.TextStyle{
 			size: 12
 		})
 		width = face.text_width(text) + 20
@@ -753,12 +754,12 @@ fn (mut d Desktop) taskbar_tooltip_element() ?ui2.Element {
 	d.taskbar_preview.tooltip_y = y
 	d.taskbar_preview.tooltip_width = width
 	d.taskbar_preview.tooltip_height = height
-	return ui2.view(taskbar_tooltip_id, ui2.rect(f64(x), f64(y), f64(width), f64(height)),
-		ui2.BoxStyle{
+	return ui.view(taskbar_tooltip_id, ui.rect(f64(x), f64(y), f64(width), f64(height)),
+		ui.BoxStyle{
 		bg:     app_surface
 		radius: 5
-	}, frame_child(ui2.label('', text, ui2.rect(10, 0, f64(width - 20), f64(height)),
-		ui2.TextStyle{
+	}, frame_child(ui.label('', text, ui.rect(10, 0, f64(width - 20), f64(height)),
+		ui.TextStyle{
 		color: body_text
 		size:  12
 	})))

@@ -23,6 +23,15 @@ __global (
 	]!
 )
 
+pub fn request_records() []u8 {
+	start := u64(unsafe { &limine_requests_start_marker }) + sizeof([4]u64)
+	end := u64(unsafe { &limine_requests_end_marker })
+	if end <= start {
+		return []u8{}
+	}
+	return unsafe { (&u8(start)).vbytes(int(end - start)) }
+}
+
 pub struct LimineBaseRevision {
 pub mut:
 	id       [2]u64 = [u64(0xf9562b2d5c95a6c8), 0x6a7b384944536bdc]!
@@ -74,6 +83,28 @@ pub mut:
 ]!
 	revision u64
 	response &LimineBootloaderInfoResponse
+}
+
+struct FirmwareTypeResponse {
+	revision u64
+	kind     u64
+}
+
+struct FirmwareTypeRequest {
+	id       [4]u64 = [u64(0xc7b1dd30df4c8b88), 0x0a82e883a194f07b,
+		0x8c2f75d90bef28a8, 0x7045a4688eac00c3]!
+	revision u64
+	response &FirmwareTypeResponse = unsafe { nil }
+}
+
+@[_linker_section: '.requests']
+@[cinit]
+__global (
+	volatile firmware_type_req = FirmwareTypeRequest{}
+)
+
+pub fn booted_with_uefi64() bool {
+	return firmware_type_req.response != unsafe { nil } && firmware_type_req.response.kind == 2
 }
 
 // Stack size

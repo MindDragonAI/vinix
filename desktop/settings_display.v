@@ -14,7 +14,7 @@
 // explicit user action and nowhere else.
 module main
 
-import ui2
+import ui
 
 // Static ids/labels: the framebuffer renderer frees child arrays, not strings.
 const settings_scale_100_action = 'settings.scale.100'
@@ -67,51 +67,24 @@ const settings_brightness_labels = [
 ]
 
 // Shared with battery.v, which draws its pane from the same two primitives.
-fn settings_button(id string, text string, frame ui2.Rect, enabled bool) ui2.Element {
-	return ui2.Element{
-		kind: .button
-		id: id
-		text: text
-		frame: frame
-		enabled: enabled
-		native_style: true
-		box: ui2.BoxStyle{
-			bg: if enabled { files_up } else { files_up_disabled }
-			radius: 5
-		}
-		text_style: ui2.TextStyle{
-			color: if enabled { app_on_accent } else { body_muted }
-			size: 13
-			align: .center
-		}
-	}
+fn settings_button(id string, text string, frame ui.Rect, enabled bool) ui.Element {
+	return control_button(id, text, frame, .normal, enabled)
 }
 
-fn settings_label(text string, x int, y int, width int, color u32) ui2.Element {
-	return ui2.label('', text, ui2.rect(f64(x), f64(y), f64(width), 22), ui2.TextStyle{
+fn settings_label(text string, x int, y int, width int, color u32) ui.Element {
+	return ui.label('', text, ui.rect(f64(x), f64(y), f64(width), 22), ui.TextStyle{
 		color: color
 		size: 13
 	})
 }
 
-fn settings_scale_button(id string, text string, x int, selected bool) ui2.Element {
-	return ui2.Element{
-		kind:                .button
-		id:                  id
-		text:                text
-		frame:               ui2.rect(f64(x), 40, 60, 30)
-		box:                 ui2.BoxStyle{
-			bg:     if selected { app_accent } else { files_up }
-			radius: 5
-		}
-		text_style:          ui2.TextStyle{
-			color: app_on_accent
-			size: 13
-			bold: selected
-			align: .center
-		}
-		native_style:        true
-		checked:             selected
+fn settings_scale_button(id string, text string, x int, selected bool) ui.Element {
+	return ui.Element{
+		...control_button(id, text, ui.rect(f64(x), 40, 60, 30), if selected {
+			.chosen
+		} else {
+			.normal
+		}, true)
 		accessibility_role:  'radio'
 		accessibility_label: text
 		accessibility_value: if selected { tr('settings.choice.selected') } else { tr('settings.choice.not_selected') }
@@ -240,7 +213,7 @@ fn (a &SettingsApp) status_text() string {
 	return tr('settings.display.read_from')
 }
 
-fn (a &SettingsApp) display_pane(width int) []ui2.Element {
+fn (a &SettingsApp) display_pane(width int) []ui.Element {
 	x := settings_padding
 	inner := width - 2 * settings_padding
 	if inner < 300 {
@@ -257,7 +230,7 @@ fn (a &SettingsApp) display_pane(width int) []ui2.Element {
 	active := a.can_change()
 	percent := if a.read_result == .ok { backlight_percent(&a.state) } else { -1 }
 	mut out := frame_elements(settings_brightness_actions.len + 16)
-	out << ui2.label('', tr('settings.category.display'), ui2.rect(f64(x), 16, f64(inner), 28), ui2.TextStyle{
+	out << ui.label('', tr('settings.category.display'), ui.rect(f64(x), 16, f64(inner), 28), ui.TextStyle{
 		color: body_heading
 		size: 20
 		bold: true
@@ -267,7 +240,7 @@ fn (a &SettingsApp) display_pane(width int) []ui2.Element {
 	out << settings_scale_button(settings_scale_100_action, '100%', x + 66, desktop_requested_scale() == desktop_scale_100)
 	out << settings_scale_button(settings_scale_200_action, '200%', x + 132, desktop_requested_scale() == desktop_scale_200)
 	out << settings_label(tr('settings.display.built_in'), x + 206, 46, inner - 206, body_muted)
-	out << ui2.view('', ui2.rect(f64(x), 76, f64(inner), 1), ui2.BoxStyle{
+	out << ui.view('', ui.rect(f64(x), 76, f64(inner), 1), ui.BoxStyle{
 		bg: body_rule
 	}, [])
 	out << settings_label(tr('settings.display.brightness'), x, 90, inner - 100, body_heading)
@@ -277,13 +250,13 @@ fn (a &SettingsApp) display_pane(width int) []ui2.Element {
 	for i, id in settings_brightness_actions {
 		left := x + inner * i / settings_brightness_actions.len
 		right := x + inner * (i + 1) / settings_brightness_actions.len
-		out << ui2.Element{
+		out << ui.Element{
 			kind: .button
 			id: id
-			frame: ui2.rect(f64(left), 122, f64(right - left - 1), 28)
+			frame: ui.rect(f64(left), 122, f64(right - left - 1), 28)
 			enabled: active
 			accessibility_label: settings_brightness_labels[i]
-			box: ui2.BoxStyle{
+			box: ui.BoxStyle{
 				bg: if !active {
 					files_up_disabled
 				} else if percent >= i * 5 {
@@ -296,14 +269,14 @@ fn (a &SettingsApp) display_pane(width int) []ui2.Element {
 		}
 	}
 	out << settings_label(a.range_text, x, 160, inner, body_muted)
-	out << settings_button('settings.decrease', '- 5%', ui2.rect(f64(x), 192, 62, 30), active
+	out << settings_button('settings.decrease', '- 5%', ui.rect(f64(x), 192, 62, 30), active
 		&& percent > 0)
-	out << settings_button('settings.increase', '+ 5%', ui2.rect(f64(x + 70), 192, 62, 30), active && percent >= 0 && percent < 100)
-	out << settings_button('settings.refresh', tr('settings.display.refresh'), ui2.rect(f64(x + inner - 80), 192, 80, 30), true)
+	out << settings_button('settings.increase', '+ 5%', ui.rect(f64(x + 70), 192, 62, 30), active && percent >= 0 && percent < 100)
+	out << settings_button('settings.refresh', tr('settings.display.refresh'), ui.rect(f64(x + inner - 80), 192, 80, 30), true)
 	out << settings_label(a.requested_text, x, 236, inner, body_text)
 	out << settings_label(a.actual_text, x, 258, inner, body_text)
-	out << settings_label(a.status_text(), x, 290, inner, if a.read_result != .ok
-		|| a.write_result != .ok {
+	out << settings_label(a.status_text(), x, 290, inner, if a.read_result != .unavailable
+		&& (a.read_result != .ok || a.write_result != .ok) {
 		files_error
 	} else {
 		body_muted
@@ -316,7 +289,14 @@ fn (a &SettingsApp) display_pane(width int) []ui2.Element {
 	return out
 }
 
-fn (a &SettingsApp) battery_pane(width int, height int) []ui2.Element {
+fn (a &SettingsApp) poll_battery() bool {
+	reading := a.battery_reading()
+	observed_ms := a.battery_history().observed_ms
+	percent := a.battery_read(false)
+	return percent != reading.percent || a.battery_history().observed_ms != observed_ms
+}
+
+fn (a &SettingsApp) battery_pane(width int, height int) []ui.Element {
 	inner := width - 2 * settings_padding
 	// Nothing offscreen is built, so nothing offscreen can become a hit target.
 	if inner < 300 || height < 360 {

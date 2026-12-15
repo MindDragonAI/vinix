@@ -67,19 +67,30 @@ copy-on-write fault goes.
 ## Memory policy
 
 `set_mempolicy(2)`, `get_mempolicy(2)` and `mbind(2)` are implemented, with
-`MPOL_DEFAULT`, `MPOL_LOCAL`, `MPOL_PREFERRED`, `MPOL_BIND` and
-`MPOL_INTERLEAVE`. The policy is process-wide and is inherited across a fork.
+`MPOL_DEFAULT`, `MPOL_LOCAL`, `MPOL_PREFERRED`, `MPOL_BIND`,
+`MPOL_INTERLEAVE`, `MPOL_PREFERRED_MANY`, and `MPOL_WEIGHTED_INTERLEAVE`.
+`set_mempolicy(2)` changes the calling thread's policy. New threads and
+processes inherit it from their creator. An executable replacement keeps
+the policy of the thread that called `execve(2)`. See
+[task memory policy receipts](linux-task-mempolicy.md).
 
-`MPOL_BIND` is strict: a fault that cannot be served from the bound nodes
-reports ENOMEM rather than quietly allocating somewhere else. `MPOL_PREFERRED`
-is a preference and does fall back.
+`MPOL_BIND` reports ENOMEM when the bound nodes cannot serve a fault.
+`MPOL_PREFERRED` and `MPOL_PREFERRED_MANY` allow fallback. The latter tries
+every preferred node before using memory outside the mask. See the
+[preferred-many pressure receipts](linux-preferred-many.md).
 
-`mbind(2)` has no per-range policy store behind it, so a binding applies to the
-process the way `set_mempolicy(2)` does. That is weaker than Linux and
-deliberately so: a caller that binds an arena and then faults it in gets its
-pages from the nodes it asked for, which is the effect programs use `mbind` for.
-Pages already faulted in are not moved, exactly as on Linux without
-`MPOL_MF_MOVE`.
+`mbind(2)` can apply a policy to private anonymous mappings. The policy
+controls future anonymous allocations and copy-on-write faults, is inherited
+across fork, and is visible to address queries through `get_mempolicy(2)`.
+Resident pages keep their placement. See the [mbind contract and receipts](linux-mbind.md).
+
+`set_mempolicy_home_node(2)` selects the node used to order future allocations
+for an explicit `MPOL_BIND` or `MPOL_PREFERRED_MANY` range. See
+[home-node qualification](linux-mempolicy-home-node.md).
+
+`MPOL_WEIGHTED_INTERLEAVE` uses the page index and the node weights in
+`/sys/kernel/mm/mempolicy/weighted_interleave/`. See
+[weighted interleave qualification](linux-weighted-interleave.md).
 
 `getcpu(2)` reports the node of the CPU the caller is on.
 

@@ -43,6 +43,8 @@ pub fn syscall_trace(frame &cpulocal.GPRState) u64 {
 	t.syscall_x1 = frame.rsi
 	t.syscall_x2 = frame.rdx
 	t.syscall_x3 = frame.r10
+	t.begin_syscall_sample(nr, [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9]!,
+		frame.rsp, frame.rip, frame.rbp)
 	mut process := t.process
 	if !proc.syscall_stack_allowed(mut process, frame.rsp) {
 		userland.exit_with_fatal_signal(u8(11))
@@ -73,6 +75,7 @@ pub fn syscall_trace_ret(ret u64, err u64) {
 	security.audit_complete(t.audit_sequence, ret, err)
 	t.audit_sequence = 0
 	t.syscall_nr = -1
+	t.end_syscall_sample()
 }
 
 // What a call runs as once the process's seccomp filters have seen it: the
@@ -121,8 +124,8 @@ fn seccomp_entry(mut t proc.Thread, frame &cpulocal.GPRState, nr u64) u64 {
 			userland.exit_thread_with_fatal_signal(u8(31))
 		}
 		else {
-			// SIGSYS kills the process.
-			userland.exit_with_fatal_signal(u8(31))
+			// The saved PC is after SYSCALL. Retain the rejected instruction site.
+			userland.exit_with_user_fault(u8(31), frame.rip - 2, frame.rsp, frame.rbp)
 		}
 	}
 	return seccomp_verdict_nr

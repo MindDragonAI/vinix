@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module lib
 
 // Fatal/test markers bypass console locks and remain visible in PROD builds.
@@ -6,7 +7,7 @@ module lib
 fn stack_guard_message(message charptr) {
 	unsafe {
 		bytes := &u8(message)
-		mut i := usize(0)
+		mut i := uint(0)
 		for bytes[i] != 0 {
 			stack_guard_byte(bytes[i])
 			i++

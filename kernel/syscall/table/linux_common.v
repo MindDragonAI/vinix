@@ -17,6 +17,7 @@ import krandom
 import kbudget
 import memory
 import net
+import pipe
 import proc
 import resource
 import sched
@@ -25,15 +26,6 @@ import time
 import usercopy
 import vmstorage
 
-
-// Linux's private key only checks the canonical user range; the word need
-// not be mapped for a wake on an empty queue. Shared keys resolve the word.
-fn linux_futex_address_error(address u64, private bool) u64 {
-	if address & 3 != 0 { return errno.einval }
-	if address > memory.user_address_limit() - 4 { return errno.efault }
-	if !private { usercopy.read_u32(address) or { return errno.efault } }
-	return 0
-}
 
 // Linux futex(uaddr, futex_op, val, timeout/val2, uaddr2, val3).
 fn syscall_linux_futex(_ voidptr, uaddr u64, futex_op u64, val u64, timeout u64, uaddr2 u64, val3 u64) (u64, u64) {
@@ -64,7 +56,7 @@ fn syscall_linux_futex(_ voidptr, uaddr u64, futex_op u64, val u64, timeout u64,
 				return errno.err, errno.einval
 			}
 			bitset := if op == 9 { u32(val3) } else { u32(0xffffffff) }
-			address_error := linux_futex_address_error(uaddr, private)
+			address_error := futex.address_error(uaddr, private)
 			if address_error != 0 { return errno.err, address_error }
 			if timeout == 0 {
 				return futex.wait_mask_key(uaddr, int(val), private, bitset)
@@ -90,13 +82,13 @@ fn syscall_linux_futex(_ voidptr, uaddr u64, futex_op u64, val u64, timeout u64,
 		1, 10 { // FUTEX_WAKE, FUTEX_WAKE_BITSET
 			if op == 10 && u32(val3) == 0 { return errno.err, errno.einval }
 			bitset := if op == 10 { u32(val3) } else { u32(0xffffffff) }
-			address_error := linux_futex_address_error(uaddr, private)
+			address_error := futex.address_error(uaddr, private)
 			if address_error != 0 { return errno.err, address_error }
 			return futex.wake_mask_key(uaddr, int(i32(val)), private, bitset), 0
 		}
 		5 { // FUTEX_WAKE_OP
 			for address in [uaddr, uaddr2]! {
-				address_error := linux_futex_address_error(address, private)
+				address_error := futex.address_error(address, private)
 				if address_error != 0 { return errno.err, address_error }
 			}
 			// Decode FUTEX_OP(op, oparg, cmp, cmparg). In particular Qt's
@@ -139,7 +131,7 @@ fn syscall_linux_futex(_ voidptr, uaddr u64, futex_op u64, val u64, timeout u64,
 			move_count := int(i32(timeout))
 			if wake_count < 0 || move_count < 0 { return errno.err, errno.einval }
 			for address in [uaddr, uaddr2]! {
-				address_error := linux_futex_address_error(address, private)
+				address_error := futex.address_error(address, private)
 				if address_error != 0 { return errno.err, address_error }
 			}
 			return futex.requeue(uaddr, uaddr2, wake_count, move_count, private, op == 4, u32(val3))
@@ -238,6 +230,7 @@ fn linux_iov_access_error(fd &file.FD, write bool) u64 {
 		&& access != if write { resource.o_wronly } else { resource.o_rdonly }) {
 		return errno.ebadf
 	}
+	if fd.handle.resource is resource.NoByteIOResource { return errno.einval }
 	return 0
 }
 
@@ -269,6 +262,10 @@ fn linux_writev_flags(_ voidptr, fdnum int, iov_ptr u64, iovcnt int, flags u32) 
 		fd.handle.mac_check(proc.mac_write) or { return errno.err, errno.get() }
 		return errno.err, errno.eopnotsupp
 	}
+	bound := resource.write_request_limit(mut fd.handle.resource)
+	if bound != 0 {
+		return linux_bounded_writev(mut fd, vector, iovcnt, bound, -1)
+	}
 
 	// One buffer and one write for anything up to linux_writev_max, which is
 	// every header-and-payload a protocol sends. The vector's lengths are the
@@ -280,7 +277,7 @@ fn linux_writev_flags(_ voidptr, fdnum int, iov_ptr u64, iovcnt int, flags u32) 
 		return errno.err, errno.enomem
 	}
 	defer {
-		krandom.explicit_bzero(buffer, usize(size))
+		krandom.explicit_bzero(buffer, uint(size))
 		unsafe { free(buffer) }
 	}
 
@@ -329,8 +326,85 @@ fn linux_writev_flags(_ voidptr, fdnum int, iov_ptr u64, iovcnt int, flags u32) 
 	return written, 0
 }
 
+// A bounded backend receives the prefix of the combined iterator as one
+// store. Copy the entire prefix before calling it, so a fault cannot leave
+// an incomplete value in the attribute.
+fn linux_bounded_writev(mut fd file.FD, vector LinuxIOVector, iovcnt int, bound u64, offset i64) (u64, u64) {
+	size := if vector.total < bound { vector.total } else { bound }
+	bytes := vmstorage.allocation_bytes(size) or { return errno.err, errno.enomem }
+	charge := proc.reserve_kernel(.scratch, bytes) or { return errno.err, errno.get() }
+	defer { kbudget.release(charge) }
+	buffer := unsafe { memory.malloc_packed_fallible(size) } @[freed]
+	if buffer == unsafe { nil } { return errno.err, errno.enomem }
+	defer {
+		krandom.explicit_bzero(buffer, uint(size))
+		unsafe { free(buffer) }
+	}
+	mut filled := u64(0)
+	for i := 0; i < iovcnt && filled < size; i++ {
+		iov := unsafe { vector.data[i] }
+		length := if iov.len < size - filled { iov.len } else { size - filled }
+		if length == 0 { continue }
+		if !usercopy.copy_from_user(voidptr(u64(buffer) + filled), iov.base, length) {
+			return errno.err, errno.efault
+		}
+		filled += length
+	}
+	if offset == -1 { return fs.write_pinned_descriptor(mut fd, buffer, size, false) }
+	return file.pwrite_pinned_from_kernel(mut fd, buffer, size, offset)
+}
+
 // uname(buf): struct utsname, six 65-byte fields. `version` and `machine`
 // are the architecture's own.
+// personality(UNAME26) reports a 2.6 release, made as Linux makes one from its
+// own: 2.6.(60 + minor), then whatever follows the version numbers, within
+// the field's 64 characters. `field` is the 65-byte release field.
+fn uname26_release(field voidptr) {
+	unsafe {
+		mut release := &u8(field)
+		// Digits and dots, up to the third dot, are the version numbers.
+		mut rest := 0
+		mut dots := 0
+		mut minor := 0
+		for rest < 64 && release[rest] != 0 {
+			c := release[rest]
+			if c == `.` {
+				dots++
+				if dots >= 3 { break }
+			} else if c >= `0` && c <= `9` {
+				if dots == 1 { minor = minor * 10 + int(c - `0`) }
+			} else {
+				break
+			}
+			rest++
+		}
+		mut length := rest
+		for length < 64 && release[length] != 0 { length++ }
+		value := minor + 60
+		mut digits := 1
+		for scale := 10; value >= scale; scale *= 10 { digits++ }
+		prefix := 4 + digits
+		mut suffix := length - rest
+		if prefix + suffix > 64 { suffix = 64 - prefix }
+		// Move what follows the numbers to its new place, then write them.
+		if prefix > rest {
+			for i := suffix - 1; i >= 0; i-- { release[prefix + i] = release[rest + i] }
+		} else {
+			for i := 0; i < suffix; i++ { release[prefix + i] = release[rest + i] }
+		}
+		release[prefix + suffix] = 0
+		release[0] = `2`
+		release[1] = `.`
+		release[2] = `6`
+		release[3] = `.`
+		mut v := value
+		for i := prefix - 1; i >= 4; i-- {
+			release[i] = u8(`0` + v % 10)
+			v /= 10
+		}
+	}
+}
+
 fn linux_uname(buf u64, version charptr, machine charptr) (u64, u64) {
 	mut uts := [390]u8{}
 	// A container is a Linux system to what runs in it, and /proc there says
@@ -353,7 +427,14 @@ fn linux_uname(buf u64, version charptr, machine charptr) (u64, u64) {
 		C.strcpy(charptr(&uts[65]), c'vinix')
 		C.strcpy(charptr(&uts[130]), release)
 		C.strcpy(charptr(&uts[195]), version)
-		C.strcpy(charptr(&uts[260]), machine)
+		// personality(PER_LINUX32), which only x86-64 accepts, reports the
+		// 32-bit machine.
+		C.strcpy(charptr(&uts[260]), if proc.current_personality() & proc.per_mask == proc.per_linux32 {
+			c'i686'
+		} else {
+			machine
+		})
+		if proc.current_personality() & proc.uname26 != 0 { uname26_release(voidptr(&uts[130])) }
 	}
 	net.copy_hostname(u64(&uts[65]))
 	net.copy_domainname(u64(&uts[325]))
@@ -393,6 +474,17 @@ fn syscall_linux_prctl(gpr_state voidptr, _option int, arg2 u64, _arg3 u64, _arg
 	option := int(i32(_option))
 
 	match option {
+		proc.pr_vinix_workload_lease {
+			if arg2 > u64(0x7fffffff) || _arg3 != 0 || _arg4 != 0 || _arg5 != 0 { return errno.err, errno.einval }
+			return file.attach_workload_lease(int(arg2))
+		}
+		proc.pr_vinix_workload_depth {
+			if arg2 != 0 || _arg3 != 0 || _arg4 != 0 || _arg5 != 0 { return errno.err, errno.einval }
+			process.threads_lock.acquire()
+			depth := if process.workload_lease == unsafe { nil } { 0 } else { process.workload_lease.depth }
+			process.threads_lock.release()
+			return u64(depth), 0
+		}
 		proc.mac_prctl {
 			return proc.mac_control(arg2, _arg3, _arg4, _arg5)
 		}
@@ -575,36 +667,115 @@ fn syscall_linux_gettid(_ voidptr) (u64, u64) {
 	return u64(proc.own_tid(current)), 0
 }
 
+fn sendfile_position(fd &file.FD) i64 {
+	mut handle := fd.handle
+	handle.l.acquire()
+	position := handle.loc
+	handle.l.release()
+	return position
+}
+
+fn sendfile_range_valid(position i64, count u64) bool {
+	return position >= 0 && count <= u64(0x7fffffffffffffff) - u64(position)
+}
+
 // sendfile(out, in, offset, count).  A page-sized bounce buffer keeps the
 // transfer bounded; an explicit offset leaves the input descriptor position
 // alone, while a null offset consumes it just like read(2).
-fn syscall_linux_sendfile(gpr_state voidptr, out_fd int, in_fd int, offset_ptr u64, count u64) (u64, u64) {
+fn syscall_linux_sendfile(_ voidptr, out_fd int, in_fd int, offset_ptr u64, count u64) (u64, u64) {
 	mut input_offset := i64(0)
 	positioned := offset_ptr != 0
 	if positioned {
-		if !usercopy.copy_from_user(voidptr(&input_offset), offset_ptr, sizeof(i64)) {
-			return errno.err, errno.efault
-		}
-		if input_offset < 0 {
-			return errno.err, errno.einval
-		}
-		// Check that the offset is writable before consuming either descriptor.
-		if !usercopy.copy_to_user(offset_ptr, voidptr(&input_offset), sizeof(i64)) {
+		// Verify the offset can be copied back before consuming input.
+		if !usercopy.copy_from_user(unsafe { &input_offset }, offset_ptr, sizeof(i64))
+			|| !usercopy.copy_to_user(offset_ptr, unsafe { &input_offset }, sizeof(i64)) {
 			return errno.err, errno.efault
 		}
 	}
 
-	// Linux validates both descriptors even for a zero-byte transfer.
-	mut input_fd := file.fd_from_fdnum(unsafe { nil }, in_fd) or {
+	// Keep the exact descriptions selected here through all chunks and rewind.
+	mut input_fd := file.fd_from_fdnum(unsafe { nil }, int(i32(in_fd))) or {
 		return errno.err, errno.get()
 	}
-	input_fd.unref()
-	mut output_fd := file.fd_from_fdnum(unsafe { nil }, out_fd) or {
+	defer {
+		input_fd.unref()
+	}
+	input_flags := input_fd.handle.flags
+	input_access := input_flags & resource.o_accmode
+	if input_flags & resource.o_path != 0 || (input_access != resource.o_rdonly
+		&& input_access != resource.o_rdwr) {
+		return errno.err, errno.ebadf
+	}
+	input_without_io := input_fd.handle.resource is resource.NoByteIOResource
+	input_mode := input_fd.handle.resource.stat.mode
+	pipe_input := stat.isifo(input_mode) || input_mode & stat.ifmt == stat.ifpipe
+	stream_input := pipe_input || stat.issock(input_mode)
+	if positioned && (input_without_io || stream_input) {
+		return errno.err, errno.espipe
+	}
+	input_position := if positioned || stream_input { input_offset } else { sendfile_position(input_fd) }
+	if !sendfile_range_valid(input_position, count) {
+		return errno.err, errno.einval
+	}
+	// Linux bounds an admitted request by INT_MAX rounded down to a page.
+	max_copy := u64(0x7fffffff) & ~(u64(page_size) - 1)
+	copy_count := if count > max_copy { max_copy } else { count }
+	mut output_fd := file.fd_from_fdnum(unsafe { nil }, int(i32(out_fd))) or {
 		return errno.err, errno.get()
 	}
-	output_fd.unref()
+	defer {
+		output_fd.unref()
+	}
+	output_flags := output_fd.handle.flags
+	output_access := output_flags & resource.o_accmode
+	if output_flags & resource.o_path != 0 || (output_access != resource.o_wronly
+		&& output_access != resource.o_rdwr) {
+		return errno.err, errno.ebadf
+	}
+	output_mode := output_fd.handle.resource.stat.mode
+	pipe_output := stat.isifo(output_mode) || output_mode & stat.ifmt == stat.ifpipe
+	// Linux's direct splice path requires a seekable source and refuses append.
+	if !pipe_output && (!sendfile_range_valid(sendfile_position(output_fd), copy_count)
+		|| stream_input || output_flags & resource.o_append != 0) {
+		return errno.err, errno.einval
+	}
+	mut destination_pipe := pipe.pipe_from_fd(output_fd) or { unsafe { nil } }
+	mut pipe_room := u64(0)
+	if destination_pipe != unsafe { nil } {
+		input_fd.handle.mac_check(proc.mac_read) or { return errno.err, errno.get() }
+		output_fd.handle.mac_check(proc.mac_write) or { return errno.err, errno.get() }
+		pipe_room = destination_pipe.wait_transfer_room(output_flags & resource.o_nonblock != 0) or {
+			return errno.err, errno.get()
+		}
+	}
 	if count == 0 {
 		return 0, 0
+	}
+	// Linux pipe file operations have no splice_read callback.
+	if input_without_io || pipe_input {
+		return errno.err, errno.einval
+	}
+	if output_fd.handle.resource is resource.NoByteIOResource {
+		mut source := input_fd.handle
+		if !stat.isreg(input_mode) {
+			return errno.err, errno.einval
+		}
+		mut sink := output_fd.handle
+		source.mac_check(proc.mac_read) or { return errno.err, errno.get() }
+		sink.mac_check(proc.mac_write) or { return errno.err, errno.get() }
+		// Direct splice reaches the sink only after getting data. Probe the
+		// regular source at the selected position without advancing its cursor.
+		sleepable := source.io_enter() or { return errno.err, errno.get() }
+		defer { source.io_leave(sleepable) }
+		position := if positioned { input_offset } else { source.loc }
+		mut byte := u8(0)
+		got := source.io_read(sleepable, unsafe { &byte }, u64(position), 1) or {
+			return errno.err, errno.get()
+		}
+		if got == 0 {
+			return 0, 0
+		}
+		return errno.err, errno.einval
 	}
 
 	buffer := unsafe { malloc(page_size) }
@@ -612,21 +783,29 @@ fn syscall_linux_sendfile(gpr_state voidptr, out_fd int, in_fd int, offset_ptr u
 		return errno.err, errno.enomem
 	}
 	defer {
-		krandom.explicit_bzero(buffer, usize(page_size))
+		krandom.explicit_bzero(buffer, uint(page_size))
 		unsafe { free(buffer) }
 	}
 
 	mut total := u64(0)
-	for total < count {
-		mut chunk := count - total
+	for total < copy_count {
+		mut chunk := copy_count - total
 		if chunk > page_size {
 			chunk = page_size
 		}
+		if destination_pipe != unsafe { nil } {
+			if total != 0 {
+				pipe_room = destination_pipe.wait_transfer_room(true) or { break }
+			}
+			if chunk > pipe_room {
+				chunk = pipe_room
+			}
+		}
 
 		got, read_error := if positioned {
-			file.pread_to_kernel(in_fd, buffer, chunk, input_offset)
+			file.pread_pinned_descriptor(mut input_fd, buffer, chunk, input_offset, false)
 		} else {
-			fs.read_to_kernel(in_fd, buffer, chunk)
+			fs.read_pinned_descriptor(mut input_fd, buffer, chunk, false)
 		}
 		if read_error != 0 {
 			if total > 0 {
@@ -638,11 +817,14 @@ fn syscall_linux_sendfile(gpr_state voidptr, out_fd int, in_fd int, offset_ptr u
 			break
 		}
 
-		written, write_error := fs.write_from_kernel(out_fd, buffer, got)
-		if written < got && !positioned {
+		written, write_error := fs.write_pinned_descriptor(mut output_fd, buffer, got, false)
+		// A pipe reports a short count if it accepted any bytes before failing.
+		// On error the VFS returns an unsigned sentinel instead of a byte count.
+		accepted := if pipe_output && write_error != 0 { u64(0) } else { written }
+		if accepted < got && !positioned && !stream_input {
 			// read() already advanced the shared input position.  Put back the
 			// suffix the output did not accept.
-			fs.syscall_seek(gpr_state, in_fd, -i64(got - written), 1)
+			fs.seek_pinned_descriptor(input_fd, -i64(got - accepted), fs.seek_cur)
 		}
 		if write_error != 0 {
 			if total == 0 {
@@ -661,7 +843,7 @@ fn syscall_linux_sendfile(gpr_state voidptr, out_fd int, in_fd int, offset_ptr u
 	}
 
 	if positioned
-		&& !usercopy.copy_to_user(offset_ptr, voidptr(&input_offset), sizeof(i64)) {
+		&& !usercopy.copy_to_user(offset_ptr, unsafe { &input_offset }, sizeof(i64)) {
 		return errno.err, errno.efault
 	}
 	return total, 0
@@ -837,6 +1019,9 @@ fn syscall_linux_dup3(gpr_state voidptr, oldfd int, newfd int, flags int) (u64, 
 // struct statx, the 256-byte form statx(2) fills. Its timestamps and its
 // split-out device numbers mean it cannot share the struct stat conversion.
 const statx_basic_stats = u32(0x7ff)
+const statx_mnt_id = u32(0x1000)
+const statx_mnt_id_unique = u32(0x4000)
+const statx_attr_mount_root = u64(0x2000)
 const statx_reserved = u32(0x80000000)
 const statx_no_automount = u32(0x800)
 const statx_sync_type = u32(0x6000)
@@ -849,15 +1034,25 @@ fn write_statx_timestamp(dst u64, sec i64, nsec i64) {
 	}
 }
 
-fn convert_stat_to_statx(src &stat.Stat, user_dst u64) bool {
+fn convert_stat_to_statx(src &stat.Stat, attachment fs.StatMount, mask u32, user_dst u64) bool {
 	mut buf := [256]u8{}
 	dst := unsafe { u64(&buf[0]) }
+	unique := mask & statx_mnt_id_unique != 0
+	mount_id := if attachment.id == 0 {
+		fs.dma_buf_mount_id_for_device(src.dev, unique)
+	} else if unique {
+		fs.mount_unique_id_offset + attachment.id
+	} else {
+		attachment.id
+	}
+	mount_mask := if unique { statx_mnt_id_unique } else { statx_mnt_id }
+	result_mask := statx_basic_stats | if mount_id != 0 { mount_mask } else { u32(0) }
 	unsafe {
 		C.memset(voidptr(dst), 0, 256)
 
-		*&u32(dst + 0) = statx_basic_stats // stx_mask: what we filled in
+		*&u32(dst + 0) = result_mask
 		*&u32(dst + 4) = u32(src.blksize)
-		*&u64(dst + 8) = 0 // stx_attributes
+		*&u64(dst + 8) = if attachment.root { statx_attr_mount_root } else { u64(0) }
 		*&u32(dst + 16) = u32(src.nlink)
 		*&u32(dst + 20) = src.uid
 		*&u32(dst + 24) = src.gid
@@ -865,7 +1060,7 @@ fn convert_stat_to_statx(src &stat.Stat, user_dst u64) bool {
 		*&u64(dst + 32) = src.ino
 		*&u64(dst + 40) = u64(src.size)
 		*&u64(dst + 48) = u64(src.blocks)
-		*&u64(dst + 56) = 0 // stx_attributes_mask
+		*&u64(dst + 56) = if mount_id != 0 { statx_attr_mount_root } else { u64(0) }
 
 		write_statx_timestamp(dst + 64, src.atim.tv_sec, src.atim.tv_nsec)
 		write_statx_timestamp(dst + 80, 0, 0) // stx_btime: not tracked
@@ -876,6 +1071,7 @@ fn convert_stat_to_statx(src &stat.Stat, user_dst u64) bool {
 		*&u32(dst + 132) = u32(src.rdev & 0xffffffff) // stx_rdev_minor
 		*&u32(dst + 136) = u32(src.dev >> 32) // stx_dev_major
 		*&u32(dst + 140) = u32(src.dev & 0xffffffff) // stx_dev_minor
+		*&u64(dst + 144) = mount_id
 	}
 	return usercopy.copy_to_user(user_dst, unsafe { voidptr(&buf[0]) }, u64(sizeof(buf)))
 }
@@ -883,7 +1079,7 @@ fn convert_stat_to_statx(src &stat.Stat, user_dst u64) bool {
 // statx(dirfd, path, flags, mask, buf). The mask is a request, and a kernel is
 // free to answer with more than was asked for as long as stx_mask says what it
 // actually filled.
-fn syscall_linux_statx(gpr_state voidptr, dirfd int, path charptr, flags int, mask u32, buf u64) (u64, u64) {
+fn syscall_linux_statx(_ voidptr, dirfd int, path charptr, flags int, mask u32, buf u64) (u64, u64) {
 	query_flags := u32(flags)
 	allowed := u32(fs.at_symlink_nofollow | fs.at_empty_path) | statx_no_automount | statx_sync_type
 	if mask & statx_reserved != 0 || query_flags & statx_sync_type == statx_sync_type
@@ -893,6 +1089,7 @@ fn syscall_linux_statx(gpr_state voidptr, dirfd int, path charptr, flags int, ma
 
 	mut vinix_stat := unsafe { &stat.Stat(C.vinix_stack_alloc(sizeof(stat.Stat))) }
 	unsafe { *vinix_stat = stat.Stat{} }
+	attachment := fs.StatMount{}
 	// NULL is the descriptor-only spelling for nonnegative descriptor words.
 	// It must use the held descriptor path, not a kernel string passed to the
 	// user-path reader. Negative words retain the pathname EFAULT behavior.
@@ -900,15 +1097,15 @@ fn syscall_linux_statx(gpr_state voidptr, dirfd int, path charptr, flags int, ma
 	mut err := u64(0)
 	if path == unsafe { nil } && i32(u32(dirfd)) >= 0
 		&& query_flags & ~(statx_no_automount | statx_sync_type) == u32(fs.at_empty_path) {
-		ret, err = fs.syscall_fstat(gpr_state, int(u32(dirfd)), vinix_stat)
+		ret, err = fs.stat_fd(int(u32(dirfd)), vinix_stat, unsafe { &attachment })
 	} else {
-		ret, err = fs.syscall_fstatat(gpr_state, int(u32(dirfd)), path, vinix_stat, int(query_flags))
+		ret, err = fs.stat_at(int(u32(dirfd)), path, vinix_stat, int(query_flags), unsafe { &attachment })
 	}
 	if err != 0 {
 		return ret, err
 	}
 
-	if !convert_stat_to_statx(vinix_stat, buf) {
+	if !convert_stat_to_statx(vinix_stat, attachment, mask, buf) {
 		return errno.err, errno.efault
 	}
 	return 0, 0
@@ -996,7 +1193,7 @@ fn linux_readv_stream(mut fd file.FD, vector LinuxIOVector, count int) (u64, u64
 	buffer := memory.malloc_packed_fallible(size) @[freed]
 	if buffer == unsafe { nil } { return errno.err, errno.enomem }
 	defer {
-		krandom.explicit_bzero(buffer, usize(size))
+		krandom.explicit_bzero(buffer, uint(size))
 		unsafe { free(buffer) }
 	}
 	ret, err := fs.read_pinned_descriptor(mut fd, buffer, size, false)
@@ -1090,12 +1287,9 @@ fn syscall_linux_setpriority(_ voidptr, raw_which int, raw_local_who int, raw_pr
 	which := int(i32(raw_which))
 	local_who := int(i32(raw_local_who))
 	prio := int(i32(raw_prio))
-	who := proc.kernel_id(local_who)
-	if which != prio_process {
+	if which < prio_process || which > 2 {
 		return errno.err, errno.einval
 	}
-	mut caller := proc.current_thread().process
-	target_pid := if who == 0 { caller.pid } else { who }
 	mut wanted := prio
 	if wanted < -20 {
 		wanted = -20
@@ -1104,42 +1298,29 @@ fn syscall_linux_setpriority(_ voidptr, raw_which int, raw_local_who int, raw_pr
 		wanted = 19
 	}
 
-	proc.lock_table()
-	defer { proc.unlock_table() }
-	mut target := proc.process_at(target_pid)
-	if target == unsafe { nil } {
-		return errno.err, errno.esrch
+	if which == prio_process {
+		who := proc.kernel_id(local_who)
+		target_tid := if who == 0 { proc.current_thread().tid } else { who }
+		if !proc.set_thread_nice(target_tid, wanted) { return errno.err, errno.get() }
+	} else if !proc.set_aggregate_nice(local_who, which == 1, wanted) {
+		return errno.err, errno.get()
 	}
-	if !proc.mac_peer_allowed(caller, target) { return errno.err, errno.eperm }
-	privileged := proc.has_capability(caller, proc.cap_sys_nice)
-	if !privileged && caller.euid != target.euid && caller.euid != target.uid {
-		return errno.err, errno.eperm
-	}
-	if wanted < target.nice && !privileged
-		&& !proc.limit_allows(target, proc.rlimit_nice, u64(20 - wanted)) {
-		return errno.err, errno.eacces
-	}
-	target.nice = wanted
 	return 0, 0
 }
 
 fn syscall_linux_getpriority(_ voidptr, raw_which int, raw_local_who int) (u64, u64) {
 	which := int(i32(raw_which))
 	local_who := int(i32(raw_local_who))
-	who := proc.kernel_id(local_who)
-	if which != prio_process {
+	if which < prio_process || which > 2 {
 		return errno.err, errno.einval
 	}
-	target_pid := if who == 0 { proc.current_thread().process.pid } else { who }
-	proc.lock_table()
-	defer { proc.unlock_table() }
-	target := proc.process_at(target_pid)
-	if target == unsafe { nil } {
-		return errno.err, errno.esrch
-	}
-	if !proc.mac_peer_allowed(proc.current_thread().process, target) {
-		return errno.err, errno.eperm
+	nice := if which == prio_process {
+		who := proc.kernel_id(local_who)
+		target_tid := if who == 0 { proc.current_thread().tid } else { who }
+		proc.thread_nice(target_tid) or { return errno.err, errno.get() }
+	} else {
+		proc.aggregate_nice(local_who, which == 1) or { return errno.err, errno.get() }
 	}
 	// The raw syscall returns 20 - nice so every successful result is positive.
-	return u64(20 - target.nice), 0
+	return u64(20 - nice), 0
 }

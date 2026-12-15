@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import desktop.windowfb
 import os
+import ui
 
+#include "@VMODROOT/heap_tracker.h"
+
+fn C.vinix_heap_begin()
+fn C.vinix_heap_end() u64
 fn C.socketpair(i32, i32, i32, &i32) i32
 
 fn fb_test_server(directory string) !FramebufferServer {
@@ -24,6 +30,121 @@ fn fb_test_client_features(mut desktop Desktop, mut server FramebufferServer, fe
 
 fn fb_test_client(mut desktop Desktop, mut server FramebufferServer) !&windowfb.Connection {
 	return fb_test_client_features(mut desktop, mut server, 0)
+}
+
+fn test_framebuffer_poll_and_pointer_damage_keep_no_heap() {
+	directory := os.join_path(os.temp_dir(), 'vinix-fb-heap-${os.getpid()}')
+	mut server := fb_test_server(directory)!
+	mut desktop := Desktop{ canvas: Canvas{ width: 800, height: 600 } }
+	defer {
+		desktop.close_apps()
+		server.close()
+		os.rmdir_all(directory) or {}
+		unsafe { directory.free() }
+	}
+	mut client := fb_test_client(mut desktop, mut server)!
+	mut pending := windowfb.connect(directory + '/windows')!
+	defer {
+		client.close()
+		pending.close()
+		unsafe { free(client); free(pending) }
+	}
+	mut reply := windowfb.Message{}
+	for client.receive(unsafe { &reply })! {}
+	desktop.poll_framebuffer_server(mut server)
+	assert server.pending[0] != unsafe { nil }
+	server.deadlines[0] = ~u64(0)
+	request := windowfb.message(.present, 0, 0, 0, '')!
+	mut fb := Framebuffer{}
+	old := DamageRect{ x: 10, y: 10, w: 4, h: 4, valid: true }
+	next := DamageRect{ x: 20, y: 10, w: 4, h: 4, valid: true }
+	C.vinix_heap_begin()
+	for _ in 0 .. 100 {
+		client.send(unsafe { &request })!
+		desktop.poll_framebuffer_server(mut server)
+		assert client.receive(unsafe { &reply })! && reply.kind == .frame_done
+		fb.present_damages(&desktop.canvas, old, next)
+	}
+	kept := C.vinix_heap_end()
+	assert kept == 0, 'Framebuffer polling and pointer damage retained ${kept} bytes'
+}
+
+struct PointerRoutingProbe {
+mut:
+	moves int
+}
+
+fn (mut probe PointerRoutingProbe) build(_ ui.Rect) !ui.Element { return ui.Element{} }
+fn (mut probe PointerRoutingProbe) handle(_ string) ! {}
+fn (mut probe PointerRoutingProbe) pointer_input_enabled() bool { return true }
+
+fn (mut probe PointerRoutingProbe) pointer_event(phase AppPointerPhase, _ AppPointerButton,
+	_ int, _ int, _ int, _ int, _ int) {
+	if phase == .move { probe.moves++ }
+}
+
+fn test_pointer_routing_does_not_retain_interface_wrappers() {
+	mut probe := &PointerRoutingProbe{}
+	mut desktop := Desktop{}
+	desktop.apps << probe
+	desktop.windows << Window{ app_index: 0, width: 320, height: 240 }
+	C.vinix_heap_begin()
+	for x in 100 .. 200 {
+		assert desktop.forward_pointer_to_app(x, 100, .move, .no_button, 0)
+	}
+	kept := C.vinix_heap_end()
+	assert probe.moves == 100
+	assert kept == 0, 'Pointer routing retained ${kept} bytes'
+}
+
+fn test_render_live_surface_repeatedly_without_retaining_paths() {
+	directory := os.join_path(os.temp_dir(), 'vinix-paint-surface-${os.getpid()}')
+	os.mkdir(directory)!
+	path := directory + '/vox-icon.surface'
+	mut surface := windowfb.create_surface(path, 64, 64)!
+	mut desktop := Desktop{ canvas: new_canvas(64, 64) }
+	mut element := ui.image('', vinix_surface_image_prefix + path, ui.rect(0, 0, 64, 64))
+	defer {
+		surface.close()
+		free_tree(element)
+		os.rm(path) or {}
+		os.rmdir(directory) or {}
+		unsafe { element.image_path.free(); free(desktop.canvas.pixels); path.free(); directory.free() }
+	}
+	unsafe { surface.back[0] = 0x123456 }
+	surface.copy_frame()
+	desktop.render_element(&element, 0, 0, 0)
+	assert unsafe { desktop.canvas.pixels[0] } == 0x123456
+	C.vinix_heap_begin()
+	for _ in 0 .. 100 {
+		desktop.render_element(&element, 0, 0, 0)
+	}
+	kept := C.vinix_heap_end()
+	assert kept == 0, 'Drawing a live surface retained ${kept} bytes'
+}
+
+fn test_window_contents_releases_the_remote_root_metadata() {
+	root := ui.view('vox-native', ui.rect(0, 0, 64, 64), ui.BoxStyle{ bg: 0xaabbcc }, [
+		ui.label('document', 'Page title', ui.rect(0, 0, 64, 20), ui.TextStyle{}),
+	])
+	mut encoded := []u8{}
+	encode_app_element(root, mut encoded)!
+	free_tree(root)
+	mut app := &RemoteApp{ tree: encoded, tree_width: 64, tree_height: 64, tree_stale: false }
+	mut desktop := Desktop{ paint_full: false }
+	desktop.apps << app
+	desktop.windows << Window{ app_index: 0 }
+	defer { app.drop_tree(); unsafe { free(app) } }
+	C.vinix_heap_begin()
+	for _ in 0 .. 100 {
+		background, contents := desktop.window_contents(0, 64, 64)
+		assert background == 0xaabbcc
+		assert contents.len == 1 && contents[0].text == 'Page title'
+		free_tree(contents[0])
+		unsafe { contents.free() }
+	}
+	kept := C.vinix_heap_end()
+	assert kept == 0, 'Building a remote window retained ${kept} bytes'
 }
 
 fn test_resize_handoff_with_pending_frame_coalescing_and_title() {
@@ -176,6 +297,11 @@ fn test_physical_press_repeat_release_reaches_only_its_window() {
 	desktop.pump_physical_key(mut keyboard, 59, 0)
 	assert client.receive(unsafe { &event })! && event.text() == '\x1b[1;1:1P'
 	assert client.receive(unsafe { &event })! && event.text() == '\x1b[1;1:3P'
+	// A physical Escape is a complete stroke, even with no following input.
+	desktop.pump_physical_key(mut keyboard, 1, 1)
+	desktop.pump_physical_key(mut keyboard, 1, 0)
+	assert client.receive(unsafe { &event })! && event.text() == '\x1b[27;1:1u'
+	assert client.receive(unsafe { &event })! && event.text() == '\x1b[27;1:3u'
 }
 
 fn test_framebuffer_window_publication_input_resize_and_cleanup() {

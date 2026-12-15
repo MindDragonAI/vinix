@@ -37,6 +37,13 @@ fn leave(context &cpulocal.GPRState) {
 	userland.dispatch_a_signal(context)
 	userland.end_wait_mask()
 	proc.cpu_leave_kernel()
+	mut task := proc.current_thread()
+	// SYSRET uses RCX and R11 as the return PC and flags and restores the
+	// original stack. A debugger can make those fields independent.
+	if context.rcx != context.rip || context.r11 != context.rflags || context.rsp != task.user_stack {
+		task.gpr_state = *context
+		sched.resume_saved_context()
+	}
 }
 
 // Called by the interrupt thunks in asm/int_thunks_asm.S on the way back to

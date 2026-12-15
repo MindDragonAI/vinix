@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import json2
@@ -7,11 +8,15 @@ import time
 
 #include <sys/resource.h>
 fn C.link(&char, &char) int
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) int
+} $else {
+	fn C.mkfifo(&char, u32) int
+}
 fn C.getrlimit(int, voidptr) int
 fn C.setrlimit(int, voidptr) int
 fn C.fork() int
-fn C.waitpid(int, &int, int) int
+fn C.waitpid(int, &i32, int) int
 fn C._exit(int)
 fn C.alarm(u32) u32
 struct PublisherWorkspaceLimit { current u64 maximum u64 }
@@ -101,7 +106,7 @@ fn test_publisher_workspace_all_mutators_share_exclusion_preserve_documents_and_
 			PackSourceOptions{ checkpoint: workspace_stop_locked }) or { C._exit(78) }
 		C._exit(79)
 	}
-	mut status := 0
+	mut status := i32(0)
 	assert C.waitpid(child, &status, 0) == child && status == 77 << 8
 	assert workspace_documents(work)! == stable
 	pack(work + '/manifest.json', work + '/source', work + '/repository')!
@@ -203,4 +208,31 @@ fn test_publisher_workspace_ancestor_and_lock_checks_retire_descriptors_under_re
 		refused = false; publisher_lock(work + '/repository') or { refused = true }; assert refused
 		guard.release()
 	}
+}
+
+fn test_captured_publisher_output_checks_its_ancestors_after_a_rename() {
+	if !workspace_case('containment') { return }
+	work := os.real_path(os.temp_dir()) + '/vinix-publisher-output-' + os.getpid().str() + '-' + time.now().unix_micro().str()
+	os.mkdir(work, mode: 0o700)!
+	defer { os.rmdir_all(work) or {} }
+	os.mkdir(work + '/source')!
+	source := capture_prepared_root(work + '/source', 'test source')!
+	defer { C.close(source) }
+	path := work + '/pending-output'
+	os.mkdir(path)!
+	output := capture_prepared_root(path, 'test output')!
+	defer { C.close(output) }
+	publisher_outside_directory(source, output)!
+
+	os.rename(path, work + '/source/pending-output')!
+	os.mkdir(path)!
+	mut refused := false
+	publisher_outside_directory(source, output) or {
+		refused = err.msg().contains('outside the package source tree')
+	}
+	assert refused
+	publisher_outside_source(source, path)!
+	os.rename(work + '/source/pending-output', work + '/restored-output')!
+	publisher_outside_directory(source, output)!
+	println('PUBLISHER WORKSPACE captured output ancestry follows the directory after rename PASS')
 }

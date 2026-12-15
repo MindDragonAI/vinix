@@ -3,15 +3,17 @@
 // that can be found in the LICENSE file.
 
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The software renderer. Everything the desktop puts on screen goes through
-// these primitives: there is no GPU on the machines Vinix boots on yet, so the
-// compositor owns every pixel it draws.
+// The renderer. Everything the desktop puts on screen goes through these
+// primitives. Rectangles, image patches, glyphs and window surfaces are
+// recorded into gfx, Vinix's graphics API (canvas_gfx.v); rounded corners,
+// anti-aliased shapes and shadows are still worked out a pixel at a time.
 //
 // Colors are 0xRRGGBB. The canvas is a back buffer; a frame is composed in
 // full and then handed to Framebuffer.present, so a half-drawn window is never
 // visible.
 module main
 
+import gfx
 import math
 
 // Clip is what a drawing call is allowed to touch: a rectangle, plus an
@@ -46,6 +48,13 @@ mut:
 	stride          int
 	pixels          &u32 = unsafe { nil }
 	clip            Clip
+	// When idle, an output can lend its scanout in place of owned pixels.
+	borrowed_scanout bool
+	scanout_10bit bool
+	// Where the GPU sees the pixels, when one draws this canvas; see
+	// canvas_gfx.v. An application's own canvas has none.
+	gpu_address u64
+	gpu_texture &gfx.Texture = unsafe { nil }
 }
 
 fn new_canvas(width int, height int) Canvas {
@@ -213,14 +222,34 @@ fn (mut c Canvas) blend_pixel(x int, y int, color u32, coverage u32) {
 		return
 	}
 	a := if clip == 255 { coverage } else { coverage * clip / 255 }
+	if c.is_recording() {
+		c.record_block(x * c.scale, y * c.scale, color, a)
+		return
+	}
 	physical_x := x * c.scale
 	physical_y := y * c.scale
 	for offset_y := 0; offset_y < c.scale && physical_y + offset_y < c.physical_height; offset_y++ {
 		row := (physical_y + offset_y) * c.stride
 		for offset_x := 0; offset_x < c.scale && physical_x + offset_x < c.physical_width; offset_x++ {
-			unsafe {
-				idx := row + physical_x + offset_x
-				c.pixels[idx] = blend(c.pixels[idx], color, a)
+			c.blend_at(row + physical_x + offset_x, color, a)
+		}
+	}
+}
+
+// blend_pixel_now writes the canvas itself even while a frame is recorded, for
+// code that has synced and draws every pixel of an area.
+fn (mut c Canvas) blend_pixel_now(x int, y int, color u32, coverage u32) {
+	clip := c.clip_coverage(x, y)
+	a := if clip == 255 { coverage } else { coverage * clip / 255 }
+	if a == 0 {
+		return
+	}
+	for offset_y in 0 .. c.scale {
+		for offset_x in 0 .. c.scale {
+			physical_x := x * c.scale + offset_x
+			physical_y := y * c.scale + offset_y
+			if physical_x < c.physical_width && physical_y < c.physical_height {
+				c.blend_at(physical_y * c.stride + physical_x, color, a)
 			}
 		}
 	}
@@ -274,23 +303,37 @@ fn (mut c Canvas) blend_physical_pixel(x int, y int, color u32, coverage u32) {
 		return
 	}
 	a := if clip == 255 { coverage } else { coverage * clip / 255 }
-	unsafe {
-		index := y * c.stride + x
-		c.pixels[index] = blend(c.pixels[index], color, a)
+	if c.is_recording() {
+		c.record_pixel(x, y, color, a)
+		return
 	}
+	c.blend_at(y * c.stride + x, color, a)
+}
+
+@[inline]
+fn (c &Canvas) pixel_at(index int) u32 {
+	pixel := unsafe { c.pixels[index] }
+	return if c.scanout_10bit { gfx.unpack_10bit_scanout(pixel) } else { pixel }
+}
+
+@[inline]
+fn (mut c Canvas) blend_at(index int, color u32, coverage u32) {
+	pixel := blend(c.pixel_at(index), color, coverage)
+	unsafe { c.pixels[index] = if c.scanout_10bit { gfx.pack_10bit_scanout(pixel) } else { pixel } }
 }
 
 @[inline]
 fn (c &Canvas) logical_pixel(x int, y int) u32 {
-	return unsafe { c.pixels[y * c.scale * c.stride + x * c.scale] }
+	c.sync()
+	return c.pixel_at(y * c.scale * c.stride + x * c.scale)
 }
 
 fn (mut c Canvas) clear(color u32) {
-	for i := 0; i < c.stride * c.physical_height; i++ {
-		unsafe {
-			c.pixels[i] = color
-		}
-	}
+	mut commands := desktop_gfx()
+	// The whole backing store, the padding at the end of each row included.
+	whole := c.texture_for_width(c.stride)
+	commands.fill(&whole, whole.bounds(), color)
+	desktop_gfx_run(mut commands)
 }
 
 // copy_logical_pixels expands a cached logical image onto the backing pixel
@@ -306,6 +349,15 @@ fn (mut c Canvas) copy_logical_patch(source []u32, x int, y int, w int, h int) {
 	if source.len < w * h {
 		return
 	}
+	image := gfx.wrap(source.data, w, h, w, .xrgb8888)
+	c.copy_logical_image(&image, x, y)
+}
+
+// copy_logical_image is copy_logical_patch for an image gfx already knows,
+// such as one kept in the GPU's memory.
+fn (mut c Canvas) copy_logical_image(image &gfx.Texture, x int, y int) {
+	w := image.width
+	h := image.height
 	mut x0 := if c.clip.x > x { c.clip.x } else { x }
 	mut y0 := if c.clip.y > y { c.clip.y } else { y }
 	x1 := if c.clip.x + c.clip.w < x + w { c.clip.x + c.clip.w } else { x + w }
@@ -319,36 +371,19 @@ fn (mut c Canvas) copy_logical_patch(source []u32, x int, y int, w int, h int) {
 	if x1 <= x0 || y1 <= y0 {
 		return
 	}
+	mut commands := desktop_gfx()
+	target := c.texture()
 	scale := c.scale
-	physical_x0 := x0 * scale
-	physical_x1 := if x1 * scale < c.physical_width { x1 * scale } else { c.physical_width }
-	if physical_x1 <= physical_x0 {
-		return
+	commands.set_scissor(gfx.Rect{x0 * scale, y0 * scale, (x1 - x0) * scale, (y1 - y0) * scale})
+	if scale == 1 {
+		commands.copy(image, image.bounds(), &target, x, y)
+	} else {
+		// Each logical pixel becomes a scale x scale block of backing pixels.
+		commands.scale(image, image.bounds(), &target, gfx.Rect{x * scale, y * scale, w * scale, h * scale},
+			.nearest)
 	}
-	for ly := y0; ly < y1; ly++ {
-		physical_y := ly * scale
-		if physical_y >= c.physical_height {
-			break
-		}
-		first := physical_y * c.stride
-		if scale == 1 {
-			unsafe {
-				vmemcpy(&c.pixels[first + physical_x0], &source[(ly - y) * w + x0 - x], usize((physical_x1 - physical_x0) * 4))
-			}
-			continue
-		}
-		// Expand one row, then copy it down for the rest of the logical row.
-		for px := physical_x0; px < physical_x1; px++ {
-			unsafe {
-				c.pixels[first + px] = source[(ly - y) * w + px / scale - x]
-			}
-		}
-		for offset := 1; offset < scale && physical_y + offset < c.physical_height; offset++ {
-			unsafe {
-				vmemcpy(&c.pixels[first + offset * c.stride + physical_x0], &c.pixels[first + physical_x0], usize((physical_x1 - physical_x0) * 4))
-			}
-		}
-	}
+	commands.clear_scissor()
+	desktop_gfx_run(mut commands)
 }
 
 // fill_logical_rows paints each logical row of the clip in its own colour,
@@ -364,19 +399,22 @@ fn (mut c Canvas) fill_logical_rows(colors []u32) {
 	if x1 <= x0 || y1 <= y0 {
 		return
 	}
-	physical_x0 := x0 * c.scale
-	physical_x1 := if x1 * c.scale < c.physical_width { x1 * c.scale } else { c.physical_width }
-	for ly := y0; ly < y1; ly++ {
-		color := colors[ly]
-		for py := ly * c.scale; py < (ly + 1) * c.scale && py < c.physical_height; py++ {
-			row := py * c.stride
-			for px := physical_x0; px < physical_x1; px++ {
-				unsafe {
-					c.pixels[row + px] = color
-				}
-			}
-		}
+	mut commands := desktop_gfx()
+	target := c.texture()
+	if c.is_recording() {
+		// One command for a GPU: the colours are an image one pixel wide.
+		column := gfx.wrap(colors.data, 1, colors.len, 1, .xrgb8888)
+		commands.set_scissor(gfx.Rect{x0 * c.scale, y0 * c.scale, (x1 - x0) * c.scale, (y1 - y0) * c.scale})
+		commands.scale(&column, column.bounds(), &target, gfx.Rect{0, 0, c.width * c.scale, colors.len * c.scale},
+			.nearest)
+		commands.clear_scissor()
+		return
 	}
+	for ly := y0; ly < y1; ly++ {
+		commands.fill(&target, gfx.Rect{x0 * c.scale, ly * c.scale, (x1 - x0) * c.scale, c.scale},
+			colors[ly])
+	}
+	desktop_gfx_run(mut commands)
 }
 
 fn (mut c Canvas) fill_rect(x int, y int, w int, h int, color u32) {
@@ -446,35 +484,14 @@ fn (mut c Canvas) blend_rect(x int, y int, w int, h int, color u32, alpha u32) {
 // fill_area blends a logical rectangle already known to lie inside the clip
 // and clear of any rounded mask, on the physical pixel grid.
 fn (mut c Canvas) fill_area(x0 int, y0 int, x1 int, y1 int, color u32, alpha u32) {
-	physical_x0 := x0 * c.scale
-	physical_y0 := y0 * c.scale
-	physical_x1 := if x1 * c.scale < c.physical_width { x1 * c.scale } else { c.physical_width }
-	physical_y1 := if y1 * c.scale < c.physical_height { y1 * c.scale } else { c.physical_height }
-	if physical_x1 <= physical_x0 {
+	if x1 <= x0 || y1 <= y0 {
 		return
 	}
-	// Through a local pointer: stored through `c.pixels`, each pixel could
-	// have changed the field it is stored through, and the loop could not be
-	// vectorised.
-	pixels := c.pixels
-	stride := c.stride
-	span := physical_x1 - physical_x0
-	for py := physical_y0; py < physical_y1; py++ {
-		row := unsafe { &pixels[py * stride + physical_x0] }
-		if alpha >= 255 {
-			for i := 0; i < span; i++ {
-				unsafe {
-					row[i] = color
-				}
-			}
-		} else {
-			for i := 0; i < span; i++ {
-				unsafe {
-					row[i] = blend(row[i], color, alpha)
-				}
-			}
-		}
-	}
+	mut commands := desktop_gfx()
+	target := c.texture()
+	commands.blend_fill(&target, gfx.Rect{x0 * c.scale, y0 * c.scale, (x1 - x0) * c.scale, (y1 - y0) * c.scale},
+		color, alpha)
+	desktop_gfx_run(mut commands)
 }
 
 // vertical_gradient paints the wallpaper. The interpolation is per scanline,
@@ -605,7 +622,23 @@ fn round_rect_coverage(px int, py int, x int, y int, w int, h int, radius int) u
 // at HiDPI scale.
 fn (mut c Canvas) blend_native_round_ring(x int, y int, w int, h int, radius int, width int,
 	color u32, alpha u32) {
-	if w <= 0 || h <= 0 || width <= 0 || alpha == 0 || c.scale <= 0 {
+	if width <= 0 || c.scale <= 0 {
+		return
+	}
+	c.blend_round_ring_band(x, y, w, h, radius, width * c.scale, color, alpha)
+}
+
+// blend_hairline_round_ring outlines a logical rounded rectangle one backing
+// pixel wide, so a control's edge stays a hairline at 200%.
+fn (mut c Canvas) blend_hairline_round_ring(x int, y int, w int, h int, radius int, color u32) {
+	c.blend_round_ring_band(x, y, w, h, radius, 1, color, 255)
+}
+
+// blend_round_ring_band is blend_native_round_ring with the band given in
+// backing pixels.
+fn (mut c Canvas) blend_round_ring_band(x int, y int, w int, h int, radius int, band int,
+	color u32, alpha u32) {
+	if w <= 0 || h <= 0 || band <= 0 || alpha == 0 || c.scale <= 0 {
 		return
 	}
 	outer_x := x * c.scale
@@ -617,7 +650,6 @@ fn (mut c Canvas) blend_native_round_ring(x int, y int, w int, h int, radius int
 	if outer_radius > half {
 		outer_radius = half
 	}
-	band := width * c.scale
 	inner_x := outer_x + band
 	inner_y := outer_y + band
 	inner_w := outer_w - 2 * band

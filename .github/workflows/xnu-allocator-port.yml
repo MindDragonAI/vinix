@@ -23,6 +23,7 @@ env:
 jobs:
   host-tests:
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -67,6 +68,7 @@ jobs:
   kernel-smoke:
     needs: host-tests
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

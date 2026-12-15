@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Selections use the same one-code-point cells as the bounded VT display.
 module main
 
-import ui2
+import ui
 import encoding.utf8
 
 const terminal_action_copy = 'term.selection.copy'
@@ -126,7 +127,7 @@ fn (a &TerminalApp) selection_word_bounds(point TerminalSelectionPoint) (Termina
 	// Scan a UTF-8 history row once, rather than repeatedly finding byte
 	// offsets while walking backwards through a long word.
 	for column in 0 .. cells {
-		ch := if history { utf8.get_rune(text, byte_offset) } else { a.screen[screen_row * a.columns + column] }
+		ch := if history { utf8.get_rune(text, byte_offset) } else { a.screen[screen_row * a.columns + column].ch }
 		if history {
 			length := editor_utf8_length(text[byte_offset])
 			byte_offset += if length > 0 && byte_offset + length <= text.len { length } else { 1 }
@@ -171,7 +172,7 @@ fn (a &TerminalApp) selection_row_cells(row int) int {
 	if index < 0 || index >= a.rows { return 0 }
 	start := index * a.columns
 	mut end := start + a.columns
-	for end > start && a.screen[end - 1] == ` ` { end-- }
+	for end > start && a.screen[end - 1].ch == ` ` { end-- }
 	return end - start
 }
 
@@ -271,7 +272,7 @@ fn (a &TerminalApp) selected_bytes() []u8 {
 			length += terminal_text_cell_offset(text, end) - terminal_text_cell_offset(text, start)
 		} else {
 			screen_row := if a.alternate_screen { row } else { row - a.lines.len }
-			for column in start .. end { length += terminal_utf8_len(a.screen[screen_row * a.columns + column]) }
+			for column in start .. end { length += terminal_utf8_len(a.screen[screen_row * a.columns + column].ch) }
 		}
 		if row < last.row { length++ }
 		// Never allocate unbounded output, and never publish a truncated copy.
@@ -289,7 +290,7 @@ fn (a &TerminalApp) selected_bytes() []u8 {
 			for index in from .. to { output << text[index] }
 		} else {
 			screen_row := if a.alternate_screen { row } else { row - a.lines.len }
-			for column in start .. end { terminal_append_utf8(mut output, a.screen[screen_row * a.columns + column]) }
+			for column in start .. end { terminal_append_utf8(mut output, a.screen[screen_row * a.columns + column].ch) }
 		}
 		if row < last.row { output << u8(`\n`) }
 	}
@@ -313,7 +314,7 @@ fn (a &TerminalApp) selected_block_bytes() []u8 {
 			length += terminal_text_cell_offset(text, end) - terminal_text_cell_offset(text, start)
 		} else {
 			screen_row := if a.alternate_screen { row } else { row - a.lines.len }
-			for column in start .. end { length += terminal_utf8_len(a.screen[screen_row * a.columns + column]) }
+			for column in start .. end { length += terminal_utf8_len(a.screen[screen_row * a.columns + column].ch) }
 		}
 		if row < last.row { length++ }
 		if length > clipboard_max_bytes { return []u8{len: clipboard_max_bytes + 1} }
@@ -330,7 +331,7 @@ fn (a &TerminalApp) selected_block_bytes() []u8 {
 			for index in from .. to { output << text[index] }
 		} else {
 			screen_row := if a.alternate_screen { row } else { row - a.lines.len }
-			for column in start .. end { terminal_append_utf8(mut output, a.screen[screen_row * a.columns + column]) }
+			for column in start .. end { terminal_append_utf8(mut output, a.screen[screen_row * a.columns + column].ch) }
 		}
 		for _ in 0 .. last.column - first.column - (end - start) { output << u8(` `) }
 		if row < last.row { output << u8(`\n`) }
@@ -348,7 +349,7 @@ fn (mut a TerminalApp) copy_selection() {
 fn (mut a TerminalApp) take_clipboard_copy_request() []u8 { return a.copy_client.take_request() }
 fn (mut a TerminalApp) receive_clipboard_copy_reply(payload string) { a.copy_client.receive_reply(payload) }
 
-fn (a &TerminalApp) build_selection_highlight(mut children []ui2.Element, row int, y int, width int) {
+fn (a &TerminalApp) build_selection_highlight(mut children []ui.Element, row int, y int, width int) {
 	if !a.has_selection() { return }
 	first, last := a.selection_bounds()
 	if row < first.row || row > last.row { return }
@@ -358,7 +359,7 @@ fn (a &TerminalApp) build_selection_highlight(mut children []ui2.Element, row in
 	x := terminal_padding + start * terminal_column_width
 	w := terminal_clamp((end - start) * terminal_column_width, 0, if width - terminal_padding > x { width - terminal_padding - x } else { 0 })
 	if w > 0 {
-		children << ui2.view('term.selection.highlight', ui2.rect(f64(x), f64(y), f64(w), terminal_row_height), ui2.BoxStyle{bg: u32(0x465a7c)}, [])
+		children << ui.view('term.selection.highlight', ui.rect(f64(x), f64(y), f64(w), terminal_row_height), ui.BoxStyle{bg: u32(0x465a7c)}, [])
 	}
 }
 

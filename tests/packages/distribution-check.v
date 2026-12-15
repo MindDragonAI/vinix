@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+// Compile this host driver with `v -backend c -o /tmp/distribution-check ...`.
+// The qualification broker also selects the target's C backend explicitly.
 module main
 
 import os
@@ -51,6 +54,10 @@ fn check() ! {
 		if '--https-only' in os.args { println('Package HTTPS checks passed'); return }
 	}
 	if '--software-only' !in os.args {
+		output_fixture := work + '/output-fixture'
+		run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-o', output_fixture,
+			repository + '/tests/packages/output-fixture.v'])!
+		os.setenv('VINIX_PACKAGE_OUTPUT_FIXTURE', os.real_path(output_fixture), true)
 		run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-o', work + '/launch-child',
 			repository + '/tests/packages/launch-process-child.v'])!
 		os.setenv('VINIX_PACKAGE_LAUNCH_CHILD', os.real_path(work + '/launch-child'), true)
@@ -209,7 +216,15 @@ fn check() ! {
 			'-path', '@vlib|@vmodules|' + repository, '-o', work + '/repository-configuration-memory',
 			repository + '/tools/packages/pkgprotocol/repository_configuration_test.v'])!
 		run(work + '/repository-configuration-memory', [])!
+		run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-d', 'track_heap',
+			'-path', '@vlib|@vmodules|' + repository, '-o', work + '/personal-data-decoder-memory',
+			repository + '/tools/packages/pkgprotocol/personal_data_test.v'])!
+		run(work + '/personal-data-decoder-memory', [])!
 		check_tests(v, ['-gc', 'none', '-manualfree'], repository + '/tools/packages/appsdk', work)!
+		run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-d', 'track_heap',
+			'-path', '@vlib|@vmodules|' + repository, '-o', work + '/window-decoder-memory',
+			repository + '/tools/packages/appsdk/window_ownership_test.v'])!
+		run(work + '/window-decoder-memory', [])!
 		check_tests(v, ['-gc', 'none', '-manualfree', '-path', '@vlib|@vmodules|' + repository + '|' + repository + '/tools/accounts'], repository + '/tools/packages/pkgadmin', work)!
 		run(v, [...helper_flags, '-no-skip-unused', '-gc', 'none', '-manualfree', '-d', 'track_heap',
 			'-path', '@vlib|@vmodules|' + repository + '|' + repository + '/tools/accounts',
@@ -361,6 +376,7 @@ fn check() ! {
 	os.cp(repository + '/desktop/software_repositories.v', work + '/software/software_repositories.v')!
 	os.cp(repository + '/desktop/software_repository_navigation.v', work + '/software/software_repository_navigation.v')!
 	os.cp(repository + '/tests/packages/software_repository_navigation_fixture.v', work + '/software/repository_navigation_fixture.v')!
+	os.cp(repository + '/tests/packages/software_repository_recovery_fixture.v', work + '/software/repository_recovery_fixture.v')!
 	os.cp(repository + '/desktop/software_progress.v', work + '/software/software_progress.v')!
 	os.cp(repository + '/tests/packages/software_progress_memory_fixture.v', work + '/software/progress_memory_fixture.v')!
 	os.cp(repository + '/desktop/software_failure.v', work + '/software/software_failure.v')!
@@ -387,6 +403,7 @@ fn check() ! {
 	os.cp(repository + '/tests/packages/software_mirror_navigation_fixture.v', work + '/software/mirror_navigation_fixture.v')!
 	os.cp(repository + '/desktop/software_mirror.v', work + '/software/software_mirror.v')!
 	os.cp(repository + '/desktop/software_terminal.v', work + '/software/software_terminal.v')!
+	os.cp(repository + '/desktop/software_hosted.v', work + '/software/software_hosted.v')!
 	os.cp(repository + '/desktop/software_launch.v', work + '/software/software_launch.v')!
 	os.cp(repository + '/desktop/software_launch_navigation.v', work + '/software/software_launch_navigation.v')!
 	os.cp(repository + '/tests/packages/software_launch_navigation_fixture.v', work + '/software/launch_navigation_fixture.v')!
@@ -403,22 +420,25 @@ fn check() ! {
 	os.cp(repository + '/tests/packages/software_metadata_fixture.v', work + '/software/metadata_fixture.v')!
 	os.cp(repository + '/tests/packages/software_data_fixture.v', work + '/software/data_fixture.v')!
 	os.cp(repository + '/tests/packages/software_terminal_fixture.v', work + '/software/terminal_fixture.v')!
+	os.cp(repository + '/tests/packages/software_hosted_fixture.v', work + '/software/hosted_fixture.v')!
 	os.cp(repository + '/tests/packages/software_fixture.v', work + '/software/main.v')!
 	modules := os.getenv_opt('VINIX_PACKAGE_TEST_UI2') or { repository + '/build/vmodules' }
-	if !os.is_file(modules + '/ui2/v.mod') {
-		return error('Software UI checks need a staged headless ui2 module; set VINIX_PACKAGE_TEST_UI2 to its parent directory')
+	if !os.is_file(modules + '/ui/v.mod') {
+		return error('Software UI checks need a staged headless ui module; set VINIX_PACKAGE_TEST_UI2 to its parent directory')
 	}
 	// The UI overlay supplies ui2 only. Resolve repository modules before it
 	// so older helper copies cannot hide current desktop/package interfaces.
 	software_modules := '@vlib|' + repository + '|' + repository + '/tools/accounts|' + modules + '|@vmodules'
-	run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-enable-globals', '-d', 'ui2_headless', '-path',
+	run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-enable-globals', '-d', 'ui_headless', '-path',
 		software_modules, '-o', work + '/software-check',
 		work + '/software'])!
 	run(work + '/software-check', [])!
-	run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-enable-globals', '-path', '@vlib|@vmodules|' + repository,
+	// Use the same C backend as the target broker. A host-native backend can
+	// compile the broker's large inline records but fail before serving requests.
+	run(v, [...helper_flags, '-backend', 'c', '-gc', 'none', '-manualfree', '-enable-globals', '-path', '@vlib|@vmodules|' + repository,
 		'-o', work + '/session-broker', repository + '/desktop/services/session/main.v'])!
 	run(work + '/software-check', ['deployment-chooser', work + '/session-broker'])!
-	run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-enable-globals', '-d', 'ui2_headless', '-d', 'track_heap',
+	run(v, [...helper_flags, '-gc', 'none', '-manualfree', '-enable-globals', '-d', 'ui_headless', '-d', 'track_heap',
 		'-cflags', '-I' + repository + '/desktop', '-path',
 		software_modules, '-o', work + '/window-broker-memory', work + '/software'])!
 	run(work + '/window-broker-memory', ['window-memory'])!
@@ -487,7 +507,7 @@ fn check() ! {
 		}
 		for architecture in ['arm64', 'amd64'] {
 			run(v, ['-check', '-os', 'linux', '-arch', architecture, '-gc', 'none', '-manualfree',
-				'-enable-globals', '-d', 'ui2_headless', '-path',
+				'-enable-globals', '-d', 'ui_headless', '-path',
 				software_modules + '|' + repository + '/third_party',
 				overlay])!
 		}

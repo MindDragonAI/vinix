@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Alexander Medvednikov
 // Independent native logging fixture; every callback borrow quiesces on detach.
 @[translated]
 module printkfixture
@@ -36,10 +37,10 @@ fn C.vinix_linuxkpi_fixture_printk_produce(voidptr) voidptr
 fn C.vinix_linuxkpi_fixture_printk_flusher(voidptr) voidptr
 fn C.vinix_linuxkpi_fixture_nested_format(&char, ...) i32
 fn C.vinix_linuxkpi_fixture_nested_emit(&char, ...) i32
-fn C.vkr_format_entry(&char, usize, &char, voidptr, &u32) i32
-fn C.vinix_linuxkpi_irq_flags() usize
-fn C.vinix_linuxkpi_irq_save() usize
-fn C.vinix_linuxkpi_irq_restore(usize)
+fn C.vkr_format_entry(&char, uint, &char, voidptr, &u32) i32
+fn C.vinix_linuxkpi_irq_flags() uint
+fn C.vinix_linuxkpi_irq_save() uint
+fn C.vinix_linuxkpi_irq_restore(uint)
 fn C.vinix_linuxkpi_preempt_count() u32
 fn C.vinix_linuxkpi_preempt_disable()
 fn C.vinix_linuxkpi_preempt_enable_no_resched()
@@ -51,8 +52,8 @@ fn C.vinix_linuxkpi_test_worker_oom(i32)
 fn C.vinix_linuxkpi_test_alloc_oom(i32)
 fn C.vinix_linuxkpi_test_printk_locks() i32
 fn C._printk(&char, ...) i32
-fn C.snprintf(&char, usize, &char, ...) i32
-fn C.scnprintf(&char, usize, &char, ...) i32
+fn C.snprintf(&char, uint, &char, ...) i32
+fn C.scnprintf(&char, uint, &char, ...) i32
 fn C.vinix_linuxkpi_printk_snapshot() u64
 fn C.vinix_linuxkpi_printk_get_state(&C.vinix_linuxkpi_printk_state)
 fn C.vinix_linuxkpi_printk_flush(u64, u32) i32
@@ -68,21 +69,22 @@ fn C.init_completion(&C.completion)
 fn C.complete(&C.completion)
 fn C.complete_all(&C.completion)
 fn C.wait_for_completion(&C.completion)
-fn C.wait_for_completion_timeout(&C.completion, usize) usize
+fn C.wait_for_completion_timeout(&C.completion, uint) uint
 fn C.completion_done(&C.completion) bool
 fn C.__atomic_load_n(&u32, i32) u32
 fn C.__atomic_store_n(&u32, u32, i32)
 fn C.add_taint(u32, i32)
 fn C.test_taint(u32) bool
-fn C.get_taint() usize
+fn C.get_taint() uint
 fn C.cond_resched() i32
-fn C.kmalloc(usize, u32) voidptr
+fn C.kmalloc(uint, u32) voidptr
 fn C.kfree(voidptr)
-fn C.memset(voidptr, i32, usize) voidptr
-fn C.memcpy(voidptr, voidptr, usize) voidptr
+fn C.kzalloc(uint, u32) voidptr
+fn C.memset(voidptr, i32, uint) voidptr
+fn C.memcpy(voidptr, voidptr, uint) voidptr
 fn C.strcpy(&char, &char) &char
 fn C.strcmp(&char, &char) i32
-fn C.memchr_inv(voidptr, i32, usize) voidptr
+fn C.memchr_inv(voidptr, i32, uint) voidptr
 fn C.ERR_PTR(isize) voidptr
 fn C.BUG_ON(bool)
 fn C.kprintf(&char, ...) i32
@@ -152,7 +154,7 @@ mut:
 fn expect(result &i32, condition bool, original_line i32) {
  unsafe { if !condition && *result == 0 { *result = -original_line } }
 }
-fn irqs_enabled() bool { return C.vinix_linuxkpi_irq_flags() & (usize(1) << 9) != 0 }
+fn irqs_enabled() bool { return C.vinix_linuxkpi_irq_flags() & (uint(1) << 9) != 0 }
 
 @[export: 'vinix_linuxkpi_printk_locked_probe']
 pub fn locked_probe() i32 {
@@ -230,7 +232,7 @@ fn formats() i32 {
   mut physical := u64(0x1234)
   mut fourcc := u32(0x3231564e)
   mut bytes := [u8(0xc0), u8(0xff), u8(0xee)]!
-  mut bitmap := usize(0xa28ac)
+  mut bitmap := uint(0xa28ac)
   expect(&result, C.snprintf(&text[0], sizeof(text), c'%pa', &physical) == 18 && C.strcmp(&text[0], c'0x0000000000001234') == 0, 112)
   expect(&result, C.snprintf(&text[0], sizeof(text), c'%p4cc', &fourcc) == 31 && C.strcmp(&text[0], c'NV12 little-endian (0x3231564e)') == 0, 114)
   expect(&result, C.snprintf(&text[0], sizeof(text), c'%3ph', &bytes[0]) == 8 && C.strcmp(&text[0], c'c0 ff ee') == 0, 116)
@@ -240,6 +242,16 @@ fn formats() i32 {
   expect(&result, C.snprintf(&text[0], 5, c'%s', c'abcdef') == 6 && C.strcmp(&text[0], c'abcd') == 0 && text[5] == char(`x`), 124)
   expect(&result, C.snprintf(&text[0], 0, c'%s', c'abcdef') == 6 && text[0] == char(`a`), 125)
   expect(&result, C.scnprintf(&text[0], 5, c'%s', c'abcdef') == 4 && C.strcmp(&text[0], c'abcd') == 0, 126)
+  // These pointer formats are used by unchanged e1000e for its MAC
+  // diagnostics and hardware-clock name; exercise native C varargs too.
+  mut mac := [u8(0x02), u8(0xab), u8(0x00), u8(0x7f), u8(0x80), u8(0xff)]!
+  expect(&result, C.snprintf(&text[0], sizeof(text), c'%pM', &mac[0]) == 17 && C.strcmp(&text[0], c'02:ab:00:7f:80:ff') == 0, 1001)
+  expect(&result, C.snprintf(&text[0], sizeof(text), c'%pm', &mac[0]) == 12 && C.strcmp(&text[0], c'02ab007f80ff') == 0, 1002)
+  expect(&result, C.snprintf(&text[0], sizeof(text), c'%pMR/%pmR', &mac[0], &mac[0]) == 30 && C.strcmp(&text[0], c'ff:80:7f:00:ab:02/ff807f00ab02') == 0, 1003)
+  expect(&result, C.snprintf(&text[0], sizeof(text), c'%pMF', &mac[0]) == 17 && C.strcmp(&text[0], c'02-ab-00-7f-80-ff') == 0, 1004)
+  expect(&result, C.snprintf(&text[0], sizeof(text), c'%20.8pM', &mac[0]) == 20 && C.strcmp(&text[0], c'            02:ab:00') == 0, 1005)
+  C.memset(&text[0], i32(`x`), sizeof(text))
+  expect(&result, C.snprintf(&text[0], 5, c'%pM', &mac[0]) == 17 && C.strcmp(&text[0], c'02:a') == 0 && text[5] == char(`x`), 1006)
   mut untouched := i32(37)
   invalid := &char(c'before%nnever')
   expect(&result, C.snprintf(&text[0], sizeof(text), invalid, &untouched) == 6 && C.strcmp(&text[0], c'before') == 0 && untouched == 37, 130)
@@ -331,7 +343,7 @@ fn detach(capture &Capture) i32 {
   C.complete_all(&capture.late_release)
   C.BUG_ON(C.vinix_linuxkpi_printk_test_pause(false, 0) != 0)
   expect(&result, C.vinix_linuxkpi_printk_flush(C.vinix_linuxkpi_printk_snapshot(), 2000) == 0, 229)
-  // Quiesce every callback before removing its borrowed stack argument.
+  // Quiesce every callback before removing its borrowed argument.
   C.BUG_ON(C.vinix_linuxkpi_printk_test_pause(true, 2000) != 0)
   C.BUG_ON(C.vinix_linuxkpi_printk_test_sink(Sink(nil), nil) != 0)
   C.BUG_ON(C.vinix_linuxkpi_printk_test_pause(false, 0) != 0)
@@ -392,14 +404,16 @@ fn basic_emit(result &i32) {
 }
 fn basic() i32 {
  unsafe {
-  mut capture := Capture{}
-  mut result := attach(&capture, .basic)
+  capture := &Capture(C.kzalloc(sizeof(Capture), C.GFP_KERNEL)) @[freed]
+  if capture == nil { return -C.ENOMEM }
+  defer { C.kfree(capture) }
+  mut result := attach(capture, .basic)
   if result != 0 { return result }
   mut before := C.vinix_linuxkpi_printk_state{}
   mut after := C.vinix_linuxkpi_printk_state{}
   C.vinix_linuxkpi_printk_get_state(&before)
   basic_emit(&result)
-  cleanup := detach(&capture)
+  cleanup := detach(capture)
   if result == 0 { result = cleanup }
   if result != 0 { return result }
   C.vinix_linuxkpi_printk_get_state(&after)
@@ -427,7 +441,7 @@ pub fn produce(argument voidptr) voidptr {
    mut borrowed := [char(`s`), char(`t`), char(`a`), char(`b`), char(`l`), char(`e`), char(0)]!
    mut bytes := [u8(0xc0), u8(0xff), u8(0xee)]!
    pins := if round & 2 != 0 { u32(2) } else { u32(0) }
-   mut flags := usize(0)
+   mut flags := uint(0)
    if round & 1 != 0 { flags = C.vinix_linuxkpi_irq_save() }
    for i := u32(0); i < pins; i++ { C.vinix_linuxkpi_preempt_disable() }
    expect(&result, C._printk(c'\x01\x36native id=%u round=%02u str=%s bytes=%3ph\n', test.index, round, &borrowed[0], &bytes[0]) == 46, 342)
@@ -472,13 +486,15 @@ fn producers_body(tests &Producer, result &i32) {
   for i := u32(0); i < 4; i++ {
    if C.wait_for_completion_timeout(&tests[i].done, 2000) == 0 { *result = -C.EIO; return }
   }
-  expect(result, C.get_taint() & (taint_before | usize(15)) == taint_before | usize(15), 390)
+  expect(result, C.get_taint() & (taint_before | uint(15)) == taint_before | uint(15), 390)
  }
 }
 fn producers() i32 {
  unsafe {
-  mut capture := Capture{}
-  mut result := attach(&capture, .producers)
+  capture := &Capture(C.kzalloc(sizeof(Capture), C.GFP_KERNEL)) @[freed]
+  if capture == nil { return -C.ENOMEM }
+  defer { C.kfree(capture) }
+  mut result := attach(capture, .producers)
   if result != 0 { return result }
   mut tests := [4]Producer{}
   mut before := C.vinix_linuxkpi_printk_state{}
@@ -494,7 +510,7 @@ fn producers() i32 {
    C.BUG_ON(C.pthread_join(tests[i].thread, nil) != 0)
    if result == 0 && tests[i].result != 0 { result = tests[i].result }
   }
-  cleanup := detach(&capture)
+  cleanup := detach(capture)
   if result == 0 { result = cleanup }
   if result != 0 { return result }
   C.vinix_linuxkpi_printk_get_state(&after)
@@ -522,15 +538,17 @@ fn overflow_body(capture &Capture, before &C.vinix_linuxkpi_printk_state, result
 }
 fn overflow() i32 {
  unsafe {
-  mut capture := Capture{}
-  mut result := attach(&capture, .overflow)
+  mut capture := &Capture(C.kzalloc(sizeof(Capture), C.GFP_KERNEL)) @[freed]
+  if capture == nil { return -C.ENOMEM }
+  defer { C.kfree(capture) }
+  mut result := attach(capture, .overflow)
   if result != 0 { return result }
   capture.hold_first = true
   mut before := C.vinix_linuxkpi_printk_state{}
   mut after := C.vinix_linuxkpi_printk_state{}
   C.vinix_linuxkpi_printk_get_state(&before)
-  overflow_body(&capture, &before, &result)
-  cleanup := detach(&capture)
+  overflow_body(capture, &before, &result)
+  cleanup := detach(capture)
   if result == 0 { result = cleanup }
   if result != 0 { return result }
   C.vinix_linuxkpi_printk_get_state(&after)
@@ -571,8 +589,10 @@ fn snapshot_body(capture &Capture, flusher &Flusher, started &bool, result &i32)
 }
 fn snapshot() i32 {
  unsafe {
-  mut capture := Capture{}
-  mut result := attach(&capture, .snapshot)
+  mut capture := &Capture(C.kzalloc(sizeof(Capture), C.GFP_KERNEL)) @[freed]
+  if capture == nil { return -C.ENOMEM }
+  defer { C.kfree(capture) }
+  mut result := attach(capture, .snapshot)
   if result != 0 { return result }
   capture.hold_first = true
   capture.hold_late = true
@@ -580,11 +600,11 @@ fn snapshot() i32 {
   mut started := false
   C.init_completion(&flusher.entered)
   C.init_completion(&flusher.done)
-  snapshot_body(&capture, &flusher, &started, &result)
+  snapshot_body(capture, &flusher, &started, &result)
   C.complete_all(&capture.first_release)
   C.complete_all(&capture.late_release)
   if started { C.BUG_ON(C.pthread_join(flusher.thread, nil) != 0) }
-  cleanup := detach(&capture)
+  cleanup := detach(capture)
   if result == 0 { result = cleanup }
   if result != 0 { return result }
   expect(&result, capture.count == 2 && C.strcmp(&capture.records[0].text[0], c'old') == 0 && C.strcmp(&capture.records[1].text[0], c'late') == 0, 500)

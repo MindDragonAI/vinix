@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import encoding.utf8
@@ -57,10 +58,15 @@ fn cf_string_create(allocator u64, text &char, encoding u32) u64 {
 }
 
 fn cf_string_bytes(allocator u64, bytes u64, length i64, encoding u32, external bool) u64 {
-	_ = external
 	cf_allocator_check(allocator)
 	if length < 0 || length > 16777216 || (bytes == 0 && length != 0) { panic('iOS: invalid CFString byte buffer') }
-	if encoding !in [u32(0x08000100), 0x0600] { panic('iOS: CFString encoding is not implemented') }
+	if encoding in [u32(0x100), 0x14000100, 0x10000100] {
+		return cf_string_utf16(bytes, length, encoding, external)
+	}
+	if encoding !in [u32(0x08000100), 0x0600] {
+		cf_string_input_probe(bytes, length, encoding, external)
+		panic('iOS: CFString encoding is not implemented')
+	}
 	mut text := if length == 0 { '' } else { unsafe { tos(&u8(bytes), int(length)) } }
 	if encoding == 0x08000100 {
 		if !utf8.validate_str(text) { return 0 }
@@ -79,7 +85,72 @@ fn cf_string_bytes(allocator u64, bytes u64, length i64, encoding u32, external 
 	return owned_string(text)
 }
 
+// Native UTF-16 defaults to host order internally and big endian externally.
+// Only external native UTF-16 consumes a BOM; explicit endian encodings retain it.
+fn cf_string_utf16(bytes u64, length i64, encoding u32, external bool) u64 {
+	if length == 1 && (encoding != 0x100 || external) { return 0 }
+	mut big_endian := encoding == 0x10000100 || (encoding == 0x100 && external)
+	mut offset := i64(0)
+	if encoding == 0x100 && external && length >= 2 {
+		first := unsafe { *(&u8(bytes)) }
+		second := unsafe { *(&u8(bytes + 1)) }
+		if first == 0xff && second == 0xfe { big_endian = false; offset = 2 }
+		else if first == 0xfe && second == 0xff { offset = 2 }
+	}
+	mut converted := []u8{cap: int(length / 2) * 3}
+	defer { unsafe { converted.free() } }
+	for offset + 1 < length {
+		mut scalar := u32(cf_string_utf16_unit(bytes + u64(offset), big_endian))
+		offset += 2
+		if scalar >= 0xd800 && scalar <= 0xdbff && offset + 1 < length {
+			low := u32(cf_string_utf16_unit(bytes + u64(offset), big_endian))
+			if low >= 0xdc00 && low <= 0xdfff {
+				scalar = 0x10000 + ((scalar - 0xd800) << 10) + low - 0xdc00
+				offset += 2
+			}
+		}
+		// Preserve isolated code units as WTF-8 for lossless CF UTF-16 output.
+		// They are rejected by CF UTF-8 output, just as on native CF.
+		if scalar < 0x80 { converted << u8(scalar) }
+		else if scalar < 0x800 { converted << u8(0xc0 | (scalar >> 6)); converted << u8(0x80 | (scalar & 0x3f)) }
+		else if scalar < 0x10000 {
+			converted << u8(0xe0 | (scalar >> 12)); converted << u8(0x80 | ((scalar >> 6) & 0x3f)); converted << u8(0x80 | (scalar & 0x3f))
+		} else {
+			converted << u8(0xf0 | (scalar >> 18)); converted << u8(0x80 | ((scalar >> 12) & 0x3f))
+			converted << u8(0x80 | ((scalar >> 6) & 0x3f)); converted << u8(0x80 | (scalar & 0x3f))
+		}
+	}
+	return owned_string(if converted.len == 0 { '' } else { unsafe { tos(converted.data, converted.len) } })
+}
+
+fn cf_string_utf16_unit(bytes u64, big_endian bool) u16 {
+	first := u16(unsafe { *(&u8(bytes)) })
+	second := u16(unsafe { *(&u8(bytes + 1)) })
+	return if big_endian { (first << 8) | second } else { first | (second << 8) }
+}
+
+// Unsupported input diagnostics belong only to the explicit no-ad startup probe.
+// Read at most eight bytes, after the caller has validated the buffer length.
+fn cf_string_input_probe(bytes u64, length i64, encoding u32, external bool) {
+	if module_runtime == unsafe { nil } || !module_runtime.probe_no_ads { return }
+	previous := unsafe { *C.ios_errno_address() }
+	defer { darwin_set_errno(previous) }
+	mut buffer := [256]char{}
+	mut count := C.snprintf(unsafe { &buffer[0] }, buffer.len,
+		c'IOS-PROBE-CFSTRING: encoding=0x%08x length=%lld external=%d bytes=', encoding, length, int(external))
+	for index in 0 .. int(if length < 8 { length } else { i64(8) }) {
+		if count < 0 || count >= buffer.len - 4 { return }
+		count += C.snprintf(unsafe { &buffer[count] }, usize(buffer.len - count), c'%02x', u32(unsafe { *(&u8(bytes + u64(index))) }))
+	}
+	if count > 0 && count < buffer.len - 1 {
+		buffer[count] = char(10)
+		C.write(2, unsafe { &buffer[0] }, usize(count + 1))
+	}
+}
+
 fn cf_string_length(object u64) i64 {
+	C.ios_objc_initialize_lock()
+	defer { C.ios_objc_initialize_unlock() }
 	mut length := i64(0)
 	for byte in string_text(object) {
 		if byte & 0xc0 != 0x80 { length += if byte >= 0xf0 { i64(2) } else { i64(1) } }
@@ -91,18 +162,31 @@ fn cf_string_length(object u64) i64 {
 // A sizing call ignores max_length. A partial UTF-8 conversion never splits a
 // scalar or consumes half a surrogate pair, even when a loss byte is supplied.
 fn cf_string_get_bytes(object u64, range CFRange, encoding u32, loss u8, external bool, buffer u64, max_length i64, used &i64) i64 {
-	if encoding !in [u32(0x08000100), 0x0600] { panic('iOS: CFString output encoding is not implemented') }
+	C.ios_objc_initialize_lock()
+	defer { C.ios_objc_initialize_unlock() }
+	if encoding !in [u32(0x08000100), 0x0600, 0x100, 0x14000100, 0x10000100] { panic('iOS: CFString output encoding is not implemented') }
 	length := cf_string_length(object)
 	if range.location < 0 || range.length < 0 || range.location > length || range.length > length - range.location || max_length < 0 {
 		panic('iOS: invalid CFString range or output buffer')
 	}
-	_ = external // UTF-8/ASCII output has no byte-order marker.
 	text := string_text(object)
 	mut offset := 0
 	mut unit := i64(0)
 	mut converted := i64(0)
 	mut written := i64(0)
-	query := buffer == 0 || max_length == 0
+	// Native UTF-8 treats capacity zero as a sizing query even with a buffer.
+	query := buffer == 0 || (encoding == 0x08000100 && max_length == 0)
+	utf16 := encoding in [u32(0x100), 0x14000100, 0x10000100]
+	big_endian := encoding == 0x10000100
+	if encoding == 0x100 && external {
+		// Native CF writes its BOM even below capacity two. Keep this bounded.
+		if !query && max_length < 2 {
+			if used != unsafe { nil } { unsafe { *used = 0 } }
+			return 0
+		}
+		if !query { unsafe { *(&u8(buffer)) = 0xff; *(&u8(buffer + 1)) = 0xfe } }
+		written = 2
+	}
 	for offset < text.len && unit < range.location + range.length {
 		start := offset
 		first := text[offset]
@@ -113,7 +197,29 @@ fn cf_string_get_bytes(object u64, range CFRange, encoding u32, loss u8, externa
 		selected_start := if unit < range.location { range.location } else { unit }
 		selected_end := if unit + units > range.location + range.length { range.location + range.length } else { unit + units }
 		selected := selected_end - selected_start
-		if encoding == 0x08000100 {
+		if utf16 {
+			mut scalar := u32(first)
+			if width > 1 {
+				scalar = u32(first & (u8(0x7f) >> width))
+				for index in 1 .. width { scalar = (scalar << 6) | u32(text[start + index] & 0x3f) }
+			}
+			for index := selected_start - unit; index < selected_end - unit; index++ {
+				if !query && max_length - written < 2 {
+					if used != unsafe { nil } { unsafe { *used = written } }
+					return converted
+				}
+				value := if units == 1 { u16(scalar) } else if index == 0 { u16(0xd800 + ((scalar - 0x10000) >> 10)) } else { u16(0xdc00 + ((scalar - 0x10000) & 0x3ff)) }
+				if !query {
+					unsafe {
+						*(&u8(buffer + u64(written))) = if big_endian { u8(value >> 8) } else { u8(value) }
+						*(&u8(buffer + u64(written) + 1)) = if big_endian { u8(value) } else { u8(value >> 8) }
+					}
+				}
+				written += 2
+				converted++
+			}
+		} else if encoding == 0x08000100 {
+			if width == 3 && first == 0xed && text[start + 1] >= 0xa0 { break }
 			if selected != units || (!query && i64(width) > max_length - written) { break }
 			if !query { unsafe { C.memcpy(voidptr(buffer + u64(written)), text.str + start, usize(width)) } }
 			written += width
@@ -134,10 +240,12 @@ fn cf_string_get_bytes(object u64, range CFRange, encoding u32, loss u8, externa
 }
 
 fn cf_string_get_cstring(object u64, buffer u64, capacity i64, encoding u32) bool {
+	C.ios_objc_initialize_lock()
+	defer { C.ios_objc_initialize_unlock() }
 	if buffer == 0 || capacity <= 0 { return false }
+	if encoding !in [u32(0x08000100), 0x0600] { panic('iOS: CFString C-string encoding is not implemented') }
 	mut used := i64(0)
 	length := cf_string_length(object)
-	// A zero-sized CFStringGetBytes call is a query, so handle capacity == 1 here.
 	if capacity == 1 && length != 0 { return false }
 	converted := cf_string_get_bytes(object, CFRange{0, length}, encoding, 0, false, buffer, capacity - 1, &used)
 	if converted != length { return false }
@@ -290,6 +398,8 @@ fn cf_callback_retain(allocator u64, value u64) u64 { _ = allocator; return objc
 fn cf_callback_release(allocator u64, value u64) { _ = allocator; objc_release(value) }
 
 fn cf_hash(object u64) u64 {
+	C.ios_objc_initialize_lock()
+	defer { C.ios_objc_initialize_unlock() }
 	if object == 0 { return 0 }
 	if read64(object) == cm_format_id() { return u64(cm_format_media(object)) ^ (u64(cm_format_subtype(object)) << 32) }
 	if objc_is_kind(object, ios_runtime.names['NSUUID']) { return ns_uuid_hash(object) }
@@ -327,13 +437,19 @@ fn cf_hash(object u64) u64 {
 }
 
 fn cf_copy_description(object u64) u64 {
+	C.ios_objc_initialize_lock()
+	defer { C.ios_objc_initialize_unlock() }
+	if header := ios_runtime.objects[object] {
+		if header.mutable_string_owned { panic('iOS: mutable string CF diagnostic description is not implemented') }
+	}
 	if objc_is_kind(object, ios_runtime.names['NSUUID']) { return ns_uuid_string(object) }
 	if ns_date_is_date(object) { return ns_date_description(object) }
 	if objc_is_kind(object, ios_runtime.names['NSString']) { return objc_retain(object) }
 	mut bytes := [128]u8{}
 	if objc_is_kind(object, ios_runtime.names['NSNumber']) {
 		header := obj_header(object)
-		if header.is_real { unsafe { C.snprintf(&char(&bytes[0]), 128, c'%.17g', header.real_number) } }
+		if header.image_integer { constant_integer_format(header, unsafe { &char(&bytes[0]) }, 128) }
+		else if header.is_real { unsafe { C.snprintf(&char(&bytes[0]), 128, c'%.17g', header.real_number) } }
 		else if header.unsigned_number { unsafe { C.snprintf(&char(&bytes[0]), 128, c'%llu', u64(header.number)) } }
 		else { unsafe { C.snprintf(&char(&bytes[0]), 128, c'%lld', header.number) } }
 	} else {

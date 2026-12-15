@@ -11,7 +11,7 @@
 module main
 
 import os
-import ui2
+import ui
 
 __global (
 	power_test_now        u64
@@ -95,7 +95,7 @@ fn power_test_idle(mut d Desktop, ms u64) {
 	}
 }
 
-fn power_test_element(element ui2.Element, id string) ?ui2.Element {
+fn power_test_element(element ui.Element, id string) ?ui.Element {
 	if element.id == id {
 		return element
 	}
@@ -107,7 +107,7 @@ fn power_test_element(element ui2.Element, id string) ?ui2.Element {
 	return none
 }
 
-fn power_test_menu(mut d Desktop) ui2.Element {
+fn power_test_menu(mut d Desktop) ui.Element {
 	if !d.start_menu_open {
 		d.toggle_start_menu()
 	}
@@ -185,14 +185,44 @@ fn test_start_menu_session_buttons_fit_in_every_language() {
 	d.close_start_menu()
 }
 
+fn test_mac_restart_choices_are_distinct_and_require_a_startup_disk() {
+	os.setenv('VINIX_SYSTEM_SESSION', '1', true)
+	defer { os.unsetenv('VINIX_SYSTEM_SESSION') }
+	for action in [action_start_restart_macos, action_start_restart_vinix] {
+		mut d := power_test_desktop()
+		d.idle.mac_restart = true
+		d.toggle_start_menu()
+		d.handle_start_action(action_start_restart)
+		assert d.running && d.start_menu_open && d.start_menu_restart_open
+		tree := power_test_menu(mut d)
+		macos := power_test_element(tree, action_start_restart_macos) or { panic('no macOS action') }
+		vinix := power_test_element(tree, action_start_restart_vinix) or { panic('no Vinix action') }
+		assert macos.text == 'Restart into macOS' && vinix.text == 'Restart into Vinix'
+		assert macos.frame.y + macos.frame.height <= vinix.frame.y
+		free_tree(tree)
+		d.handle_start_action(action)
+		assert d.running && d.power == .keep_running && d.idle.notice_until > 0
+		assert d.idle.notice_key == 'power.restart_targets_unavailable'
+
+		d.idle.restart_targets_available = true
+		d.handle_start_action(action)
+		assert !d.running
+		assert d.power.session_power_command() == if action == action_start_restart_macos {
+			'restart-macos'
+		} else {
+			'restart-vinix'
+		}
+	}
+}
+
 struct PowerTestGuard {
 mut:
 	allowed bool
 	asked   int
 }
 
-fn (mut _ PowerTestGuard) build(_ ui2.Rect) !ui2.Element {
-	return ui2.Element{}
+fn (mut _ PowerTestGuard) build(_ ui.Rect) !ui.Element {
+	return ui.Element{}
 }
 
 fn (mut _ PowerTestGuard) handle(_ string) ! {}

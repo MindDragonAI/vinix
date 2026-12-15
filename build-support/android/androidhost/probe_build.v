@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+
 module androidhost
 
 import os
@@ -17,7 +20,7 @@ fn C.posix_spawnattr_init(voidptr) i32
 fn C.posix_spawnattr_destroy(voidptr) i32
 fn C.posix_spawnattr_setsigdefault(voidptr, voidptr) i32
 fn C.posix_spawnattr_setflags(voidptr, i16) i32
-fn C.posix_spawnattr_setbinpref_np(voidptr, usize, &i32, &usize) i32
+fn C.posix_spawnattr_setbinpref_np(voidptr, uint, &i32, &uint) i32
 
 @[typedef]
 struct C.posix_spawnattr_t {}
@@ -169,7 +172,7 @@ fn probe_command_output_preferred(arguments []string, capture bool, host_arch st
 		}
 		if cpu != 0 {
 			preferences := [cpu, i32(C.CPU_TYPE_ANY)]!
-			mut copied := usize(0)
+			mut copied := uint(0)
 			preferred := C.posix_spawnattr_setbinpref_np(&attributes, 2, &preferences[0], &copied)
 			if preferred != 0 {
 				return FileError{ message: os.get_error_msg(preferred), number: preferred }
@@ -202,7 +205,7 @@ fn probe_command_output_preferred(arguments []string, capture bool, host_arch st
 		write_open = false
 		mut buffer := [8192]u8{}
 		for {
-			count := C.read(pipes[0], &buffer[0], usize(buffer.len))
+			count := C.read(pipes[0], &buffer[0], uint(buffer.len))
 			if count < 0 {
 				if C.errno == C.EINTR { continue }
 				return file_error('')

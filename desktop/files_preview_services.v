@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import os
 import json2
-import ui2
+import ui
 import crypto.sha256
 import desktop.workflowcore
 
 struct FilesPreviewWork {
 	result workflowcore.Preview
 	error string
+	// A line under the picture, such as a font's name.
+	caption string
 }
 
 fn (mut p FilesQuickLook) start_document_preview() bool {
@@ -25,7 +28,8 @@ fn (mut p FilesQuickLook) start_document_preview() bool {
 		for fd in 3 .. 1024 { C.close(fd) }
 		workflowcore.preview_worker_limits() or { C._exit(1) }
 		mut work := FilesPreviewWork{}
-		if result := workflowcore.preview_document(p.path, p.work_directory) { work = FilesPreviewWork{result: result} }
+		if p.kind == .font { work = files_quicklook_font_work(p.path, p.work_directory) }
+		else if result := workflowcore.preview_document(p.path, p.work_directory) { work = FilesPreviewWork{result: result} }
 		else { work = FilesPreviewWork{error: err.msg()} }
 		encoded := json2.encode(work)
 		workflowcore.atomic_save(p.work_directory + '/result.json', encoded.bytes(), workflowcore.SaveOptions{}) or { C._exit(1) }
@@ -39,7 +43,7 @@ fn (mut p FilesQuickLook) start_document_preview() bool {
 
 fn (mut p FilesQuickLook) poll_document_preview() bool {
 	if p.worker <= 0 { return false }
-	mut status := 0
+	mut status := i32(0)
 	if C.waitpid(p.worker, unsafe { &status }, C.WNOHANG) != p.worker { return false }
 	p.worker = 0
 	unsafe { p.message.free() }
@@ -53,11 +57,26 @@ fn (mut p FilesQuickLook) poll_document_preview() bool {
 	work := json2.decode[FilesPreviewWork](text) or { p.message = err.msg().clone(); return true }
 	if work.error.len > 0 { p.message = work.error; unsafe { work.result.text.free(); work.result.image.free(); work.result.provider.free() }; return true }
 	unsafe { work.error.free() }
+	if work.caption.len > 0 { p.caption = work.caption }
 	if work.result.image.len > 0 {
 		original := p.path
 		p.path = work.result.image
-		if p.load_image() { p.kind = .image }
+		if work.result.image.ends_with('.wav') {
+			if p.load_audio() { p.kind = .audio }
+		} else if p.load_image() {
+			p.kind = .image
+		}
 		p.path = original
+	}
+	media := files_quicklook_media_caption(work.result.media, p.kind == .image)
+	if media.len > 0 {
+		unsafe { p.caption.free() }
+		p.caption = media
+	}
+	if p.kind == .font {
+		// The worker drew nothing it could show.
+		p.message = tr('files.quicklook.cannot_preview').clone()
+		p.cannot_preview = true
 	}
 	lines := work.result.text.split_into_lines()
 	defer { unsafe { lines.free() } }
@@ -163,7 +182,7 @@ fn (mut a FilesContextApp) start_visible_thumbnails() {
 
 fn (mut a FilesContextApp) poll_thumbnails() bool {
 	if a.thumbnail_worker <= 0 { return false }
-	mut status := 0
+	mut status := i32(0)
 	if C.waitpid(a.thumbnail_worker, unsafe { &status }, C.WNOHANG) != a.thumbnail_worker { return false }
 	a.thumbnail_worker = 0
 	return true
@@ -182,7 +201,7 @@ fn (mut a PreviewApp) open_workflow_preview(path string) bool {
 	return true
 }
 
-fn (mut a PreviewApp) workflow_preview_panel(size ui2.Rect) ?ui2.Element {
+fn (mut a PreviewApp) workflow_preview_panel(size ui.Rect) ?ui.Element {
 	if !preview_documents.open { return none }
 	preview_documents.poll_document_preview()
 	return preview_documents.build(size)

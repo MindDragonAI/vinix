@@ -172,6 +172,13 @@ fn scheduler_isr(_ u32, gpr_state &cpulocal.GPRState) {
 		}
 	}
 
+	// The LAPIC is also armed for the earliest timer deadline. Expire that
+	// deadline here before choosing another one-shot: otherwise an overdue
+	// timer keeps rearming it for 1 us. On a fast single-vCPU KVM guest those
+	// scheduler IRQs starve the lower-priority PIT, which was the only path
+	// expiring timers, and neither sleeping tasks nor input handlers run.
+	time.timer_handler()
+
 	// Before the run queue is read, so a thread that the poll wakes -- one
 	// waiting on a socket -- can be picked straight away.
 	poll_devices()
@@ -323,6 +330,7 @@ fn scheduler_isr(_ u32, gpr_state &cpulocal.GPRState) {
 		cpu.set_gs_base(u64(&cpu_local.cpu_number))
 		cpu.set_kernel_gs_base(u64(&cpu_local.cpu_number))
 		katomic.store(mut &cpu_local.is_idle, true)
+		cpu_local.idle_dispatch_pending = true
 		kernel_pagemap.switch_to()
 		memory.note_active_pagemap(cpu_local.cpu_number, u64(kernel_pagemap.top_level))
 		cpu_local.tss.ist3 = cpu_local.idle_pf_stack
@@ -337,6 +345,10 @@ fn scheduler_isr(_ u32, gpr_state &cpulocal.GPRState) {
 	// Include dispatch from idle: it may retain a previous process's predictor
 	// state. Run before hooks or context restoration consume the new thread.
 	current_thread = next_thread
+	if cpu_local.idle_dispatch_pending {
+		cpu_local.idle_dispatch_pending = false
+		proc.account_idle_dispatch(current_thread.process)
+	}
 	publish_dispatch_priority(cpu_local.cpu_number, current_thread, now_ns)
 	$if linuxkpi ? {
 		if from_idle {
@@ -344,6 +356,7 @@ fn scheduler_isr(_ u32, gpr_state &cpulocal.GPRState) {
 		}
 	}
 	proc.begin_cpu_time(mut current_thread, now_ns)
+	proc.account_task_perf_dispatch(mut current_thread, cpu_local.cpu_number)
 
 	// The first CPU to run a thread claims it for its node, so that the pages
 	// the thread goes on to fault in and the CPU it keeps returning to are on
@@ -686,6 +699,8 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 		no_new_privs: proc.no_new_privs_state(proc.current_thread())
 		securebits: proc.securebits_state(proc.current_thread())
 		process:      process
+		sched_nice_override: initial_user_nice(process)
+		sched_has_nice_override: true
 		cr3:          process.pagemap.tagged_root()
 		gpr_state:    gpr_state
 		timeslice:    5000
@@ -815,7 +830,14 @@ pub fn new_cloned_thread(_process &proc.Process, _source &proc.Thread, state &cp
 		masked_signals: source.masked_signals
 		affinity_mask:  source.affinity_mask
 		sched:          inherited_sched_params(source)
+		sched_nice_override: inherited_nice(source)
+		sched_has_nice_override: true
 		timer_slack_ns: source.timer_slack_ns
+		ioprio_value: proc.inherited_io_priority(source)
+		ioprio_context: proc.inherited_io_context(source)
+		personality: source.personality
+		numa_policy: source.numa_policy
+		numa_interleave: source.numa_interleave
 		comm:           source.comm.clone()
 		comm_named:     source.comm_named
 	} }

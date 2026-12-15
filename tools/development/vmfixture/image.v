@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Test-only qemu-img delegate: inject one failure before or after a real command.
 module main
 
@@ -9,7 +10,7 @@ fn main() {
 	real_tool := os.read_file(root + '/image-tool.path') or { panic(err) }
 	args := os.args[1..]
 	if args.len == 0 { exit(2) }
-	operation := if args[0] == 'snapshot' && args.len > 3 { args[3] } else { args[0] }
+	operation := if args[0] == 'snapshot' && args.len > 2 { args[2] } else { args[0] }
 	fault := os.read_file(root + '/image-tool.fault') or { '' }
 	injected := fault in ['before:' + operation, 'after:' + operation]
 	if injected { os.rm(root + '/image-tool.fault') or { panic(err) } }

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 NPROC="${NPROC:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
@@ -26,25 +26,13 @@ USERLAND_STAGING="${VINIX_USERLAND_STAGING:-$SCRIPT_DIR/build-$ARCH_DIR-userland
 SYSROOT="$BUILD_DIR/sysroot"
 STAGING="$BUILD_DIR/staging"  # final output
 DOWNLOADS="$BUILD_DIR/downloads"
-SOURCES="$BUILD_DIR/sources"
-LEGACY_GLX_ROOT="$BUILD_DIR/legacy-glx"
 
 ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine/v3.21"
 ALPINE_ARCH="$VINIX_ARCH"
 # Mesa 24.1 replaced indirect DRI contexts with a compatibility stub. Wine's
 # embedded Xvfb needs a real server-side software context, so keep the last
 # Alpine Mesa release before that change alongside the current client stack.
-LEGACY_GLX_MIRROR="https://dl-cdn.alpinelinux.org/alpine/v3.20/main/${ALPINE_ARCH}"
-LEGACY_MESA_APK="mesa-dri-gallium-24.0.9-r1.apk"
-LEGACY_MESA_GL_APK="mesa-gl-24.0.9-r1.apk"
-LEGACY_MESA_GLAPI_APK="mesa-glapi-24.0.9-r1.apk"
-LEGACY_LLVM_APK="llvm17-libs-17.0.6-r2.apk"
-
-# xorg-server and fbdev versions (matching x86 Vinix recipes)
-XORG_SERVER_VERSION="21.1.16"
-XORG_SERVER_URL="https://xorg.freedesktop.org/releases/individual/xserver/xorg-server-${XORG_SERVER_VERSION}.tar.xz"
-FBDEV_VERSION="0.5.1"
-FBDEV_URL="https://xorg.freedesktop.org/releases/individual/driver/xf86-video-fbdev-${FBDEV_VERSION}.tar.xz"
+LEGACY_GLX_MIRROR="https://dl-cdn.alpinelinux.org/alpine/v3.20"
 
 # Cross-compilation tools
 LLVM_CLANG="/opt/homebrew/opt/llvm/bin/clang"
@@ -76,11 +64,31 @@ for llvm_tool in "$AR" "$RANLIB" "$STRIP" "$NM"; do
 done
 PKG_CONFIG="pkg-config"
 
-mkdir -p "$BUILD_DIR" "$SYSROOT" "$STAGING" "$DOWNLOADS" "$SOURCES"
+mkdir -p "$BUILD_DIR" "$SYSROOT" "$STAGING" "$DOWNLOADS"
+PROVENANCE_SELECTION="$(mktemp -d "$BUILD_DIR/.alpine-x11.XXXXXX")"
+trap 'rm -rf "$PROVENANCE_SELECTION"' EXIT
+: > "$PROVENANCE_SELECTION/x11"
+X11_SOURCE_WORK="$PROVENANCE_SELECTION/source"
+mkdir "$X11_SOURCE_WORK"
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/prepare-x11-sources.v" \
+    "$DOWNLOADS" "$X11_SOURCE_WORK"
+LEGACY_GLX_WORK="$PROVENANCE_SELECTION/legacy-glx"
+mkdir "$LEGACY_GLX_WORK"
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/prepare-legacy-glx-alpine.v" \
+    "$ALPINE_ARCH" "$LEGACY_GLX_MIRROR/main/$ALPINE_ARCH" "$DOWNLOADS" "$LEGACY_GLX_WORK"
+LEGACY_GLX_ROOT="$LEGACY_GLX_WORK/staging"
+X11_COMMUNITY_WORK="$PROVENANCE_SELECTION/community"
+mkdir "$X11_COMMUNITY_WORK"
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/prepare-x11-community-alpine.v" \
+    "$ALPINE_ARCH" "$ALPINE_MIRROR/community/$ALPINE_ARCH" "$DOWNLOADS" "$X11_COMMUNITY_WORK"
+X11_ARCHIVES="$X11_COMMUNITY_WORK/archives"
+rm -f "$STAGING/usr/share/vinix/provenance/alpine-x11.json" \
+    "$STAGING/usr/share/vinix/provenance/alpine-x11-legacy-glx.json" \
+    "$STAGING/usr/share/vinix/provenance/x11-sources.json"
 
 # ── Helper: download and extract Alpine package ──
 download_apk() {
-    local repo="$1"  # main or community
+    local repo="$1"
     local pkg="$2"
     local index_file="$DOWNLOADS/${repo}_APKINDEX"
 
@@ -116,25 +124,14 @@ download_apk() {
         }
     fi
 
+    # Use the same snapshot for extraction and the final provenance receipt.
+    cp -p "$local_file" "$X11_ARCHIVES/$filename" || exit 1
     # Extract to sysroot (APK files are just gzipped tars)
     echo "  Extracting ${filename} -> sysroot/"
-    tar --ignore-zeros -xzf "$local_file" -C "$SYSROOT" 2>/dev/null || true
+    tar --ignore-zeros -xzf "$X11_ARCHIVES/$filename" -C "$SYSROOT" 2>/dev/null || true
     # Clean up APK metadata
     rm -f "$SYSROOT/.PKGINFO" "$SYSROOT/.SIGN"*
-}
-
-download_legacy_glx_apk() {
-    local filename="$1"
-    local local_file="$DOWNLOADS/$filename"
-
-    if [ ! -f "$local_file" ]; then
-        echo "  Downloading legacy GLX runtime ${filename}..."
-        curl -fL -o "$local_file" "$LEGACY_GLX_MIRROR/$filename"
-    fi
-
-    echo "  Extracting ${filename} -> legacy-glx/"
-    tar --ignore-zeros -xzf "$local_file" -C "$LEGACY_GLX_ROOT" 2>/dev/null || true
-    rm -f "$LEGACY_GLX_ROOT/.PKGINFO" "$LEGACY_GLX_ROOT/.SIGN"*
+    printf '%s\t%s\n' "$repo" "$filename" >> "$PROVENANCE_SELECTION/x11" || exit 1
 }
 
 # ── Step 1: Download Alpine packages ──
@@ -213,24 +210,6 @@ MAIN_PKGS=(
     font-cursor-misc
 )
 
-COMMUNITY_PKGS=(
-    libxfont2
-    libxfont2-dev
-    libxcvt
-    libxcvt-dev
-    xclock
-    xinit
-    xauth
-    xmodmap
-    xrdb
-    xset
-    xorg-server-common
-    freeglut
-    freeglut-dev
-    mesa-demos
-    mesa-utils
-)
-
 # Mesa's DRI megadriver carries the Radeon drivers (and on x86 the Intel ones,
 # through libdrm_intel and its libpciaccess), which link libelf: without them
 # swrast_dri.so fails to dlopen, and Xorg and Xvfb lose GLX. libSM, which
@@ -243,16 +222,12 @@ for pkg in "${MAIN_PKGS[@]}"; do
     download_apk "main" "$pkg" || true
 done
 
-echo "--- Downloading community packages ---"
-for pkg in "${COMMUNITY_PKGS[@]}"; do
-    download_apk "community" "$pkg" || true
-done
-
-mkdir -p "$LEGACY_GLX_ROOT"
-download_legacy_glx_apk "$LEGACY_MESA_APK"
-download_legacy_glx_apk "$LEGACY_MESA_GL_APK"
-download_legacy_glx_apk "$LEGACY_MESA_GLAPI_APK"
-download_legacy_glx_apk "$LEGACY_LLVM_APK"
+echo "--- Extracting verified community packages ---"
+while IFS=$'\t' read -r repository filename; do
+    echo "  Extracting ${filename} -> sysroot/"
+    tar -xzf "$X11_COMMUNITY_WORK/payloads/$filename.tar.gz" -C "$SYSROOT"
+done < "$X11_COMMUNITY_WORK/packages"
+cat "$X11_COMMUNITY_WORK/packages" >> "$PROVENANCE_SELECTION/x11"
 
 # ── Step 2: Fix up sysroot ──
 echo ""
@@ -284,27 +259,18 @@ fi
 
 echo "  Sysroot size: $(du -sh "$SYSROOT" | cut -f1)"
 
-# ── Step 3: Download and build xorg-server ──
+# ── Step 3: Build xorg-server ──
 echo ""
-echo "=== Step 3: Building xorg-server ${XORG_SERVER_VERSION} ==="
+echo "=== Step 3: Building xorg-server ==="
 
-XORG_SRC="$SOURCES/xorg-server-${XORG_SERVER_VERSION}"
-XORG_ARCHIVE="$DOWNLOADS/xorg-server-${XORG_SERVER_VERSION}.tar.xz"
-if [ ! -f "$XORG_ARCHIVE" ]; then
-    echo "  Downloading xorg-server source archive..."
-    curl -sL -o "$XORG_ARCHIVE" "$XORG_SERVER_URL"
-fi
-if [ ! -d "$XORG_SRC" ]; then
-    tar xJf "$XORG_ARCHIVE" -C "$SOURCES"
-fi
+XORG_SRC="$X11_SOURCE_WORK/xorg-server"
 
 # Apply Vinix patches
 PATCH_FILE="$SCRIPT_DIR/patches/xorg-server/jinx-working-patch.patch"
 if [ -f "$PATCH_FILE" ]; then
     echo "  Applying Vinix patches..."
     cd "$XORG_SRC"
-    # Try to apply, skip if already applied
-    patch -p1 -N < "$PATCH_FILE" 2>/dev/null || echo "  (patches may already be applied)"
+    patch -p1 -N < "$PATCH_FILE"
 fi
 
 echo "  Configuring xorg-server..."
@@ -381,19 +347,11 @@ install -m755 "$XORG_SRC/hw/vfb/Xvfb" "$STAGING/usr/bin/Xvfb-glx"
 # 138 MiB LLVM runtime into even a headless server before -extension GLX can
 # take effect.
 echo "  Building lean headless Xvfb..."
-XORG_XVFB_SRC="$SOURCES/xorg-server-${XORG_SERVER_VERSION}-xvfb"
-XORG_XVFB_TMP="$SOURCES/.xorg-server-${XORG_SERVER_VERSION}-xvfb"
-# This tree has a different configure result from Xorg's in-tree build. Start
-# from the cached release archive each time so neither config.status nor an
-# already-applied Vinix patch can leak between the two variants.
-rm -rf "$XORG_XVFB_SRC" "$XORG_XVFB_TMP"
-mkdir -p "$XORG_XVFB_TMP"
-tar xJf "$XORG_ARCHIVE" -C "$XORG_XVFB_TMP"
-mv "$XORG_XVFB_TMP/xorg-server-${XORG_SERVER_VERSION}" "$XORG_XVFB_SRC"
-rmdir "$XORG_XVFB_TMP"
+# Configure this independently from the tree used for Xorg and Xvfb-glx.
+XORG_XVFB_SRC="$X11_SOURCE_WORK/xvfb"
 if [ -f "$PATCH_FILE" ]; then
     cd "$XORG_XVFB_SRC"
-    patch -p1 -N < "$PATCH_FILE" 2>/dev/null || true
+    patch -p1 -N < "$PATCH_FILE"
 fi
 cd "$XORG_XVFB_SRC"
 make distclean >/dev/null 2>&1 || true
@@ -434,19 +392,15 @@ install -m755 "$XORG_XVFB_SRC/hw/vfb/Xvfb" "$STAGING/usr/bin/Xvfb"
 
 # ── Step 4: Build xf86-video-fbdev ──
 echo ""
-echo "=== Step 4: Building xf86-video-fbdev ${FBDEV_VERSION} ==="
+echo "=== Step 4: Building xf86-video-fbdev ==="
 
-FBDEV_SRC="$SOURCES/xf86-video-fbdev-${FBDEV_VERSION}"
-if [ ! -d "$FBDEV_SRC" ]; then
-    echo "  Downloading fbdev driver source..."
-    curl -sL "$FBDEV_URL" | tar xJ -C "$SOURCES"
-fi
+FBDEV_SRC="$X11_SOURCE_WORK/xf86-video-fbdev"
 
 FBDEV_PATCH="$SCRIPT_DIR/patches/xf86-video-fbdev/jinx-working-patch.patch"
 if [ -f "$FBDEV_PATCH" ]; then
     echo "  Applying Vinix patches..."
     cd "$FBDEV_SRC"
-    patch -p1 -N < "$FBDEV_PATCH" 2>/dev/null || echo "  (patches may already be applied)"
+    patch -p1 -N < "$FBDEV_PATCH"
 fi
 
 echo "  Configuring fbdev driver..."
@@ -608,6 +562,17 @@ cat > "$STAGING/root/.xinitrc" << 'XINITEOF'
 exec xclock -geometry 400x400+50+50
 XINITEOF
 chmod +x "$STAGING/root/.xinitrc"
+
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" \
+    stage x11 "$STAGING" "$ALPINE_ARCH" "$ALPINE_MIRROR" "$PROVENANCE_SELECTION/x11" "$X11_ARCHIVES"
+install -m644 "$LEGACY_GLX_WORK/alpine-x11-legacy-glx.json" \
+    "$STAGING/usr/share/vinix/provenance/alpine-x11-legacy-glx.json"
+for component in xorg-server xf86-video-fbdev; do
+    mkdir -p "$STAGING/usr/share/licenses/$component"
+    install -m644 "$X11_SOURCE_WORK/notices/$component" "$STAGING/usr/share/licenses/$component/COPYING"
+done
+install -m644 "$X11_SOURCE_WORK/x11-sources.json" \
+    "$STAGING/usr/share/vinix/provenance/x11-sources.json"
 
 echo ""
 echo "=== Build complete ==="

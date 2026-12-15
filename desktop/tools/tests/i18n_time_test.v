@@ -5,14 +5,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module main
 
-import ui2
+import ui
 
 // 1970-01-01 13:05:09 UTC, a Thursday.
 const i18n_time_thursday = i64(47_109)
 // 2026-09-28 00:00:00 UTC, a Monday.
 const i18n_time_monday = i64(1_790_553_600)
 
-fn i18n_time_texts(el ui2.Element, mut out []string) {
+fn i18n_time_texts(el ui.Element, mut out []string) {
 	if el.text.len > 0 {
 		out << el.text
 	}
@@ -21,7 +21,7 @@ fn i18n_time_texts(el ui2.Element, mut out []string) {
 	}
 }
 
-fn i18n_time_element(root ui2.Element, id string) ?ui2.Element {
+fn i18n_time_element(root ui.Element, id string) ?ui.Element {
 	if root.id == id {
 		return root
 	}
@@ -32,7 +32,7 @@ fn i18n_time_element(root ui2.Element, id string) ?ui2.Element {
 	return none
 }
 
-fn i18n_time_weekdays(root ui2.Element) []string {
+fn i18n_time_weekdays(root ui.Element) []string {
 	mut weekdays := []string{}
 	for child in root.children {
 		if child.kind == .label && int(child.frame.y) == calendar_header_height
@@ -152,7 +152,7 @@ fn test_french_clock_dates_and_calendar_week() {
 		month:        9
 		selected_day: 28
 	}
-	tree := calendar.build(ui2.rect(0, 0, 640, 500))!
+	tree := calendar.build(ui.rect(0, 0, 640, 500))!
 	defer { free_tree(tree) }
 	assert calendar.month_title == 'septembre 2026'
 	assert calendar.selection == 'lundi 28 septembre 2026'
@@ -169,7 +169,7 @@ fn test_calendar_retranslates_and_starts_the_week_on_monday() {
 		set_desktop_language(.en)
 	}
 	set_desktop_language(.en)
-	size := ui2.rect(0, 0, 640, 500)
+	size := ui.rect(0, 0, 640, 500)
 	inner := 640 - 2 * calendar_padding
 	cell_width := inner / 7
 	mut calendar := CalendarApp{
@@ -238,7 +238,7 @@ fn test_clock_app_retranslates_its_labels() {
 	set_desktop_language(.en)
 	mut clock := ClockApp{}
 	clock.refresh()
-	english := clock.build(ui2.rect(0, 0, 560, 410))!
+	english := clock.build(ui.rect(0, 0, 560, 410))!
 	mut texts := []string{}
 	i18n_time_texts(english, mut texts)
 	assert 'STOPWATCH' in texts && 'Start' in texts && 'Reset' in texts
@@ -246,7 +246,7 @@ fn test_clock_app_retranslates_its_labels() {
 	english_date := clock.date_text.clone()
 
 	set_desktop_language(.ru)
-	russian := clock.build(ui2.rect(0, 0, 560, 410))!
+	russian := clock.build(ui.rect(0, 0, 560, 410))!
 	texts.clear()
 	i18n_time_texts(russian, mut texts)
 	assert 'СЕКУНДОМЕР' in texts && 'Старт' in texts && 'Сброс' in texts
@@ -256,7 +256,7 @@ fn test_clock_app_retranslates_its_labels() {
 
 	set_desktop_language(.es)
 	clock.toggle_stopwatch()
-	spanish := clock.build(ui2.rect(0, 0, 560, 410))!
+	spanish := clock.build(ui.rect(0, 0, 560, 410))!
 	texts.clear()
 	i18n_time_texts(spanish, mut texts)
 	assert 'CRONÓMETRO' in texts && 'Detener' in texts && 'Restablecer' in texts
@@ -296,13 +296,15 @@ fn test_activity_monitor_follows_the_language() {
 	header.sample_ns += 1_000_000_000
 	records[0].cpu_time_ns += 125_000_000
 	app.monitor.apply_snapshot(&header, unsafe { &records[0] }, records.len)
+	app.monitor.memory = activity_memory_snapshot('', &header)
+	app.monitor.update_summary()
 	assert app.monitor.summary == '3 processes   64 MB of 256 MB used'
 	assert app.monitor.rows[0].name == 'Activity Monitor'
 	assert app.monitor.rows[0].cpu_text == '12.5'
-	assert app.monitor.rows[0].mem_text == '1.5 MB'
+	assert app.monitor.rows[0].mem_text == '1.4 MB'
 
 	set_desktop_language(.ru)
-	russian := app.build(ui2.rect(0, 0, 520, 400))!
+	russian := app.build(ui.rect(0, 0, 520, 400))!
 	mut texts := []string{}
 	i18n_time_texts(russian, mut texts)
 	// The names stay English underneath and read in Russian on screen.
@@ -312,8 +314,8 @@ fn test_activity_monitor_follows_the_language() {
 	cpu_heading := i18n_time_element(russian, activity_action_cpu) or { panic('missing CPU heading') }
 	assert cpu_heading.tooltip == 'Сортировать по загрузке ЦП'
 	assert cpu_heading.accessibility_value == 'по убыванию'
-	assert '% ЦП' in texts && 'МБ' in texts && 'PID' in texts
-	assert '12,5' in texts && '1,5 МБ' in texts && '12 МБ' in texts
+	assert '% ЦП' in texts && 'Память' in texts && 'PID' in texts
+	assert '12,5' in texts && '1,4 МБ' in texts && '11 МБ' in texts
 	assert app.monitor.summary.starts_with('3 процесса   занято ')
 	assert app.monitor.summary.contains(' из ')
 	free_tree(russian)
@@ -335,7 +337,7 @@ fn test_activity_monitor_follows_the_language() {
 	assert activity_display_name(app.monitor.rows[1].name) == 'Мониторинг системы'
 
 	set_desktop_language(.es)
-	spanish := app.build(ui2.rect(0, 0, 520, 400))!
+	spanish := app.build(ui.rect(0, 0, 520, 400))!
 	texts.clear()
 	i18n_time_texts(spanish, mut texts)
 	assert 'Nombre' in texts && '(sin nombre)' in texts
@@ -343,16 +345,16 @@ fn test_activity_monitor_follows_the_language() {
 		panic('missing memory heading')
 	}
 	assert memory_heading.tooltip == 'Ordenar por memoria'
-	assert '1,5 MB' in texts
+	assert '1,4 MB' in texts
 	assert app.monitor.summary.starts_with('22 procesos   ')
 	assert app.monitor.summary.contains(' en uso')
 	free_tree(spanish)
 
 	set_desktop_language(.en)
-	english := app.build(ui2.rect(0, 0, 520, 400))!
+	english := app.build(ui.rect(0, 0, 520, 400))!
 	busiest := app.monitor.rows[app.monitor.process_row_index(7)]
 	assert busiest.cpu_text == '12.5'
-	assert busiest.mem_text == '1.5 MB'
+	assert busiest.mem_text == '1.4 MB'
 	assert app.monitor.summary == '22 processes   64 MB of 256 MB used'
 	free_tree(english)
 	app.monitor.free_rows()
@@ -369,11 +371,11 @@ fn test_activity_errors_are_read_again_in_the_new_language() {
 	app.monitor.sample()
 	assert app.monitor.error == '/dev/processes отсутствует.\nЭто ядро не сообщает о процессах.'
 	set_desktop_language(.es)
-	tree := app.build(ui2.rect(0, 0, 520, 400))!
+	tree := app.build(ui.rect(0, 0, 520, 400))!
 	assert app.monitor.error == '/dev/processes no existe.\nEste núcleo no informa de los procesos.'
 	free_tree(tree)
 	set_desktop_language(.en)
-	english := app.build(ui2.rect(0, 0, 520, 400))!
+	english := app.build(ui.rect(0, 0, 520, 400))!
 	assert app.monitor.error == '/dev/processes is not there.\nThis kernel does not report processes.'
 	free_tree(english)
 }

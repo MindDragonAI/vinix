@@ -2,36 +2,25 @@
 // Copyright (c) 2026 Alexander Medvednikov
 module sysdisk
 
+import block.partition
 import fs
 import fs.ext2
 import hibernate
 import initramfs
-import limine
 import memory
 import pagecache
 import stat
+import devcore
+import sysdisk.disklayout
 
-// A machine booted from an installer image (the release ISOs pass
-// vinix.disk=auto) keeps its system on a disk, as a QEMU machine started by
-// scripts/run-desktop-aarch64.sh does: the whole filesystem survives a restart. Given a
-// disk, the first boot installs the image onto it and runs from there; later
-// boots find it and skip unpacking the image into memory; a newer image is
-// unpacked over the old system, leaving /root as it is. Without a disk it runs
-// from memory as before.
-//
-// Only a disk that is entirely blank at both ends is ever formatted. A disk
-// with anything recognisable on it -- a partition table, a filesystem, data --
-// is left alone unless it is an ext2 volume this installed.
+// The release ISOs can install a bootable GPT disk. Earlier ISOs installed
+// directly on a whole disk and still supplied the kernel on each boot.
 pub enum Outcome {
 	in_memory // no disk used: the image is still to be unpacked into RAM
 	booted // an installed, up-to-date system is the root
-	installed // the image was just unpacked onto a blank disk
+	installed // the image was just unpacked onto a newly formatted disk
 	updated // the image was just unpacked over an older installed one
 }
-
-// Smaller than this and the system, with room for the apps pkg installs, does
-// not fit.
-const min_disk_bytes = u64(4) << 30
 
 // The image's id, on the disk. It reads `pending` while an install or an
 // update is being written, so a boot interrupted halfway is finished by the
@@ -40,20 +29,53 @@ const id_file = '/.vinix-image-id'
 const id_name = '.vinix-image-id'
 const pending_id = 'pending'
 
-pub fn requested() bool {
-	kernel_file := limine.kernel_file()
-	if kernel_file == unsafe { nil } || kernel_file.cmdline == unsafe { nil } {
-		return false
-	}
-	return unsafe { cstring_to_vstring(kernel_file.cmdline) }.contains('vinix.disk=auto')
+pub enum Mode {
+	none
+	live
+	install
+	install_partition
+	install_btrfs
+	install_alternate
+	erase
+	installed
+	apple_ssd
+	legacy
+	auto
 }
 
-pub fn mount_or_install() Outcome {
+pub fn mode() Mode {
+	return match devcore.boot_option('vinix.disk=') or { '' } {
+		'live' { .live }
+		'install' { .install }
+		'install-partition' { .install_partition }
+		'install-btrfs' { .install_btrfs }
+		'install-alternate' { .install_alternate }
+		'erase' { .erase }
+		'installed' { .installed }
+		'apple-ssd' { .apple_ssd }
+		'legacy' { .legacy }
+		'auto' { .auto }
+		else { .none }
+	}
+}
+
+pub fn mount_or_install(boot Mode) Outcome {
+	return match boot {
+		.install, .erase { install_bootable(boot == .erase) }
+		.install_partition, .install_btrfs, .install_alternate { install_prepared_partition(boot) }
+		.installed { mount_bootable() }
+		.auto, .legacy { mount_legacy(boot == .auto) }
+		else { .in_memory }
+	}
+}
+
+fn mount_legacy(allow_format bool) Outcome {
 	image := initramfs.image_id()
 	if image.len == 0 {
 		println('sysdisk: this image has no id; running from memory')
 		return .in_memory
 	}
+	defer { unsafe { image.free() } }
 	disks := whole_disks()
 	defer {
 		unsafe { disks.free() }
@@ -90,9 +112,13 @@ pub fn mount_or_install() Outcome {
 		commit(image)
 		return .updated
 	}
+	if !allow_format {
+		println('sysdisk: no legacy Vinix disk; running from memory')
+		return .in_memory
+	}
 	// A blank disk to install on.
 	for disk in disks {
-		if u64(disk.resource.stat.size) < min_disk_bytes || !blank(disk) {
+		if u64(disk.resource.stat.size) < disklayout.min_disk_bytes || !blank(disk) {
 			continue
 		}
 		report('sysdisk: installing onto', disk, '')
@@ -119,14 +145,17 @@ pub fn mount_or_install() Outcome {
 }
 
 // Block devices in /dev that are whole disks: sd0, ata0, nvme0n1, vda. A
-// partition's name has a dash (sd0-1), and a partition is never the target.
+// partition is never the target. Its name has a dash on SATA (sd0-1) but not
+// on NVMe (nvme0n1p1), so ask the device what it is as well: counted as
+// disks, an old system's NVMe partitions made Erase refuse to choose.
 fn whole_disks() []&fs.VFSNode {
 	mut disks := []&fs.VFSNode{}
 	dev := fs.get_node(vfs_root, '/dev', true) or { return disks }
 	for name, node in dev.children {
 		// Not `name == '.'`: V3 compiles a string comparison in this loop to
 		// a C == on the structs. No device name starts with a dot anyway.
-		if name.contains('-') || name.starts_with('.') || node.resource == unsafe { nil } {
+		if name.contains('-') || name.starts_with('.') || node.resource == unsafe { nil }
+			|| partition.is_partition(node) {
 			continue
 		}
 		// The device named to keep an image of memory on is that and nothing
@@ -194,11 +223,11 @@ fn read_id(root &fs.VFSNode) string {
 
 // Record `id` as the image the root holds. It is padded with spaces over a
 // longer earlier id rather than truncated; readers trim them.
-fn write_id(id string) {
+fn write_id(id string) bool {
 	mut node := fs.get_node(vfs_root, id_file, true) or {
 		fs.create(vfs_root, id_file, stat.ifreg | 0o644) or {
 			println('sysdisk: could not record the image id')
-			return
+			return false
 		}
 	}
 	mut res := node.resource
@@ -206,14 +235,16 @@ fn write_id(id string) {
 	mut text := [256]u8{}
 	length := if u64(id.len) > old_size { u64(id.len) } else { old_size }
 	if length > 256 {
-		return
+		return false
 	}
 	for i in 0 .. length {
 		text[i] = if i < u64(id.len) { id[i] } else { ` ` }
 	}
-	res.write(unsafe { nil }, &text[0], 0, length) or {
+	written := res.write(unsafe { nil }, &text[0], 0, length) or {
 		println('sysdisk: could not record the image id')
+		return false
 	}
+	return u64(written) == length
 }
 
 // Mark the system on the disk as `image`, once all of it is there: the image

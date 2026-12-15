@@ -1,8 +1,33 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import math.bits
 import os
+
+fn audio_session_shared() u64 {
+	cls := ios_runtime.names['AVAudioSession']
+	// Class initialization can call application code. Finish it before taking
+	// the cache lock; allocation of this built-in then has no user constructor.
+	objc_initialize(cls)
+	C.ios_objc_initialize_lock()
+	defer { C.ios_objc_initialize_unlock() }
+	if ios_runtime.audio_session == 0 { ios_runtime.audio_session = objc_allocate(cls) }
+	return ios_runtime.audio_session
+}
+
+fn audio_session_types(name string, meta bool, selector string) ?string {
+	if name != 'AVAudioSession' { return none }
+	if meta && selector == 'sharedInstance' { return '@16@0:8' }
+	if !meta && selector in ['category', 'mode'] { return '@16@0:8' }
+	if !meta && selector == 'categoryOptions' { return 'Q16@0:8' }
+	if !meta && selector == 'setCategory:mode:options:error:' { return 'B48@0:8@16@24Q32^@40' }
+	if !meta && selector == 'setActive:error:' { return 'B28@0:8B16^@20' }
+	if !meta && selector == 'setAllowHapticsAndSystemSoundsDuringRecording:error:' { return 'B28@0:8B16^@20' }
+	if !meta && selector == 'allowHapticsAndSystemSoundsDuringRecording' { return 'B16@0:8' }
+	if !meta && selector == 'isOtherAudioPlaying' { return 'B16@0:8' }
+	return none
+}
 
 fn platform_framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool {
 	if swift_data_bridge_dispatch(object, selector, mut frame) { return true }
@@ -11,7 +36,12 @@ fn platform_framework_dispatch(object u64, selector string, mut frame RegisterFr
 	if defaults_dispatch(object, selector, mut frame) { return true }
 	if notification_dispatch(object, selector, mut frame) { return true }
 	if propertylist_dispatch(object, selector, mut frame) { return true }
+	if ns_operation_queue_dispatch(object, selector, mut frame) { return true }
+	if ns_data_url_dispatch(object, selector, mut frame) { return true }
 	if scene_dispatch(object, selector, mut frame) { return true }
+	if object !in ios_runtime.classes && objc_is_kind(object, ios_runtime.names['AVAudioSession']) {
+		return audio_session_dispatch(object, selector, mut frame)
+	}
 	if object !in ios_runtime.classes && objc_is_kind(object, ios_runtime.names['CMMotionManager']) {
 		if selector !in ['isAccelerometerAvailable', 'isAccelerometerActive', 'isGyroAvailable', 'isGyroActive'] { return false }
 		frame.x[0] = 0 // Vinix currently has no motion sensor provider.
@@ -27,6 +57,9 @@ fn platform_framework_dispatch(object u64, selector string, mut frame RegisterFr
 			}
 			'maxConcurrentOperationCount' { frame.x[0] = u64(queue.number) }
 			'setMaxConcurrentOperationCount:' {
+				// Foundation ignores this setting on its main-thread singleton,
+				// including values invalid for ordinary queues.
+				if queue.operation_queue != unsafe { nil } && queue.operation_queue.main { return true }
 				value := i64(frame.x[2])
 				if value != -1 && value < 1 { panic('iOS: invalid operation queue concurrency') }
 				queue.number = value
@@ -60,17 +93,18 @@ fn platform_framework_dispatch(object u64, selector string, mut frame RegisterFr
 			}
 			'NSBundle' {
 				if selector != 'mainBundle' { return false }
-				if ios_runtime.bundle_object == 0 { ios_runtime.bundle_object = objc_allocate(cls) }
-				frame.x[0] = ios_runtime.bundle_object
+				frame.x[0] = ns_main_bundle()
 			}
 			'AVAudioSession' {
 				if selector != 'sharedInstance' { return false }
-				if ios_runtime.audio_session == 0 { ios_runtime.audio_session = objc_allocate(cls) }
-				frame.x[0] = ios_runtime.audio_session
+				frame.x[0] = audio_session_shared()
 			}
 			'NSLocale' {
-				if selector != 'currentLocale' { return false }
-				frame.x[0] = ns_locale_current()
+				match selector {
+					'currentLocale' { frame.x[0] = ns_locale_current() }
+					'preferredLanguages' { frame.x[0] = objc_autorelease(cf_locale_copy_preferred_languages()) }
+					else { return false }
+				}
 			}
 			'NSFileHandle' {
 				if selector != 'fileHandleForReadingFromURL:error:' { return false }
@@ -120,6 +154,12 @@ fn platform_framework_dispatch(object u64, selector string, mut frame RegisterFr
 		}
 		'NSBundle' {
 			match selector {
+				'bundleIdentifier' { frame.x[0] = ns_bundle_identifier(object) }
+				'infoDictionary' { frame.x[0] = ns_bundle_info_dictionary(object) }
+				'appStoreReceiptURL' {
+					// App Store receipt support is unavailable in this runtime.
+					frame.x[0] = 0
+				}
 				'URLForResource:withExtension:subdirectory:', 'URLForResource:withExtension:' {
 					name := string_text(frame.x[2])
 					extension := string_text(frame.x[3])

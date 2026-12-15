@@ -22,10 +22,14 @@ import aarch64.virtio_gpu
 import aarch64.virtio_blk
 import aarch64.virtio_net
 import aarch64.virtio_snd
+import dev.virtio_serial
 import dev.xhci
 import apple.smc
 import apple.ans
+import apple.bootvolume
+import apple.power
 import apple.typec
+import apple.typec.displaypolicy
 import apple.speakers
 import devicetree
 import devcore
@@ -41,14 +45,17 @@ import proc
 import stat
 import pipe
 import futex
+import ntsync
 import socket
 import socket.inet
 import limine
 import event
-import pagecache
 import gpu.agx.driver as agx_driver
 import gpu.agx.fake as fake_agx
 import gpu.dcp
+$if dcp_handoff_selftest ? {
+	import apple.dart
+}
 import syscall as _
 import syscall.table
 import sysdisk
@@ -88,6 +95,7 @@ __global (
 	apple_display_coldplug_reboot  = false
 	apple_display_reboot_attempted = false
 	external_display_handoff       = false
+	automatic_display_handoff      = false
 	force_qemu_platform            = false
 	aic_timer_irq                  = u32(3)
 )
@@ -99,24 +107,16 @@ fn segfault_kill_process(gpr_state voidptr, status int) {
 
 fn apple_display_hotplug(connected bool) {
 	width, height := term.selected_framebuffer_dimensions()
-	action := typec.hotplug_choose_action(i32(connected), i32(apple_display_coldplug_reboot), i32(apple_display_reboot_attempted), width, height)
+	restart := apple_display_coldplug_reboot
+		&& (!automatic_display_handoff || typec.restart_eligible())
+	action := typec.hotplug_choose_action(i32(connected), i32(restart), i32(apple_display_reboot_attempted), width, height)
 	if action == 2 {
 		apple_display_reboot_attempted = true
 		println('display: first post-boot Studio Display attach; rebooting once for firmware link training')
-		// Persistent ANS writes use FUA, but shut the controller down in order
-		// before resetting. If it cannot be made safe, retain the internal
-		// display and decline the recovery instead of risking stored data.
-		if !ans.shutdown() {
-			println('display: cold-attach reboot cancelled; storage shutdown failed')
-			return
+		if !syspower.transition(.restart) {
+			println('display: cold-attach reboot cancelled; could not prepare for restart')
 		}
-		cpu.psci_call(cpu.psci_system_reset)
-		// A successful PSCI reset does not return. Storage is already stopped,
-		// so a failed conduit cannot safely resume the running desktop.
-		println('display: PSCI reset failed after storage shutdown; powering off')
-		cpu.psci_call(cpu.psci_system_off)
-		for {
-		}
+		return
 	}
 	term.display_hotplug(connected)
 }
@@ -162,7 +162,9 @@ fn parse_aic_guest_virtual_timer_irq() ?u32 {
 // The Apple architectural (virtual) timer is delivered as an FIQ, not an AIC
 // hardware IRQ event, so it must be serviced from the FIQ dispatch path and
 // gated on the timer's own ISTATUS rather than on an AIC IRQ number.
-fn aic_fiq_handler(gpr_state voidptr) {
+// Not named after the global it is registered in: in module main the compiler
+// takes a bare name that is also a __global for the global.
+fn apple_timer_fiq(gpr_state voidptr) {
 	sched.gpu_exec_fiq_trace(0, 0)
 	ctl := cpu.read_cntv_ctl_el0()
 	sched.gpu_exec_fiq_trace(1, ctl)
@@ -206,7 +208,7 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	if qemu_platform {
 		virtio_net.initialise(memory.get_hhdm_offset())
 	}
-	pipe.initialise()
+	pipe.initialise(voidptr(userland.signal_broken_pipe))
 	print('kmain_thread: pipe done\n')
 	futex.initialise()
 	print('kmain_thread: futex done\n')
@@ -222,7 +224,11 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	print('kmain_thread: devtmpfs done\n')
 	if qemu_platform {
 		virtio_blk.initialise(memory.get_hhdm_offset())
+		virtio_serial.initialise()
 	}
+	kernel_file := limine.kernel_file()
+	disk_mode := sysdisk.mode()
+	apple_ssd := disk_mode == .apple_ssd
 
 	// A QEMU machine asked to keep its whole filesystem boots off the data
 	// volume instead of unpacking the image into RAM. The initramfs stays in
@@ -235,8 +241,20 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	if verified_root { verity.mount_root() }
 	mut disk_root := verified_root || (qemu_platform && virtio_blk.mount_persistent_root())
 	mut unpacked := false
-	if !disk_root && sysdisk.requested() {
-		outcome := sysdisk.mount_or_install()
+	if apple_ssd {
+		if disk_root || kernel_file == unsafe { nil } || kernel_file.cmdline == unsafe { nil } {
+			panic('SSD boot requires an explicit ANS partition; choose Run Vinix from initramfs to recover')
+		}
+		device := apple_system_device(unsafe { cstring_to_vstring(kernel_file.cmdline) }, qemu_platform) or {
+			panic('Could not authorize the SSD partition; choose Run Vinix from initramfs to recover')
+		}
+		outcome := sysdisk.install_or_mount_partition(device) or {
+			panic('Could not boot the SSD partition; choose Run Vinix from initramfs to recover')
+		}
+		disk_root = true
+		unpacked = outcome == .installed
+	} else if !disk_root {
+		outcome := sysdisk.mount_or_install(disk_mode)
 		disk_root = outcome != .in_memory
 		unpacked = outcome == .installed || outcome == .updated
 	}
@@ -273,6 +291,12 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	fs.mount(vfs_root, '', '/sys', 'sysfs') or {}
 	// Devices and drivers so far, and every change from here on.
 	devcore.publish()
+	if cpu.on_apple_hardware() && kernel_file != unsafe { nil }
+		&& kernel_file.cmdline != unsafe { nil } {
+		cmdline := unsafe { cstring_to_vstring(kernel_file.cmdline) } @[freed]
+		bootvolume.initialise(cmdline)
+		unsafe { cmdline.free() }
+	}
 	syspower.publish()
 	fwload.publish()
 	// The idle states of this machine's CPUs, which they use from here on.
@@ -290,15 +314,22 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 		}
 	}
 
-	// Experimental, read-only SMC battery client; independent of GPU/DCP.
+	// The SMC also handles platform power on supported Apple hardware.
 	if enable_apple_battery {
+		smc.configure_lid(syspower.lid_found, syspower.lid, syspower.lid_lost)
 		smc.initialise()
 	}
+	// What restarts an M5 and switches it off, which is the SMC for the most part.
+	power.initialise()
 
 	if enable_apple_display_hotplug {
+		width, height := term.selected_framebuffer_dimensions()
 		typec.register_hotplug_handler(apple_display_hotplug)
-		if !typec.initialise() {
+		if !typec.initialise(automatic_display_handoff && displaypolicy.air_panel(width, height)) {
 			println('apple-typec: display hot-plug unavailable')
+		} else if automatic_display_handoff && term.firmware_display_switch_ready() {
+			enable_apple_dcp = false
+			println('display: preserving both firmware scanouts; native DCP probe disabled')
 		}
 	}
 
@@ -313,6 +344,17 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 			print('kmain_thread: skipping GPU (not enabled)\n')
 		}
 
+		if external_display_handoff {
+			// A single native Air framebuffer and two unplugged ports identify
+			// the built-in scanout even when the Studio Display entry was used.
+			enable_apple_dcp = enable_apple_dcp && term.single_air_panel_framebuffer()
+				&& typec.air_ports_unplugged()
+			if enable_apple_dcp {
+				println('display: Studio Display profile fell back to the built-in panel')
+			} else {
+				println('display: external GOP handoff active; native DCP probe disabled')
+			}
+		}
 		if enable_apple_dcp {
 			print('kmain_thread: init DCP driver...\n')
 			dcp.initialise()
@@ -343,8 +385,13 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	streams.initialise()
 	print('kmain_thread: streams done\n')
 	random.initialise()
+	ntsync.initialise()
 	print('kmain_thread: random done\n')
 	if qemu_platform {
+		$if apple_speaker_drain_fixture ? {
+			speakers.test_drain_faults()
+			speakers.test_write_fault()
+		}
 		virtio_snd.initialise(memory.get_hhdm_offset())
 	} else if devicetree.is_available() {
 		// The MacBook Air's built-in speakers, with their protection model.
@@ -391,8 +438,7 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 
 	// ANS is independent of the GPU, and disabled unless explicitly requested.
 	// Keep the initramfs root and recovery console even if storage bring-up fails.
-	kernel_file := limine.kernel_file()
-	if kernel_file != unsafe { nil } && kernel_file.cmdline != unsafe { nil } {
+	if !apple_ssd && kernel_file != unsafe { nil } && kernel_file.cmdline != unsafe { nil } {
 		ans.initialise(unsafe { cstring_to_vstring(kernel_file.cmdline) })
 	}
 	if !ans.select_root() {
@@ -406,6 +452,9 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	sched.new_kernel_thread(voidptr(maintenance_thread), unsafe { nil }, true)
 	sched.new_kernel_thread(voidptr(writeback_thread), unsafe { nil }, true)
 	print('kmain_thread: writeback done\n')
+	if early_cmdline_contains('vinix.hang_dump=1') {
+		sched.new_kernel_thread(voidptr(hang_dump_thread), unsafe { nil }, true)
+	}
 
 	print('\n*** aarch64: Kernel initialisation complete ***\n')
 	print('*** Starting /sbin/init ***\n')
@@ -414,10 +463,23 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	// the signal code -- above syspower -- does for it.
 	syspower.set_init_signal(userland.signal_init_if_handled)
 	syspower.start()
+	typec.start()
+	is_m1 := cpu.on_apple_hardware() && (devicetree.adt_chip_id() == 0x8103
+		|| devicetree.find_compatible('apple,t8103') != none)
+	syspower.configure_warmboot(qemu_platform && firmware.is_qemu(), is_m1)
 
 	userland.start_program(false, vfs_root, '/sbin/init', ['/sbin/init'], [], '/dev/console', '/dev/console', '/dev/console') or { panic('Could not start init process') }
 
 	sched.dequeue_and_die()
+}
+
+fn apple_system_device(cmdline string, qemu_platform bool) ?&fs.VFSNode {
+	$if ssd_install_fixture ? {
+		// QEMU exercises provisioning and reboot with an isolated VirtIO disk.
+		if qemu_platform { return fs.get_node(vfs_root, '/dev/vda', true) }
+	}
+	ans.initialise(cmdline)
+	return ans.installed_system_device()
 }
 
 // Map PCIe configuration space from the MCFG, scan it, and start the drivers
@@ -448,10 +510,38 @@ fn start_pci() {
 	pci.initialise()
 	// What the scan found becomes devices for drivers to be offered.
 	devcore.enumerate_pci()
+	e1000.initialise()
 	if !xhci.initialise() {
 		print('xhci: no USB controller\n')
 	}
-	e1000.initialise()
+}
+
+// What iBoot's tree says of the memory types of physical addresses: in /defaults,
+// "pmap-io-ranges", records of an address, a size, flags and four letters. The flags
+// 8 in the top four bits mark what takes posted writes, as m1n1 has it: the memory
+// of PCIe devices and, on the M5 though not on the M1, their configuration space.
+fn declare_adt_posted_ranges() {
+	defaults := devicetree.find_node('/defaults') or { return }
+	records := devicetree.get_property(defaults, 'pmap-io-ranges') or {
+		print('mmio: no pmap-io-ranges in the Apple device tree\n')
+		return
+	}
+	mut declared := 0
+	for offset := u32(0); offset + 24 <= records.len; offset += 24 {
+		record := unsafe { &u32(u64(records.data) + offset) }
+		flags := unsafe { record[4] }
+		if flags >> 28 != 8 {
+			continue
+		}
+		base := unsafe { u64(record[0]) | u64(record[1]) << 32 }
+		size := unsafe { u64(record[2]) | u64(record[3]) << 32 }
+		if !memory.declare_posted_range(base, size) {
+			C.kprintf(c'mmio: posted range 0x%llx+0x%llx left out\n', base, size)
+			continue
+		}
+		declared++
+	}
+	C.kprintf(c'mmio: %d ranges take posted writes\n', i32(declared))
 }
 
 // iBoot's tree names the controller by version under /arm-io and describes
@@ -545,7 +635,7 @@ fn get_dt_base(compat string, default_base u64) u64 {
 // disabled by default to avoid hard resets on real hardware. Use kernel
 // cmdline "vinix.apple_gpu=1" and/or "vinix.apple_dcp=1". The legacy
 // "vinix.minimal_apple=0" spelling explicitly enables both.
-fn configure_apple_bringup_from_cmdline() {
+fn configure_apple_bringup_from_cmdline(automatic_display bool) {
 	kernel_file := limine.kernel_file()
 	if kernel_file == unsafe { nil } {
 		print('boot cmdline: unavailable, Apple GPU/DCP disabled\n')
@@ -561,6 +651,10 @@ fn configure_apple_bringup_from_cmdline() {
 		print('boot cmdline: empty, Apple GPU/DCP disabled\n')
 		return
 	}
+
+	automatic_display_handoff = automatic_display
+	enable_apple_display_hotplug = automatic_display
+	apple_display_coldplug_reboot = automatic_display
 
 	// Exact token matching avoids enabling a probe for '=10' or for a
 	// different parameter containing this name. Last explicit option wins.
@@ -612,14 +706,17 @@ fn configure_apple_bringup_from_cmdline() {
 	if cmdline.contains('vinix.qemu_platform=1') {
 		force_qemu_platform = true
 	}
-	if apple_display_coldplug_reboot {
+	if automatic_display {
+		apple_display_coldplug_reboot = apple_display_coldplug_reboot && enable_apple_display_hotplug
+	} else if apple_display_coldplug_reboot {
 		enable_apple_display_hotplug = true
 	}
 	// The current DCP driver binds the M1 Air's internal panel. Starting it
 	// while an external framebuffer inherited from firmware is scanning out can
 	// reset the display fabric and blank the only usable output. Handoff mode
 	// therefore owns the selected GOP surface and leaves DCP untouched.
-	if external_display_handoff {
+	width, height := term.selected_framebuffer_dimensions()
+	if automatic_display && !displaypolicy.air_panel(width, height) {
 		enable_apple_dcp = false
 		print('display: external GOP handoff active; native DCP probe disabled\n')
 	}
@@ -691,6 +788,29 @@ fn early_cmdline_value(prefix string) int {
 	return -1
 }
 
+// vinix.hang_dump=1, set for M1 desktop deployments: if nothing has put the
+// console in graphics mode a minute after init starts, the kernel prints the
+// task dump itself, and again a minute later. The userland watchdog's dump
+// goes through /proc, which a wedged boot can block; this one needs nothing
+// but the console. Silent once the desktop draws.
+fn hang_dump_thread() {
+	for round := 1; round <= 2; round++ {
+		devcore.sleep_ms(60000)
+		if term.graphics_mode() {
+			break
+		}
+		if round == 1 {
+			print('\nkernel: no desktop frame 60 s after init started; task dump:\n')
+		} else {
+			print('\nkernel: no desktop frame 120 s after init started; task dump:\n')
+		}
+		proc.dump_tasks()
+	}
+	for {
+		devcore.sleep_ms(3600000)
+	}
+}
+
 // Scan the boot cmdline without building a V string: this runs before
 // pmm_init, so the allocator is not available yet.
 fn early_cmdline_contains(needle string) bool {
@@ -759,6 +879,7 @@ fn kmain() {
 	// Before anything that returns: see lib/stack_protector.v.
 	C.vinix_stack_guard_init()
 	memory.configure_page_size()
+	memory.capture_warm_registers()
 	// Read the cmdline before touching anything else. The framebuffer used to
 	// be written first, which made it impossible to tell a kernel that never
 	// ran from one that faulted on the very first pixel: both leave the black
@@ -768,7 +889,8 @@ fn kmain() {
 	halt_at_stage = early_cmdline_value('vinix.halt_at=')
 	skip_early_term := early_cmdline_contains('vinix.no_early_term=1')
 	external_display := early_cmdline_has_token('vinix.display=external')
-	term.select_framebuffer(external_display)
+	automatic_display := !external_display && early_cmdline_has_token('vinix.display=auto')
+	term.select_framebuffer(external_display || automatic_display)
 
 	// Stage 0 deliberately precedes every access to hardware state, so its
 	// halt asks one question and no other: was the kernel entered at all?
@@ -793,6 +915,9 @@ fn kmain() {
 	// Prove the signal channel itself works before trusting what it reports.
 	// A deliberate null store should reboot the machine; if it does not, PSCI
 	// reset is unavailable here and a quiet machine means nothing.
+	if early_cmdline_contains('vinix.serror=report') {
+		exception.tolerate_serrors(8)
+	}
 	if early_cmdline_contains('vinix.force_fault=1') {
 		fault_probe := unsafe { &u64(nil) }
 		unsafe {
@@ -838,11 +963,11 @@ fn kmain() {
 		// Both are drawn after its clear, so they survive on screen.
 		boot_stage(13)
 		print('\n=== Vinix aarch64 (early) ===\n')
-		term.report_framebuffer_selection()
+		term.report_framebuffer_selection(automatic_display)
 		boot_stage(14)
 	}
 
-	configure_apple_bringup_from_cmdline()
+	configure_apple_bringup_from_cmdline(automatic_display)
 
 	// QEMU's virt machine names itself in its ACPI tables, so an image booted
 	// in QEMU without vinix.qemu_platform=1 -- a release ISO, say -- still gets
@@ -877,6 +1002,20 @@ fn kmain() {
 			have_dt = true
 		}
 	}
+	if have_dt {
+		if chosen := devicetree.find_node('/chosen') {
+			if version := devicetree.get_string_prop(chosen, 'asahi,m1n1-stage2-version') {
+				if version.len > 0 && version.len <= 128 {
+					C.kprintf(c'm1n1: booted stage 2 %.*s\n', i32(version.len), version.str)
+				}
+			}
+		}
+		if psci := devicetree.find_compatible('arm,psci-0.2') {
+			if devicetree.get_string_prop(psci, 'method') or { '' } == 'smc' {
+				cpu.configure_psci_smc()
+			}
+		}
+	}
 	boot_stage(if have_dt { u32(5) } else { u32(6) })
 
 	// The framebuffer must survive the page-table switch: it is the first thing
@@ -885,12 +1024,42 @@ fn kmain() {
 	fb_phys, fb_len := term.framebuffer_phys_span()
 	memory.declare_framebuffer(fb_phys, fb_len)
 	memory.vmm_init()
+	$if dcp_handoff_selftest ? {
+		if force_qemu_platform && firmware.is_qemu()
+			&& early_cmdline_has_token('vinix.dcp_handoff_selftest=1') {
+			dart.display_handoff_selftest()
+		}
+	}
+	if memory.arrived_from_warmboot() {
+		C.kprintf(c'WARMBOOT PASS replacement ARM64 kernel reached its own page tables\n')
+	}
 	exception.install_guarded_stack(0)
 	boot_stage(7)
+	$if warmboot_selftest ? {
+		if force_qemu_platform && firmware.is_qemu() && !smp.has_secondaries()
+			&& early_cmdline_has_token('vinix.warmboot_selftest=1') {
+			if !memory.arrived_from_warmboot() {
+				uart.puts(c'WARMBOOT START resident ARM64 kernel\n')
+				memory.warmboot_entry_selftest(time.boot_epoch()) or {
+					panic('ARM64 warmboot self-test could not prepare its handoff')
+				}
+			}
+		}
+	}
 
 	// Init terminal (after vmm_init so page tables are active and framebuffer is mapped)
 	if !skip_early_term {
 		term.initialise()
+	}
+	if have_dt && !force_qemu_platform {
+		if serial := devicetree.find_compatible('arm,pl011') {
+			if regs := devicetree.get_translated_reg_ranges(serial) {
+				if regs.len > 0 && regs[0].base != 0 && regs[0].size >= 0x1000 {
+					uart.initialise(memory.map_mmio(regs[0].base, 0x1000))
+				}
+				unsafe { regs.free() }
+			}
+		}
 	}
 	print('\n=== Vinix aarch64 ===\n')
 	if !have_dt {
@@ -903,7 +1072,9 @@ fn kmain() {
 		// own when the Apple loader started us.
 		apple_adt := devicetree.is_apple_adt()
 		mut aic_phys := u64(0)
-		if !apple_adt {
+		if apple_adt {
+			declare_adt_posted_ranges()
+		} else {
 			aic_phys = get_dt_base('apple,aic2', 0)
 			if aic_phys == 0 {
 				aic_phys = get_dt_base('apple,aic', 0)
@@ -924,7 +1095,7 @@ fn kmain() {
 				}
 				// Timer is FIQ-delivered on Apple Silicon: service it from the FIQ
 				// dispatch path instead of unmasking it as an AIC hardware IRQ.
-				aic.register_fiq_handler(aic_fiq_handler)
+				aic.register_fiq_handler(apple_timer_fiq)
 				use_aic = true
 				C.kprintf(c'aic: timer via FIQ (dt irq hint %llu)\n', u64(aic_timer_irq))
 				print('aic done\n')
@@ -950,8 +1121,11 @@ fn kmain() {
 
 		// Apple watchdog: U-Boot leaves it armed with about a minute on the
 		// clock, which is why a working boot reset into macOS at the shell.
+		// iBoot's, which the loader switched off, is there to restart by.
 		wdt_addr := get_dt_base('apple,wdt', 0)
-		if wdt_addr != 0 {
+		if apple_adt {
+			power.find_watchdog()
+		} else if wdt_addr != 0 {
 			print('init wdt...\n')
 			wdt.initialise(wdt_addr)
 			print('wdt done\n')
@@ -998,10 +1172,13 @@ fn kmain() {
 		print('init gic (QEMU virt)...\n')
 		gic.initialise(memory.get_hhdm_offset())
 		print('gic done\n')
+	} else if !use_aic && have_dt && initialise_fdt_gic() {
+		cpuidle.configure_platform_wfi()
+		print('gic done (FDT)\n')
 	} else if acpi_platform {
 		if g := firmware.gic() {
 			C.kprintf(c'init gic (ACPI: GICD 0x%llx, GICR 0x%llx)...\n', u64(g.dist), u64(g.redist))
-			gic.initialise_at(g.dist, g.redist, g.redist_len)
+			gic.initialise_at(g.dist, g.redist, g.redist_len, false)
 			print('gic done\n')
 		} else {
 			print('no GIC in the MADT\n')
@@ -1068,4 +1245,16 @@ fn kmain() {
 	print('spawn done, calling await...\n')
 
 	sched.enter_idle()
+}
+
+fn initialise_fdt_gic() bool {
+	node := devicetree.find_compatible('arm,gic-v3') or { return false }
+	regs := devicetree.get_translated_reg_ranges(node) or { return false }
+	defer { unsafe { regs.free() } }
+	if regs.len < 2 || regs[0].base == 0 || regs[0].size < 0x10000
+		|| regs[1].base == 0 || regs[1].size < 0x20000 {
+		return false
+	}
+	gic.initialise_at(regs[0].base, regs[1].base, regs[1].size, true)
+	return true
 }

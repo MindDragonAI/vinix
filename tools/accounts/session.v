@@ -24,8 +24,8 @@
 module main
 
 import accountcore
-import authclient
 import authproto
+import desktop.diagnosticlog
 import os
 import sessioncore
 import tools.packages.pkgadmin
@@ -36,7 +36,7 @@ import tools.packages.pkglaunch
 #include <sys/wait.h>
 #include <signal.h>
 
-fn C.geteuid() u32
+fn C.geteuid() i32
 fn C.tcgetattr(fd int, termios voidptr) int
 fn C.tcsetattr(fd int, action int, termios voidptr) int
 fn C.sleep(seconds u32) u32
@@ -130,13 +130,19 @@ fn console() {
 	for {
 		print('\nlogin: ')
 		typed := read_line(true) or { return }
-		name := typed.bytestr().trim_space()
+		typed_name := typed.bytestr()
+		unsafe { typed.free() }
+		lower_name := typed_name.to_lower_ascii()
+		unsafe { typed_name.free() }
+		name := lower_name.trim_space()
+		unsafe { lower_name.free() }
+		defer { unsafe { name.free() } }
 		if name == '' {
 			continue
 		}
 		print('Password: ')
 		password := read_line(false) or { return }
-		reply := authclient.ask(authclient.default_socket, authproto.op_verify, name.bytes(),
+		reply := sessioncore.verify_login('/run/vinix/auth.sock', name,
 			password) or {
 			println('Login is not possible: ${err.msg()}.')
 			C.sleep(2)
@@ -169,6 +175,17 @@ fn main() {
 	}
 	if args == ['package-launch'] {
 		exit(package_launch() or { eprintln('vinix-session: ${err}'); 126 })
+	}
+	if args.len > 0 && args[0] == 'graphical' {
+		if (args.len != 3 && args.len != 5) || args[1] != '--desktop'
+			|| (args.len == 5 && args[3] != '--fallback-desktop') {
+			fail('usage: vinix-session graphical --desktop /usr/bin/vinix-desktop [--fallback-desktop /usr/bin/vinix-desktop]')
+		}
+		sessioncore.graphical(args[2], if args.len == 5 { args[4] } else { '' }) or {
+			diagnosticlog.report_system(diagnosticlog.event(.desktop_start_failed, 'graphical-manager', C.getpid(), 0))
+			fail(err.msg())
+		}
+		return
 	}
 	if args.len >= 1 && args[0] == 'console' {
 		console()
@@ -250,7 +267,7 @@ fn package_launch() !int {
 	mut bytes := [33]u8{}
 	mut used := 0
 	for used < bytes.len {
-		count := C.read(0, unsafe { &bytes[used] }, usize(bytes.len - used))
+		count := C.read(0, unsafe { &bytes[used] }, uint(bytes.len - used))
 		if count < 0 && C.errno == C.EINTR { continue }
 		if count < 0 { return error('cannot read isolated launch invitation') }
 		if count == 0 { break }
@@ -287,10 +304,15 @@ fn package_launch_worker(fd int, nonce string, db accountcore.Database, user acc
 	defer { for stream in streams { if stream >= 0 { C.close(stream) } } }
 	for index, stream in streams { if C.dup2(stream, index) != index { return error('cannot attach application streams') } }
 	for index in 0 .. streams.len { C.close(streams[index]); streams[index] = -1 }
-	// No inherited auth-service descriptor is passed to the session child;
-	// exec_as closes everything except the caller's three existing streams.
+	// The session child receives the caller's three streams and, only for
+	// admitted audio, a one-use root bootstrap which its launcher consumes.
 	for descriptor in 3 .. 1024 { if descriptor != fd { C.close(descriptor) } }
-	started := sessioncore.start_isolated(db, user, ['/usr/bin/vinix-package', ...request.arguments])!
+	request.forward_display(user.uid)!
+	audio_control := request.forward_audio(user.uid, fd)!
+	defer { if audio_control >= 0 { C.close(audio_control) } }
+	started := if audio_control >= 0 {
+		sessioncore.start_isolated_control(db, user, ['/usr/bin/vinix-package', ...request.arguments], audio_control)!
+	} else { sessioncore.start_isolated(db, user, ['/usr/bin/vinix-package', ...request.arguments])! }
 	// The supervisor also sheds root and account memberships before waiting.
 	// Its cached socket peer credentials still prove who made the connection.
 	sessioncore.become_isolated(user)!

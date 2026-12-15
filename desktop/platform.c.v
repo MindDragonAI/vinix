@@ -14,6 +14,8 @@ import os as platform_os
 import time as platform_time
 import term.termios
 import desktop.ptycore
+import tools.packages.x11auth
+import loginchannel
 
 #include <dirent.h>
 
@@ -23,11 +25,15 @@ import desktop.ptycore
 
 #include <poll.h>
 
+#include <pwd.h>
+
 #include <sys/ioctl.h>
 
 #include <sys/mman.h>
 
 #include <sys/reboot.h>
+
+#include <sys/socket.h>
 
 #include <sys/stat.h>
 
@@ -44,6 +50,16 @@ import desktop.ptycore
 #include <unistd.h>
 
 #include "libc_compat.h"
+
+fn C.malloc_trim(padding uint) i32
+
+fn desktop_trim_heap() {
+	$if linux {
+		if C.VINIX_DESKTOP_HAS_MALLOC_TRIM != 0 {
+			C.malloc_trim(0)
+		}
+	}
+}
 
 fn C.fstat(fd int, buf &C.stat) int
 
@@ -63,21 +79,36 @@ fn C.ptsname(fd int) &char
 
 fn C.setsid() int
 
-fn C.mmap(base voidptr, length usize, prot int, flags int, fd int, offset i64) voidptr
+fn C.mmap(base voidptr, length uint, prot int, flags int, fd int, offset i64) voidptr
 
-fn C.munmap(base voidptr, length usize) int
+fn C.munmap(base voidptr, length uint) int
 
 fn C.lseek(fd int, offset i64, whence int) i64
 
 fn C.unlink(path &char) int
 
+struct C.passwd {
+	pw_name  &char
+	pw_dir   &char
+	pw_shell &char
+}
+
+fn C.getpwuid(uid u32) &C.passwd
+
+// loginchannel declares this struct too, and V keeps whichever declaration
+// it reads first, so both leave the fields public.
 struct C.pollfd {
+pub mut:
 	fd      int
 	events  i16
 	revents i16
 }
 
-fn C.poll(fds &C.pollfd, count usize, timeout int) int
+fn C.poll(fds &C.pollfd, count uint, timeout int) int
+
+fn C.socketpair(domain i32, kind i32, protocol i32, fds &i32) i32
+
+fn C.send(sockfd i32, buf voidptr, len uint, flags i32) i32
 
 // Match vlib/net's declaration if a native application also imports it.
 fn C.fcntl(fd int, cmd int, arg ...voidptr) int
@@ -130,7 +161,7 @@ fn desktop_read(fd int, buffer voidptr, count u64) i64 {
 	if count > 0x7fffffff {
 		return -1
 	}
-	return i64(C.read(fd, buffer, usize(count)))
+	return i64(C.read(fd, buffer, uint(count)))
 }
 
 fn desktop_ioctl(fd int, request u64, argument voidptr) int {
@@ -138,7 +169,7 @@ fn desktop_ioctl(fd int, request u64, argument voidptr) int {
 }
 
 fn desktop_mmap_shared(fd int, length u64) voidptr {
-	mapping := C.mmap(unsafe { nil }, usize(length), C.PROT_READ | C.PROT_WRITE, C.MAP_SHARED, fd, 0)
+	mapping := C.mmap(unsafe { nil }, uint(length), C.PROT_READ | C.PROT_WRITE, C.MAP_SHARED, fd, 0)
 	if mapping == voidptr(C.MAP_FAILED) {
 		return unsafe { nil }
 	}
@@ -146,7 +177,7 @@ fn desktop_mmap_shared(fd int, length u64) voidptr {
 }
 
 fn desktop_mmap_readonly(fd int, length u64) voidptr {
-	mapping := C.mmap(unsafe { nil }, usize(length), C.PROT_READ, C.MAP_SHARED, fd, 0)
+	mapping := C.mmap(unsafe { nil }, uint(length), C.PROT_READ, C.MAP_SHARED, fd, 0)
 	if mapping == voidptr(C.MAP_FAILED) {
 		return unsafe { nil }
 	}
@@ -154,7 +185,7 @@ fn desktop_mmap_readonly(fd int, length u64) voidptr {
 }
 
 fn desktop_munmap(base voidptr, length u64) int {
-	return C.munmap(base, usize(length))
+	return C.munmap(base, uint(length))
 }
 
 fn desktop_unlink(path string) int {
@@ -217,6 +248,11 @@ fn desktop_realtime() (i64, i64) {
 }
 
 fn desktop_build_epoch() i64 {
+	// The boot archive's unpacker does not preserve file modification times.
+	// Packages with an embedded build date retain it when reused from cache.
+	$if vinix_build_epoch ? {
+		return i64($d('vinix_build_epoch', 0))
+	}
 	executable := platform_os.executable()
 	defer {
 		unsafe { executable.free() }
@@ -306,7 +342,7 @@ fn desktop_wait_for_input(pointer_fd int, keyboard_fd int, milliseconds i64) {
 		return
 	}
 	timeout := if milliseconds > 0x7fffffff { 0x7fffffff } else { int(milliseconds) }
-	C.poll(&fds[0], usize(count), timeout)
+	C.poll(&fds[0], uint(count), timeout)
 }
 
 // Read a whole file into a caller-supplied buffer, returning the byte count or
@@ -380,10 +416,113 @@ mut:
 // Both architecture images follow Alpine's standard command layout.
 const desktop_command_path = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
 
-// The session's home. On QEMU this is a separate writable volume; the rest of
-// the image is a read-only system loaded from the initramfs, so it is also the
-// only place a file created here survives a restart.
-const desktop_home = '/root'
+struct DesktopSessionIdentity {
+	uid   u32
+	name  string
+	home  string
+	shell string
+}
+
+// The effective account, rather than inherited HOME/USER values, owns the
+// desktop's files and child processes. Legacy images without passwd can still
+// start their root compositor; a missing ordinary account must fail closed.
+fn desktop_missing_identity(uid u32) !DesktopSessionIdentity {
+	if uid != 0 {
+		return error('no account for effective uid ${uid}')
+	}
+	return DesktopSessionIdentity{uid: 0, name: 'root', home: '/root', shell: '/bin/zsh'}
+}
+
+fn desktop_identity_path_valid(path string) bool {
+	if !path.starts_with('/') {
+		return false
+	}
+	for byte in path {
+		if byte < 0x20 || byte == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+fn desktop_account_identity(uid u32, name string, home string, shell string) !DesktopSessionIdentity {
+	if name.len == 0 || name.contains('=') || name.contains(':') || name.contains('/') {
+		return error('invalid account name for effective uid ${uid}')
+	}
+	for byte in name {
+		if byte <= 0x20 || byte == 0x7f {
+			return error('invalid account name for effective uid ${uid}')
+		}
+	}
+	if !desktop_identity_path_valid(home) || (shell.len > 0 && !desktop_identity_path_valid(shell)) {
+		return error('invalid home or shell for effective uid ${uid}')
+	}
+	return DesktopSessionIdentity{
+		uid: uid
+		name: name.clone()
+		home: home.clone()
+		shell: if shell.len > 0 { shell.clone() } else { '/bin/sh' }
+	}
+}
+
+fn desktop_session_identity() DesktopSessionIdentity {
+	$if vinix_gallery ? {
+		// desktop/tools/gallery renders the apps on a development host. Give
+		// them a fixture account, so what they save stays in its scratch home
+		// instead of the host user's.
+		return DesktopSessionIdentity{
+			uid:   u32(C.geteuid())
+			name:  'vinix'
+			home:  platform_os.getenv('VINIX_GALLERY_HOME')
+			shell: '/bin/sh'
+		}
+	}
+	uid := u32(C.geteuid())
+	account := C.getpwuid(uid)
+	if account == unsafe { nil } {
+		return desktop_missing_identity(uid) or {
+			eprintln('vinix-desktop: ${err}')
+			exit(1)
+		}
+	}
+	if account.pw_name == unsafe { nil } || account.pw_dir == unsafe { nil } {
+		eprintln('vinix-desktop: incomplete account for effective uid ${uid}')
+		exit(1)
+	}
+	// getpwuid owns these static strings; desktop_account_identity copies them
+	// before another lookup can replace them.
+	name := unsafe { tos2(&u8(account.pw_name)) }
+	home := unsafe { tos2(&u8(account.pw_dir)) }
+	shell := if account.pw_shell == unsafe { nil } { '' } else { unsafe { tos2(&u8(account.pw_shell)) } }
+	return desktop_account_identity(uid, name, home, shell) or {
+		eprintln('vinix-desktop: ${err}')
+		exit(1)
+	}
+}
+
+const desktop_identity = desktop_session_identity()
+const desktop_home = desktop_identity.home
+
+// Ordinary seats can write only inside the runtime directory prepared by the
+// account service. Keep the root marker used by the PID 1 reload watchdog.
+fn desktop_ready_path(uid u32) string {
+	if uid == 0 {
+		return '/run/vinix-desktop-ready'
+	}
+	text := uid.str()
+	defer { unsafe { text.free() } }
+	return '/run/user/' + text + '/vinix-desktop-ready'
+}
+
+const desktop_session_ready_path = desktop_ready_path(desktop_identity.uid)
+const desktop_user_entry = 'USER=${desktop_identity.name}'
+const desktop_logname_entry = 'LOGNAME=${desktop_identity.name}'
+const desktop_shell_entry = 'SHELL=${desktop_identity.shell}'
+const desktop_runtime_entry = 'XDG_RUNTIME_DIR=/run/user/${desktop_identity.uid}'
+const desktop_config_entry = 'XDG_CONFIG_HOME=${desktop_home}/.config'
+const desktop_cache_entry = 'XDG_CACHE_HOME=${desktop_home}/.cache'
+const desktop_data_entry = 'XDG_DATA_HOME=${desktop_home}/.local/share'
+const desktop_state_entry = 'XDG_STATE_HOME=${desktop_home}/.local/state'
 
 enum ExternalProgramResult {
 	success
@@ -404,8 +543,8 @@ fn desktop_run_external(path string) ExternalProgramResult {
 	argv := [&char(path.str), &char(unsafe { nil })]
 	path_entry := 'PATH=${desktop_command_path}'
 	home_entry := 'HOME=${desktop_home}'
-	envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=linux', c'USER=root', c'LOGNAME=root',
-		c'SHELL=/bin/zsh', c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules',
+	envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=linux', &char(desktop_user_entry.str), &char(desktop_logname_entry.str),
+		&char(desktop_shell_entry.str), &char(desktop_runtime_entry.str), &char(desktop_config_entry.str), &char(desktop_cache_entry.str), &char(desktop_data_entry.str), &char(desktop_state_entry.str), c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules',
 		c'LIBGL_DRIVERS_PATH=/usr/lib/xorg/modules/dri:/usr/lib/dri',
 		c'SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt', &char(unsafe { nil })]
 
@@ -418,7 +557,7 @@ fn desktop_run_external(path string) ExternalProgramResult {
 		C._exit(127)
 	}
 
-	mut status := 0
+	mut status := i32(0)
 	for {
 		waited := C.waitpid(pid, &status, 0)
 		if waited == pid {
@@ -483,8 +622,8 @@ fn desktop_spawn_shell(path string, command string, rows int, columns int, width
 	// A valid terminal type is required by terminal applications such as tmux.
 	// `linux` is available in ncurses-terminfo-base, including when tmux is
 	// installed through pkg, and the terminal parser accepts its ANSI output.
-	mut envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=linux', c'USER=root',
-		c'LOGNAME=root', c'SHELL=/bin/zsh', c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules',
+	mut envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=linux', c'LANG=C.UTF-8', &char(desktop_user_entry.str),
+		&char(desktop_logname_entry.str), &char(desktop_shell_entry.str), &char(desktop_runtime_entry.str), &char(desktop_config_entry.str), &char(desktop_cache_entry.str), &char(desktop_data_entry.str), &char(desktop_state_entry.str), c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules',
 		c'LIBGL_DRIVERS_PATH=/usr/lib/xorg/modules/dri:/usr/lib/dri',
 		c'SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt']
 	// Commands in the shell can drive this window's taskbar button directly.
@@ -539,7 +678,9 @@ fn desktop_spawn_shell(path string, command string, rows int, columns int, width
 fn desktop_spawn_terminal_command(argv []string, rows int, columns int, width int, height int) ?SpawnedShell {
 	path := 'PATH=' + desktop_command_path
 	home := 'HOME=' + desktop_home
-	mut environment := [path, home, 'TERM=linux']
+	mut environment := [path, home, 'TERM=linux', 'LANG=C.UTF-8', desktop_user_entry, desktop_logname_entry,
+		desktop_shell_entry, desktop_runtime_entry, desktop_config_entry, desktop_cache_entry,
+		desktop_data_entry, desktop_state_entry]
 	defer { unsafe { path.free(); home.free(); (&array(&environment)).free() } }
 	child := ptycore.spawn(argv, environment, desktop_home, rows, columns, width, height) or { return none }
 	return SpawnedShell{ pid: child.pid, terminal: child.terminal }
@@ -567,7 +708,7 @@ fn desktop_write(fd int, buffer voidptr, count u64) i64 {
 	if count > 0x7fffffff {
 		return -1
 	}
-	return i64(C.write(fd, buffer, usize(count)))
+	return i64(C.write(fd, buffer, uint(count)))
 }
 
 // Exact pipe I/O for compositor/application messages. Unlike device reads,
@@ -596,51 +737,54 @@ fn desktop_read_all(fd int, buffer voidptr, count u64) bool {
 	return true
 }
 
-// A response may start with a valid header and then stop midway through its
-// payload. Keep the transaction deadline while draining it so a broken client
-// cannot park the compositor forever after the initial poll succeeded.
-fn desktop_read_all_with_timeout(fd int, buffer voidptr, count u64, timeout_ms int) bool {
+enum AppPipeTransfer {
+	complete
+	timed_out
+	failed
+}
+
+// Both compositor-side application pipes are nonblocking. Distinguish a live
+// pipe that stalled from EOF, an invalid descriptor or a clock failure.
+fn desktop_app_pipe_transfer(fd int, buffer voidptr, count u64, timeout_ms int, writing bool) AppPipeTransfer {
 	start := desktop_monotonic_ms()
 	if start == ~u64(0) || timeout_ms < 0 || u64(timeout_ms) > ~u64(0) - start {
-		return false
+		return .failed
 	}
 	mut deadline := start + u64(timeout_ms)
 	mut last_check := start
 	mut retried_after_pause := false
 	mut done := u64(0)
 	for done < count {
-		got := desktop_read(fd, unsafe { voidptr(&u8(buffer) + done) }, count - done)
+		position := unsafe { voidptr(&u8(buffer) + done) }
+		got := if writing { desktop_write(fd, position, count - done) } else { desktop_read(fd, position, count - done) }
+		io_error := if got < 0 { C.errno } else { 0 }
 		if got > 0 {
 			done += u64(got)
-			continue
+			if done == count { return .complete }
+		} else if got == 0 || io_error !in [C.EINTR, C.EAGAIN, C.EWOULDBLOCK]! {
+			return .failed
 		}
-		if got < 0 && C.errno == C.EINTR {
-			continue
-		}
-		if got < 0 && (C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK) {
+		// With a zero deadline, consume any bytes already available.
+		if timeout_ms > 0 || got < 0 {
 			now := desktop_monotonic_ms()
-			if now == ~u64(0) {
-				return false
-			}
+			if now == ~u64(0) || now < last_check { return .failed }
 			if now >= deadline {
-				// QEMU can resume from a host pause after the original
-				// deadline. A normal stalled writer is checked throughout the
-				// wait; only a large gap between checks earns a fresh budget.
-				if retried_after_pause || now < last_check
-					|| now - last_check <= u64(timeout_ms) + 1000
+				// A large scheduling gap, such as a paused VM, can use up one
+				// deadline without letting the child run. Give it one retry.
+				if retried_after_pause || now - last_check <= u64(timeout_ms) + 1000
 					|| u64(timeout_ms) > ~u64(0) - now {
-					return false
+					return .timed_out
 				}
 				deadline = now + u64(timeout_ms)
 				retried_after_pause = true
 			}
 			last_check = now
-			desktop_sleep_ms(1)
-			continue
 		}
-		return false
+		if got < 0 && io_error != C.EINTR {
+			desktop_sleep_ms(1)
+		}
 	}
-	return true
+	return .complete
 }
 
 fn desktop_write_all(fd int, buffer voidptr, count u64) bool {
@@ -661,6 +805,44 @@ fn desktop_write_all(fd int, buffer voidptr, count u64) bool {
 		return false
 	}
 	return true
+}
+
+fn desktop_wifi_ctl_available() bool {
+	return C.access(c'/usr/bin/wifi-ctl', C.X_OK) == 0 && C.access(c'/dev/wlan0', C.F_OK) == 0
+}
+
+fn desktop_run_wifi_ctl(command &char, request []u8) int {
+	mut input := [2]i32{}
+	if request.len != 0 {
+		if C.pipe(&input[0]) != 0 {
+			return -1
+		}
+		// The complete fixed-size request fits in a pipe. Fill it before
+		// forking, while the read end is open even if exec would fail.
+		ok := desktop_set_cloexec(input[0], true) && desktop_set_cloexec(input[1], true)
+			&& desktop_write_all(input[1], request.data, u64(request.len))
+		C.close(input[1])
+		if !ok {
+			C.close(input[0])
+			return -1
+		}
+	}
+	args := [c'/usr/bin/wifi-ctl', command, &char(unsafe { nil })]!
+	pid := C.fork()
+	if pid == 0 {
+		if request.len != 0 {
+			if input[0] == 0 {
+				if !desktop_set_cloexec(input[0], false) { C._exit(126) }
+			} else {
+				if C.dup2(input[0], 0) < 0 { C._exit(126) }
+				C.close(input[0])
+			}
+		}
+		unsafe { C.execve(args[0], &&char(&args[0]), &&char(voidptr(C.environ))) }
+		C._exit(127)
+	}
+	if request.len != 0 { C.close(input[0]) }
+	return desktop_wait_child(pid)
 }
 
 fn desktop_set_nonblocking(fd int, enabled bool) bool {
@@ -690,6 +872,8 @@ enum PowerAction {
 	keep_running
 	reload_desktop
 	restart
+	restart_macos
+	restart_vinix
 	power_off
 	halt
 }
@@ -699,10 +883,24 @@ const reboot_restart = u32(0x01234567)
 const reboot_power_off = u32(0x4321fedc)
 const reboot_halt = u32(0xcdef0123)
 
+fn (action PowerAction) session_power_command() string {
+	return match action {
+		.restart { 'restart' }
+		.restart_macos { 'restart-macos' }
+		.restart_vinix { 'restart-vinix' }
+		.power_off, .halt { 'off' }
+		.keep_running, .reload_desktop { '' }
+	}
+}
+
 // The signal number a power signal arrived as, written by the handler and read
 // by the compositor loop. A handler runs between two instructions of whatever
 // the loop was doing, so it may do nothing but this store.
 __global desktop_power_signal = int(0)
+
+// Whether the login service started this desktop for a user (main.v). Its
+// session channel then has to survive the compositor replacing itself.
+__global desktop_managed_session = false
 
 // The signal number arrives in a C `int`, which V's own `int` is wider than.
 fn desktop_power_signal_handler(signal i32) {
@@ -766,14 +964,39 @@ fn desktop_is_development_session() bool {
 // stopped every application and closed its devices before entering here.
 fn desktop_exec_replacement() {
 	argv := [c'/usr/bin/vinix-desktop', &char(unsafe { nil })]
-	envp := [c'PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', c'HOME=/root',
-		c'TERM=linux', c'PS1=vinix# ', c'USER=root', c'LOGNAME=root', c'SHELL=/bin/zsh',
+	home_entry := 'HOME=${desktop_home}'
+	defer { unsafe { argv.free(); home_entry.free() } }
+	mut envp := [c'PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', &char(home_entry.str),
+		c'TERM=linux', &char(desktop_user_entry.str), &char(desktop_logname_entry.str), &char(desktop_shell_entry.str),
 		c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules',
 		c'LIBGL_DRIVERS_PATH=/usr/lib/xorg/modules/dri:/usr/lib/dri',
-		c'XDG_RUNTIME_DIR=/run/user/0', c'XDG_CONFIG_HOME=/root/.config',
-		c'XDG_CACHE_HOME=/root/.cache', c'SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt',
-		c'VINIX_SYSTEM_SESSION=1', &char(unsafe { nil })]
+		&char(desktop_runtime_entry.str), &char(desktop_config_entry.str),
+		&char(desktop_cache_entry.str), &char(desktop_data_entry.str), &char(desktop_state_entry.str), c'SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt']
+	defer { unsafe { envp.free() } }
+	envp.flags |= .noslices
+	if desktop_is_system_session() {
+		envp << c'VINIX_SYSTEM_SESSION=1'
+	}
+	if desktop_managed_session {
+		loginchannel.prepare_replacement() or {
+			message := err.msg()
+			eprintln(message)
+			unsafe { message.free(); err.free() }
+			return
+		}
+		envp << c'VINIX_SESSION_FD=3'
+	}
+	envp << &char(unsafe { nil })
 	C.execve(argv[0], argv.data, envp.data)
+	if desktop_managed_session {
+		// A failed replacement keeps running this compositor. Restore CLOEXEC
+		// before it can launch another application with the manager capability.
+		loginchannel.inherited() or {
+			message := err.msg()
+			eprintln(message)
+			unsafe { message.free(); err.free() }
+		}
+	}
 	eprintln('vinix-desktop: could not execute the replacement desktop')
 }
 
@@ -784,6 +1007,13 @@ fn desktop_power_apply(action PowerAction) {
 	match action {
 		.keep_running, .reload_desktop { return }
 		.restart { command = reboot_restart }
+		.restart_macos, .restart_vinix {
+			target := if action == .restart_macos { 'macos\n' } else { 'vinix\n' }
+			if desktop_power_write(desktop_restart_path, target) != 0 {
+				eprintln('vinix-desktop: the kernel refused the selected startup disk')
+			}
+			return
+		}
 		.power_off { command = reboot_power_off }
 		.halt { command = reboot_halt }
 	}
@@ -807,6 +1037,10 @@ fn desktop_system_sleep() int {
 // then the machine may have slept and woken, and a second `mem` would put it
 // back to sleep under whoever had just woken it.
 fn desktop_sleep_through(path string) int {
+	return desktop_power_write(path, 'mem\n')
+}
+
+fn desktop_power_write(path string, word string) int {
 	mut fd := -1
 	for _ in 0 .. 4 {
 		fd = C.open(&char(path.str), C.O_WRONLY | C.O_CLOEXEC)
@@ -817,7 +1051,6 @@ fn desktop_sleep_through(path string) int {
 	if fd < 0 {
 		return if C.errno != 0 { C.errno } else { C.EIO }
 	}
-	word := 'mem\n'
 	written := desktop_write(fd, word.str, u64(word.len))
 	mut failure := 0
 	if written < 0 {
@@ -876,11 +1109,11 @@ fn desktop_spawn_app(path string, app_name string, tz_offset i64, language strin
 	desktop_set_cloexec(request[1], true)
 	desktop_set_cloexec(response[0], true)
 	desktop_set_cloexec(response[1], true)
-	// Application trees can exceed the pipe capacity. Keep the response ends
-	// nonblocking so desktop_read_all/desktop_write_all alternate cooperatively
-	// without relying on two simultaneous kernel pipe sleepers to hand off.
+	// Keep compositor I/O nonblocking for request and response deadlines.
+	// Large responses also make progress without two kernel pipe sleepers.
 	if !desktop_set_nonblocking(response[0], true)
-		|| !desktop_set_nonblocking(response[1], true) {
+		|| !desktop_set_nonblocking(response[1], true)
+		|| !desktop_set_nonblocking(request[1], true) {
 		C.close(request[0])
 		C.close(request[1])
 		C.close(response[0])
@@ -921,8 +1154,9 @@ fn desktop_spawn_app(path string, app_name string, tz_offset i64, language strin
 			roblox_split_env.free()
 		}
 	}
-	mut envp := [&char(path_entry.str), &char(home_entry.str), &char(user_home_env.str), c'TERM=dumb', c'USER=root',
-		c'LOGNAME=root', c'SHELL=/bin/zsh',
+	// Witty passes this locale through to its shell, just like the built-in terminal.
+	mut envp := [&char(path_entry.str), &char(home_entry.str), &char(user_home_env.str), c'TERM=dumb', c'LANG=C.UTF-8', &char(desktop_user_entry.str),
+		&char(desktop_logname_entry.str), &char(desktop_shell_entry.str), &char(desktop_runtime_entry.str), &char(desktop_config_entry.str), &char(desktop_cache_entry.str), &char(desktop_data_entry.str), &char(desktop_state_entry.str),
 		if app_name == 'vinix-ios-ppsspp' { c'LD_LIBRARY_PATH=/usr/lib/vinix/ios-gles:/usr/lib' } else { c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules' },
 		if app_name == 'vinix-ios-ppsspp' { c'LIBGL_DRIVERS_PATH=/usr/lib/vinix/ios-gles/dri' } else { c'LIBGL_DRIVERS_PATH=/usr/lib/xorg/modules/dri:/usr/lib/dri' },
 		c'SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt']
@@ -1016,7 +1250,7 @@ fn desktop_wait_child(pid int) int {
 	if pid <= 0 {
 		return -1
 	}
-	mut status := 0
+	mut status := i32(0)
 	for {
 		waited := C.waitpid(pid, &status, 0)
 		if waited == pid {
@@ -1027,6 +1261,33 @@ fn desktop_wait_child(pid int) int {
 		}
 	}
 	return -1
+}
+
+struct AppChildStatus {
+	running bool
+	status  int = -1
+}
+
+// Only a live child confirmed by waitpid may be signalled. Preserve a status
+// already published by the kernel, before compositor cleanup can replace it.
+fn desktop_poll_app_child(pid int, timeout_ms u64) AppChildStatus {
+	if pid <= 0 { return AppChildStatus{} }
+	start := desktop_monotonic_ms()
+	mut status := i32(0)
+	for {
+		waited := C.waitpid(pid, &status, C.WNOHANG)
+		if waited == pid { return AppChildStatus{status: status} }
+		if waited < 0 {
+			if C.errno == C.EINTR { continue }
+			return AppChildStatus{}
+		}
+		now := desktop_monotonic_ms()
+		if start == ~u64(0) || now == ~u64(0) || now < start || now - start >= timeout_ms {
+			return AppChildStatus{running: true}
+		}
+		desktop_sleep_ms(1)
+	}
+	return AppChildStatus{}
 }
 
 fn desktop_signal_name(signal int) string {
@@ -1067,8 +1328,10 @@ fn desktop_log_app_exit(name string, pid int, status int) {
 }
 
 struct SpawnedWineHost {
-	pid   int
-	input int
+	pid    int
+	input  int
+	status int
+	health int = -1
 }
 
 struct SpawnedNativeSurface {
@@ -1097,8 +1360,8 @@ fn desktop_spawn_native_surface(path string, first_argument string, second_argum
 	surface_entry := 'VINIX_SURFACE_PATH=${surface_path}'
 	width_entry := 'VINIX_SURFACE_WIDTH=${width}'
 	height_entry := 'VINIX_SURFACE_HEIGHT=${height}'
-	mut envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=dumb', c'USER=root', c'LOGNAME=root',
-		c'SHELL=/bin/zsh', c'LD_LIBRARY_PATH=/usr/lib', c'LIBGL_DRIVERS_PATH=/usr/lib/dri',
+	mut envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=dumb', &char(desktop_user_entry.str), &char(desktop_logname_entry.str),
+		&char(desktop_shell_entry.str), &char(desktop_runtime_entry.str), &char(desktop_config_entry.str), &char(desktop_cache_entry.str), &char(desktop_data_entry.str), &char(desktop_state_entry.str), c'LD_LIBRARY_PATH=/usr/lib', c'LIBGL_DRIVERS_PATH=/usr/lib/dri',
 		c'EGL_PLATFORM=surfaceless', c'SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt',
 		// jemalloc's background thread never makes progress here. Native
 		// Blender links libjemalloc directly, and with the thread enabled the
@@ -1168,8 +1431,25 @@ fn desktop_spawn_native_surface(path string, first_argument string, second_argum
 // Start the native Xvfb/Wine bridge with a private input pipe. The application
 // process retains only the write end; the host receives it as stdin and owns
 // every X11 and translated Wine child for the lifetime of the Vinix window.
+fn desktop_hosted_x11_root() ?string {
+	uid := u32(C.geteuid())
+	fd := x11auth.host_root(c'/', uid, 0, true)
+	if fd < 0 { return none }
+	C.close(fd)
+	return if uid == 0 { '/run/vinix-hosted-x11'.clone() } else { '/run/user/${uid}/vinix-hosted-x11' }
+}
+
 fn desktop_spawn_wine_host(directory string, width int, height int, command string, fill_surface bool, game_input bool, obs_capture bool) ?SpawnedWineHost {
-	host := '/usr/bin/vinix-wine-host'
+	return desktop_spawn_x11_command(directory, width, height, command, []string{}, false, fill_surface, game_input, obs_capture)
+}
+
+// Arguments are an execve vector all the way through the host. Package IDs and
+// documents never pass through a shell, command string or wrapper executable.
+fn desktop_spawn_x11_command(directory string, width int, height int, command string, arguments []string, literal bool, fill_surface bool, game_input bool, obs_capture bool) ?SpawnedWineHost {
+	return desktop_spawn_x11_program('/usr/bin/vinix-wine-host', directory, width, height, command, arguments, literal, fill_surface, game_input, obs_capture)
+}
+
+fn desktop_spawn_x11_program(host string, directory string, width int, height int, command string, arguments []string, literal bool, fill_surface bool, game_input bool, obs_capture bool) ?SpawnedWineHost {
 	if C.access(&char(host.str), C.X_OK) != 0 || C.access(&char(command.str), C.X_OK) != 0 {
 		return none
 	}
@@ -1179,19 +1459,44 @@ fn desktop_spawn_wine_host(directory string, width int, height int, command stri
 	}
 	desktop_set_cloexec(input[0], true)
 	desktop_set_cloexec(input[1], true)
+	// Diagnostics may be unavailable without preventing the window from opening.
+	mut report := [i32(-1), -1]!
+	if C.pipe(&report[0]) == 0 {
+		if !desktop_set_cloexec(report[0], true) || !desktop_set_cloexec(report[1], true)
+			|| !desktop_set_nonblocking(report[0], true) || !desktop_set_nonblocking(report[1], true) {
+			C.close(report[0])
+			C.close(report[1])
+			report = [i32(-1), -1]!
+		}
+	}
+	report_entry := 'VINIX_X11_STATUS_FD=${report[1]}'
+	defer { unsafe { report_entry.free() } }
+	mut health := [i32(-1), -1]!
+	if C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, unsafe { &health[0] }) == 0 {
+		if !desktop_set_cloexec(health[0], true) || !desktop_set_cloexec(health[1], true)
+			|| !desktop_set_nonblocking(health[0], true) || !desktop_set_nonblocking(health[1], true) {
+			C.close(health[0])
+			C.close(health[1])
+			health = [i32(-1), -1]!
+		}
+	}
+	health_entry := 'VINIX_X11_HEALTH_FD=${health[1]}'
+	defer { unsafe { health_entry.free() } }
 
-	display_name := ':${C.getpid()}'
+	display_name := ':${1000 + C.getpid() % 60000}'
 	geometry := '${width}x${height}x24'
 	// Beside the surface directory rather than inside it: the host makes that
 	// directory itself, after this log has to be open.
 	log_path := '${directory}.log'
-	mut argv := [&char(host.str), &char(display_name.str), &char(directory.str), &char(geometry.str),
-		&char(command.str)]
-	if obs_capture {
+	mut argv := [&char(host.str), &char(display_name.str), &char(directory.str), &char(geometry.str)]
+	if literal { argv << c'--package' }
+	argv << &char(command.str)
+	for argument in arguments { argv << &char(argument.str) }
+	if !literal && obs_capture {
 		argv << c'--obs'
-	} else if fill_surface {
+	} else if !literal && fill_surface {
 		argv << c'--fill'
-	} else if game_input {
+	} else if !literal && game_input {
 		argv << c'--game-input'
 	}
 	argv << &char(unsafe { nil })
@@ -1205,9 +1510,14 @@ fn desktop_spawn_wine_host(directory string, width int, height int, command stri
 			roblox_split_env.free()
 		}
 	}
-	mut envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=dumb', c'USER=root', c'LOGNAME=root',
-		c'SHELL=/bin/zsh', c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules',
+	mut envp := [&char(path_entry.str), &char(home_entry.str), c'TERM=dumb', &char(desktop_user_entry.str), &char(desktop_logname_entry.str),
+		&char(desktop_shell_entry.str), &char(desktop_runtime_entry.str), &char(desktop_config_entry.str), &char(desktop_cache_entry.str), &char(desktop_data_entry.str), &char(desktop_state_entry.str), c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules',
 		c'LIBGL_DRIVERS_PATH=/usr/lib/xorg/modules/dri:/usr/lib/dri']
+	if report[1] >= 0 { envp << &char(report_entry.str) }
+	if health[1] >= 0 {
+		envp << &char(health_entry.str)
+		envp << c'VINIX_X11_CLIENT_PING=1'
+	}
 	if roblox_apk_env.len > 0 {
 		envp << &char(roblox_apk_env.str)
 	}
@@ -1220,11 +1530,14 @@ fn desktop_spawn_wine_host(directory string, width int, height int, command stri
 	if pid < 0 {
 		C.close(input[0])
 		C.close(input[1])
+		if report[0] >= 0 { C.close(report[0]); C.close(report[1]) }
+		if health[0] >= 0 { C.close(health[0]); C.close(health[1]) }
 		unsafe {
 			display_name.free()
 			geometry.free()
 			log_path.free()
 			path_entry.free()
+			home_entry.free()
 			argv.free()
 			envp.free()
 		}
@@ -1234,11 +1547,22 @@ fn desktop_spawn_wine_host(directory string, width int, height int, command stri
 		C.dup2(input[0], C.STDIN_FILENO)
 		C.close(input[0])
 		C.close(input[1])
+		if report[0] >= 0 {
+			C.close(report[0])
+			desktop_set_cloexec(report[1], false)
+		}
+		if health[0] >= 0 {
+			C.close(health[0])
+			desktop_set_cloexec(health[1], false)
+		}
 		// A hosted application's diagnostics belong in a file beside its
 		// framebuffer, not on the system console: the desktop owns the screen
 		// the console writes to, and a browser is talkative enough that
 		// rendering its warnings as console text costs more than running it.
-		log_fd := desktop_create_truncated(log_path)
+		// The parent was validated before this fresh launch. Never follow or
+		// truncate a previous diagnostic file, even inside the private parent.
+		log_fd := C.open(&char(log_path.str), C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW | C.O_CLOEXEC, 0o600)
+		if log_fd < 0 { C._exit(126) }
 		if log_fd >= 0 {
 			C.dup2(log_fd, C.STDOUT_FILENO)
 			C.dup2(log_fd, C.STDERR_FILENO)
@@ -1250,17 +1574,22 @@ fn desktop_spawn_wine_host(directory string, width int, height int, command stri
 		C._exit(127)
 	}
 	C.close(input[0])
+	if report[1] >= 0 { C.close(report[1]) }
+	if health[1] >= 0 { C.close(health[1]) }
 	unsafe {
 		display_name.free()
 		geometry.free()
 		log_path.free()
 		path_entry.free()
+		home_entry.free()
 		argv.free()
 		envp.free()
 	}
 	return SpawnedWineHost{
 		pid: pid
 		input: int(input[1])
+		status: int(report[0])
+		health: int(health[0])
 	}
 }
 
@@ -1274,7 +1603,7 @@ fn desktop_terminate_child(pid int) int {
 	if pid <= 0 {
 		return -1
 	}
-	mut status := 0
+	mut status := i32(0)
 	if C.waitpid(pid, &status, C.WNOHANG) == pid {
 		return status
 	}
@@ -1284,7 +1613,7 @@ fn desktop_terminate_child(pid int) int {
 
 // True once the child has exited, so the terminal can say so.
 fn desktop_child_exited(pid int) bool {
-	mut status := 0
+	mut status := i32(0)
 	return C.waitpid(pid, &status, C.WNOHANG) == pid
 }
 
@@ -1401,7 +1730,7 @@ fn (mut io PosixDeviceIO) open(path string, writable bool) (int, DeviceError) {
 }
 
 fn (mut io PosixDeviceIO) read(fd int, mut buffer []u8) (int, DeviceError) {
-	count := C.read(fd, buffer.data, usize(buffer.len))
+	count := C.read(fd, buffer.data, uint(buffer.len))
 	if count < 0 {
 		return count, device_errno(C.errno)
 	}
@@ -1409,7 +1738,7 @@ fn (mut io PosixDeviceIO) read(fd int, mut buffer []u8) (int, DeviceError) {
 }
 
 fn (mut io PosixDeviceIO) write(fd int, buffer []u8) (int, DeviceError) {
-	count := C.write(fd, buffer.data, usize(buffer.len))
+	count := C.write(fd, buffer.data, uint(buffer.len))
 	if count < 0 {
 		return count, device_errno(C.errno)
 	}

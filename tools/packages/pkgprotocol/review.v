@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // SDK 1 presentation protocol; no package database or privileged operations.
 module pkgprotocol
 
@@ -102,11 +103,11 @@ fn review_action_valid(row &ReviewPackage, operation string) bool {
 }
 
 pub fn (review &Review) validate() ! {
-	if review.format !in [1, 2]! || review.operation !in ['install', 'remove', 'upgrade', 'deploy', 'repair', 'rollback', 'mirror']
+	if review.format !in [1, 2]! || review.operation !in ['install', 'remove', 'upgrade', 'deploy', 'deploy-add', 'repair', 'rollback', 'mirror']
 		|| review.architecture !in ['aarch64', 'x86_64'] || !digest(review.fingerprint)
 		|| review.rows.len > 8192 || review.names.len > 4096 || review.requested.len > 4096
 		|| review.names.any(!identifier(it)) || review.requested.any(!identifier(it))
-		|| (review.operation in ['install', 'remove', 'mirror'] && review.names.len == 0)
+		|| (review.operation in ['install', 'remove', 'deploy-add', 'mirror'] && review.names.len == 0)
 		|| (review.operation in ['upgrade', 'repair', 'rollback'] && review.names.len != 0)
 		|| (review.operation == 'rollback' && review.target_generation == 0)
 		|| (review.operation != 'rollback' && review.target_generation != 0) {
@@ -157,8 +158,7 @@ fn close_review_package(row ReviewPackage) {
 	}
 }
 
-// Decoded responses own their strings. UI reload/cancel/close retires all of them.
-pub fn (mut review Review) close() {
+fn close_review(review Review) {
 	unsafe {
 		review.operation.free()
 		for name in review.names { name.free() }
@@ -170,5 +170,10 @@ pub fn (mut review Review) close() {
 		for row in review.rows { close_review_package(row) }
 		(&array(&review.rows)).free()
 	}
+}
+
+// Decoded responses own their strings. UI reload/cancel/close retires all of them.
+pub fn (mut review Review) close() {
+	close_review(review)
 	review = Review{}
 }

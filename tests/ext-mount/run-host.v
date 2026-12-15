@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import os
@@ -39,7 +40,8 @@ fn main() {
 
 fn check() ! {
 	root := os.real_path(@DIR + '/../..')
-	work := os.join_path(os.temp_dir(), 'vinix-ext-host-' + os.getpid().str())
+	work := os.join_path(os.getenv_opt('TMPDIR') or { os.temp_dir() }, 'vinix-ext-host-' +
+		os.getpid().str())
 	os.mkdir(work)!
 	defer { os.rmdir_all(work) or {} }
 	write(work, 'v.mod', "Module { name: 'ext_mount_tests' }\n")!
@@ -55,18 +57,21 @@ fn check() ! {
 	boundary := fixture.index('\nfn test_') or { return error('Missing sparse tests') }
 	write(work, 'ext2/model.v', fixture[..boundary])!
 	write(work, 'ext2/sparse_test.v', 'module ext2\n' + fixture[boundary..])!
-	for name in ['blocks.v', 'layout.v', 'extents.v'] {
+	for name in ['bitmap.v', 'blocks.v', 'layout.v', 'extents.v'] {
 		write(work, 'ext2/' + name, os.read_file(root + '/kernel/fs/ext2/' + name)!)!
 	}
 	start := source.index('fn (inode &EXT2Inode) fast_symlink_target(') or { return error('Missing inode I/O') }
 	end := source.index('fn (mut inode EXT2Inode) free_entry(') or { return error('Missing inode I/O end') }
-	mut io := 'module ext2\nimport stat\nimport memory\nimport errno\nimport lib\nfn C.__builtin_alloca(usize) voidptr\n' + source[start..end]
+	mut io := 'module ext2\nimport stat\nimport memory\nimport errno\nimport lib\nfn C.__builtin_alloca(uint) voidptr\n' + source[start..end]
 	io += '\n@[packed]\n' + declaration(source, 'struct EXT2BlockGroupDescriptor ')!
 	io += '\n' + declaration(source, 'fn (mut bgd EXT2BlockGroupDescriptor) read_entry(')!
 	io += '\n' + declaration(source, 'fn (mut inode EXT2Inode) read_entry(')!
+	// The in-memory model has no separate cache to bypass.
+	io += '\nfn (mut filesystem EXT2Filesystem) raw_device_read_through(buf voidptr, loc u64, count u64) ?i64 {\n\treturn filesystem.raw_device_read(buf, loc, count)\n}\n'
 	write(work, 'ext2/io.v', io)!
 	cache := os.read_file(root + '/kernel/fs/ext2/pagecache.v')!
 	write(work, 'ext2/large.v', 'module ext2\n' + declaration(cache, 'fn (mut filesystem EXT2Filesystem) enable_large_files(')!)!
+	write(work, 'ext2/bitmap_test.v', os.read_file(root + '/tests/ext-mount/bitmap_test.v')!)!
 	write(work, 'ext2/mount_test.v', os.read_file(root + '/tests/ext-mount/mount_test.v')!)!
 	write(work, 'partition/geometry.v', os.read_file(root + '/kernel/block/partition/geometry.v')!)!
 	write(work, 'partition/geometry_test.v', os.read_file(root + '/tests/ext-mount/partition_test.v')!)!

@@ -15,9 +15,11 @@
 // can actually draw.
 module main
 
+import encoding.utf8
 import math.bits
-import ui2
+import ui
 import os
+import desktop.diagnosticlog
 import desktop.sessioncore
 
 const app_protocol_magic = u32(0x56415050) // VAPP
@@ -59,7 +61,26 @@ const app_features = app_feature_toolbar | app_feature_close_guard | app_feature
 // taken to have none.
 const app_extended_luna = u32(1) // the Windows XP theme
 const app_extended_taskbar_visibility = u32(2)
-const app_extended = app_extended_luna | app_extended_taskbar_visibility
+const app_extended_client_frame = u32(4)
+// Borderless native toolbar buttons and the builtin:toolbar_* line glyphs.
+const app_extended_toolbar_glyphs = u32(8)
+// The pointer speed, above the performance profile in the same field.
+const app_extended_pointer_speed = u32(16)
+// The shared controls (controls.v): edged native push buttons with hover and
+// press states, segmented choices, and the rest of the builtin:toolbar_* set.
+const app_extended_controls = u32(32)
+// Black and the wallpaper colours that came with it (settings_model.v).
+const app_extended_wallpapers = u32(64)
+// The icons of Settings' categories.
+const app_extended_settings_icons = u32(128)
+// What the desktop draws with, above the pointer speed in the same field.
+const app_extended_renderer = u32(256)
+const app_extended_window_title = u32(512)
+// The hosted client accepts a Kitty key record and its legacy text fallback.
+const app_extended_physical_keys = u32(1024)
+const app_extended_battery_history = u32(2048)
+const app_extended_files_sidebar_icons = u32(4096)
+const app_extended = app_extended_luna | app_extended_taskbar_visibility | app_extended_client_frame | app_extended_toolbar_glyphs | app_extended_pointer_speed | app_extended_controls | app_extended_wallpapers | app_extended_settings_icons | app_extended_renderer | app_extended_window_title | app_extended_battery_history | app_extended_files_sidebar_icons
 const app_extended_option = '--app-extended='
 const app_extended_mark = [u8(`V`), `E`, `X`, `T`]!
 
@@ -83,6 +104,20 @@ fn app_hello_extended(payload []u8) u32 {
 		}
 	}
 	return u32(payload[4]) | (u32(payload[5]) << 8) | (u32(payload[6]) << 16) | (u32(payload[7]) << 24)
+}
+
+// A length-prefixed UTF-8 title follows the client-frame word in the hello.
+fn app_hello_window_title(payload []u8) string {
+	if payload.len < 16 || app_hello_extended(payload) & app_extended_window_title == 0 {
+		return ''
+	}
+	mut reader := WireReader{ data: payload, index: 12 }
+	length := reader.take_u32() or { return '' }
+	if length == 0 || length > window_title_max_bytes || length > u32(payload.len - reader.index) {
+		return ''
+	}
+	title := unsafe { tos(&payload[reader.index], int(length)) }
+	return if window_title_valid(title) && utf8.validate_str(title) { title.clone() } else { '' }
 }
 
 // Header byte 7 was reserved and zero in version 10. Bit 0 now requests a
@@ -147,6 +182,7 @@ enum AppCommand as u8 {
 	prepare_close
 	desktop_service_reply
 	rich_paste
+	physical_key
 }
 
 struct AppPointerPayload {
@@ -172,6 +208,8 @@ struct AppProcessOptions {
 struct AppWireState {
 	settings        Settings
 	requested_scale int = desktop_scale_100
+	// Settings asks the desktop to start again, to draw with what it chose.
+	restart_desktop bool
 	capture_request CaptureRequest
 	capture_report  CaptureReport
 }
@@ -298,6 +336,43 @@ fn wire_taskbar_valid(value int) bool {
 		&& (value & ~(wire_taskbar_mode_mask | wire_taskbar_overview | wire_taskbar_workspaces)) == 0
 }
 
+// The pointer speed travels above the performance profile, as the glass colour
+// does above the theme. The default speed is sent as nothing there, which is
+// also what a peer built before the speed says. A peer that does not know it
+// is told the default, so it gets the profile alone, all it accepts, and
+// app_state_from_peer keeps the speed its answer cannot carry.
+const wire_power_profile_mask = 0xff
+const wire_pointer_speed_shift = 8
+const wire_pointer_speed_mask = 0xfff
+// Above both, what the desktop draws with, and the one request Settings makes
+// of it there: to start again.
+const wire_renderer_shift = 20
+const wire_renderer_mask = 7
+const wire_restart_desktop = 1 << 23
+
+fn wire_power(settings Settings) int {
+	speed := if settings.pointer_speed == pointer_speed_default { 0 } else { settings.pointer_speed }
+	return int(settings.power_profile) | (speed << wire_pointer_speed_shift) | (int(settings.renderer) << wire_renderer_shift)
+}
+
+fn wire_pointer_speed(value int) int {
+	return (value >> wire_pointer_speed_shift) & wire_pointer_speed_mask
+}
+
+fn wire_renderer(value int) int {
+	return (value >> wire_renderer_shift) & wire_renderer_mask
+}
+
+fn wire_power_valid(value int) bool {
+	profile := value & wire_power_profile_mask
+	speed := wire_pointer_speed(value)
+	return value >= 0 && profile <= int(PowerProfile.power_saver)
+		&& (speed == 0 || pointer_speed_offered(speed))
+		&& wire_renderer(value) <= int(Renderer.software)
+		&& (value & ~(wire_restart_desktop | (wire_renderer_mask << wire_renderer_shift)
+		| (wire_pointer_speed_mask << wire_pointer_speed_shift) | wire_power_profile_mask)) == 0
+}
+
 fn wire_theme(settings Settings) int {
 	return int(settings.theme) | (settings.glass_color << wire_theme_glass_shift)
 }
@@ -321,8 +396,10 @@ fn app_theme_hidden(theme ThemeKind, peer_features u8, peer_extended u32) bool {
 fn app_state_for_peer(state AppWireState, peer_features u8, peer_extended u32) AppWireState {
 	glass := peer_features & app_feature_glass != 0
 	taskbar := peer_extended & app_extended_taskbar_visibility != 0
+	pointer := peer_extended & app_extended_pointer_speed != 0
+	renderer := peer_extended & app_extended_renderer != 0
 	hidden := app_theme_hidden(state.settings.theme, peer_features, peer_extended)
-	if glass && !hidden && taskbar {
+	if glass && !hidden && taskbar && pointer && renderer {
 		return state
 	}
 	return AppWireState{
@@ -333,6 +410,8 @@ fn app_state_for_peer(state AppWireState, peer_features u8, peer_extended u32) A
 			glass_color: if glass { state.settings.glass_color } else { 0 }
 			taskbar_show_overview: taskbar && state.settings.taskbar_show_overview
 			taskbar_show_workspaces: taskbar && state.settings.taskbar_show_workspaces
+			pointer_speed: if pointer { state.settings.pointer_speed } else { pointer_speed_default }
+			renderer: if renderer { state.settings.renderer } else { Renderer.automatic }
 		}
 	}
 }
@@ -342,8 +421,10 @@ fn app_state_for_peer(state AppWireState, peer_features u8, peer_extended u32) A
 fn app_state_from_peer(state AppWireState, peer_features u8, peer_extended u32, current Settings) AppWireState {
 	glass := peer_features & app_feature_glass != 0
 	taskbar := peer_extended & app_extended_taskbar_visibility != 0
+	pointer := peer_extended & app_extended_pointer_speed != 0
+	renderer := peer_extended & app_extended_renderer != 0
 	hidden := app_theme_hidden(current.theme, peer_features, peer_extended)
-	if glass && !hidden && taskbar {
+	if glass && !hidden && taskbar && pointer && renderer {
 		return state
 	}
 	return AppWireState{
@@ -358,6 +439,8 @@ fn app_state_from_peer(state AppWireState, peer_features u8, peer_extended u32, 
 			glass_color: if glass { state.settings.glass_color } else { current.glass_color }
 			taskbar_show_overview: if taskbar { state.settings.taskbar_show_overview } else { current.taskbar_show_overview }
 			taskbar_show_workspaces: if taskbar { state.settings.taskbar_show_workspaces } else { current.taskbar_show_workspaces }
+			pointer_speed: if pointer { state.settings.pointer_speed } else { current.pointer_speed }
+			renderer: if renderer { state.settings.renderer } else { current.renderer }
 		}
 	}
 }
@@ -378,7 +461,7 @@ fn wire_put_state(mut out []u8, state AppWireState) {
 	wire_put_i32(mut out, state.settings.display_off_minutes)
 	wire_put_i32(mut out, state.settings.sleep_minutes)
 	wire_put_i32(mut out, int(state.settings.lid_action))
-	wire_put_i32(mut out, int(state.settings.power_profile))
+	wire_put_i32(mut out, wire_power(state.settings) | (if state.restart_desktop { wire_restart_desktop } else { 0 }))
 	wire_put_i32(mut out, state.requested_scale)
 	wire_put_u32(mut out, state.capture_request.sequence)
 	wire_put_i32(mut out, int(state.capture_request.command))
@@ -442,8 +525,7 @@ fn wire_take_state_flags(mut reader WireReader, state_flags u8) !AppWireState {
 		|| language < 0 || language >= desktop_languages.len
 		|| !idle_timeouts_valid(display_off_minutes, sleep_minutes)
 		|| lid_action < int(LidAction.suspend) || lid_action > int(LidAction.ignore)
-		|| power_profile < int(PowerProfile.automatic)
-		|| power_profile > int(PowerProfile.power_saver)
+		|| !wire_power_valid(power_profile)
 		|| !desktop_scale_valid(requested_scale)
 		|| capture_command < int(CaptureCommand.none_)
 		|| capture_command > int(CaptureCommand.stop) || capture_delay < 0
@@ -474,8 +556,15 @@ fn wire_take_state_flags(mut reader WireReader, state_flags u8) !AppWireState {
 			display_off_minutes: display_off_minutes
 			sleep_minutes:       sleep_minutes
 			lid_action:          unsafe { LidAction(lid_action) }
-			power_profile:       unsafe { PowerProfile(power_profile) }
+			power_profile:       unsafe { PowerProfile(power_profile & wire_power_profile_mask) }
+			pointer_speed:       if wire_pointer_speed(power_profile) == 0 {
+				pointer_speed_default
+			} else {
+				wire_pointer_speed(power_profile)
+			}
+			renderer:            unsafe { Renderer(wire_renderer(power_profile)) }
 		}
+		restart_desktop: power_profile & wire_restart_desktop != 0
 		requested_scale: requested_scale
 		capture_request: CaptureRequest{
 			sequence: capture_sequence
@@ -501,7 +590,7 @@ fn wire_take_state_flags(mut reader WireReader, state_flags u8) !AppWireState {
 // Keep every portable control field on the wire: slider values, switch state,
 // dropdown choices and text-input metadata all have to survive the process
 // boundary for the framebuffer backend to behave like the native backends.
-fn encode_app_element(element ui2.Element, mut out []u8) ! {
+fn encode_app_element(element ui.Element, mut out []u8) ! {
 	if out.len > app_protocol_max_payload {
 		return error('application tree is too large')
 	}
@@ -585,6 +674,12 @@ fn encode_app_element(element ui2.Element, mut out []u8) ! {
 	if element.focused {
 		style_flags |= 1 << 16
 	}
+	// The compositor uses these roles to keep selected choices accented.
+	if element.accessibility_role == 'radio' {
+		style_flags |= 1 << 17
+	} else if element.accessibility_role == 'checkbox' {
+		style_flags |= 1 << 18
+	}
 	wire_put_u32(mut out, style_flags)
 	wire_put_f64(mut out, element.frame.x)
 	wire_put_f64(mut out, element.frame.y)
@@ -652,7 +747,7 @@ fn encode_app_element(element ui2.Element, mut out []u8) ! {
 	}
 }
 
-fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
+fn decode_app_element(mut reader WireReader, depth int) !ui.Element {
 	if depth > app_protocol_max_depth || reader.elements >= app_protocol_max_elements {
 		return error('application tree exceeds protocol limits')
 	}
@@ -664,13 +759,13 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 	reader.take_u8()!
 	reader.take_u8()!
 	style_flags := reader.take_u32()!
-	if kind_value < int(ui2.Kind.screen) || kind_value > int(ui2.Kind.toggle_button)
-		|| align_value < int(ui2.Align.left) || align_value > int(ui2.Align.right)
-		|| orientation_value < int(ui2.Orientation.horizontal)
-		|| orientation_value > int(ui2.Orientation.vertical) {
+	if kind_value < int(ui.Kind.screen) || kind_value > int(ui.Kind.toggle_button)
+		|| align_value < int(ui.Align.left) || align_value > int(ui.Align.right)
+		|| orientation_value < int(ui.Orientation.horizontal)
+		|| orientation_value > int(ui.Orientation.vertical) {
 		return error('invalid application element')
 	}
-	frame := ui2.rect(reader.take_f64()!, reader.take_f64()!, reader.take_f64()!, reader.take_f64()!)
+	frame := ui.rect(reader.take_f64()!, reader.take_f64()!, reader.take_f64()!, reader.take_f64()!)
 	box_bg := reader.take_u32()!
 	box_radius := reader.take_f64()!
 	box_border_color := reader.take_u32()!
@@ -726,9 +821,9 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 	if menu_count < 0 || menu_count > app_protocol_max_elements {
 		return error('invalid application menu count')
 	}
-	mut menu := []ui2.MenuEntry{cap: menu_count}
+	mut menu := []ui.MenuEntry{cap: menu_count}
 	for _ in 0 .. menu_count {
-		menu << ui2.MenuEntry{
+		menu << ui.MenuEntry{
 			id:    reader.take_string()!
 			title: reader.take_string()!
 		}
@@ -737,12 +832,12 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 	if child_count < 0 || child_count > app_protocol_max_elements - reader.elements {
 		return error('invalid application child count')
 	}
-	mut children := []ui2.Element{cap: child_count}
+	mut children := []ui.Element{cap: child_count}
 	for _ in 0 .. child_count {
 		children << decode_app_element(mut reader, depth + 1)!
 	}
-	return ui2.Element{
-		kind:                      unsafe { ui2.Kind(kind_value) }
+	return ui.Element{
+		kind:                      unsafe { ui.Kind(kind_value) }
 		id:                        id
 		action_id:                 action_id
 		submit_id:                 submit_id
@@ -753,7 +848,7 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 		placeholder:               placeholder
 		cursor:                    cursor
 		frame:                     frame
-		box:                       ui2.BoxStyle{
+		box:                       ui.BoxStyle{
 			bg:            box_bg
 			radius:        box_radius
 			transparent:   flags & 1 != 0
@@ -763,7 +858,7 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 			border_right:  box_border_right
 			border_bottom: box_border_bottom
 		}
-		text_style:                ui2.TextStyle{
+		text_style:                ui.TextStyle{
 			color:              text_color
 			background_color:   text_background
 			size:               text_size
@@ -774,7 +869,7 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 			underline:          style_flags & (1 << 3) != 0
 			strikethrough:      style_flags & (1 << 4) != 0
 			outline:            style_flags & (1 << 5) != 0
-			align:              unsafe { ui2.Align(align_value) }
+			align:              unsafe { ui.Align(align_value) }
 			vertical_align:     vertical_align
 			link:               link
 			head_indent:        text_head_indent
@@ -799,7 +894,14 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 		toggle_allow_no_selection: style_flags & (1 << 14) != 0
 		autocorrect:               style_flags & (1 << 15) != 0
 		focused:                   style_flags & (1 << 16) != 0
-		text_selection:            ui2.TextSelection{
+		accessibility_role:        if style_flags & (1 << 17) != 0 {
+			'radio'
+		} else if style_flags & (1 << 18) != 0 {
+			'checkbox'
+		} else {
+			''
+		}
+		text_selection:            ui.TextSelection{
 			anchor: selection_anchor
 			caret:  selection_caret
 		}
@@ -809,28 +911,28 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 		min_value:                 min_value
 		max_value:                 max_value
 		step:                      step
-		orientation:               unsafe { ui2.Orientation(orientation_value) }
+		orientation:               unsafe { ui.Orientation(orientation_value) }
 		padding:                   padding
-		slider_style:              ui2.SliderStyle{
+		slider_style:              ui.SliderStyle{
 			track_color:       slider_track_color
 			value_track_color: slider_value_track_color
 			thumb_color:       slider_thumb_color
 			track_width:       slider_track_width
 			thumb_size:        slider_thumb_size
 		}
-		switch_style:              ui2.SwitchStyle{
+		switch_style:              ui.SwitchStyle{
 			inactive_track_color: switch_inactive_track_color
 			active_track_color:   switch_active_track_color
 			thumb_color:          switch_thumb_color
 			disabled_track_color: switch_disabled_track_color
 			disabled_thumb_color: switch_disabled_thumb_color
 		}
-		toggle_down_box:           ui2.BoxStyle{
+		toggle_down_box:           ui.BoxStyle{
 			bg:           toggle_down_bg
 			radius:       toggle_down_radius
 			border_color: toggle_down_border_color
 		}
-		toggle_down_text_style:    ui2.TextStyle{
+		toggle_down_text_style:    ui.TextStyle{
 			color:            toggle_down_text_color
 			background_color: toggle_down_text_background
 			size:             toggle_down_text_size
@@ -841,7 +943,7 @@ fn decode_app_element(mut reader WireReader, depth int) !ui2.Element {
 	}
 }
 
-fn decode_app_tree(payload []u8) !ui2.Element {
+fn decode_app_tree(payload []u8) !ui.Element {
 	mut reader := &WireReader{ data: payload }
 	defer { unsafe { free(reader) } }
 	tree := decode_app_element(mut reader, 0)!
@@ -906,6 +1008,7 @@ fn app_current_state(desktop &Desktop) AppWireState {
 	return AppWireState{
 		settings:        desktop.settings
 		requested_scale: desktop_requested_scale()
+		restart_desktop: desktop.restart_requested
 		capture_request: desktop.capture.request
 		capture_report:  desktop.capture.report
 	}
@@ -931,6 +1034,11 @@ fn apply_app_state(mut desktop Desktop, state AppWireState) {
 		|| desktop.settings.glass_color != state.settings.glass_color
 	desktop.settings = state.settings
 	desktop.accept_capture_request(state.capture_request)
+	if state.restart_desktop {
+		// The settings just taken are saved before the loop ends.
+		desktop.power = .reload_desktop
+		desktop.running = false
+	}
 	if taskbar_changed {
 		desktop.close_taskbar_preview()
 		desktop.hide_tooltip()
@@ -959,10 +1067,15 @@ fn apply_app_state(mut desktop Desktop, state AppWireState) {
 }
 
 fn send_app_request(fd int, command AppCommand, width int, height int, state AppWireState, payload string) bool {
+	return send_app_request_bounded(fd, command, width, height, state, payload, app_response_timeout_ms) == .complete
+}
+
+fn send_app_request_bounded(fd int, command AppCommand, width int, height int, state AppWireState, payload string, timeout_ms int) AppPipeTransfer {
 	if payload.len > app_protocol_max_payload {
-		return false
+		return .failed
 	}
 	mut header := []u8{cap: app_request_header_size}
+	defer { unsafe { header.free() } }
 	wire_put_u32(mut header, app_protocol_magic)
 	wire_put_u8(mut header, app_protocol_version)
 	wire_put_u8(mut header, u8(command))
@@ -972,11 +1085,10 @@ fn send_app_request(fd int, command AppCommand, width int, height int, state App
 	wire_put_i32(mut header, height)
 	wire_put_state(mut header, state)
 	wire_put_u32(mut header, u32(payload.len))
-	ok := header.len == app_request_header_size
-		&& desktop_write_all(fd, header.data, u64(header.len))
-		&& (payload.len == 0 || desktop_write_all(fd, payload.str, u64(payload.len)))
-	unsafe { header.free() }
-	return ok
+	if header.len != app_request_header_size { return .failed }
+	result := desktop_app_pipe_transfer(fd, header.data, u64(header.len), timeout_ms, true)
+	if result != .complete || payload.len == 0 { return result }
+	return desktop_app_pipe_transfer(fd, payload.str, u64(payload.len), timeout_ms, true)
 }
 
 fn receive_app_request(fd int) !(AppCommand, int, int, AppWireState, string) {
@@ -1043,9 +1155,9 @@ fn send_app_error(fd int, state AppWireState, message string) bool {
 	return written
 }
 
-fn app_response_ready(fd int, timeout_ms int) bool {
+fn app_response_ready(fd int, timeout_ms int) AppPipeTransfer {
 	if fd < 0 || timeout_ms < 0 {
-		return false
+		return .failed
 	}
 	mut descriptor := C.pollfd{
 		fd:     fd
@@ -1085,19 +1197,33 @@ fn app_response_ready(fd int, timeout_ms int) bool {
 				continue
 			}
 		}
-		return ready > 0
-			&& descriptor.revents & i16(C.POLLIN | C.POLLHUP | C.POLLERR) != 0
+		if ready == 0 { return .timed_out }
+		if ready > 0 && descriptor.revents & i16(C.POLLIN | C.POLLHUP | C.POLLERR) != 0 {
+			return .complete
+		}
+		return .failed
 	}
 }
 
+fn app_transfer_error(result AppPipeTransfer, message string) IError {
+	if result == .timed_out { return error_with_code(message, C.ETIMEDOUT) }
+	return error(message)
+}
+
 fn receive_app_response_with_timeout(fd int, timeout_ms int) !AppReply {
-	if !app_response_ready(fd, timeout_ms) {
-		return error('application response timed out')
+	ready := app_response_ready(fd, timeout_ms)
+	if ready != .complete {
+		return app_transfer_error(ready, if ready == .timed_out {
+			'application response timed out'
+		} else {
+			'cannot wait for application response'
+		})
 	}
 	mut header := []u8{len: app_response_header_size}
-	if !desktop_read_all_with_timeout(fd, header.data, u64(header.len), timeout_ms) {
-		unsafe { header.free() }
-		return error('application response header timed out or pipe closed')
+	defer { unsafe { header.free() } }
+	transfer := desktop_app_pipe_transfer(fd, header.data, u64(header.len), timeout_ms, false)
+	if transfer != .complete {
+		return app_transfer_error(transfer, 'application response header timed out or pipe closed')
 	}
 	mut reader := &WireReader{ data: header }
 	defer { unsafe { free(reader) } }
@@ -1108,7 +1234,6 @@ fn receive_app_response_with_timeout(fd int, timeout_ms int) !AppReply {
 	state_flags := reader.take_u8()!
 	state := wire_take_state_flags(mut reader, state_flags)!
 	payload_length := int(reader.take_u32()!)
-	unsafe { header.free() }
 	if magic != app_protocol_magic || version != app_protocol_version || status > 1
 		|| state_flags & ~app_state_hide_cursor != 0
 		|| (state_flags != 0 && features & app_feature_capture_cursor == 0)
@@ -1116,9 +1241,12 @@ fn receive_app_response_with_timeout(fd int, timeout_ms int) !AppReply {
 		return error('invalid application response')
 	}
 	mut payload := []u8{len: payload_length}
-	if payload_length > 0 && !desktop_read_all_with_timeout(fd, payload.data, u64(payload_length), timeout_ms) {
-		unsafe { payload.free() }
-		return error('application response payload timed out or pipe closed')
+	if payload_length > 0 {
+		result := desktop_app_pipe_transfer(fd, payload.data, u64(payload_length), timeout_ms, false)
+		if result != .complete {
+			unsafe { payload.free() }
+			return app_transfer_error(result, 'application response payload timed out or pipe closed')
+		}
 	}
 	return AppReply{
 		ok:      status == 0
@@ -1210,12 +1338,18 @@ fn run_app_process(options AppProcessOptions) {
 		desktop_request_scale(state.requested_scale)
 		match command {
 			.build {
+				if options.name == 'vinix-settings' && options.extended & app_extended_battery_history != 0
+					&& payload.len > 0 {
+					if snapshot := decode_battery_snapshot(unsafe { payload.str.vbytes(payload.len) }) {
+						desktop_battery_cache.use_snapshot(snapshot)
+					}
+				}
 				// Each application process owns its own frame-array pool. Make the
 				// preceding response's slots reusable before constructing this one;
 				// only the compositor's copy was reset previously, so every click
 				// left another set of child-process arrays committed.
 				begin_frame_elements()
-				tree := app.build(ui2.rect(0, 0, f64(width), f64(height))) or {
+				tree := app.build(ui.rect(0, 0, f64(width), f64(height))) or {
 					send_app_error(options.response_fd, app_current_state(desktop), err.msg())
 					free_app_payload(payload)
 					continue
@@ -1306,11 +1440,14 @@ fn run_app_process(options AppProcessOptions) {
 				mut changed := true
 				if pointer.kind == i32(AppPointerPhase.move) {
 					if mut app is PointerMoveApp {
-						changed = app.pointer_moves_matter()
+						mut move_app := PointerMoveApp(app)
+						changed = unsafe { (&move_app).pointer_moves_matter() }
 					}
 				}
 				if mut app is PointerApp {
-					app.pointer_event(unsafe { AppPointerPhase(pointer.kind) }, unsafe { AppPointerButton(pointer.button) }, int(pointer.scroll), int(pointer.x), int(pointer.y), int(pointer.width), int(pointer.height))
+					mut pointer_app := PointerApp(app)
+					mut handler := unsafe { &pointer_app }
+					handler.pointer_event(unsafe { AppPointerPhase(pointer.kind) }, unsafe { AppPointerButton(pointer.button) }, int(pointer.scroll), int(pointer.x), int(pointer.y), int(pointer.width), int(pointer.height))
 				}
 				pointer_payload := [u8(if changed { 1 } else { 0 })]
 				sent := send_app_response(options.response_fd, true, app_current_state(desktop),
@@ -1343,6 +1480,11 @@ fn run_app_process(options AppProcessOptions) {
 					break
 				}
 			}
+			.physical_key {
+				// Only clients advertising app_extended_physical_keys accept this command.
+				free_app_payload(payload)
+				break
+			}
 		}
 		free_app_payload(payload)
 	}
@@ -1355,11 +1497,17 @@ fn run_app_process(options AppProcessOptions) {
 struct RemoteApp {
 mut:
 	title            string
+	process_name     string
 	pid              int
 	request_fd       int
 	response_fd      int
 	polling          bool
 	poll_interval_ms u64
+	// Older Witty builds report only whether the window changed. Keep their
+	// active cadence for a short burst before slowing down a quiet terminal.
+	idle_poll_interval_ms u64
+	quiet_polls          u8
+	poll_visible         bool = true
 	// The application's own estimate, from its last poll reply, of when the
 	// next poll can find something new. Zero means use poll_interval_ms.
 	poll_hint_ms     u64
@@ -1370,6 +1518,8 @@ mut:
 	peer_features    u8
 	// Its app_extended, from its first response.
 	peer_extended u32
+	client_frame bool
+	window_title string
 	desktop_services bool
 	clipboard_copy bool
 	color_sample     ColorMeterReport
@@ -1417,6 +1567,16 @@ fn start_remote_app(factory AppFactory, mut desktop Desktop) !NativeApp {
 // their initial response has a distinct (and deliberately longer) deadline.
 // The returned app uses app_response_timeout_ms for every later transaction.
 fn start_remote_app_with_timeout(factory AppFactory, mut desktop Desktop, timeout_ms int) !NativeApp {
+	// Keep the Terminal identity for shortcuts and session restore. The
+	// multicall terminal still consumes setup and rebuild handoffs.
+	if factory.process_name == 'vinix-terminal' && !os.exists(app_selection_request_path)
+		&& !os.exists(terminal_rebuild_notice_path) && os.is_executable(witty_terminal_path) {
+		return start_remote_app_at_with_timeout(witty_terminal_path, AppFactory{
+			...factory
+			standalone: true
+			poll_interval_ms: 24
+		}, mut desktop, timeout_ms)
+	}
 	// Files Settings has its own app identity but shares Files' installed binary.
 	path := native_app_directory + if factory.process_name == files_settings_process_name {
 		'vinix-files'
@@ -1430,6 +1590,10 @@ fn start_remote_app_with_timeout(factory AppFactory, mut desktop Desktop, timeou
 	unsafe { path.free() }
 	return app
 }
+
+const witty_terminal_path = '/usr/bin/witty'
+const witty_idle_poll_interval_ms = u64(100)
+const quiet_polls_before_idle = u8(4)
 
 /*
 // Kept separate from the installed-path wrapper so the protocol can be
@@ -1447,11 +1611,13 @@ fn start_remote_app_at_with_timeout(path string, factory AppFactory, mut desktop
 	}
 	mut remote := &RemoteApp{
 		title:            factory.title
+		process_name:     factory.process_name
 		pid:              process.pid
 		request_fd:       process.to_child
 		response_fd:      process.from_child
 		polling:          factory.polling
 		poll_interval_ms: factory.poll_interval_ms
+		idle_poll_interval_ms: if path == witty_terminal_path { witty_idle_poll_interval_ms } else { u64(0) }
 		keyboard:         factory.keyboard
 		standalone:       factory.standalone
 		desktop_services: factory.desktop_services
@@ -1461,15 +1627,19 @@ fn start_remote_app_at_with_timeout(path string, factory AppFactory, mut desktop
 		desktop:          desktop
 	}
 	reply := receive_app_response_with_timeout(remote.response_fd, timeout_ms) or {
-		remote.abort_transport()
+		remote.abort_response(err.code(), timeout_ms)
+		unsafe { free(remote) }
 		return error('cannot start ${factory.title}: ${err}')
 	}
 	if !reply.ok {
-		remote.abort_transport()
+		remote.abort_transport(none, 0)
+		unsafe { free(remote) }
 		return app_reply_error(reply)
 	}
 	remote.peer_features = reply.features
 	remote.peer_extended = app_hello_extended(reply.payload)
+	remote.client_frame = app_hello_client_frame(reply.payload)
+	remote.window_title = app_hello_window_title(reply.payload)
 	if reply.payload.cap > 0 {
 		unsafe { reply.payload.free() }
 	}
@@ -1485,6 +1655,10 @@ fn start_remote_app_at_with_timeout(path string, factory AppFactory, mut desktop
 }
 
 fn (mut a RemoteApp) transact(command AppCommand, width int, height int, payload string) !AppReply {
+	return a.transact_with_timeout(command, width, height, payload, app_response_timeout_ms)
+}
+
+fn (mut a RemoteApp) transact_with_timeout(command AppCommand, width int, height int, payload string, timeout_ms int) !AppReply {
 	if a.closed || a.request_fd < 0 || a.response_fd < 0 {
 		return error(if a.failure_reason.len > 0 { a.failure_reason } else { 'application process has exited' })
 	}
@@ -1494,19 +1668,25 @@ fn (mut a RemoteApp) transact(command AppCommand, width int, height int, payload
 		AppWireState{}
 	}
 	started := desktop_monotonic_ms()
-	if !send_app_request(a.request_fd, command, width, height, app_state_for_peer(state, a.peer_features,
-		a.peer_extended), payload) {
-		a.remember_transport_failure('application request pipe closed')
-		a.abort_transport()
+	request := send_app_request_bounded(a.request_fd, command, width, height, app_state_for_peer(state,
+		a.peer_features, a.peer_extended), payload, timeout_ms)
+	if request != .complete {
+		if request == .timed_out {
+			a.remember_transport_failure('application request timed out')
+			a.abort_transport(.application_request_timeout, timeout_ms)
+		} else {
+			a.remember_transport_failure('application request pipe closed')
+			a.abort_transport(none, 0)
+		}
 		return error(a.failure_reason)
 	}
-	reply := receive_app_response(a.response_fd) or {
+	reply := receive_app_response_with_timeout(a.response_fd, timeout_ms) or {
 		finished := desktop_monotonic_ms()
 		if started != ~u64(0) && finished != ~u64(0) && finished >= started {
 			eprintln('vinix-desktop: ${a.title} (pid ${a.pid}) ${command} request failed after ${finished - started} ms')
 		}
 		a.remember_transport_failure(err.msg())
-		a.abort_transport()
+		a.abort_response(err.code(), timeout_ms)
 		return error(a.failure_reason)
 	}
 	if unsafe { a.desktop != nil } {
@@ -1523,7 +1703,7 @@ fn (mut a RemoteApp) remember_transport_failure(reason string) {
 	}
 }
 
-fn (mut a RemoteApp) build(size ui2.Rect) !ui2.Element {
+fn (mut a RemoteApp) build(size ui.Rect) !ui.Element {
 	width := int(size.width)
 	height := int(size.height)
 	state := if unsafe { a.desktop != nil } {
@@ -1540,7 +1720,18 @@ fn (mut a RemoteApp) build(size ui2.Rect) !ui2.Element {
 		return decode_app_tree(a.tree)
 	}
 	a.drop_tree()
-	reply := a.transact(.build, width, height, '')!
+	mut snapshot := []u8{}
+	if a.process_name == 'vinix-settings' && a.peer_extended & app_extended_battery_history != 0
+		&& desktop_battery_cache.history.initialized {
+		snapshot = encode_battery_snapshot(&desktop_battery_cache)
+	}
+	defer {
+		if snapshot.cap > 0 {
+			unsafe { snapshot.free() }
+		}
+	}
+	payload := if snapshot.len > 0 { unsafe { tos(snapshot.data, snapshot.len) } } else { '' }
+	reply := a.transact(.build, width, height, payload)!
 	if !reply.ok {
 		return app_reply_error(reply)
 	}
@@ -1573,6 +1764,10 @@ fn (mut a RemoteApp) drop_tree() {
 // can make it spin or go quiet. A zero cadence is a hosted surface that is
 // polled every frame, and stays so.
 fn (a &RemoteApp) next_poll_interval() u64 {
+	if a.idle_poll_interval_ms > 0 && (!a.poll_visible
+		|| (a.poll_hint_ms == 0 && a.poll_sampled && a.quiet_polls == quiet_polls_before_idle)) {
+		return a.idle_poll_interval_ms
+	}
 	if a.poll_interval_ms == 0 || a.poll_hint_ms == 0 {
 		return a.poll_interval_ms
 	}
@@ -1587,6 +1782,21 @@ fn (a &RemoteApp) next_poll_interval() u64 {
 }
 
 const remote_poll_hint_max_ms = u64(2000)
+
+fn (mut a RemoteApp) set_poll_visible(visible bool) {
+	if visible && !a.poll_visible {
+		a.poll_sampled = false
+	}
+	a.poll_visible = visible
+}
+
+fn (mut a RemoteApp) record_poll_activity(changed bool) {
+	if changed || a.poll_hint_ms != 0 {
+		a.quiet_polls = 0
+	} else if a.quiet_polls < quiet_polls_before_idle {
+		a.quiet_polls++
+	}
+}
 
 fn (mut a RemoteApp) handle(event_id string) ! {
 	a.tree_stale = true
@@ -1606,11 +1816,19 @@ fn (mut a RemoteApp) handle(event_id string) ! {
 }
 
 fn (mut a RemoteApp) key_input(text string) {
+	a.send_key_input(.key_input, text)
+}
+
+fn (a &RemoteApp) wants_physical_keys() bool {
+	return a.keyboard && !a.closed && a.peer_extended & app_extended_physical_keys != 0
+}
+
+fn (mut a RemoteApp) send_key_input(command AppCommand, text string) {
 	if !a.keyboard {
 		return
 	}
 	a.tree_stale = true
-	reply := a.transact(.key_input, 0, 0, text) or { return }
+	reply := a.transact(command, 0, 0, text) or { return }
 	if reply.ok && (a.desktop_services || a.clipboard_copy) && reply.payload.len > 0 {
 		a.handle_native_operation(unsafe { tos(reply.payload.data, reply.payload.len) })
 	}
@@ -1686,6 +1904,9 @@ fn (mut a RemoteApp) poll() bool {
 	if !remote_app_poll_due(a.next_poll_interval(), a.poll_sampled, a.last_poll_ms, now) {
 		return false
 	}
+	if !a.poll_sampled {
+		a.quiet_polls = 0
+	}
 	reply := a.transact(.poll, 0, 0, '') or {
 		a.tree_stale = true
 		return true
@@ -1719,10 +1940,16 @@ fn (mut a RemoteApp) poll() bool {
 	} else {
 		0
 	}
+	if a.idle_poll_interval_ms > 0 {
+		a.record_poll_activity(client_changed)
+	}
 	// A quiet interactive client can use a long interval without making command
 	// output crawl: typing already forces the first poll, and a changed reply
 	// keeps polling on subsequent rendered frames until the output is drained.
-	if client_changed && a.keyboard && a.poll_interval_ms > 0 {
+	// Witty can repeat the same changed flag until it builds another frame.
+	// A hidden terminal has no frame to build, so keep polling it on the
+	// idle cadence even while that flag is set.
+	if client_changed && a.keyboard && a.poll_interval_ms > 0 && a.poll_visible {
 		a.poll_sampled = false
 	}
 	if reply.payload.cap > 0 {
@@ -1731,7 +1958,7 @@ fn (mut a RemoteApp) poll() bool {
 	return changed
 }
 
-fn (mut a RemoteApp) close_transport() {
+fn (mut a RemoteApp) close_transport_pipes() {
 	a.drop_tree()
 	if a.request_fd >= 0 {
 		desktop_close(a.request_fd)
@@ -1741,46 +1968,73 @@ fn (mut a RemoteApp) close_transport() {
 		desktop_close(a.response_fd)
 		a.response_fd = -1
 	}
-	if a.pid > 0 {
-		_ = desktop_wait_child(a.pid)
-		a.pid = -1
-	}
-	a.closed = true
 }
 
-// A failed transaction cannot assume the child reached its request loop. In
-// particular, merely closing its pipes does not stop a process hung while
-// opening an application, and waiting for that process would replace one
-// permanent compositor stall with another. Terminate it before reaping it.
-fn (mut a RemoteApp) abort_transport() {
-	a.drop_tree()
-	if a.request_fd >= 0 {
-		desktop_close(a.request_fd)
-		a.request_fd = -1
+fn (mut a RemoteApp) abort_response(code int, timeout_ms int) {
+	if code == C.ETIMEDOUT {
+		a.abort_transport(.application_response_timeout, timeout_ms)
+		return
 	}
-	if a.response_fd >= 0 {
-		desktop_close(a.response_fd)
-		a.response_fd = -1
+	a.abort_transport(none, 0)
+}
+
+fn (mut a RemoteApp) abort_transport(kind ?diagnosticlog.Kind, budget_ms int) {
+	// EOF may precede publication of an exit status. Wait briefly for that
+	// status before forced cleanup can hide the exit that broke the pipe.
+	a.finish_transport(kind, budget_ms, 50)
+}
+
+fn (a &RemoteApp) report_diagnostic(event diagnosticlog.Event) {
+	if a.process_name.len == 0 || isnil(a.desktop) { return }
+	journal := diagnosticlog.session(a.desktop.home) or {
+		unsafe { err.free() }
+		return
 	}
-	if a.pid > 0 {
-		pid := a.pid
-		status := desktop_terminate_child(pid)
-		desktop_log_app_exit(a.title, pid, status)
-		a.pid = -1
-	}
+	journal.report(event)
+}
+
+fn (mut a RemoteApp) finish_transport(kind ?diagnosticlog.Kind, budget_ms int, grace_ms u64) {
+	if a.closed { return }
 	a.closed = true
+	if a.window_title.len > 0 {
+		unsafe { a.window_title.free() }
+		a.window_title = ''
+	}
+	pid := a.pid
+	a.pid = -1
+	child := desktop_poll_app_child(pid, grace_ms)
+	a.close_transport_pipes()
+	if child.running {
+		// Once we take teardown action the resulting wait status is ours.
+		// Try graceful termination before escalating a client that ignores it.
+		observed := if tag := kind { ?diagnosticlog.Event(diagnosticlog.event(tag, a.process_name, pid, budget_ms)) } else { none }
+		C.kill(pid, C.SIGTERM)
+		stopping := desktop_poll_app_child(pid, 200)
+		if stopping.running {
+			C.kill(pid, C.SIGKILL)
+			_ = desktop_wait_child(pid)
+		}
+		if event := observed { a.report_diagnostic(event) }
+	} else if child.status >= 0 {
+		// A client can hit EPIPE while finishing its protocol after a normal
+		// close sent EOF to the peer. This is part of ordinary teardown.
+		if kind or { diagnosticlog.Kind.process_failed } == .application_exit_timeout
+			&& child.status & 0x7f == C.SIGPIPE { return }
+		if event := diagnosticlog.process_failure(a.process_name, pid, child.status) {
+			a.report_diagnostic(event)
+			desktop_log_app_exit(a.title, pid, child.status)
+		}
+	}
 }
 
 fn (mut a RemoteApp) close() {
 	if a.closed {
 		return
 	}
-	reply := a.transact(.close, 0, 0, '') or {
-		a.close_transport()
-		return
-	}
+	reply := a.transact(.close, 0, 0, '') or { return }
 	if reply.payload.cap > 0 {
 		unsafe { reply.payload.free() }
 	}
-	a.close_transport()
+	a.close_transport_pipes()
+	a.finish_transport(.application_exit_timeout, app_response_timeout_ms, u64(app_response_timeout_ms))
 }

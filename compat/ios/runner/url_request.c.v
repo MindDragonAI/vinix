@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import math
@@ -17,6 +18,8 @@ mut:
 	expensive bool
 	constrained bool
 	cookies bool
+	cookies_explicit bool // An unset cookie policy inherits session configuration.
+	timeout_explicit bool // Setting 60 is explicit; initializing with 60 inherits (native).
 	pipelining bool
 	http3 bool
 	dnssec bool
@@ -84,6 +87,7 @@ fn request_initialize(object u64, url u64, cache u64, timeout f64) {
 	header.request.refs[0] = if url == 0 { u64(0) } else { objc_copy_value(url, false) }
 	header.request.refs[2] = owned_string('GET')
 	header.request.timeout = timeout
+	header.request.timeout_explicit = timeout != 60
 	header.request.cache_policy = cache
 	header.request.mutable = objc_is_kind(object, ios_runtime.names['NSMutableURLRequest'])
 	header.request.cellular = true
@@ -227,7 +231,7 @@ fn request_dispatch(object u64, selector string, mut frame RegisterFrame) bool {
 		'setURL:', 'setMainDocumentURL:' { request_url(value); copy := if value == 0 { u64(0) } else { objc_copy_value(value, false) }; objc_store_strong(unsafe { &state.refs[if selector == 'setURL:' { 0 } else { 1 }] }, copy); objc_release(copy) }
 		'setHTTPMethod:' {
 			mut normalized := u64(0)
-			if value != 0 { text := request_string(value, false); for verb in ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'PATCH']! { if request_ascii_equal(text, verb) { normalized = owned_string(verb); break } }; if normalized == 0 { normalized = objc_retain(value) } }
+			if value != 0 { text := request_string(value, false); for verb in ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'PATCH', 'OPTIONS']! { if request_ascii_equal(text, verb) { normalized = owned_string(verb); break } }; if normalized == 0 { normalized = objc_retain(value) } }
 			objc_store_strong(unsafe { &state.refs[2] }, normalized); objc_release(normalized)
 		}
 		'setCookiePartitionIdentifier:' { if value != 0 { request_string(value, false) }; objc_store_strong(unsafe { &state.refs[5] }, value) }
@@ -236,7 +240,7 @@ fn request_dispatch(object u64, selector string, mut frame RegisterFrame) bool {
 		'setAllHTTPHeaderFields:' { copy := request_headers(value); objc_store_strong(unsafe { &state.refs[4] }, copy); objc_release(copy) }
 		'setValue:forHTTPHeaderField:', 'addValue:forHTTPHeaderField:' { if state.refs[4] == 0 { state.refs[4] = objc_allocate(ios_runtime.names['NSMutableDictionary']) }; request_header_put(state.refs[4], frame.x[3], value, selector.starts_with('addValue:')) }
 		'timeoutInterval' { frame_float_return(mut frame, 0, state.timeout) }
-		'setTimeoutInterval:' { timeout := frame_double(frame, 0); if !math.is_finite(timeout) { panic('iOS: request timeout must be finite') }; state.timeout = timeout }
+		'setTimeoutInterval:' { timeout := frame_double(frame, 0); if !math.is_finite(timeout) { panic('iOS: request timeout must be finite') }; state.timeout = timeout; state.timeout_explicit = true }
 		'cachePolicy' { frame.x[0] = state.cache_policy }
 		'setCachePolicy:' { if value > 5 { panic('iOS: request cache policy is not implemented') }; state.cache_policy = value }
 		'networkServiceType' { frame.x[0] = state.network_service }
@@ -250,7 +254,7 @@ fn request_dispatch(object u64, selector string, mut frame RegisterFrame) bool {
 		'allowsConstrainedNetworkAccess' { frame.x[0] = u64(state.constrained) }
 		'setAllowsConstrainedNetworkAccess:' { state.constrained = u8(value) != 0 }
 		'HTTPShouldHandleCookies' { frame.x[0] = u64(state.cookies) }
-		'setHTTPShouldHandleCookies:' { state.cookies = u8(value) != 0 }
+		'setHTTPShouldHandleCookies:' { state.cookies = u8(value) != 0; state.cookies_explicit = true }
 		'HTTPShouldUsePipelining' { frame.x[0] = u64(state.pipelining) }
 		'setHTTPShouldUsePipelining:' { state.pipelining = u8(value) != 0 }
 		'assumesHTTP3Capable' { frame.x[0] = u64(state.http3) }

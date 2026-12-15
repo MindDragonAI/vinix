@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import crypto.sha256
 import hwhost
 import json2
 import os
+import plainiso
 import time
 import tools.packages.pkgcore
 import tools.packages.pkgprotocol
@@ -90,7 +92,7 @@ fn native_suite(sandbox string, image bool, software bool) hwhost.Suite {
 	if image { required << ['PACKAGE IMAGE BUNDLE production-staged signed repository before first refresh PASS',
 		'PACKAGE IMAGE CAPTURE guarded preparation publication checked retirement replacement preservation retry and saved output PASS',
 		'PACKAGE CATALOG EXPORT guarded workspace composition host selection recovery retry saved output and signed offline consumption PASS'] }
-	return hwhost.Suite{ name: 'package-native-catalog', guest: 'tests/accounts/guest',
+	return hwhost.Suite{ name: 'package-native-catalog', guest: 'tests/accounts/guest', guest_flags: ['-enable-globals'],
 		module_paths: ['.', 'tools/accounts', 'tools/security-events', 'tools/keyring'],
 		programs: programs,
 		files: files, binaries: binaries, directories: ['run', 'home', 'var/log', 'tmp:1777'],
@@ -141,6 +143,7 @@ fn installed_software_suite(sandbox string, disk string) hwhost.Suite {
 				'PACKAGE INSTALLED BOOT 3 retained upgrade rollback uninstall cached reinstall PASS',
 				'PACKAGE INSTALLED BOOT 4 retained reinstall tools provenance registration private data PASS',
 				'PACKAGE INSTALLED RELEASE exact declaration disk identity mode digest PASS',
+				'PACKAGE INSTALLED RELEASE additive approval kept existing roots and private data PASS',
 				'SOFTWARE IMAGE staged-release-catalog discovered full-set review separate administrator approval exact offline install PASS',
 				...release_audit_markers()],
 			forbidden: forbidden,
@@ -152,7 +155,8 @@ fn stage_installed_proof(root string, guest string) !NativeArtifact {
 	mut files := [native_artifact('/sbin/init', guest)!]
 	for path in ['/usr/bin/vinix-package', '/usr/bin/vinix-sandbox', '/usr/sbin/vinix-account', '/usr/sbin/vinix-authd',
 		'/usr/sbin/vinix-session', '/usr/share/package-fixtures/software-image',
-		'/usr/share/vinix/actions/packages-change', '/usr/share/vinix/actions/packages-launch', pkgprotocol.image_applications_path]! {
+		'/usr/share/vinix/actions/packages-change', '/usr/share/vinix/actions/packages-launch',
+		pkgprotocol.image_applications_path, '/usr/share/package-fixtures/release-additions.json']! {
 		files << native_artifact(path, root + path)!
 	}
 	path := '/usr/share/package-fixtures/installed-image.json'
@@ -163,16 +167,17 @@ fn stage_installed_proof(root string, guest string) !NativeArtifact {
 
 fn stage_software_image(host hwhost.Host, root string, work string) !NativeArtifact {
 	modules := os.getenv_opt('VINIX_PACKAGE_TEST_UI2') or { host.root + '/build/vmodules' }
-	if !os.is_file(modules + '/ui2/v.mod') { return error('provide VINIX_PACKAGE_TEST_UI2 with a headless ui2 module') }
+	if !os.is_file(modules + '/ui/v.mod') { return error('provide VINIX_PACKAGE_TEST_UI2 with a headless ui module') }
 	source := work + '/software-source'; os.mkdir(source)!
 	for name in os.ls(host.root + '/desktop')! {
 		if name.starts_with('software_') && name.ends_with('.v') { os.cp(host.root + '/desktop/' + name, source + '/' + name)! }
 	}
 	os.cp(host.root + '/tests/packages/software_image_fixture.v', source + '/main.v')!
 	os.cp(host.root + '/tests/packages/software_terminal_fixture.v', source + '/terminal_fixture.v')!
+	os.cp(host.root + '/tests/packages/software_hosted_fixture.v', source + '/hosted_fixture.v')!
 	lookup := '@vlib|' + host.root + '|' + host.root + '/tools/accounts|' + modules + '|@vmodules'
 	binary := hwhost.build_program_with_flags(host, source, work + '/software-build', 'software-image', [],
-		['-manualfree', '-enable-globals', '-d', 'ui2_headless', '-path', lookup, '-cflags', '-I' + host.root + '/desktop'])!
+		['-manualfree', '-enable-globals', '-d', 'ui_headless', '-path', lookup, '-cflags', '-I' + host.root + '/desktop'])!
 	target := root + '/usr/share/package-fixtures/software-image'
 	os.mkdir_all(os.dir(target))!
 	os.cp(binary, target)!; os.chmod(target, 0o755)!
@@ -214,7 +219,27 @@ fn stage_native_inputs(inputs string, root string) ![]NativeArtifact {
 	return artifacts
 }
 
-fn stage_native_image(host hwhost.Host, inputs string, root string, work string) ![]NativeArtifact {
+fn stage_field_releases(publisher string, root string, baseline_required bool) !pkgcore.Repository {
+	workspace := publisher + '/field-workspace'
+	os.mkdir_all(workspace + '/manifests')!
+	os.mkdir_all(workspace + '/objects')!
+	seed := publisher + '/field-seed'
+	key := pkgcore.keygen(seed)!
+	defer { os.rm(seed) or {} }
+	if baseline_required {
+		mut baseline := pkgcore.publish_release(workspace, 'field', seed, 1, time.now().unix() + 3600,
+			publisher + '/bundle/field')!
+		baseline.close()
+	}
+	mut next := pkgcore.publish_release(workspace, 'field', seed, 2, time.now().unix() + 3600,
+		root + '/usr/share/native-catalog/releases/field-next')!
+	next.close()
+	return pkgcore.Repository{ id: 'field', url: 'file://' + pkgcore.image_repositories_path + '/field',
+		public_key: key }
+}
+
+fn stage_native_image(host hwhost.Host, inputs string, root string, work string, bundled_https bool,
+	targeted_refresh bool, enrollment_refresh bool, installed bool) ![]NativeArtifact {
 	// Verify and capture the builder's exact inputs before using them to create
 	// complete signed release exports. The signing seed stays outside the image.
 	verified := work + '/verified-inputs'
@@ -231,15 +256,33 @@ fn stage_native_image(host hwhost.Host, inputs string, root string, work string)
 		pkgcore.publish_release(workspace, 'native', publisher + '/seed', u64(i + 1), time.now().unix() + 3600, destination)!
 	}
 	configuration := publisher + '/image-config.json'
+	url := if bundled_https { 'https://packages.example.invalid/release' } else { 'file://' + pkgcore.image_repositories_path + '/native' }
+	mut repositories := [pkgcore.Repository{ id: 'native', url: url, public_key: key }]
+	if targeted_refresh { repositories << stage_field_releases(publisher, root, true)! }
+	if enrollment_refresh {
+		field := stage_field_releases(publisher, root, false)!
+		os.write_file(root + '/usr/share/native-catalog/releases/field-repository.json', json2.encode(field))!
+	}
 	os.write_file(configuration, json2.encode(pkgcore.Config{ architecture: host.arch, launch_user: 'alex',
-		policy: pkgcore.Policy{ offline: true, reserve_bytes: 0 },
-		repositories: [pkgcore.Repository{ id: 'native', url: 'file://' + pkgcore.image_repositories_path + '/native', public_key: key }] }) + '\n')!
+		policy: pkgcore.Policy{ offline: !bundled_https, reserve_bytes: 0 },
+		repositories: repositories }) + '\n')!
 	stage := work + '/package-stage'
 	applications := publisher + '/image-applications.json'
 	os.write_file(applications, json2.encode(NativeImageApplications{ architecture: host.arch,
 		packages: ['org.vinix.counter', 'org.vinix.memo', 'org.vinix.package-hello'] }) + '\n')!
 	hwhost.run_tool([host.v, '-nocache', '-no-skip-unused', '-path', '@vlib|@vmodules|' + host.root + '|' + host.root + '/tools/accounts',
 		'-o', stage, host.root + '/tools/packages/stage.v'], {}, work + '/stage-build.log', 300)!
+	if installed {
+		additions := '/usr/share/package-fixtures/release-additions.json'
+		// Export outside the image, then install this separate fixture input.
+		exported := work + '/release-additions.json'
+		hwhost.run_tool([stage, '--arch', host.arch, '--staging', root, '--config', configuration,
+			'--repositories', publisher + '/bundle', '--check', '--require-app', 'org.vinix.counter',
+			'--export-deployment', exported], {}, work + '/stage-additions.log', 300)!
+		os.cp(exported, root + additions)!
+		os.chmod(root + additions, 0o644)!
+		artifacts << native_artifact('image' + additions, root + additions)!
+	}
 	mut arguments := [stage, '--arch', host.arch, '--staging', root, '--config', configuration, '--repositories', publisher + '/bundle', '--applications', applications]
 	compiler := os.getenv('CC_' + host.arch.to_upper())
 	if compiler != '' { arguments << ['--cc', compiler] }
@@ -263,12 +306,18 @@ fn stage_native_image(host hwhost.Host, inputs string, root string, work string)
 
 fn check() !int {
 	profiles := '--profiles' in os.args
+	manual_refresh := '--software-manual-release-refresh' in os.args
+	targeted_refresh := '--software-targeted-refresh' in os.args
+	enrollment_refresh := '--software-enrollment-refresh' in os.args
+	bundled_https := '--software-bundled-https' in os.args || manual_refresh || targeted_refresh || enrollment_refresh
 	installed := '--installed' in os.args
 	persistent := '--persistent' in os.args || installed
-	software := '--software' in os.args || persistent
+	software := '--software' in os.args || bundled_https || persistent
 	image := '--image' in os.args || software || profiles
-	arguments := os.args[1..].filter(it !in ['--image', '--software', '--persistent', '--installed', '--profiles'])
+	arguments := os.args[1..].filter(it !in ['--image', '--software', '--software-bundled-https', '--software-manual-release-refresh', '--software-targeted-refresh', '--software-enrollment-refresh', '--persistent', '--installed', '--profiles'])
+	if targeted_refresh && enrollment_refresh { return error('choose either preconfigured selected refresh or enrollment refresh') }
 	if profiles && software { return error('--profiles selects the native image scenario; run Software scenarios separately') }
+	if bundled_https && persistent { return error('Bundled HTTPS Software checks require a single boot') }
 	options := hwhost.parse_options(arguments)!
 	if options.help || options.list { return hwhost.run_suite(if installed { installed_software_suite('', '') }
 		else if persistent { persistent_software_suite('', '') } else { native_suite('', image, software) }, arguments, @FILE) }
@@ -303,7 +352,8 @@ fn check() !int {
 		}
 	}
 	hwhost.watch_interrupts()
-	guest := hwhost.build_program(host, repository + '/' + definition.guest, work + '/guest', 'init', definition.module_paths)!
+	guest := hwhost.build_program_with_flags(host, repository + '/' + definition.guest, work + '/guest',
+		'init', definition.module_paths, definition.guest_flags)!
 	root := hwhost.build_extras(host, definition, work + '/guest')!
 	mut artifacts := [native_artifact('kernel', work + '/kernel')!, native_artifact('guest-init', guest)!]
 	if persistent { artifacts << native_artifact(if installed { 'initial-blank-system-disk' } else { 'initial-ext2' }, disk)! }
@@ -319,7 +369,32 @@ fn check() !int {
 		artifacts << native_artifact('image/usr/share/package-fixtures/ffmpeg.tar.xz', path)!
 		artifacts << native_artifact('image/usr/share/package-fixtures/profile-exports', root + '/usr/share/package-fixtures/profile-exports')!
 	}
-	artifacts << if image { stage_native_image(host, inputs, root, work)! } else { stage_native_inputs(inputs, root)! }
+	artifacts << if image {
+		stage_native_image(host, inputs, root, work, bundled_https, targeted_refresh, enrollment_refresh, installed)!
+	} else {
+		stage_native_inputs(inputs, root)!
+	}
+	if bundled_https {
+		marker := 'usr/share/package-fixtures/bundled-https'
+		os.write_file(root + '/' + marker, '')!
+		os.write_file(root + '/etc/hwtest-echo', '')!
+		artifacts << native_artifact('image/' + marker, root + '/' + marker)!
+	}
+	if manual_refresh {
+		marker := 'usr/share/package-fixtures/manual-release-refresh'
+		os.write_file(root + '/' + marker, '')!
+		artifacts << native_artifact('image/' + marker, root + '/' + marker)!
+	}
+	if targeted_refresh {
+		marker := 'usr/share/package-fixtures/targeted-refresh'
+		os.write_file(root + '/' + marker, '')!
+		artifacts << native_artifact('image/' + marker, root + '/' + marker)!
+	}
+	if enrollment_refresh {
+		marker := 'usr/share/package-fixtures/enrollment-refresh'
+		os.write_file(root + '/' + marker, '')!
+		artifacts << native_artifact('image/' + marker, root + '/' + marker)!
+	}
 	if software {
 		artifacts << stage_software_image(host, root, work)!
 		artifacts << native_artifact('image/usr/sbin/vinix-authd', root + '/usr/sbin/vinix-authd')!
@@ -329,8 +404,25 @@ fn check() !int {
 		artifacts << native_artifact(path, root + '/' + path)!
 	}
 	scenario := if installed { installed_software_suite(sandbox, disk).scenarios[0] }
-		else if persistent { persistent_software_suite(sandbox, disk).scenarios[0] } else { selection.run[0] }
-	outcome := hwhost.run_scenario(host, scenario, hwhost.Run{ kernel: work + '/kernel', guest: guest, extras: root,
+		else if persistent { persistent_software_suite(sandbox, disk).scenarios[0] } else if bundled_https {
+			hwhost.Scenario{ ...selection.run[0], required: [...selection.run[0].required,
+				'SOFTWARE IMAGE selected offline mode and installed the bundled HTTPS catalog with separate approval PASS',
+				if manual_refresh { 'SOFTWARE IMAGE manual offline refresh resumed exact release review before activation PASS' }
+				else { 'SOFTWARE IMAGE first-run offline refresh resumed exact release review before activation PASS' },
+				...if targeted_refresh {
+					['SOFTWARE IMAGE compact repository browser and refresh approval PASS',
+						'SOFTWARE IMAGE selected refresh approval advanced field and retained HTTPS catalog and installed generation PASS']
+				} else if enrollment_refresh {
+					['SOFTWARE IMAGE separate enrollment and selected refresh approvals retained HTTPS catalog and installed generation PASS',
+						'SOFTWARE IMAGE stale selected URL or key refused before metadata fetch or publication PASS']
+				} else { []string{} }] }
+		} else { selection.run[0] }
+	boot_host := if installed && host.arch == 'x86_64' {
+		hwhost.Host{ ...host, root: plainiso.prepare(repository, work)! }
+	} else {
+		host
+	}
+	outcome := hwhost.run_scenario(boot_host, scenario, hwhost.Run{ kernel: work + '/kernel', guest: guest, extras: root,
 		state: work + '/native', timeout: if options.timeout > scenario.timeout { options.timeout } else { scenario.timeout }, keep: true })
 	println(hwhost.report(options.arch, outcome))
 	if outcome.interrupted { return 130 }
@@ -348,4 +440,10 @@ fn check() !int {
 	return 0
 }
 
-fn main() { exit(check() or { eprintln(err); 2 }) }
+fn main() {
+	if plainiso.requested() {
+		plainiso.build() or { eprintln(err); exit(1) }
+		return
+	}
+	exit(check() or { eprintln(err); 2 })
+}

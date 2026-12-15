@@ -19,6 +19,7 @@
 module fs
 
 import errno
+import drm
 import katomic
 import klock
 import lib
@@ -59,9 +60,15 @@ const umount_nofollow = 8
 @[heap]
 pub struct Mount {
 pub mut:
+	// Namespace copies keep the route key and receive a new userspace ID.
 	id      int
+	public_id int
 	covered &VFSNode = unsafe { nil }
+	// A moved-to vnode has a counted pin when it lacks a permanent mount pin.
+	covered_ref bool
 	root    &VFSNode = unsafe { nil }
+	// Bind roots retain the original filesystem root for relative path queries.
+	filesystem_root &VFSNode = unsafe { nil }
 	parent  lib.MountContext
 	move_epoch u64
 	lock klock.Lock
@@ -75,10 +82,20 @@ pub mut:
 	// Published file descriptions retain this actual attachment until their
 	// final Handle reference and filesystem close callbacks have been released.
 	descriptions u64
+	mqueue_view bool
+	// Keep the device number for mountinfo readers that already have this
+	// record when the last reference to a bound queue goes away.
+	mqueue_device u64
 	// Under lock: ordinary unmount closes regular-file writer admission before
 	// checking the backend. Lazy detach leaves retained routes writable.
 	unmount_closed bool
 	options string
+	// Inherited by a mount namespace an unprivileged user namespace owns, as
+	// Linux MNT_LOCKED: it cannot be unmounted or moved by itself, which would
+	// reveal what it covers. locked_flags are restrictions (read-only,
+	// nosuid, nodev, noexec) a remount there may not clear.
+	locked       bool
+	locked_flags u64
 }
 
 @[heap]
@@ -88,6 +105,7 @@ pub mut:
 	mounts    []&Mount
 	overrides map[u64]voidptr
 	initial   bool
+	released  bool
 	// The root pivot_root(2) last installed here: where setns(2) into this
 	// namespace puts the joining process.
 	root_hint &VFSNode = unsafe { nil }
@@ -97,9 +115,27 @@ pub mut:
 __global (
 	initial_mount_table &MountTable
 	mount_id_counter    = int(0)
+	dma_buf_mount_id    int
 )
 
+fn allocate_mount_id() int {
+	return katomic.inc(mut &mount_id_counter) + 1
+}
+
+pub const mount_unique_id_offset = u64(1) << 31
+
+// The DMA-BUF filesystem has one internal mount, so a stat snapshot's
+// filesystem device ID also identifies that mount.
+pub fn dma_buf_mount_id_for_device(device u64, unique bool) u64 {
+	if !drm.is_prime_stat_device(device) { return 0 }
+	id := u64(dma_buf_mount_id)
+	// This mount is reserved once at boot and its ordinary ID is never reused.
+	return if unique { mount_unique_id_offset + id } else { id }
+}
+
 fn init_mount_tables() {
+	// The DMA-BUF pseudo-filesystem has an ID but no namespace attachment.
+	dma_buf_mount_id = allocate_mount_id()
 	initial_mount_table = &MountTable{
 		initial: true
 	}
@@ -133,6 +169,11 @@ pub fn process_root(process &proc.Process) &VFSNode {
 }
 
 fn calling_root() &VFSNode {
+	// openat2(RESOLVE_IN_ROOT): `..` stops at the descriptor's directory too.
+	task := proc.current_thread()
+	if task != unsafe { nil } && task.resolve_root != unsafe { nil } {
+		return unsafe { &VFSNode(task.resolve_root) }
+	}
 	return process_root(calling_process())
 }
 
@@ -155,6 +196,12 @@ fn mount_of(node &VFSNode) &VFSNode {
 }
 
 fn attach_mount(mut table MountTable, mut covered VFSNode, root &VFSNode) {
+	table.lock.acquire()
+	attach_mount_locked(mut table, mut covered, root)
+	table.lock.release()
+}
+
+fn attach_mount_locked(mut table MountTable, mut covered VFSNode, root &VFSNode) {
 	// Singleton pseudo filesystems can return the already-mounted root.
 	// Their mount record carries the new policy; a self redirect would loop.
 	if voidptr(covered) == voidptr(root) { return }
@@ -163,12 +210,10 @@ fn attach_mount(mut table MountTable, mut covered VFSNode, root &VFSNode) {
 		return
 	}
 	key := u64(voidptr(covered))
-	table.lock.acquire()
 	if key !in table.overrides {
 		katomic.inc(mut &covered.ns_mounts)
 	}
 	table.overrides[key] = voidptr(root)
-	table.lock.release()
 }
 
 // Take away what `table` has mounted on `covered`. Outside the initial
@@ -176,12 +221,17 @@ fn attach_mount(mut table MountTable, mut covered VFSNode, root &VFSNode) {
 // again once nothing is mounted on it, unless it has to stay to hide a mount
 // the initial namespace has there.
 fn detach_mount(mut table MountTable, mut covered VFSNode) {
+	table.lock.acquire()
+	detach_mount_locked(mut table, mut covered)
+	table.lock.release()
+}
+
+fn detach_mount_locked(mut table MountTable, mut covered VFSNode) {
 	if table.initial {
 		covered.mountpoint = unsafe { nil }
 		return
 	}
 	key := u64(voidptr(covered))
-	table.lock.acquire()
 	if covered.mountpoint != unsafe { nil } {
 		if key !in table.overrides {
 			katomic.inc(mut &covered.ns_mounts)
@@ -191,7 +241,6 @@ fn detach_mount(mut table MountTable, mut covered VFSNode) {
 		table.overrides.delete(key)
 		katomic.dec(mut &covered.ns_mounts)
 	}
-	table.lock.release()
 }
 
 // The table keeps copies of the strings, which callers are free to let go of.
@@ -199,16 +248,62 @@ fn detach_mount(mut table MountTable, mut covered VFSNode) {
 // of a table share them, and /proc/<pid>/mountinfo reads them unlocked.
 fn record_mount(mut table MountTable, covered &VFSNode, root &VFSNode, source string,
 	fstype string, flags u64, options string, parent_mount &lib.MountContext) &Mount {
-	entry := &Mount{
-		id:      katomic.inc(mut &mount_id_counter) + 1
+	mut entry := new_mount_record(covered, root, source, fstype, flags, options, parent_mount)
+	table.lock.acquire()
+	append_mount_record_locked(mut table, mut entry)
+	table.lock.release()
+	return entry
+}
+
+// A namespace copy sees the redirect and the mount that owns it together.
+fn publish_mount_attachment(mut table MountTable, mut covered VFSNode, root &VFSNode,
+	source string, fstype string, flags u64, options string, parent &lib.MountContext, original &Mount) ? {
+	table.lock.acquire()
+	defer { table.lock.release() }
+	if table.released { errno.set(errno.enoent); return none }
+	mut entry := new_mount_record(covered, root, source, fstype, flags, options, parent)
+	if original != unsafe { nil } {
+		entry.filesystem_root = original.filesystem_root
+		entry.locked_flags |= original.locked_flags
+	}
+	attach_mount_locked(mut table, mut covered, root)
+	append_mount_record_locked(mut table, mut entry)
+}
+
+fn new_mount_record(covered &VFSNode, root &VFSNode, source string,
+	fstype string, flags u64, options string, parent_mount &lib.MountContext) &Mount {
+	locked_flags := match fstype {
+		'mqueue' { ms_noexec | ms_nodev }
+		'overlay' { if root.overlay != unsafe { nil } && root.overlay.fs.private_layers { namespace_overlay_flags } else { u64(0) } }
+		else { u64(0) }
+	}
+	mut entry := &Mount{
 		covered: unsafe { covered }
 		root:    unsafe { root }
+		filesystem_root: unsafe { root }
 		source:  source.clone()
 		fstype:  fstype.clone()
 		flags:   flags & ms_per_mount
-		options: options.clone()
+		locked_flags: locked_flags
+		options: public_mount_options(root, options).clone()
 	}
 	lib.copy_mount_context(&entry.parent, parent_mount)
+	return entry
+}
+
+fn append_mount_record_locked(mut table MountTable, mut entry Mount) {
+	// Allocate the public ID at publication so each table stays ordered even
+	// when two filesystems finish preparing their mount at the same time.
+	entry.id = allocate_mount_id()
+	entry.public_id = entry.id
+	root := entry.root
+	covered := entry.covered
+	if is_mqueue_inode(root) {
+		mut queue_node := unsafe { root }
+		hold_mqueue_view(mut queue_node)
+		entry.mqueue_view = true
+		entry.mqueue_device = root.resource.stat.dev
+	}
 	if voidptr(covered) != voidptr(root) {
 		mut root_node := unsafe { root }
 		root_node.mount_root = true
@@ -219,14 +314,20 @@ fn record_mount(mut table MountTable, covered &VFSNode, root &VFSNode, source st
 		mut covered_node := unsafe { covered }
 		covered_node.mount_covered = true
 	}
-	table.lock.acquire()
-	table.mounts << entry
-	table.lock.release()
-	return entry
+	table.mounts << unsafe { &entry }
 }
 
 // The mount table a new mount namespace starts with: a copy of its parent's.
 pub fn copy_mount_table(parent &MountTable) &MountTable {
+	return copy_mount_table_for(parent, false)
+}
+
+const ms_lockable = ms_rdonly | ms_nosuid | ms_nodev | ms_noexec
+
+// `unprivileged`: the copy is for a mount namespace owned by a user namespace
+// other than the initial one. Every inherited mount but the namespace root
+// (a self mount) is then locked, and every one keeps its restrictive flags.
+pub fn copy_mount_table_for(parent &MountTable, unprivileged bool) &MountTable {
 	mut table := &MountTable{}
 	table.mounts.flags |= .noslices
 	mut source := unsafe { parent }
@@ -236,17 +337,44 @@ pub fn copy_mount_table(parent &MountTable) &MountTable {
 	for entry in source.mounts {
 		mut original := unsafe { entry }
 		original.lock.acquire()
+		// A retained route in a lazily detached mqueue mount still needs the
+		// original attachment. Do not replace it with an unowned identity.
+		if entry.detached && is_mqueue_inode(entry.root) {
+			original.lock.release()
+			continue
+		}
+		if entry.mqueue_view {
+			mut queue_node := entry.root
+			hold_mqueue_view(mut queue_node)
+			// Preserve the inherited redirect when the original namespace
+			// later detaches the mount of this mqueue inode.
+			mut covered := entry.covered
+			if source.initial && covered != unsafe { nil }
+				&& voidptr(covered.mountpoint) == voidptr(entry.root) {
+				key := u64(voidptr(covered))
+				if key !in table.overrides { katomic.inc(mut &covered.ns_mounts) }
+				table.overrides[key] = voidptr(entry.root)
+			}
+		}
+		if entry.covered_ref { retain_handle_node(voidptr(entry.covered)) }
 		table.mounts << &Mount{
 			id:      entry.id
+			public_id: allocate_mount_id()
 			covered: entry.covered
+			covered_ref: entry.covered_ref
 			root:    entry.root
+			filesystem_root: entry.filesystem_root
 			parent:  entry.parent
 			move_epoch: entry.move_epoch
 			detached: entry.detached
 			source:  entry.source
 			fstype:  entry.fstype
 			flags:   entry.flags
+			mqueue_view: entry.mqueue_view
+			mqueue_device: entry.mqueue_device
 			options: entry.options
+			locked:  entry.locked || (unprivileged && voidptr(entry.covered) != voidptr(entry.root))
+			locked_flags: entry.locked_flags | if unprivileged { entry.flags & ms_lockable } else { u64(0) }
 		}
 		original.lock.release()
 	}
@@ -266,11 +394,13 @@ pub fn release_mount_table(mut table MountTable) {
 		return
 	}
 	table.lock.acquire()
+	table.released = true
 	for key, _ in table.overrides {
 		mut node := unsafe { &VFSNode(key) }
 		katomic.dec(mut &node.ns_mounts)
 	}
 	table.overrides.clear()
+	for mut entry in table.mounts { retire_mqueue_view(mut entry, false) }
 	table.mounts.clear()
 	table.lock.release()
 }
@@ -373,6 +503,7 @@ fn optional_user_string(pointer charptr, limit int) string {
 	// Sized up front: a buffer that grows leaves each outgrown one behind.
 	mut bytes := []u8{cap: limit} @[freed]
 	defer {
+		erase_mount_scratch(bytes.data, uint(bytes.len))
 		unsafe { bytes.free() }
 	}
 	for i := 0; i < limit; i++ {
@@ -401,7 +532,13 @@ pub fn syscall_mount(_ voidptr, src charptr, tgt charptr, fs_type charptr, mount
 	// kernel dereference. The source is required, as the smoke test expects. The
 	// type may be NULL, as it is for a remount, bind, move or propagation change.
 	// The mount table keeps copies of what it shows in /proc/mounts.
-	source := usercopy.copy_cstring_from_user(u64(src), 4096) or { return errno.err, errno.get() }
+	// Linux ignores the source of a remount or a propagation change, which
+	// callers such as bubblewrap pass as NULL.
+	source := if src == unsafe { nil } && mountflags & (ms_remount | ms_propagation) != 0 {
+		''
+	} else {
+		usercopy.copy_cstring_from_user(u64(src), 4096) or { return errno.err, errno.get() }
+	}
 	defer { unsafe { source.free() } }
 	target := usercopy.copy_cstring_from_user(u64(tgt), 4096) or { return errno.err, errno.get() }
 	defer { unsafe { target.free() } }
@@ -413,7 +550,7 @@ pub fn syscall_mount(_ voidptr, src charptr, tgt charptr, fs_type charptr, mount
 	}
 	defer { unsafe { fstype.free() } }
 	options := optional_user_string(charptr(data), 4096)
-	defer { unsafe { options.free() } }
+	defer { free_mount_options(options) }
 	mut flags := mountflags
 	// Old programs still put MS_MGC_VAL in the top half of the flags.
 	if flags & 0xffff0000 == 0xc0ed0000 {
@@ -438,6 +575,9 @@ fn mount_request(parent &VFSNode, source string, target string, fstype string, _
 	flags := (_flags & ~ms_wxallowed) | if mount_option_present(options, 'wxallowed') {
 		ms_wxallowed
 	} else { u64(0) }
+	if !proc.is_initial_namespace(calling_process().ns.user) {
+		user_namespace_mount_allowed(fstype, flags, options)?
+	}
 	if flags & ms_remount != 0 {
 		return remount(parent, target, flags, options)
 	}
@@ -482,7 +622,7 @@ pub fn mount(parent &VFSNode, source string, target string, filesystem string) ?
 fn filesystem_kind(fstype string) string {
 	return match fstype {
 		'proc' { 'procfs' }
-		'mqueue', 'shm', 'ramfs' { 'tmpfs' }
+		'shm', 'ramfs' { 'tmpfs' }
 		else { fstype }
 	}
 }
@@ -495,7 +635,7 @@ fn display_fstype(fstype string) string {
 	}
 }
 
-const pseudo_filesystems = ['tmpfs', 'procfs', 'sysfs', 'devtmpfs', 'cgroup2', 'overlay']
+const pseudo_filesystems = ['tmpfs', 'procfs', 'sysfs', 'devtmpfs', 'cgroup2', 'overlay', 'mqueue']
 
 fn new_mount(parent &VFSNode, source string, target string, fstype string, flags u64, options string) ? {
 	kind := filesystem_kind(fstype)
@@ -505,7 +645,8 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 	mut block_token := -1
 	mut block_committed := false
 	defer { security.finish_block_mount(block_token, block_committed) }
-	if kind !in filesystems && kind !in ['overlay', 'ext2', 'ext4'] {
+	if (kind == 'btrfs' && btrfs_mount == unsafe { nil })
+		|| (kind !in filesystems && kind !in ['overlay', 'ext2', 'ext4', 'mqueue', 'btrfs']) {
 		errno.set(errno.enodev)
 		return none
 	}
@@ -514,7 +655,14 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 	mut resolving := true
 	defer { if resolving { vfs_lock.release() } }
 	mut source_node := &VFSNode(unsafe { nil })
-	if source.len != 0 && kind !in pseudo_filesystems {
+	// Probe the registered template without instantiating or boxing it. Only
+	// opt-in backends interpret source as a specifier rather than a VFS path.
+	mut raw_specifier := false
+	if kind in filesystems {
+		template := unsafe { filesystems[kind] }
+		raw_specifier = template != unsafe { nil } && template is MountSpecifier
+	}
+	if source.len != 0 && kind !in pseudo_filesystems && !raw_specifier {
 		_, source_node, _ = walk_path(parent, source, 0, true)
 		if voidptr(source_node) == unsafe { nil } {
 			errno.set(errno.enoent)
@@ -528,7 +676,7 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 			return none
 		}
 	}
-	if kind in ['ext2', 'ext4'] && (source_node == unsafe { nil }
+	if kind in ['ext2', 'ext4', 'btrfs'] && (source_node == unsafe { nil }
 		|| !stat.isblk(source_node.resource.stat.mode)) {
 		errno.set(errno.enotblk)
 		return none
@@ -549,9 +697,16 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 		errno.set(errno.enoent)
 		return none
 	}
-	mut table := table_of(calling_process())
+	requester := calling_process()
+	mut table := table_of(requester)
 	require_mount_destination(mut table, target_mount, voidptr(target_node) == voidptr(vfs_root))?
 	if volume_mount_node(target_node) { errno.set(errno.ebusy); return none }
+	if kind == 'overlay' && requester != unsafe { nil } && !proc.is_initial_namespace(requester.ns.user) {
+		// Validate the covered directory, layer routes and mount publication
+		// together. All backing operations in this branch use private tmpfs.
+		return mount_namespace_overlay(parent, parent_of_tgt_node, mut target_node,
+			final_component, source, flags, options, target_mount, mut table)
+	}
 	vfs_lock.release()
 	resolving = false
 	mounting_root := voidptr(target_node) == voidptr(vfs_root)
@@ -565,7 +720,18 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 	basename := final_component.clone()
 	mut mount_node := &VFSNode(unsafe { nil })
 	mut mount_flags := flags
-	if kind == 'cgroup2' {
+	if kind == 'mqueue' {
+		if mqueue_mount == unsafe { nil } {
+			unsafe { basename.free() }
+			errno.set(errno.enodev)
+			return none
+		}
+		mount_node = mqueue_mount() or {
+			unsafe { basename.free() }
+			return none
+		}
+		mount_flags |= ms_noexec | ms_nodev
+	} else if kind == 'cgroup2' {
 		mount_node = cgroup_mount_root(parent_of_tgt_node, basename) or {
 			unsafe { basename.free() }
 			return none
@@ -579,6 +745,16 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 		if mount_node.read_only {
 			mount_flags |= ms_rdonly
 		}
+	} else if kind == 'btrfs' {
+		block_token = begin_block_device_mount(source_node) or {
+			unsafe { basename.free() }
+			return none
+		}
+		mount_node = btrfs_mount(parent_of_tgt_node, basename, source_node, options) or {
+			unsafe { basename.free() }
+			return none
+		}
+		mount_flags |= ms_rdonly | ms_nodev | ms_nosuid
 	} else if kind == 'procfs' {
 		// ProcFS is stateless and owns persistent cached roots. Select on its
 		// registered template, so denial creates no unused instance or box.
@@ -631,9 +807,17 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 			unsafe { basename.free() }
 			return none
 		}
-		mount_node = f_sys.mount(parent_of_tgt_node, basename, source_node) or {
-			unsafe { basename.free() }
-			return none
+		if raw_specifier {
+			mount_node = mount_filesystem_specifier(mut f_sys, parent_of_tgt_node, basename,
+				source, flags, options) or {
+				unsafe { basename.free() }
+				return none
+			}
+		} else {
+			mount_node = f_sys.mount(parent_of_tgt_node, basename, source_node) or {
+				unsafe { basename.free() }
+				return none
+			}
 		}
 	}
 	if mount_node.read_only { mount_flags |= ms_rdonly }
@@ -644,13 +828,40 @@ fn new_mount(parent &VFSNode, source string, target string, fstype string, flags
 		mount_node.create_dotentries(parent_of_tgt_node)
 	}
 	if kind == 'tmpfs' {
+		// As on Linux, a new tmpfs belongs to whoever mounted it: a sandbox
+		// mounting one in its own user namespace has to populate it.
+		mounter := calling_process()
+		if mounter != unsafe { nil } && mount_node.resource != unsafe { nil } {
+			mount_node.resource.stat.uid = mounter.fsuid
+			mount_node.resource.stat.gid = mounter.fsgid
+		}
 		apply_tmpfs_options(mut mount_node, options)
+		// The options admitted in a child user namespace denote the same global
+		// IDs as the mounter's filesystem credentials.
+		if mounter != unsafe { nil } && mount_node.resource != unsafe { nil }
+			&& !proc.is_initial_namespace(mounter.ns.user) {
+			mount_node.resource.stat.uid = mounter.fsuid
+			mount_node.resource.stat.gid = mounter.fsgid
+		}
+		// Snapshot after translating ownership, before publishing the mount.
+		capture_tmpfs_mount_options(mount_node)
 	}
 
-	attach_mount(mut table, mut target_node, mount_node)
 	shown := if fstype == kind { display_fstype(kind) } else { fstype }
-	record_mount(mut table, target_node, mount_node, if source.len > 0 { source } else { shown },
-		shown, mount_flags, options, target_mount)
+	shown_source := if source.len > 0 { source } else { shown }
+	if kind == 'mqueue' {
+		defer { drop_mqueue_view(mut mount_node) }
+		vfs_lock.acquire()
+		defer { vfs_lock.release() }
+		require_mount_destination(mut table, target_mount, mounting_root)?
+		require_linked(target_node)?
+		publish_mount_attachment(mut table, mut target_node, mount_node, shown_source, kind,
+			mount_flags, options, target_mount, unsafe { nil })?
+	} else {
+		attach_mount(mut table, mut target_node, mount_node)
+		record_mount(mut table, target_node, mount_node, shown_source,
+			shown, mount_flags, options, target_mount)
+	}
 	block_committed = true
 
 	if source.len > 0 {
@@ -691,10 +902,10 @@ fn apply_tmpfs_options(mut root VFSNode, options string) {
 			res.stat.mode = (res.stat.mode & stat.ifmt) | (mode & 0o7777)
 		} else if option.starts_with('uid=') {
 			value := unsafe { tos(option.str + 4, option.len - 4) }
-			res.stat.uid = u32(value.int())
+			res.stat.uid = value.u32()
 		} else if option.starts_with('gid=') {
 			value := unsafe { tos(option.str + 4, option.len - 4) }
-			res.stat.gid = u32(value.int())
+			res.stat.gid = value.u32()
 		}
 	}
 }
@@ -752,10 +963,13 @@ fn bind_mount(parent &VFSNode, source string, target string, flags u64) ? {
 	source_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
 	source_node := get_node_and_mount(parent, source, true, source_mount)?
 	mut table := table_of(calling_process())
-	if attached_namespace_mount(mut table, lib.mount_context_top(source_mount)) == unsafe { nil } {
+	source_entry := attached_namespace_mount(mut table, lib.mount_context_top(source_mount))
+	if source_entry == unsafe { nil } {
 		errno.set(errno.einval)
 		return none
 	}
+	// A bind keeps the restrictions locked on its source (Linux clone_mnt
+	// copies MNT_LOCK_*), so a copy cannot be remounted writable.
 	target_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
 	if !starting_mount(parent, target_mount) { return none }
 	_, mut target_node, _ := walk_path_on_mount(parent, target, 0, true, target_mount)
@@ -778,25 +992,16 @@ fn bind_mount(parent &VFSNode, source string, target string, flags u64) ? {
 		})
 		return none
 	}
-	// Binding a directory onto itself -- how a runtime turns its root into a
-	// mount point -- changes nothing about where paths lead.
-	if voidptr(source_node) != voidptr(target_node) {
-		attach_mount(mut table, mut target_node, source_node)
+	if is_mqueue_inode(source_node) {
+		origin := path_from_root(source_node, vfs_root) or { pathname(source_node) }
+		defer { unsafe { origin.free() } }
+		return publish_mount_attachment(mut table, mut target_node, source_node, origin, 'mqueue',
+			mount_flags(source_mount) | flags, 'bind', target_mount, source_entry)
 	}
 	origin := path_from_root(source_node, vfs_root) or { pathname(source_node) }
-	mut fstype := 'none'
-	table.lock.acquire()
-	for i := table.mounts.len - 1; i >= 0; i-- {
-		entry := table.mounts[i]
-		if !entry.detached && is_beneath(source_node, entry.root) {
-			fstype = entry.fstype
-			break
-		}
-	}
-	table.lock.release()
-	record_mount(mut table, target_node, source_node, origin, fstype,
-		mount_flags(source_mount) | flags, 'bind', target_mount)
-	unsafe { origin.free() }
+	defer { unsafe { origin.free() } }
+	return publish_mount_attachment(mut table, mut target_node, source_node, origin, source_entry.fstype,
+		mount_flags(source_mount) | flags, 'bind', target_mount, source_entry)
 }
 
 fn is_beneath(node &VFSNode, ancestor &VFSNode) bool {
@@ -818,6 +1023,13 @@ fn is_beneath(node &VFSNode, ancestor &VFSNode) bool {
 // current namespace parents rather than a descriptor's saved cursor prefix.
 fn mount_path_beneath(mut table MountTable, node &VFSNode, entry &Mount,
 	root &VFSNode, root_entry &Mount) bool {
+	table.lock.acquire()
+	defer { table.lock.release() }
+	return mount_path_beneath_locked(table, node, entry, root, root_entry)
+}
+
+fn mount_path_beneath_locked(table &MountTable, node &VFSNode, entry &Mount,
+	root &VFSNode, root_entry &Mount) bool {
 	mut current_node := unsafe { node }
 	mut current_entry := unsafe { entry }
 	for _ in 0 .. 64 {
@@ -825,10 +1037,9 @@ fn mount_path_beneath(mut table MountTable, node &VFSNode, entry &Mount,
 		if current_entry.id == root_entry.id { return is_beneath(current_node, root) }
 		current_entry.lock.acquire()
 		current_node = current_entry.covered
+		identity := lib.mount_context_top(&current_entry.parent)
 		current_entry.lock.release()
-		next, valid := mount_parent_in_namespace(mut table, current_entry)
-		if !valid { return false }
-		current_entry = next
+		current_entry = mount_by_route_locked(table, identity, false)
 	}
 	return false
 }
@@ -927,6 +1138,17 @@ fn prepare_pivot(mut table MountTable, old_entry &Mount, new_entry &Mount,
 		&& pivot_context(mut table, put_entry, old_entry, new_entry, put_entry, put_context)
 }
 
+// The caller holds the entry lock and releases the returned pin after
+// publishing the new route. Detached entries still own their current vnode.
+fn replace_mount_covered_locked(mut entry Mount, covered &VFSNode) voidptr {
+	if voidptr(entry.covered) == voidptr(covered) { return unsafe { nil } }
+	drop := if entry.covered_ref { voidptr(entry.covered) } else { unsafe { nil } }
+	entry.covered_ref = !covered.mount_covered && !covered.mount_root
+	if entry.covered_ref { retain_handle_node(voidptr(covered)) }
+	entry.covered = unsafe { covered }
+	return drop
+}
+
 fn publish_pivot(mut table MountTable, _old_entry &Mount, _new_entry &Mount,
 	put_old &VFSNode, new_context &lib.MountContext, put_context &lib.MountContext) {
 	mut old_entry := unsafe { _old_entry }
@@ -943,16 +1165,18 @@ fn publish_pivot(mut table MountTable, _old_entry &Mount, _new_entry &Mount,
 	// continue to name the original inode rather than following a redirect.
 	if !self_root { attach_mount(mut table, mut old_covered, new_entry.root) }
 	new_entry.lock.acquire()
-	new_entry.covered = if self_root { new_entry.root } else { old_covered }
+	drop_new := replace_mount_covered_locked(mut new_entry, if self_root { new_entry.root } else { old_covered })
 	lib.copy_mount_context(&new_entry.parent, new_context)
 	new_entry.parent.depth--
 	new_entry.move_epoch++
 	new_entry.lock.release()
 	old_entry.lock.acquire()
-	old_entry.covered = destination
+	drop_old := replace_mount_covered_locked(mut old_entry, destination)
 	lib.copy_mount_context(&old_entry.parent, put_context)
 	old_entry.move_epoch++
 	old_entry.lock.release()
+	if drop_new != unsafe { nil } { release_handle_node(drop_new) }
+	if drop_old != unsafe { nil } { release_handle_node(drop_old) }
 }
 
 // Called with table.lock held. Detached records remain permanent, so a child
@@ -965,14 +1189,26 @@ fn mount_descends_locked(table &MountTable, _entry &Mount, ancestor &Mount) bool
 		entry.lock.acquire()
 		identity := lib.mount_context_top(&entry.parent)
 		entry.lock.release()
-		if identity == unsafe { nil } { return false }
-		parent_id := unsafe { &Mount(identity) }.id
-		mut parent := &Mount(unsafe { nil })
-		for candidate in table.mounts { if candidate.id == parent_id { parent = candidate; break } }
-		if parent == unsafe { nil } { return false }
-		entry = parent
+		entry = mount_by_route_locked(table, identity, true)
+		if entry == unsafe { nil } { return false }
 	}
 	return false
+}
+
+fn mount_by_route_locked(table &MountTable, identity voidptr, include_detached bool) &Mount {
+	if identity == unsafe { nil } { return unsafe { nil } }
+	id := unsafe { &Mount(identity) }.id
+	mut low := 0
+	mut high := table.mounts.len
+	for low < high {
+		mid := low + (high - low) / 2
+		candidate := table.mounts[mid]
+		if candidate.id == id {
+			return if include_detached || !candidate.detached { candidate } else { unsafe { nil } }
+		}
+		if candidate.id < id { low = mid + 1 } else { high = mid }
+	}
+	return unsafe { nil }
 }
 
 // Called under vfs_lock before changing either attachment. Saved cwd/fd routes
@@ -1033,8 +1269,8 @@ fn move_mount(parent &VFSNode, source string, target string) ? {
 	source_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
 	source_root := get_node_and_mount(parent, source, true, source_mount)?
 	mut table := table_of(calling_process())
-	mut entry := attached_namespace_mount(mut table, lib.mount_context_top(source_mount))
-	if entry == unsafe { nil } || entry.detached || voidptr(entry.root) != voidptr(source_root) {
+	entry := attached_namespace_mount(mut table, lib.mount_context_top(source_mount))
+	if entry == unsafe { nil } || entry.detached || voidptr(entry.root) != voidptr(source_root) || entry.locked {
 		errno.set(errno.einval)
 		return none
 	}
@@ -1049,22 +1285,34 @@ fn move_mount(parent &VFSNode, source string, target string) ? {
 	if target_node == unsafe { nil } {
 		return none
 	}
-	if stat.isdir(source_root.resource.stat.mode) != stat.isdir(target_node.resource.stat.mode) {
+	return move_attached_mount_locked(mut table, entry, mut target_node, target_mount)
+}
+
+// The VFS lock protects the resolved target through validation and publication.
+fn move_attached_mount_locked(mut table MountTable, _entry &Mount, mut target_node VFSNode,
+	target_mount &lib.MountContext) ? {
+	mut entry := unsafe { _entry }
+	if stat.isdir(entry.root.resource.stat.mode) != stat.isdir(target_node.resource.stat.mode) {
 		errno.set(errno.einval)
 		return none
 	}
 	if volume_mount_node(target_node) { errno.set(errno.ebusy); return none }
 	validate_mount_move(mut table, entry, target_mount)?
+	table.lock.acquire()
+	defer { table.lock.release() }
+	if table.released { errno.set(errno.enoent); return none }
 	mut old_covered := entry.covered
 	if voidptr(old_covered) != voidptr(entry.root) {
-		detach_mount(mut table, mut old_covered)
+		detach_mount_locked(mut table, mut old_covered)
 	}
-	attach_mount(mut table, mut target_node, entry.root)
+	attach_mount_locked(mut table, mut target_node, entry.root)
 	entry.lock.acquire()
-	entry.covered = target_node
+	if is_mqueue_inode(target_node) { target_node.mount_covered = true }
+	drop := replace_mount_covered_locked(mut entry, target_node)
 	lib.copy_mount_context(&entry.parent, target_mount)
 	entry.move_epoch++
 	entry.lock.release()
+	if drop != unsafe { nil } { release_handle_node(drop) }
 }
 
 fn remount(parent &VFSNode, target string, flags u64, options string) ? {
@@ -1084,6 +1332,10 @@ fn remount(parent &VFSNode, target string, flags u64, options string) ? {
 	}
 	entry.lock.acquire()
 	defer { entry.lock.release() }
+	if entry.locked_flags & ~flags != 0 {
+		errno.set(errno.eperm)
+		return none
+	}
 	if flags & ms_rdonly != 0 && entry.flags & ms_rdonly == 0 && entry.writers != 0 {
 		errno.set(errno.ebusy)
 		return none
@@ -1091,7 +1343,7 @@ fn remount(parent &VFSNode, target string, flags u64, options string) ? {
 	entry.flags = flags & ms_per_mount
 	if flags & ms_bind == 0 && options.len > 0 && options != entry.options {
 		// The old options may be another namespace's too, so they stay.
-		entry.options = options.clone()
+		entry.options = public_mount_options(entry.root, options).clone()
 	}
 }
 
@@ -1129,7 +1381,7 @@ fn unmount(parent &VFSNode, target string, flags u64) ? {
 	node := get_node_and_mount(parent, target, flags & umount_nofollow == 0, identity)?
 	mut table := table_of(calling_process())
 	mut entry := attached_namespace_mount(mut table, lib.mount_context_top(identity))
-	if entry == unsafe { nil } || voidptr(entry.root) != voidptr(node) {
+	if entry == unsafe { nil } || voidptr(entry.root) != voidptr(node) || entry.locked {
 		errno.set(errno.einval)
 		return none
 	}
@@ -1145,10 +1397,19 @@ fn unmount(parent &VFSNode, target string, flags u64) ? {
 			mut candidate := table.mounts[i]
 			remove := !candidate.detached && mount_descends_locked(table, candidate, entry)
 			if remove { candidate.detached = true }
-			table.lock.release()
-			if remove && voidptr(candidate.covered) != voidptr(candidate.root) {
+			// A locked mount goes with the tree but stays on what it covers (Linux
+			// disconnect_mount keeps MNT_LOCKED children connected): a walk from a
+			// descriptor held in the detached tree must not find what it hid.
+			uncover := remove && !(candidate.locked && candidate.id != entry.id)
+			if uncover && voidptr(candidate.covered) != voidptr(candidate.root) {
 				mut covered := candidate.covered
-				detach_mount(mut table, mut covered)
+				detach_mount_locked(mut table, mut covered)
+			}
+			table.lock.release()
+			// A locked file redirect stays attached inside the detached tree.
+			// Its table keeps the queue reference until it drops that redirect.
+			if uncover || (remove && is_mqueue_directory(candidate.root)) {
+				retire_mqueue_view(mut candidate, false)
 			}
 		}
 		return
@@ -1175,13 +1436,14 @@ fn unmount(parent &VFSNode, target string, flags u64) ? {
 	}
 	mut filesystem := entry.root.filesystem
 	if filesystem != unsafe { nil } { check_filesystem_unmount(mut filesystem)? }
+	table.lock.acquire()
 	if voidptr(entry.covered) != voidptr(entry.root) {
 		mut covered := entry.covered
-		detach_mount(mut table, mut covered)
+		detach_mount_locked(mut table, mut covered)
 	}
-	table.lock.acquire()
 	entry.detached = true
 	table.lock.release()
+	retire_mqueue_view(mut entry, true)
 	completed = true
 }
 
@@ -1266,6 +1528,11 @@ pub fn syscall_pivot_root(_ voidptr, _new_root charptr, _put_old charptr) (u64, 
 	if new_entry.id == old_entry.id || put_entry.id == old_entry.id {
 		return errno.err, errno.ebusy
 	}
+	// A locked mount cannot become the root: that would move it away from
+	// what it covers (Linux refuses an MNT_LOCKED new_root).
+	if new_entry.locked {
+		return errno.err, errno.einval
+	}
 	if voidptr(old_entry.root) != voidptr(old_top) || voidptr(new_entry.root) != voidptr(new_root)
 		|| !mount_path_beneath(mut table, put_old, put_entry, new_root, new_entry)
 		|| !mount_path_beneath(mut table, new_root, new_entry, old_top, old_entry) {
@@ -1276,6 +1543,15 @@ pub fn syscall_pivot_root(_ voidptr, _new_root charptr, _put_old charptr) (u64, 
 		return errno.err, errno.get()
 	}
 	publish_pivot(mut table, old_entry, new_entry, put_old, new_mount, put_mount)
+	// The lock moves with the root, as on Linux: the new root now covers what
+	// the old one did, and the old root may be detached. This is how a
+	// sandbox drops the tree it was given.
+	if old_entry.locked {
+		mut new_locked := unsafe { new_entry }
+		new_locked.locked = true
+		mut old_locked := unsafe { old_entry }
+		old_locked.locked = false
+	}
 
 	table.lock.acquire()
 	table.root_hint = new_root
@@ -1442,12 +1718,13 @@ pub fn mountinfo_text(pid int) string {
 	defer {
 		free_visible_mounts(mut visible)
 	}
-	mut text := lib.new_text(visible.len * 128 + 16)
+	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
+	unsafe { *text = lib.new_text(visible.len * 128 + 16) }
 	for item in visible {
 		entry := item.entry
 		// The parent is the mount this one sits in: the closest one whose
 		// mount point is a prefix of this one's.
-		mut parent_id := entry.id
+		mut parent_id := entry.public_id
 		mut best := -1
 		for other in visible {
 			if other.entry.id == entry.id {
@@ -1455,15 +1732,17 @@ pub fn mountinfo_text(pid int) string {
 			}
 			if mount_path_under(item.path, other.path) && other.path.len > best {
 				best = other.path.len
-				parent_id = other.entry.id
+				parent_id = other.entry.public_id
 			}
 		}
-		dev := if entry.root != unsafe { nil } && entry.root.resource != unsafe { nil } {
+		dev := if entry.mqueue_device != 0 {
+			entry.mqueue_device
+		} else if entry.root != unsafe { nil } && entry.root.resource != unsafe { nil } {
 			entry.root.resource.stat.dev
 		} else {
 			u64(0)
 		}
-		text.add_decimal(entry.id)
+		text.add_decimal(entry.public_id)
 		text.add_byte(` `)
 		text.add_decimal(parent_id)
 		text.add(' 0:')
@@ -1490,7 +1769,8 @@ pub fn mounts_text(pid int) string {
 	defer {
 		free_visible_mounts(mut visible)
 	}
-	mut text := lib.new_text(visible.len * 96 + 16)
+	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
+	unsafe { *text = lib.new_text(visible.len * 96 + 16) }
 	for item in visible {
 		entry := item.entry
 		add_mount_field(mut text, entry.source)
@@ -1519,7 +1799,7 @@ pub fn record_root_switch(root &VFSNode, fstype string) {
 	security.finish_block_mount(block_token, true)
 	mut table := initial_mount_table
 	table.lock.acquire()
-	old := table.mounts.clone()
+	mut old := table.mounts.clone()
 	table.mounts.clear()
 	table.lock.release()
 	flags := if root.read_only { ms_rdonly } else { u64(0) }
@@ -1547,12 +1827,318 @@ pub fn record_root_switch(root &VFSNode, fstype string) {
 			}
 		}
 		if !starting_mount(child, identity) { continue }
+		if shown == 'tmpfs' { capture_tmpfs_mount_options(child.mountpoint) }
 		record_mount(mut table, child, child.mountpoint, shown, shown, 0, '', identity)
 	}
+	for mut entry in old { retire_mqueue_view(mut entry, false) }
 }
 
 // Whether a directory entry is `.` or `..`. A function of its own because
 // comparing the key of a loop over a node's children in place is miscompiled.
 fn is_dot_name(name string) bool {
 	return name == '.' || name == '..'
+}
+
+// What a process in a child user namespace may ask of mount(2) beyond the
+// namespace-ownership check in security.permitted: per-mount remounts only
+// (a filesystem remount changes the superblock every namespace shares), binds,
+// moves, propagation changes, and new instances of the filesystems Linux lets
+// a user namespace mount for itself (FS_USERNS_MOUNT), which expose nothing
+// the caller could not already reach. Device-backed and host-wide filesystems
+// stay with the initial user namespace.
+fn user_namespace_mount_allowed(fstype string, flags u64, options string) ? {
+	// Exceptions to W^X are the administrator's to grant (wx_policy.v).
+	if flags & ms_wxallowed != 0 {
+		errno.set(errno.eperm)
+		return none
+	}
+	// Mount entries are never freed (see record_mount), so every namespace an
+	// unprivileged user makes may hold only so many. Linux has fs.mount-max.
+	if flags & (ms_remount | ms_propagation) == 0 {
+		table := table_of(calling_process())
+		table.lock.acquire()
+		count := table.mounts.len
+		table.lock.release()
+		if count >= max_user_namespace_mounts {
+			errno.set(errno.enospc)
+			return none
+		}
+	}
+	if flags & ms_remount != 0 {
+		if flags & ms_bind == 0 {
+			errno.set(errno.eperm)
+			return none
+		}
+		return
+	}
+	if flags & (ms_bind | ms_move | ms_propagation) != 0 {
+		return
+	}
+	match fstype {
+		'proc' {
+			return user_namespace_proc_allowed(flags)
+		}
+		'tmpfs', 'ramfs' {
+			// Its root may be given only an owner the namespace maps.
+			if !owner_options_mapped(options) {
+				errno.set(errno.einval)
+				return none
+			}
+		}
+		'mqueue', 'devpts', 'overlay' {}
+		else {
+			errno.set(errno.eperm)
+			return none
+		}
+	}
+}
+
+// The most mounts a mount namespace owned by a child user namespace keeps,
+// inherited ones included. A WebKit sandbox makes about fifty.
+const max_user_namespace_mounts = 128
+
+// A proc mount shows the caller's pid namespace, so its user namespace must
+// own that (Linux: CAP_SYS_ADMIN over the pid namespace's owner). And a new
+// proc must not uncover what a runtime masked, so the namespace must already
+// show one proc in full, as Linux mnt_already_visible() asks: a proc mount no
+// locked mount covers anything in, whose locked restrictions the new mount
+// keeps.
+fn user_namespace_proc_allowed(flags u64) ? {
+	process := calling_process()
+	if process == unsafe { nil } || process.ns.pid == unsafe { nil }
+		|| !proc.has_namespace_capability(process, proc.cap_sys_admin, process.ns.pid.owner_user) {
+		errno.set(errno.eperm)
+		return none
+	}
+	mut table := table_of(process)
+	// Candidates first: is_procfs_root takes procfs_lock, never under the
+	// table lock. Entries are never freed, so the pointers stay valid.
+	mut candidates := [16]u64{}
+	mut count := 0
+	table.lock.acquire()
+	for visible in table.mounts {
+		if count < candidates.len && !visible.detached && visible.fstype == 'proc'
+			&& visible.locked_flags & ms_lockable & ~flags == 0 {
+			candidates[count] = u64(voidptr(visible))
+			count++
+		}
+	}
+	table.lock.release()
+	for index in 0 .. count {
+		visible := unsafe { &Mount(voidptr(candidates[index])) }
+		if !is_procfs_root(visible.root) {
+			continue
+		}
+		table.lock.acquire()
+		mut masked := false
+		for child in table.mounts {
+			if !child.detached && child.locked && child.id != visible.id
+				&& is_beneath(child.covered, visible.root) {
+				masked = true
+				break
+			}
+		}
+		table.lock.release()
+		if !masked {
+			return
+		}
+	}
+	errno.set(errno.eperm)
+	return none
+}
+
+// An unprivileged tmpfs root uses the caller's existing filesystem IDs.
+// Explicit owner options must resolve to those same IDs.
+fn owner_options_mapped(options string) bool {
+	process := calling_process()
+	if process == unsafe { nil } || process.ns.user == unsafe { nil } {
+		return false
+	}
+	// Views into `options`: split() and slicing would copy.
+	mut start := 0
+	for start <= options.len {
+		mut end := start
+		for end < options.len && options[end] != `,` {
+			end++
+		}
+		option := unsafe { tos(options.str + start, end - start) }
+		start = end + 1
+		user := option.starts_with('uid=')
+		if !user && !option.starts_with('gid=') {
+			continue
+		}
+		value := unsafe { tos(option.str + 4, option.len - 4) }
+		id := value.i64()
+		if value.len == 0 || id < 0 || id >= i64(0xffffffff) {
+			return false
+		}
+		mapped := proc.global_id(process.ns.user, u32(id), !user) or { return false }
+		owner := if user { process.fsuid } else { process.fsgid }
+		if mapped != owner {
+			return false
+		}
+	}
+	return true
+}
+
+// ── mount_setattr(2) ─────────────────────────────────────────────────────────
+
+struct MountAttr {
+	attr_set    u64
+	attr_clr    u64
+	propagation u64
+	userns_fd   u64
+}
+
+const mount_attr_rdonly = u64(0x1)
+const mount_attr_nosuid = u64(0x2)
+const mount_attr_nodev = u64(0x4)
+const mount_attr_noexec = u64(0x8)
+const mount_attr_atime = u64(0x70) // the atime field: relatime (0), noatime, strictatime
+const mount_attr_noatime = u64(0x10)
+const mount_attr_strictatime = u64(0x20)
+const mount_attr_nodiratime = u64(0x80)
+const at_recursive = u32(0x8000)
+const at_no_automount = u32(0x800)
+
+// The per-mount flags an attribute word names. The atime field always maps
+// to every atime flag when cleared, and to the one mode it holds when set.
+fn mount_attr_flags(attr u64, setting bool) u64 {
+	mut flags := u64(0)
+	if attr & mount_attr_rdonly != 0 { flags |= ms_rdonly }
+	if attr & mount_attr_nosuid != 0 { flags |= ms_nosuid }
+	if attr & mount_attr_nodev != 0 { flags |= ms_nodev }
+	if attr & mount_attr_noexec != 0 { flags |= ms_noexec }
+	if attr & mount_attr_nodiratime != 0 { flags |= ms_nodiratime }
+	if !setting {
+		if attr & mount_attr_atime != 0 { flags |= ms_noatime | ms_strictatime | ms_relatime }
+	}
+	return flags
+}
+
+// mount_setattr(2): change the per-mount flags of the mount `path` names,
+// and with AT_RECURSIVE of every mount below it, all or none. bubblewrap
+// 0.13 makes its bind mounts read-only, nosuid and nodev this way, and the
+// builds Vinix ships have no fallback to remounting. ID-mapped mounts and
+// nosymfollow are not supported (EINVAL); propagation is accepted as by
+// mount(2), which does not model it.
+pub fn syscall_mount_setattr(_ voidptr, dirfd int, _path charptr, flags u32, attr_ptr u64, size u64) (u64, u64) {
+	if !security.permitted(security.filesystem_mount) {
+		return errno.err, errno.eperm
+	}
+	if !policy_may_change_mounts() {
+		return errno.err, errno.get()
+	}
+	if flags & ~(u32(at_empty_path) | at_recursive | u32(at_symlink_nofollow) | at_no_automount) != 0 {
+		return errno.err, errno.einval
+	}
+	// MOUNT_ATTR_SIZE_VER0; a larger structure only with zeros beyond it.
+	if size < sizeof(MountAttr) {
+		return errno.err, errno.einval
+	}
+	if size > 4096 {
+		return errno.err, errno.e2big
+	}
+	mut attr := MountAttr{}
+	if !usercopy.copy_from_user(voidptr(&attr), attr_ptr, sizeof(MountAttr)) {
+		return errno.err, errno.efault
+	}
+	mut offset := u64(sizeof(MountAttr))
+	for offset < size {
+		mut extra := u8(0)
+		if !usercopy.copy_from_user(voidptr(&extra), attr_ptr + offset, 1) {
+			return errno.err, errno.efault
+		}
+		if extra != 0 {
+			return errno.err, errno.e2big
+		}
+		offset++
+	}
+	known := mount_attr_rdonly | mount_attr_nosuid | mount_attr_nodev | mount_attr_noexec
+		| mount_attr_atime | mount_attr_nodiratime
+	if (attr.attr_set | attr.attr_clr) & ~known != 0 || attr.userns_fd != 0 {
+		return errno.err, errno.einval
+	}
+	// Setting an atime mode must clear the whole field, and name one mode.
+	atime := attr.attr_set & mount_attr_atime
+	if (atime != 0 && attr.attr_clr & mount_attr_atime != mount_attr_atime)
+		|| (atime != 0 && atime != mount_attr_noatime && atime != mount_attr_strictatime) {
+		return errno.err, errno.einval
+	}
+	match attr.propagation {
+		0, ms_private, ms_slave, ms_shared, ms_unbindable {}
+		else { return errno.err, errno.einval }
+	}
+	mut set := mount_attr_flags(attr.attr_set, true)
+	if attr.attr_clr & mount_attr_atime == mount_attr_atime {
+		set |= match atime {
+			mount_attr_noatime { ms_noatime }
+			mount_attr_strictatime { ms_strictatime }
+			else { ms_relatime }
+		}
+	}
+	clear := mount_attr_flags(attr.attr_clr, false)
+	path := if _path == unsafe { nil } { '' } else {
+		usercopy.copy_cstring_from_user(u64(_path), 4096) or { return errno.err, errno.get() }
+	}
+	defer { unsafe { path.free() } }
+	if path.len == 0 && flags & u32(at_empty_path) == 0 {
+		return errno.err, errno.enoent
+	}
+	change_mount_flags(dirfd, path, flags & u32(at_symlink_nofollow) == 0,
+		flags & at_recursive != 0, set, clear) or { return errno.err, errno.get() }
+	return 0, 0
+}
+
+fn change_mount_flags(dirfd int, path string, follow bool, recursive bool, set u64, clear u64) ? {
+	vfs_lock.acquire()
+	defer { vfs_lock.release() }
+	identity := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
+	node := if path.len == 0 {
+		empty_path_node(dirfd, identity)?
+	} else {
+		parent := parent_and_mount_for(dirfd, path, identity)?
+		get_node_resolved(parent, path, follow, identity, 0)?
+	}
+	mut table := table_of(calling_process())
+	entry := attached_namespace_mount(mut table, lib.mount_context_top(identity))
+	// Linux: the path must be the root of a mount.
+	if entry == unsafe { nil } || voidptr(entry.root) != voidptr(node) {
+		errno.set(errno.einval)
+		return none
+	}
+	table.lock.acquire()
+	defer { table.lock.release() }
+	// All or none: check every mount before changing any.
+	for pass in 0 .. 2 {
+		for candidate in table.mounts {
+			if candidate.detached || (candidate.id != entry.id
+				&& (!recursive || !mount_descends_locked(table, candidate, entry))) {
+				continue
+			}
+			mut target := unsafe { candidate }
+			target.lock.acquire()
+			updated := (target.flags & ~clear) | set
+			if pass == 0 {
+				// Restrictions locked by an unprivileged user namespace's copy
+				// stay (see copy_mount_table_for), as for a remount.
+				refused := if target.locked_flags & ms_lockable & ~updated != 0 {
+					errno.eperm
+				} else if updated & ms_rdonly != 0 && target.flags & ms_rdonly == 0
+					&& target.writers != 0 {
+					errno.ebusy
+				} else {
+					0
+				}
+				target.lock.release()
+				if refused != 0 {
+					errno.set(u64(refused))
+					return none
+				}
+				continue
+			}
+			target.flags = updated & ms_per_mount
+			target.lock.release()
+		}
+	}
 }

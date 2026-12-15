@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sessioncore
 
 // SBP's locked domains and deny filters, specialized for the session boundary.
@@ -19,6 +20,7 @@ pub enum SessionOperation {
 	dialog_take
 	services
 	notify
+	notify_cancel
 	alarm
 	alarm_cancel
 	action
@@ -37,12 +39,18 @@ pub enum SessionOperation {
 	service_import
 	service_remove
 	service_enable
+	service_status
+	service_authorized
+	desktop_health
+	service_logs
 	shutdown
+	service_dependencies
 }
 
 enum SessionDomain {
 	compositor
 	application
+	auth_service
 }
 
 struct SessionRule {
@@ -87,6 +95,7 @@ const session_rules = {
 	'dialog.take':        &SessionRule{.dialog_take, 'dialog.take', 'application/dialog/take', .application, 2, 2}
 	'services':           &SessionRule{.services, 'services', 'application/services/list', .application, 1, 1}
 	'notify':             &SessionRule{.notify, 'notify', 'application/notifications/post', .application, 7, 7}
+	'notify.cancel':      &SessionRule{.notify_cancel, 'notify.cancel', 'application/notifications/cancel', .application, 2, 2}
 	'alarm':              &SessionRule{.alarm, 'alarm', 'application/alarms/schedule', .application, 5, 5}
 	'alarm.cancel':       &SessionRule{.alarm_cancel, 'alarm.cancel', 'application/alarms/cancel', .application, 2, 2}
 	'action':             &SessionRule{.action, 'action', 'application/actions/enqueue', .application, 2, 24}
@@ -105,11 +114,17 @@ const session_rules = {
 	'service.import':     &SessionRule{.service_import, 'service.import', 'compositor/services/import', .compositor, 4, 4}
 	'service.remove':     &SessionRule{.service_remove, 'service.remove', 'compositor/services/remove', .compositor, 2, 2}
 	'service.enable':     &SessionRule{.service_enable, 'service.enable', 'compositor/services/enable', .compositor, 3, 3}
+	'service.status':     &SessionRule{.service_status, 'service.status', 'application/services/status', .application, 1, 2}
+	'service.authorized': &SessionRule{.service_authorized, 'service.authorized', 'auth-service/services/manage', .auth_service, 3, 3}
+	'desktop.health':     &SessionRule{.desktop_health, 'desktop.health', 'application/desktop/health', .application, 1, 1}
+	'service.logs':       &SessionRule{.service_logs, 'service.logs', 'application/services/logs', .application, 3, 4}
 	'shutdown':           &SessionRule{.shutdown, 'shutdown', 'compositor/session/shutdown', .compositor, 1, 1}
+	'service.dependencies': &SessionRule{.service_dependencies, 'service.dependencies', 'application/services/dependencies', .application, 2, 2}
 }
 
 // Supplied by the broker from kernel peer credentials and its own session state,
-// never from fields in a request. UID 0 receives no exception to these checks.
+// never from fields in a request. The root authorization helper has one
+// dedicated operation and cannot use the same-account/compositor operations.
 pub struct SessionCaller {
 pub:
 	pid         int
@@ -123,14 +138,18 @@ pub:
 // Results, including denials, borrow immutable storage and allocate no state.
 // Error values are shared for the process lifetime and must not be freed.
 pub fn authorize_session(command string, field_count int, caller SessionCaller, policy &Policy) !SessionOperation {
-	// Global filter: every domain requires an authenticated same-account caller.
-	if caller.pid <= 0 || caller.uid != caller.session_uid {
+	if caller.pid <= 0 || (caller.uid != caller.session_uid && caller.uid != 0) {
 		return session_invalid_caller
 	}
 	// Exact-key lookup returns an immutable rule; there is no wildcard fallback.
 	rule := session_rules[command] or { return session_unknown_operation }
 	if field_count < rule.min_fields || field_count > rule.max_fields {
 		return session_invalid_arguments
+	}
+	if rule.domain == .auth_service {
+		if caller.uid != 0 || caller.session_uid == 0 || caller.compositor { return rule }
+	} else if caller.uid != caller.session_uid {
+		return session_invalid_caller
 	}
 	// Only the broker's inherited private transport can supply this authority.
 	if rule.domain == .compositor && !caller.compositor {

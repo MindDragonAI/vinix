@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 
 fn luna_test_desktop(scale int) Desktop {
 	mut desktop := Desktop{
@@ -59,7 +60,7 @@ fn luna_test_pixel(desktop &Desktop, x int, y int) u32 {
 	return desktop.canvas.logical_pixel(x, y)
 }
 
-fn luna_test_child(frame &ui2.Element, suffix string) ui2.Element {
+fn luna_test_child(frame &ui.Element, suffix string) ui.Element {
 	for child in frame.children {
 		if child.id.ends_with(suffix) {
 			return child
@@ -304,7 +305,7 @@ fn luna_menu_test_desktop(scale int) Desktop {
 }
 
 // luna_test_find is the element of this tree with this id.
-fn luna_test_find(root &ui2.Element, id string) ?ui2.Element {
+fn luna_test_find(root &ui.Element, id string) ?ui.Element {
 	for child in root.children {
 		if child.id == id {
 			return child
@@ -317,7 +318,7 @@ fn luna_test_find(root &ui2.Element, id string) ?ui2.Element {
 }
 
 // luna_test_labelled is the first element of this tree showing this text.
-fn luna_test_labelled(root &ui2.Element, text string) ?ui2.Element {
+fn luna_test_labelled(root &ui.Element, text string) ?ui.Element {
 	for child in root.children {
 		if child.text == text {
 			return child
@@ -329,7 +330,7 @@ fn luna_test_labelled(root &ui2.Element, text string) ?ui2.Element {
 	return none
 }
 
-fn luna_test_pictured(root &ui2.Element, image string) bool {
+fn luna_test_pictured(root &ui.Element, image string) bool {
 	for child in root.children {
 		if child.image_path == image || luna_test_pictured(&child, image) {
 			return true
@@ -585,13 +586,26 @@ fn test_other_themes_keep_their_original_start_destinations() {
 	}
 }
 
+fn test_xp_power_popup_uses_both_apple_startup_disks() {
+	mut desktop := luna_menu_test_desktop(1)
+	desktop.idle.mac_restart = true
+	desktop.toggle_start_menu()
+	desktop.handle_start_action(action_start_power)
+	luna_test_full_frame(mut desktop)
+	assert desktop.hit_target_named(action_start_restart) == none
+	assert desktop.hit_target_named(action_start_restart_macos) != none
+	assert desktop.hit_target_named(action_start_restart_vinix) != none
+	assert desktop.hit_target_named(action_start_shutdown) != none
+	desktop.close_start_menu()
+}
+
 fn test_xp_destinations_are_translated_with_complete_glyphs_and_footer_bounds() {
 	mut desktop := luna_menu_test_desktop(1)
 	defer { set_desktop_language(.en) }
 	for language in desktop_languages {
 		set_desktop_language(language)
 		for link in luna_menu_links {
-			assert link.key in desktop_translations[language.code()]
+			assert desktop_translation(language, link.key).len > 0
 			for r in tr(link.key).runes() {
 				if r == ` ` { continue }
 				for face in desktop.fonts {
@@ -601,7 +615,7 @@ fn test_xp_destinations_are_translated_with_complete_glyphs_and_footer_bounds() 
 			}
 		}
 		for key in ['start.xp.turn_off', 'start.xp.log_off', 'start.xp.internet'] {
-			assert key in desktop_translations[language.code()]
+			assert desktop_translation(language, key).len > 0
 		}
 		begin_frame_elements()
 		menu := desktop.start_menu_element()
@@ -921,11 +935,11 @@ fn test_windows_xp_clock_is_small_plain_and_in_the_middle() {
 	assert input.x >= int(stamp.frame.x + stamp.frame.width)
 	free_tree(badge_tree)
 
-	// The default bar only reserves its time; the classic themes keep both boxes.
+	// Vinix's compact bar only reserves its time. Windows 7 keeps both boxes.
 	for kind in [ThemeKind.default_, ThemeKind.windows7, ThemeKind.macos] {
 		desktop.settings.theme = kind
-		assert desktop.taskbar_clock_box() == if kind == .default_ { compact_clock_width } else { taskbar_clock_width }
-		assert desktop.taskbar_build_box() == if kind == .default_ { 0 } else { taskbar_build_width }
+		assert desktop.taskbar_clock_box() == if kind == .windows7 { taskbar_clock_width } else { compact_clock_width }
+		assert desktop.taskbar_build_box() == if kind == .windows7 { taskbar_build_width } else { 0 }
 		assert !desktop.taskbar_luna()
 	}
 }

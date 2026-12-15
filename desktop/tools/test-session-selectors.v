@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Run with V set to the compiler executable. The memory fixture is isolated
 // from the unrelated main programs in tools/tests and needs no UI backend.
 module main
@@ -17,7 +18,7 @@ fn selector_check_run(compiler string, arguments []string) ! {
 fn main() {
 	root := os.real_path(os.join_path(os.dir(@FILE), '../..'))
 	compiler := os.getenv_opt('V') or { 'v' }
-	flags := ['-new-compiler', '-nocache', '-cc', 'clang', '-gc', 'none', '-manualfree', '-path',
+	flags := ['-nocache', '-cc', 'clang', '-gc', 'none', '-manualfree', '-path',
 		'@vlib|${root}|@vmodules', '-stats']
 	mut unit_arguments := flags.clone()
 	unit_arguments << '${root}/desktop/sessioncore/selectors_test.v'

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Versioned view settings contain no process identity or sampled counters.
 module main
 
-import ui2
+import ui
 
 const activity_preferences_filename = '.vinix-activity-settings'
 const activity_preferences_limit = 1024
@@ -32,11 +33,11 @@ mut:
 }
 
 fn activity_preferences_valid(p ActivityViewPreferences) bool {
-	return int(p.sort) >= 0 && int(p.sort) <= int(ActivitySort.state)
+	return int(p.sort) >= 0 && int(p.sort) <= int(ActivitySort.gpu_time)
 		&& int(p.filter) >= 0 && int(p.filter) < int(ActivityFilter.selected)
-		&& int(p.view) >= 0 && int(p.view) <= int(ActivityView.startup)
+		&& int(p.view) >= 0 && int(p.view) <= int(ActivityView.groups)
 		&& int(p.resource_tab) >= 0 && int(p.resource_tab) <= int(ActivityResourceTab.network)
-		&& p.columns & 1 != 0 && p.columns & ~u32(511) == 0
+		&& p.columns & 1 != 0 && p.columns & ~activity_all_columns == 0
 		&& p.interval_ms in [i64(500), 1000, 2000, 5000]!
 }
 
@@ -59,6 +60,7 @@ fn activity_sort_code(sort ActivitySort) string {
 		.cpu { 'cpu' } .memory { 'memory' } .name { 'name' } .pid { 'pid' }
 		.ppid { 'ppid' } .threads { 'threads' } .cpu_time { 'cpu_time' }
 		.user { 'user' } .state { 'state' }
+		.gpu { 'gpu' } .gpu_time { 'gpu_time' }
 	}
 }
 
@@ -73,7 +75,7 @@ fn activity_filter_code(filter ActivityFilter) string {
 fn activity_view_code(view ActivityView) string {
 	return match view {
 		.processes { 'processes' } .resources { 'resources' } .gpu { 'gpu' }
-		.energy { 'energy' } .startup { 'startup' }
+		.energy { 'energy' } .startup { 'startup' } .groups { 'groups' }
 	}
 }
 
@@ -87,6 +89,7 @@ fn activity_parse_view_preferences(record string) ?ActivityViewPreferences {
 	if record.len == 0 || record.len > activity_preferences_limit || record.index_u8(0) >= 0 { return none }
 	mut p := ActivityViewPreferences{}
 	mut seen := u32(0)
+	mut legacy := false
 	mut start := 0
 	for start < record.len {
 		mut end := start
@@ -109,12 +112,16 @@ fn activity_parse_view_preferences(record string) ?ActivityViewPreferences {
 		if seen & bit != 0 { return none }
 		seen |= bit
 		match key {
-			'version' { if value != '1' { return none } }
+			'version' {
+				if value !in ['1', '2'] { return none }
+				legacy = value == '1'
+			}
 			'sort' {
 				p.sort = match value {
 					'cpu' { ActivitySort.cpu } 'memory' { ActivitySort.memory } 'name' { ActivitySort.name }
 					'pid' { ActivitySort.pid } 'ppid' { ActivitySort.ppid } 'threads' { ActivitySort.threads }
 					'cpu_time' { ActivitySort.cpu_time } 'user' { ActivitySort.user } 'state' { ActivitySort.state }
+					'gpu' { ActivitySort.gpu } 'gpu_time' { ActivitySort.gpu_time }
 					else { return none }
 				}
 			}
@@ -133,6 +140,7 @@ fn activity_parse_view_preferences(record string) ?ActivityViewPreferences {
 				p.view = match value {
 					'processes' { ActivityView.processes } 'resources' { ActivityView.resources }
 					'gpu' { ActivityView.gpu } 'energy' { ActivityView.energy } 'startup' { ActivityView.startup }
+					'groups' { ActivityView.groups }
 					else { return none }
 				}
 			}
@@ -146,6 +154,11 @@ fn activity_parse_view_preferences(record string) ?ActivityViewPreferences {
 		}
 	}
 	if seen != 511 || !activity_preferences_valid(p) { return none }
+	if legacy {
+		if p.columns & activity_gpu_columns != 0 || p.sort in [.gpu, .gpu_time] { return none }
+		p.columns = if p.columns == activity_legacy_default_columns { activity_default_columns }
+			else { p.columns | activity_gpu_columns }
+	}
 	return p
 }
 
@@ -159,7 +172,7 @@ fn activity_encode_view_preferences(p ActivityViewPreferences) ?string {
 	tab := activity_resource_tab_code(p.resource_tab)
 	descending := if p.descending { '1' } else { '0' }
 	tree := if p.hierarchy { '1' } else { '0' }
-	data := 'version=1\nsort=${sort}\ndescending=${descending}\nfilter=${filter}\ntree=${tree}\ncolumns=${columns}\ninterval_ms=${interval}\nview=${view}\nresource_tab=${tab}\n'
+	data := 'version=2\nsort=${sort}\ndescending=${descending}\nfilter=${filter}\ntree=${tree}\ncolumns=${columns}\ninterval_ms=${interval}\nview=${view}\nresource_tab=${tab}\n'
 	unsafe { columns.free() interval.free() }
 	return data
 }
@@ -200,12 +213,12 @@ fn (a &ActivityApp) view_preferences_warning() string {
 	return if a.preferences.status.len > 0 { tr(a.preferences.status) } else { '' }
 }
 
-fn (a &ActivityApp) build_preferences_warning(mut children []ui2.Element, width int, height int) {
+fn (a &ActivityApp) build_preferences_warning(mut children []ui.Element, width int, height int) {
 	warning := a.view_preferences_warning()
 	if warning.len == 0 { return }
-	children << ui2.view('activity.preferences.warning', ui2.rect(0, f64(height - activity_footer_height), f64(width), f64(activity_footer_height)), ui2.BoxStyle{ bg: body_panel }, [])
-	children << ui2.Element{
-		...ui2.label('', warning, ui2.rect(10, f64(height - 21), f64(width - 20), 16), ui2.TextStyle{ size: 11, color: files_error })
+	children << ui.view('activity.preferences.warning', ui.rect(0, f64(height - activity_footer_height), f64(width), f64(activity_footer_height)), ui.BoxStyle{ bg: body_panel }, [])
+	children << ui.Element{
+		...ui.label('', warning, ui.rect(10, f64(height - 21), f64(width - 20), 16), ui.TextStyle{ size: 11, color: files_error })
 		tooltip: warning
 	}
 }

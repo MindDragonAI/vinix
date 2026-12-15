@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import os
@@ -7,7 +8,11 @@ import tools.packages.pkgcore
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) i32
+} $else {
+	fn C.mkfifo(&char, u32) i32
+}
 fn C.fork() int
 fn C.waitpid(int, &i32, int) int
 fn C.alarm(u32) u32

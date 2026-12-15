@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module memory
 
@@ -77,6 +79,11 @@ fn reclaimable_pages() u64 {
 	return reclaimable_hint()
 }
 
+// Approximate bytes the allocator can reclaim without writeback.
+pub fn reclaimable_bytes() u64 {
+	return reclaimable_pages() * page_size
+}
+
 // Whether a file may take `count` more pages for its data.
 pub fn file_room(count u64) bool {
 	return room_above(file_reserve_pages(), count)
@@ -128,6 +135,22 @@ pub fn pmm_alloc_file(count u64) voidptr {
 		return unsafe { nil }
 	}
 	return pmm_alloc_fallible(count)
+}
+
+// Guest RAM stays pinned until the VM releases it. Leave the critical reserve
+// under the PMM lock and report exhaustion to the VMM without a user OOM pass.
+pub fn pmm_alloc_guest_page() voidptr {
+	reserve := user_reserve_pages()
+	mut page := try_alloc_nozero_above(1, reserve)
+	if page == unsafe { nil } {
+		reclaim_pages(reserve_reclaim_batch)
+		page = try_alloc_nozero_above(1, reserve)
+		if page == unsafe { nil } {
+			return unsafe { nil }
+		}
+	}
+	unsafe { C.memset(voidptr(u64(page) + higher_half), 0, page_size) }
+	return page
 }
 
 // Pages for a process' own memory, or nil when only the kernel's reserve is

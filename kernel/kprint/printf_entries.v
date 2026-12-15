@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Fixed-argument V bridges called by the native variadic prologues.
 @[translated]
 module kprint
@@ -31,7 +33,7 @@ pub fn fprintf_entry(_ voidptr, format &char, args voidptr) i32 {
 
 @[export: 'vp_arg_string']
 pub fn arg_string(args voidptr) &char {
-	return unsafe { &char(usize(abiargs.word(args))) }
+	return unsafe { &char(uint(abiargs.word(args))) }
 }
 
 @[export: 'vp_arg_int']

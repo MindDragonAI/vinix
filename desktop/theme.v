@@ -76,6 +76,13 @@ const catalina_button_text = u32(0x262626)
 const catalina_button_disabled_edge = u32(0xd5d5d5)
 const catalina_button_disabled_face = u32(0xf5f5f5)
 const catalina_button_disabled_text = u32(0xa5a5a5)
+// The flat faces as one-colour palettes, made once: an array literal at the
+// call is a new allocation every time a button is drawn.
+const catalina_button_face_palette = [catalina_button_face, catalina_button_face]
+const catalina_button_disabled_edge_palette = [catalina_button_disabled_edge,
+	catalina_button_disabled_edge]
+const catalina_button_disabled_face_palette = [catalina_button_disabled_face,
+	catalina_button_disabled_face]
 // The default face is the softer blue of docs/catalina-reference/
 // push-buttons-focus-default.png, with tighter corners than the white bezel.
 // Its side edge was measured on rows 4-16; the rows the corners hide continue
@@ -154,7 +161,32 @@ const files_folder_icon = u32(0x5b8def)
 const files_file_icon = u32(0x9aa5b5)
 const files_sidebar_bg = u32(0xf3f5f9)
 const files_sidebar_selected = u32(0xdfe7f5)
-const files_sidebar_icon = u32(0x6d82a0)
+const files_sidebar_glyph = u32(0x586b84)
+// The default theme's Files toolbar: borderless icon buttons, and the views as
+// one segmented control whose chosen segment is a raised white tile.
+const files_toolbar_glyph = u32(0x465264)
+const files_toolbar_glyph_disabled = u32(0xbcc3ce)
+const files_segment_groove = u32(0xebeef3)
+const files_segment_selected = u32(0xffffff)
+const files_segment_shadow = u32(0xcdd3dc)
+const files_segment_glyph = u32(0x6b7588)
+const files_segment_glyph_selected = u32(0x1f2a3c)
+// What a borderless toolbar button is tinted with under the pointer.
+const toolbar_button_tint = u32(0x1d2939)
+// The native apps' shared controls (controls.v): a white push button with a
+// hairline edge, the window's main action in a deeper accent, and a chosen
+// option tinted with the accent rather than filled with it.
+const control_face = u32(0xffffff)
+const control_edge = u32(0xc5ccd7)
+const control_ink = u32(0x30394a)
+const control_disabled_face = u32(0xf5f6f9)
+const control_disabled_edge = u32(0xe3e7ed)
+const control_disabled_ink = u32(0xa3acb9)
+const control_primary_face = u32(0x2f6fe4)
+const control_primary_edge = u32(0x285fc6)
+const control_chosen_face = u32(0xe8f0ff)
+const control_chosen_edge = u32(0xa5c1f3)
+const control_chosen_ink = u32(0x1f56c2)
 
 // Finder in Catalina 10.15.7, which Files becomes under the macOS theme. The
 // toolbar and sidebar come from docs/catalina-reference/installed-finder-window.png,
@@ -183,7 +215,6 @@ const finder_sidebar_rule = u32(0xd4d4d4)
 const finder_sidebar_selected = u32(0xc3c3c3)
 const finder_sidebar_heading = u32(0x6e6e6e)
 const finder_sidebar_icon = u32(0x6c6c6c)
-const finder_sidebar_row_height = 26
 const finder_text = u32(0x262626)
 const finder_text_muted = u32(0x808080)
 const finder_selection = u32(0x0063e1)
@@ -257,10 +288,10 @@ const shortcut_height = 76
 const shortcut_top = 18
 const shortcut_left = 18
 const shortcut_gap = 6
-const shortcut_icon = 30
+const shortcut_icon = 36
 
 // ── Taskbar ────────────────────────────────────────────────────────
-// The default theme is compact; the other themes keep their original height.
+// Vinix's own bar is compact; the Windows themes keep their original height.
 const taskbar_height = 32
 const classic_taskbar_height = 46
 // A minimised window's entry, dimmed rather than marked with a character.

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -46,13 +46,38 @@ if "$checker" --triangle-source "$work/changed-core.v" "$work/v-gpu.tar" \
     exit 1
 fi
 
-for path in usr/bin/vinix-desktop-gpu usr/bin/Xorg usr/bin/Xvfb \
-    usr/bin/startx usr/bin/run-firefox usr/bin/firefox-esr \
-    usr/lib/firefox-esr/firefox-esr; do
-    : > "$root/$path"
-done
+# A desktop image needs the gfx desktop, the one with Mesa and the GPU check, not
+# Firefox or X11, which are installed on demand. vinix-desktop-gpu must be gone.
+: > "$root/usr/bin/vinix-desktop"
+: > "$root/usr/bin/vinix-desktop-mesa"
+: > "$root/usr/bin/gl-show-frame"
+: > "$root/usr/bin/gpucheck"
+mkdir -p "$root/usr/share/vinix/actions"
+: > "$root/usr/share/vinix/actions/gpu-check"
+tar --format=ustar -cf "$work/no-gfx-check.tar" -C "$root" .
+if "$checker" --desktop "$work/no-gfx-check.tar" >/dev/null 2>&1; then
+    echo "M1 image test: checker accepted a desktop image without gfx-agxcheck" >&2
+    exit 1
+fi
+: > "$root/usr/bin/gfx-agxcheck"
+: > "$root/usr/bin/gfx-gpucheck"
+: > "$root/usr/bin/gfx-gpucheck-mesa"
 tar --format=ustar -cf "$work/desktop.tar" -C "$root" .
-"$checker" --desktop "$work/desktop.tar"
+"$checker" --desktop "$work/desktop.tar" | grep -q '(desktop, Mesa'
+rm "$root/usr/bin/vinix-desktop-mesa"
+tar --format=ustar -cf "$work/no-mesa-desktop.tar" -C "$root" .
+if "$checker" --desktop "$work/no-mesa-desktop.tar" >/dev/null 2>&1; then
+    echo "M1 image test: checker accepted a desktop image without vinix-desktop-mesa" >&2
+    exit 1
+fi
+: > "$root/usr/bin/vinix-desktop-mesa"
+: > "$root/usr/bin/vinix-desktop-gpu"
+tar --format=ustar -cf "$work/stale-desktop.tar" -C "$root" .
+if "$checker" --desktop "$work/stale-desktop.tar" >/dev/null 2>&1; then
+    echo "M1 image test: checker accepted an image with vinix-desktop-gpu" >&2
+    exit 1
+fi
+rm "$root/usr/bin/vinix-desktop-gpu"
 
 printf '%s\n' 'stale source' > "$work/expected-triangle.c"
 if "$checker" --triangle-source "$work/expected-triangle.c" \
@@ -75,6 +100,35 @@ printf '%s\n' \
 tar --format=ustar -cf "$work/wrong-driver.tar" -C "$root" .
 if "$checker" "$work/wrong-driver.tar" >/dev/null 2>&1; then
     echo "M1 image test: checker accepted a non-Asahi Mesa marker" >&2
+    exit 1
+fi
+
+# Omarchy's Mesa: the marker names its source and release, and Honeykrisp,
+# the Vulkan loader and the ICD file that joins them must be there.
+mv "$root/usr/lib/libgallium-25.0.5.so" "$root/usr/lib/libgallium-26.3.0-devel.so"
+mkdir -p "$root/usr/share/vulkan/icd.d"
+for path in usr/lib/libvulkan_asahi.so usr/lib/libvulkan.so.1 \
+    usr/share/vulkan/icd.d/asahi_icd.aarch64.json; do
+    : > "$root/$path"
+done
+printf '%s\n' \
+    'mesa=26.3.0-devel source=omacom/mesa@b7b03c5b3b8abe1e040d6056dc62c01b02d3639c drivers=asahi,virgl,softpipe vulkan=asahi platforms=x11,surfaceless gbm=enabled glx=dri' \
+    > "$root/usr/share/vinix/asahi-x11-egl"
+tar --format=ustar -cf "$work/omarchy.tar" -C "$root" .
+"$checker" "$work/omarchy.tar" | grep -q 'Mesa 26.3.0-devel Asahi'
+
+rm "$root/usr/lib/libvulkan_asahi.so"
+tar --format=ustar -cf "$work/no-honeykrisp.tar" -C "$root" .
+if "$checker" "$work/no-honeykrisp.tar" >/dev/null 2>&1; then
+    echo "M1 image test: checker accepted Omarchy's Mesa without Honeykrisp" >&2
+    exit 1
+fi
+: > "$root/usr/lib/libvulkan_asahi.so"
+
+mv "$root/usr/lib/libgallium-26.3.0-devel.so" "$root/usr/lib/libgallium-25.0.5.so"
+tar --format=ustar -cf "$work/other-gallium.tar" -C "$root" .
+if "$checker" "$work/other-gallium.tar" >/dev/null 2>&1; then
+    echo "M1 image test: checker accepted a Gallium library of another release" >&2
     exit 1
 fi
 

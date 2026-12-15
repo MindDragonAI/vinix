@@ -1,0 +1,24 @@
+{
+  "ociVersion": "1.1.0",
+  "process": {
+    "terminal": false,
+    "user": {"uid": 0, "gid": 0},
+    "args": ["/probe", "probe"],
+    "env": ["PATH=/usr/bin:/bin"],
+    "cwd": "/",
+    "noNewPrivileges": true
+  },
+  "root": {"path": "rootfs", "readonly": true},
+  "hostname": "vinix-oci",
+  "mounts": [
+    {"destination": "/proc", "type": "proc", "source": "proc", "options": ["nosuid", "noexec", "nodev"]},
+    {"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["nosuid", "strictatime", "mode=755", "size=65536k"]},
+    {"destination": "/data", "type": "overlay", "source": "overlay", "options": ["nosuid", "noexec", "nodev", "lowerdir=/oci/layers/lower", "upperdir=/oci/layers/upper", "workdir=/oci/layers/work"]}
+  ],
+  "linux": {
+    "namespaces": [
+      {"type": "pid"}, {"type": "ipc"}, {"type": "uts"},
+      {"type": "mount"}, {"type": "network"}
+    ]
+  }
+}

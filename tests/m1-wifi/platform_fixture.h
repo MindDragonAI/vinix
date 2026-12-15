@@ -10,9 +10,10 @@ struct bw_m1_state {
     uint16_t length[64],head,tail;
     uint64_t drops;
     size_t total[4],used[4];
-    uint8_t firmware[4u*1024u*1024u],nvram[65536],clm[1024u*1024u],txcap[1024u*1024u];
+    uint64_t parts[4];
 };
 void *vinix_m1_core_state(void);
+void vinix_m1_core_set_power_hook(void (*hook)(void));
 int vinix_m1_core_dart_prepare(void);
 int vinix_m1_core_bar_size(unsigned, uint64_t *);
 void vinix_m1_core_stop_dma(void *);

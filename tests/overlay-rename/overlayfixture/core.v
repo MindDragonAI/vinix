@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module overlayfixture
 
 #include <native-abi.h>
@@ -530,8 +531,10 @@ pub fn run() int {
 		sockets := C.strcmp(&selected[0], c'sockets') == 0
 		access := C.strcmp(&selected[0], c'socket-access') == 0
 		flags_disk := C.strcmp(&selected[0], c'flags-persistence') == 0
-		check(concurrent || retention || failure || disk || opaque || full || sockets || access || flags_disk, 86)
+		rootless := C.strcmp(&selected[0], c'rootless') == 0
+		check(concurrent || retention || failure || disk || opaque || full || sockets || access || flags_disk || rootless, 86)
 		owned_directory(c'/tmp/overlay-state', 30)
+		if rootless { rootless_prepare() }
 		if concurrent || retention { prepare() }
 		if retention { prepare_retained_layers() }
 		if failure || disk || opaque || full || sockets || flags_disk { prepare_disk(opaque, full) }
@@ -565,6 +568,7 @@ pub fn run() int {
 			denied_device := if access { u64(0x103) } else { u64(0) }
 			check(C.mknod(c'/tmp/overlay-state/denied-device', u32(C.S_IFCHR | 0o600), denied_device) == -1
 				&& *C.__errno_location() == C.EPERM, 119)
+			if rootless { rootless_overlay() }
 			if root_listener >= 0 { inherited_socket_owner(root_listener) }
 			if sockets || access {
 				socket_acl_connections(acl_base, acl_tmpfs)
@@ -599,6 +603,7 @@ pub fn run() int {
 		mut status := 0
 		check(C.waitpid(worker, &status, 0) == worker && C.WIFEXITED(status) != 0
 			&& C.WEXITSTATUS(status) == 0, 88)
+		if rootless { rootless_parent_check() }
 		if root_listener >= 0 {
 			check(C.unlink(c'/tmp/overlay-state/root-listener') == 0 && C.close(root_listener) == 0, 535)
 		}

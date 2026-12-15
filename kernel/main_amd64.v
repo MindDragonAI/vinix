@@ -26,6 +26,7 @@ import x86.acpipm
 import x86.acpiec
 import pipe
 import futex
+import ntsync
 import pci
 import devcore
 import fwload
@@ -37,12 +38,14 @@ import dev.fbdev
 import dev.fbdev.simple
 import dev.nvme
 import dev.serial
+import dev.virtio_serial
 import dev.streams
 import dev.ahci
 import dev.e1000
 import dev.virtio_net
 import dev.rtl8169
 import dev.ath10k
+import dev.iwm
 import dev.hda
 import dev.random
 import dev.mouse
@@ -71,6 +74,8 @@ fn poll_network() {
 	virtio_net.poll()
 	rtl8169.poll()
 	ath10k.poll()
+	iwm.poll()
+	virtio_serial.poll()
 	inet.poll()
 }
 
@@ -104,6 +109,7 @@ fn kmain_thread() {
 	// IOMMUs come before the first driver that does DMA: a unit that is on
 	// decides what every device behind it may reach.
 	dma.initialise()
+	$if linuxkpi_e1000e ? { linuxkpi.e1000e_initialise() }
 	// Polled whether or not a card was found: one can arrive later, in a
 	// slot, and with none the poll costs a test of a flag.
 	e1000.initialise()
@@ -111,7 +117,7 @@ fn kmain_thread() {
 	rtl8169.initialise()
 	$if net_carrier_selftest ? { inet.carrier_selftest() }
 	sched.set_device_poll_callback(voidptr(poll_network))
-	pipe.initialise()
+	pipe.initialise(voidptr(userland.signal_broken_pipe))
 	futex.initialise()
 	fs.initialise()
 
@@ -125,19 +131,18 @@ fn kmain_thread() {
 	fs.mount(vfs_root, '', '/proc', 'procfs') or {}
 	hypervisor.initialise()
 
-	// A machine booted from an installer image (vinix.disk=auto) keeps its
-	// system on a disk, so the disk drivers come up before the image is
-	// unpacked, and the image goes onto the disk rather than into RAM when
-	// there is one to take it. See sysdisk. IDE and SATA only: the NVMe
-	// driver is not fit for a release kernel yet.
+	// Bring up IDE, SATA and NVMe before selecting a root for the installer
+	// or installed system: most PCs keep their system disk on NVMe.
 	verified_root := verity.requested()
 	// A device named to keep an image of memory on is a disk too.
 	image_named := hibernate.device_name().len != 0
-	disk_requested := sysdisk.requested() || verified_root || image_named
+	disk_mode := sysdisk.mode()
+	disk_requested := disk_mode != .none || verified_root || image_named
 	mut outcome := sysdisk.Outcome.in_memory
 	if disk_requested {
 		ata.initialise()
 		ahci.initialise()
+		nvme.initialise()
 		// Here and nowhere later: the disks are up, and nothing on any of
 		// them has been mounted, replayed or written. If the device named
 		// for it holds an image of this machine, taken when it was last
@@ -155,8 +160,10 @@ fn kmain_thread() {
 		image_waiting := hibernate.look_for_images()
 		if verified_root {
 			verity.mount_root()
-		} else if sysdisk.requested() && !image_waiting {
-			outcome = sysdisk.mount_or_install()
+		} else if !image_waiting {
+			outcome = sysdisk.mount_or_install(disk_mode)
+		} else if disk_mode == .installed {
+			panic('sysdisk: an outstanding hibernation image is preventing disk boot')
 		}
 	}
 	if !verified_root {
@@ -196,8 +203,10 @@ fn kmain_thread() {
 
 	streams.initialise()
 	random.initialise()
+	ntsync.initialise()
 	// Firmware-backed Wi-Fi probes after the initramfs and devtmpfs exist.
 	ath10k.initialise()
+	iwm.initialise()
 	procdev.initialise()
 	pty.initialise()
 	fbdev.initialise()
@@ -205,6 +214,7 @@ fn kmain_thread() {
 	console.initialise()
 	tty.initialise()
 	serial.initialise()
+	virtio_serial.initialise()
 	mouse.initialise()
 	// USB keyboards and pointers, where there is an xHCI controller: a PC
 	// need not have a PS/2 port. After the two above, which it reports into.
@@ -215,8 +225,8 @@ fn kmain_thread() {
 		if !disk_requested {
 			ata.initialise()
 			ahci.initialise()
+			nvme.initialise()
 		}
-		nvme.initialise()
 	}
 
 	sched.new_kernel_thread(voidptr(maintenance_thread), unsafe { nil }, true)

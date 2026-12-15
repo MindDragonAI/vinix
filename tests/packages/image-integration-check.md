@@ -107,6 +107,81 @@ to recheck an existing ledger while those local artifacts remain available.
 
 ```sh
 v -nocache -prod -o /tmp/image-integration-retain tests/packages/image-integration-retain.v
-/tmp/image-integration-retain /build/host /build/arm /build/x86
-/tmp/image-integration-retain --verify
+/tmp/image-integration-retain /build/host /build/arm /build/x86 --output /build/new-evidence
+/tmp/image-integration-retain --verify /build/new-evidence/image-integration-ledger.json
 ```
+
+## Validator build modes, 2026-10-23
+
+The retainer now uses explicit errors for every admission check. The previous
+documented `-prod` command compiled away its assertions, including ledger
+format, hashes, guest success/failure and denial counters. The
+[mode controls](image-integration-evidence-check.v) reproduce that defect with
+the original retainer: its production build accepts an invalid ledger with a
+wrong input digest; its normal build refuses it. Both fixed builds refuse it.
+
+The fixed normal and production builds each accept a private validator replay
+and reject **25 corruptions**. These include wrong receipts, altered artifact
+digests/stager, fully resealed missing/duplicated success markers, guest failure,
+panic, allocation failure, denial counters and ledger corruption. Receipt and
+serial refusals happen before retained output is created. Reports bind the
+validator/control sources, executables, current compiler and original receipts:
+[normal](results/2026-10-23/image-integration-retainer-normal.controls.json),
+[production](results/2026-10-23/image-integration-retainer-prod.controls.json).
+
+This is a validator-only replay, **not a new historical build or guest run**.
+All 32 original native artifacts remain byte-identical. Thirty-five changed
+V source inputs were recovered from commit
+`539b659b61296e93b974c8360b83cca2fb24bb86` with their original SHA-256 digests
+and relocated into private replay receipts. The unavailable historical compiler
+(`d88f743f74a74289a5ae6d151df4b056f09bf6ccd21e8f28137017891d2cb0af`) is
+explicitly omitted only from those separate replay receipts and recorded as
+unavailable. The original receipts and ledger are unchanged; original ledger
+verification still refuses the missing compiler. Production pin matching has no
+fallback or omission rule.
+
+To check fully available inputs, build the controller without `-prod` (keeping
+assertions enabled in any future control code) and run it against either
+retainer build. The validator itself has no assertion-dependent checks.
+
+```sh
+v -nocache -o /tmp/image-integration-evidence-check tests/packages/image-integration-evidence-check.v
+/tmp/image-integration-evidence-check /tmp/image-integration-retain /build/host /build/arm /build/x86 /build/new-controls
+```
+
+For this disclosed historical replay only, append
+`--replay /Users/alex/code/vinix 539b659b61296e93b974c8360b83cca2fb24bb86`.
+That mode also checks original-ledger refusal and reproduces the old build-mode
+defect in an isolated directory. It never changes or executes native artifacts.
+
+## Final identity checks for published and preserved entries
+
+At `773a0d60c694ab5fb7f6e3cbba34d663b70ef04c`, integration checks each
+published or preserved entry against its recorded device and inode before
+returning success. Existing overrides may still be regular files, directories
+or aliases. A change in identity returns the incomplete-image diagnostic and
+leaves already published entries available for inspection.
+
+Three regressions remove an override before publication, replace an override
+with a byte-identical copy after the last publication, and replace a published
+license notice with a byte-identical copy at that same point. Each case refuses,
+preserves the original bytes and succeeds after restoration with stable file
+descriptor counts. The added fixture reproduced false success for the removed
+override on the prior implementation.
+
+All 18 host checks passed, including both CLI suites and ASan/UBSan with leak
+detection disabled. The native fixture uses the current V integer types for
+its bounded link reads.
+
+Under QEMU TCG, AArch64 passed in 21.419 seconds and x86-64 passed in 30.239
+seconds. Both guests passed the original 82-case fixture and all three new
+regressions, checked the production-staged notices and links, confirmed an
+empty package store, ran all three staged tools and initiated shutdown.
+All 16 receipt artifact digests matched for each guest. These results cover
+image integration in initramfs guests using retained kernels.
+
+The [qualification archive](/Users/alex/.local/state/vinix/r14-image-integration-entries-TfDK3r/qualification.tar.gz)
+contains the source snapshot, host fixtures, native builds and receipts.
+The independent checker verified all 140 sealed file and link entries.
+Archive SHA-256 is
+`28a29401b3a8248737b3c0aff189e53db5ad3be20167244321624d7895090258`.

@@ -6,7 +6,8 @@
 @[has_globals]
 module main
 
-import ui2
+import time
+import ui
 
 // The whole desktop is staged for these tests, so NativeApp and the rest come
 // from the application itself rather than being restated here.
@@ -28,6 +29,9 @@ __global (
 	fixture_wifi_radios  int
 	fixture_wifi_enabled bool
 	fixture_wifi_scans   int
+	fixture_wifi_joins   int
+	fixture_wifi_joined  WifiNetwork
+	fixture_wifi_password_len int
 )
 
 fn fixture_read(mut out BacklightState) BacklightResult {
@@ -74,6 +78,16 @@ fn fixture_wifi_scan() WifiResult {
 	return fixture_wifi_action
 }
 
+fn fixture_wifi_join(network &WifiNetwork, password []u8) WifiResult {
+	fixture_wifi_joins++
+	fixture_wifi_joined = *network
+	fixture_wifi_password_len = password.len
+	if fixture_wifi_action == .ok {
+		fixture_wifi_state.driver_state = 4
+	}
+	return fixture_wifi_action
+}
+
 fn wifi_fixture_app() &SettingsApp {
 	mut app := fixture_app()
 	mut state := WifiState{
@@ -107,9 +121,13 @@ fn wifi_fixture_app() &SettingsApp {
 	fixture_wifi_radios = 0
 	fixture_wifi_enabled = true
 	fixture_wifi_scans = 0
+	fixture_wifi_joins = 0
+	fixture_wifi_joined = WifiNetwork{}
+	fixture_wifi_password_len = 0
 	app.wifi_read = fixture_wifi_read
 	app.wifi_radio = fixture_wifi_radio
 	app.wifi_scan = fixture_wifi_scan
+	app.wifi_join = fixture_wifi_join
 	return app
 }
 
@@ -136,7 +154,7 @@ fn fixture_app() &SettingsApp {
 	return app
 }
 
-fn element_named(root ui2.Element, id string) ?ui2.Element {
+fn element_named(root ui.Element, id string) ?ui.Element {
 	if root.id == id {
 		return root
 	}
@@ -149,7 +167,7 @@ fn element_named(root ui2.Element, id string) ?ui2.Element {
 
 fn test_settings_display_controls_and_explicit_writes() {
 	mut app := fixture_app()
-	root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	display_index := settings_categories.index(SettingsCategory.display)
 	assert display_index >= 0
 	element_named(root, '${settings_action_category}${display_index}') or {
@@ -170,19 +188,19 @@ fn test_settings_display_controls_and_explicit_writes() {
 
 fn test_settings_scale_choices_and_stale_hits() {
 	mut app := fixture_app()
-	mut root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	mut root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	scale_100 := element_named(root, settings_scale_100_action) or { panic('missing 100% scale') }
 	mut scale_200 := element_named(root, settings_scale_200_action) or { panic('missing 200% scale') }
 	assert scale_100.text == '100%'
 	assert scale_200.text == '200%'
-	assert scale_100.box.bg == app_accent
-	assert scale_200.box.bg == files_up
+	assert scale_100.box.bg == control_chosen_face
+	assert scale_200.box.bg == control_face
 
 	app.handle(settings_scale_200_action) or { panic(err) }
 	assert desktop_requested_scale() == desktop_scale_200
-	root = app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	root = app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	scale_200 = element_named(root, settings_scale_200_action) or { panic('missing selected 200% scale') }
-	assert scale_200.box.bg == app_accent
+	assert scale_200.box.bg == control_chosen_face
 
 	battery_index := settings_categories.index(SettingsCategory.battery)
 	assert battery_index >= 0
@@ -219,7 +237,7 @@ fn test_200_percent_text_uses_native_resolution_glyphs() {
 	assert desktop.canvas.physical_width == 240 && desktop.canvas.physical_height == 60
 	assert desktop.canvas.scale == desktop_scale_200
 	desktop.canvas.clear(0xffffff)
-	face := desktop.face_for(ui2.TextStyle{
+	face := desktop.face_for(ui.TextStyle{
 		size: 13
 	})
 	assert face.raster_scale == desktop_scale_200
@@ -286,14 +304,14 @@ fn test_catalina_checkbox_uses_native_hidpi_curves_and_tick() {
 		unsafe { free(desktop.canvas.pixels) }
 	}
 	desktop.canvas.clear(0xffffff)
-	checkbox := ui2.Element{
+	checkbox := ui.Element{
 		kind:    .checkbox
 		id:      'files'
 		checked: true
 		enabled: true
 	}
 	desktop.draw_button(&checkbox, 4, 1, 32, 22)
-	desktop.draw_button(&ui2.Element{
+	desktop.draw_button(&ui.Element{
 		...checkbox
 		id:      'empty'
 		checked: false
@@ -446,6 +464,53 @@ fn test_settings_choices_request_native_catalina_buttons() {
 	assert selected.accessibility_value == 'selected'
 }
 
+fn test_remote_settings_selections_keep_their_accent_during_another_click() {
+	root := ui.screen(0xffffff, [
+		settings_choice('settings.side.0', 'Right', 10, 10, 100, true),
+		settings_choice('settings.side.1', 'Left', 120, 10, 100, false),
+		settings_toggle('settings.keyboard.enable.0', 'English', 230, 10, 100, true),
+	])
+	mut encoded := []u8{}
+	encode_app_element(root, mut encoded) or { panic(err) }
+	decoded := decode_app_tree(encoded) or { panic(err) }
+	mut desktop := Desktop{
+		canvas:   new_scaled_canvas(340, 50, 340, 50, 1)
+		fonts:    load_fonts()
+		settings: Settings{
+			theme: .macos
+		}
+		hover:    'settings.side.1'
+	}
+	defer {
+		free_tree(root)
+		free_tree(decoded)
+		unsafe {
+			encoded.free()
+			free(desktop.canvas.pixels)
+		}
+	}
+	assert decoded.children[0].accessibility_role == 'radio'
+	assert decoded.children[2].accessibility_role == 'checkbox'
+	for buttons in [u32(0), button_left, u32(0)] {
+		desktop.buttons = buttons
+		desktop.canvas.clear(theme_macos.window_body)
+		for button in decoded.children {
+			desktop.draw_button(&button, int(button.frame.x), 10, 100, 28)
+		}
+		bezel_top := 13 * desktop.canvas.stride
+		other_edge := if buttons == button_left {
+			catalina_button_pressed_outer[0]
+		} else {
+			catalina_button_normal_outer[0]
+		}
+		unsafe {
+			assert desktop.canvas.pixels[bezel_top + 60] == catalina_button_default_outer[0]
+			assert desktop.canvas.pixels[bezel_top + 170] == other_edge
+			assert desktop.canvas.pixels[bezel_top + 280] == catalina_button_default_outer[0]
+		}
+	}
+}
+
 fn test_catalina_native_button_uses_measured_normal_default_and_pressed_renditions() {
 	mut desktop := Desktop{
 		canvas:   new_scaled_canvas(360, 80, 360, 80, 1)
@@ -458,10 +523,10 @@ fn test_catalina_native_button_uses_measured_normal_default_and_pressed_renditio
 	}
 	desktop.canvas.clear(theme_macos.window_body)
 
-	normal := ui2.Element{
+	normal := ui.Element{
 		kind:         .button
 		id:           'normal'
-		frame:        ui2.rect(10, 10, 100, 28)
+		frame:        ui.rect(10, 10, 100, 28)
 		native_style: true
 	}
 	desktop.draw_button(&normal, 10, 10, 100, 28)
@@ -474,10 +539,10 @@ fn test_catalina_native_button_uses_measured_normal_default_and_pressed_renditio
 		assert desktop.canvas.pixels[33 * desktop.canvas.stride + 30] == catalina_button_normal_outer[20]
 	}
 
-	selected := ui2.Element{
+	selected := ui.Element{
 		kind:         .button
 		id:           'selected'
-		frame:        ui2.rect(126, 10, 100, 28)
+		frame:        ui.rect(126, 10, 100, 28)
 		native_style: true
 		checked:      true
 	}
@@ -489,10 +554,10 @@ fn test_catalina_native_button_uses_measured_normal_default_and_pressed_renditio
 		assert desktop.canvas.pixels[33 * desktop.canvas.stride + 146] == catalina_button_default_outer[20]
 	}
 
-	pressed := ui2.Element{
+	pressed := ui.Element{
 		kind:         .button
 		id:           'pressed'
-		frame:        ui2.rect(242, 10, 100, 28)
+		frame:        ui.rect(242, 10, 100, 28)
 		native_style: true
 	}
 	desktop.hover = 'pressed'
@@ -505,12 +570,11 @@ fn test_catalina_native_button_uses_measured_normal_default_and_pressed_renditio
 		assert desktop.canvas.pixels[33 * desktop.canvas.stride + 262] == catalina_button_pressed_outer[20]
 	}
 
-	// Catalina transfers the blue emphasis to the button under the mouse while
-	// it is held. The formerly selected/default button becomes white meanwhile.
-	suppressed_default := ui2.Element{
+	// A default action becomes white while another button is held.
+	suppressed_default := ui.Element{
 		kind:         .button
 		id:           'another-default'
-		frame:        ui2.rect(126, 42, 100, 28)
+		frame:        ui.rect(126, 42, 100, 28)
 		native_style: true
 		checked:      true
 	}
@@ -533,17 +597,17 @@ fn test_catalina_text_field_uses_measured_focus_ring_inset_and_caret() {
 		unsafe { free(desktop.canvas.pixels) }
 	}
 	desktop.canvas.clear(theme_macos.window_body)
-	field := ui2.Element{
+	field := ui.Element{
 		kind:           .text_field
 		id:             'temperature'
 		text:           '4'
-		frame:          ui2.rect(10, 10, 120, 42)
-		text_style:     ui2.TextStyle{
+		frame:          ui.rect(10, 10, 120, 42)
+		text_style:     ui.TextStyle{
 			color: 0x123456
 			size:  13
 		}
 		focused:        true
-		text_selection: ui2.TextSelection{
+		text_selection: ui.TextSelection{
 			anchor: 1
 			caret:  1
 		}
@@ -566,12 +630,12 @@ fn test_catalina_text_field_uses_measured_focus_ring_inset_and_caret() {
 }
 
 fn test_application_protocol_preserves_text_focus_and_selection() {
-	root := ui2.screen(0xffffff, [ui2.Element{
+	root := ui.screen(0xffffff, [ui.Element{
 		kind:           .text_field
 		id:             'temperature'
 		text:           '4'
 		focused:        true
-		text_selection: ui2.TextSelection{
+		text_selection: ui.TextSelection{
 			anchor: 0
 			caret:  1
 		}
@@ -599,10 +663,10 @@ fn test_catalina_native_button_rasterizes_curves_and_gradients_at_hidpi_scale() 
 		unsafe { free(desktop.canvas.pixels) }
 	}
 	desktop.canvas.clear(theme_macos.window_body)
-	button := ui2.Element{
+	button := ui.Element{
 		kind:         .button
 		id:           'default'
-		frame:        ui2.rect(10, 6, 100, 28)
+		frame:        ui.rect(10, 6, 100, 28)
 		native_style: true
 		checked:      true
 	}
@@ -630,17 +694,17 @@ fn test_catalina_native_button_casts_a_shadow_and_rings_focus() {
 		unsafe { free(desktop.canvas.pixels) }
 	}
 	desktop.canvas.clear(theme_macos.window_body)
-	plain := ui2.Element{
+	plain := ui.Element{
 		kind:         .button
 		id:           'plain'
-		frame:        ui2.rect(10, 6, 100, 28)
+		frame:        ui.rect(10, 6, 100, 28)
 		native_style: true
 	}
 	desktop.draw_button(&plain, 10, 6, 100, 28)
-	focused := ui2.Element{
+	focused := ui.Element{
 		kind:         .button
 		id:           'focused'
-		frame:        ui2.rect(140, 6, 100, 28)
+		frame:        ui.rect(140, 6, 100, 28)
 		native_style: true
 		focused:      true
 	}
@@ -677,29 +741,29 @@ fn test_catalina_inactive_window_drops_default_face_and_focus_ring() {
 	}
 	desktop.canvas.clear(theme_macos.window_body)
 	desktop.inactive_window = true
-	default_button := ui2.Element{
+	default_button := ui.Element{
 		kind:         .button
 		id:           'open'
-		frame:        ui2.rect(10, 6, 100, 28)
+		frame:        ui.rect(10, 6, 100, 28)
 		native_style: true
 		checked:      true
 		focused:      true
 	}
 	desktop.draw_button(&default_button, 10, 6, 100, 28)
 	// A selected choice is a state, not a default, and stays blue.
-	choice := ui2.Element{
+	choice := ui.Element{
 		kind:               .button
 		id:                 'choice'
-		frame:              ui2.rect(140, 6, 100, 28)
+		frame:              ui.rect(140, 6, 100, 28)
 		native_style:       true
 		checked:            true
 		accessibility_role: 'radio'
 	}
 	desktop.draw_button(&choice, 140, 6, 100, 28)
-	toggle := ui2.Element{
+	toggle := ui.Element{
 		kind:         .toggle_button
 		id:           'toggle'
-		frame:        ui2.rect(270, 6, 100, 28)
+		frame:        ui.rect(270, 6, 100, 28)
 		native_style: true
 		checked:      true
 	}
@@ -727,20 +791,20 @@ fn test_catalina_window_frame_tells_its_buttons_whether_it_is_focused() {
 	}
 	for active in [false, true] {
 		desktop.canvas.clear(theme_macos.window_body)
-		button := ui2.Element{
+		button := ui.Element{
 			kind:         .button
 			id:           'open'
-			frame:        ui2.rect(10, 10, 100, 28)
+			frame:        ui.rect(10, 10, 100, 28)
 			native_style: true
 			checked:      true
 		}
-		window := ui2.Element{
-			...ui2.view('win.1', ui2.rect(10, 10, 130, 50), ui2.BoxStyle{
+		window := ui.Element{
+			...ui.view('win.1', ui.rect(10, 10, 130, 50), ui.BoxStyle{
 				bg: theme_macos.window_body
 			}, [button])
 			focused: active
 		}
-		root := ui2.view('desktop', ui2.rect(0, 0, 160, 80), ui2.BoxStyle{
+		root := ui.view('desktop', ui.rect(0, 0, 160, 80), ui.BoxStyle{
 			transparent: true
 		}, [window])
 		desktop.render_element(&root, 0, 0, 0)
@@ -770,11 +834,11 @@ fn test_catalina_directional_button_captions_are_visible_without_font_glyphs() {
 	desktop.canvas.clear(theme_macos.window_body)
 	for index, caption in ['←', '↑', '→', '↓'] {
 		x := 4 + index * 54
-		button := ui2.Element{
+		button := ui.Element{
 			kind:         .button
 			id:           'direction'
 			text:         caption
-			frame:        ui2.rect(f64(x), 8, 48, 28)
+			frame:        ui.rect(f64(x), 8, 48, 28)
 			native_style: true
 		}
 		desktop.draw_button(&button, x, 8, 48, 28)
@@ -790,7 +854,7 @@ fn test_catalina_directional_button_captions_are_visible_without_font_glyphs() {
 	}
 	desktop.hover = 'direction'
 	desktop.buttons = button_left
-	pressed := ui2.Element{
+	pressed := ui.Element{
 		kind:         .button
 		id:           'direction'
 		text:         '↑'
@@ -1025,6 +1089,72 @@ fn test_selecting_windows_xp_theme_puts_controls_on_right() {
 	assert desktop.settings.theme == .default_
 }
 
+fn test_theme_previews_render_and_select_their_theme() {
+	mut desktop := Desktop{
+		canvas: new_canvas(480, 386)
+		fonts: load_fonts()
+		settings: Settings{ theme: .macos }
+	}
+	mut app := &SettingsApp{ category: .theme, desktop: &desktop }
+	begin_frame_elements()
+	root := ui.screen(app_surface, app.theme_pane(480))
+	mut encoded := []u8{}
+	encode_app_element(root, mut encoded) or { panic(err) }
+	free_tree(root)
+	decoded := decode_app_tree(encoded) or { panic(err) }
+	defer {
+		desktop.clear_hit_targets()
+		free_tree(decoded)
+		unsafe {
+			encoded.free()
+			free(desktop.canvas.pixels)
+		}
+	}
+	desktop.render_element(&decoded, 0, 0, 0)
+	mut captions := [4]u32{}
+	assert decoded.children.len == 1 + settings_theme_options.len
+	for index, option in settings_theme_options {
+		card := decoded.children[index + 1]
+		assert card.id == option.id && card.accessibility_role == 'radio'
+		assert card.checked == (option.kind == .macos)
+		assert card.box.bg == if card.checked { app_accent } else { control_edge }
+		preview := card.children[1]
+		assert preview.frame.width > 0 && preview.frame.height > 0
+		x := int(card.frame.x + preview.frame.x)
+		y := int(card.frame.y + preview.frame.y)
+		assert desktop.hit_action(x + 12, y + 12) == option.id
+		assert desktop.hit_action(x + 12, int(card.frame.y + card.frame.height) - 7) == option.id
+		captions[index] = desktop.canvas.pixel_at((y + 10) * desktop.canvas.stride + x + 22)
+		for previous in 0 .. index {
+			assert captions[previous] != captions[index]
+		}
+	}
+	app.handle(desktop.hit_action(450, 80)) or { panic(err) }
+	assert desktop.settings.theme == .windows_xp
+	begin_frame_elements()
+	narrow := app.theme_pane(226)
+	assert narrow[1].frame.y == narrow[2].frame.y
+	assert narrow[3].frame.y == narrow[4].frame.y
+	assert narrow[3].frame.y > narrow[1].frame.y + narrow[1].frame.height
+	assert narrow[4].checked
+	free_tree(ui.screen(app_surface, narrow))
+
+	app.handle('settings.theme.2') or { panic(err) }
+	app.handle('settings.glass.7') or { panic(err) }
+	begin_frame_elements()
+	tinted := ui.screen(app_surface, app.theme_pane(480))
+	desktop.clear_hit_targets()
+	desktop.render_element(&tinted, 0, 0, 0)
+	assert tinted.children.len == 2 + settings_theme_options.len + glass_colors.len
+	card := tinted.children[3]
+	preview := card.children[1]
+	x := int(card.frame.x + preview.frame.x) + 22
+	y := int(card.frame.y + preview.frame.y) + 10
+	assert card.checked
+	assert desktop.canvas.pixel_at(y * desktop.canvas.stride + x) != captions[2]
+	free_tree(tinted)
+}
+
 fn test_windows_xp_theme_is_kept_from_programs_built_before_it() {
 	luna := AppWireState{
 		settings:        Settings{
@@ -1138,7 +1268,7 @@ fn test_settings_missing_offline_readonly_and_stale_hits() {
 		// Simulate an enabled target from the frame before device loss.
 		app.handle('settings.brightness.50') or { panic(err) }
 		assert fixture_writes == 0
-		root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+		root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 		button := element_named(root, 'settings.brightness.50') or { panic('missing control') }
 		assert !button.enabled
 		refresh := element_named(root, 'settings.refresh') or { panic('missing Refresh') }
@@ -1146,12 +1276,22 @@ fn test_settings_missing_offline_readonly_and_stale_hits() {
 	}
 }
 
+fn test_settings_missing_backlight_shows_boot_help_without_an_error_color() {
+	mut app := fixture_app()
+	fixture_result = .unavailable
+	app.refresh()
+	pane := app.display_pane(500)
+	assert pane.any(it.text == tr('settings.display.error.unavailable')
+		&& it.text_style.color == body_muted)
+	assert pane.any(it.text == tr('settings.display.dcp_required'))
+}
+
 fn test_settings_unknown_readback_and_write_errors() {
 	mut app := fixture_app()
 	fixture_state.requested_nits = -1
 	fixture_state.actual_nits = -1
 	app.refresh()
-	root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	increase := element_named(root, 'settings.increase') or { panic('missing increase') }
 	assert !increase.enabled
 	assert app.level_text == 'Unknown'
@@ -1174,7 +1314,7 @@ fn test_settings_steps_clamp_and_narrow_layout() {
 	fixture_state.requested_nits = 2
 	app.handle('settings.decrease') or { panic(err) }
 	assert fixture_percent == 0
-	root := app.build(ui2.rect(0, 0, 320, 200)) or { panic(err) }
+	root := app.build(ui.rect(0, 0, 320, 200)) or { panic(err) }
 	if _ := element_named(root, 'settings.brightness.50') {
 		assert false, 'offscreen controls must not become hit targets'
 	}
@@ -1185,7 +1325,7 @@ fn test_settings_wifi_toggle_scan_and_network_list() {
 	wifi_index := settings_categories.index(SettingsCategory.wifi)
 	assert wifi_index >= 0 && SettingsCategory.wifi.title() == 'Wi-Fi'
 	app.handle('${settings_action_category}${wifi_index}') or { panic(err) }
-	root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	toggle := element_named(root, settings_wifi_toggle) or { panic('missing Wi-Fi toggle') }
 	scan := element_named(root, settings_wifi_scan) or { panic('missing Wi-Fi scan') }
 	strong := element_named(root, 'settings.wifi.network.0') or { panic('missing strongest network') }
@@ -1196,12 +1336,12 @@ fn test_settings_wifi_toggle_scan_and_network_list() {
 	assert next.enabled
 	app.handle(settings_wifi_next) or { panic(err) }
 	assert app.wifi_offset > 0
-	paged := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	paged := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	previous := element_named(paged, settings_wifi_previous) or { panic('missing Wi-Fi previous button') }
 	assert previous.enabled
 	app.handle(settings_wifi_toggle) or { panic(err) }
 	assert fixture_wifi_radios == 1 && !fixture_wifi_enabled && !app.wifi_state.radio_on
-	off := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	off := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	off_toggle := element_named(off, settings_wifi_toggle) or { panic('missing off toggle') }
 	off_scan := element_named(off, settings_wifi_scan) or { panic('missing disabled scan') }
 	assert off_toggle.text == 'Turn on' && !off_scan.enabled
@@ -1224,11 +1364,196 @@ fn test_settings_wifi_failures_stale_targets_and_narrow_layout() {
 	assert fixture_wifi_scans == 1 && app.wifi_status_text().contains('failed')
 	fixture_wifi_result = .unavailable
 	app.handle(settings_wifi_refresh) or { panic(err) }
-	missing := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	missing := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	toggle := element_named(missing, settings_wifi_toggle) or { panic('missing Wi-Fi toggle') }
 	assert !toggle.enabled && app.wifi_status_text().contains('vinix.apple_wifi=1')
-	narrow := app.build(ui2.rect(0, 0, 320, 200)) or { panic(err) }
+	narrow := app.build(ui.rect(0, 0, 320, 200)) or { panic(err) }
 	if _ := element_named(narrow, settings_wifi_toggle) {
 		assert false, 'offscreen Wi-Fi controls must not become hit targets'
 	}
+}
+
+fn finish_wifi_fixture_job(mut app SettingsApp) {
+	for _ in 0 .. 500 {
+		if app.poll() { return }
+		time.sleep(time.millisecond)
+	}
+	panic('Wi-Fi join worker did not finish')
+}
+
+fn test_settings_wifi_connects_selected_network_even_after_scan_reorders() {
+	mut app := wifi_fixture_app()
+	app.choose_category(.wifi)
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
+	strong_action := app.wifi_join_actions[0].clone()
+	connect := element_named(root, strong_action) or { panic('missing Connect button') }
+	assert connect.enabled && connect.text == 'Connect'
+	// A readback between painting and handling the click must not retarget it.
+	fixture_wifi_state.networks[0].rssi = -20
+	app.refresh_wifi()
+	app.handle(strong_action) or { panic(err) }
+	assert app.wifi_target_name == 'Strong'
+	app.key_input('a\x7f\x1b[A')
+	app.paste_input('test passwor')
+	prompt := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
+	field := element_named(prompt, settings_wifi_password) or { panic('missing Wi-Fi password field') }
+	submit := element_named(prompt, settings_wifi_submit) or { panic('missing Wi-Fi submit button') }
+	assert field.text == '************' && submit.enabled
+	app.key_input('d\r')
+	assert app.wifi_target_name == '' && app.wifi_password_len == 0
+	for byte in app.wifi_password { assert byte == 0 }
+	assert app.wifi_status_text() == tr('settings.wifi.state.connecting')
+	finish_wifi_fixture_job(mut app)
+	assert fixture_wifi_joins == 1 && fixture_wifi_password_len == 13
+	assert fixture_wifi_joined.ssid[..6].bytestr() == 'Strong'
+	assert app.wifi_join_pending && !app.wifi_can_join()
+	fixture_wifi_state.driver_state = 5
+	assert app.poll_wifi(app.wifi_last_poll_ms + 1000)
+	assert !app.wifi_join_pending && app.wifi_status_text() == tr('settings.wifi.state.authenticated')
+}
+
+fn test_settings_wifi_open_join_failure_and_password_cancel() {
+	mut app := wifi_fixture_app()
+	fixture_wifi_state.adapter = .qca9377
+	app.choose_category(.wifi)
+	app.handle(app.wifi_join_actions[0]) or { panic(err) }
+	app.paste_input('test password')
+	app.key_input('\x1b')
+	assert app.wifi_target_name == '' && app.wifi_password_len == 0 && fixture_wifi_joins == 0
+	for byte in app.wifi_password { assert byte == 0 }
+	app.handle(app.wifi_join_actions[1]) or { panic(err) }
+	assert app.wifi_target_name == ''
+	finish_wifi_fixture_job(mut app)
+	assert fixture_wifi_joins == 1 && fixture_wifi_password_len == 0
+	assert fixture_wifi_joined.ssid[..4].bytestr() == 'Open'
+	fixture_wifi_state.driver_state = 6
+	fixture_wifi_state.station_failed = true
+	assert app.poll_wifi(app.wifi_last_poll_ms + 1000)
+	assert app.wifi_can_join() && app.wifi_status_text() == tr('settings.wifi.join.failed')
+}
+
+fn wallpaper_test_light(color u32) int {
+	return int((color >> 16) & 0xff) + int((color >> 8) & 0xff) + int(color & 0xff)
+}
+
+fn wallpaper_test_place(name string) int {
+	for index, color in wallpaper_colors {
+		if color.name == name {
+			return index
+		}
+	}
+	return -1
+}
+
+fn test_the_default_wallpaper_is_black_and_midnight_is_kept() {
+	assert wallpaper_colors[Settings{}.wallpaper_color].name == 'Black'
+	midnight := wallpaper_colors[wallpaper_midnight]
+	assert midnight.name == 'Midnight' && midnight.top == 0x141d33 && midnight.bottom == 0x3c5a86
+	// Preferences name a colour by its place, so none of these may move.
+	for index, name in ['Black', 'Slate', 'Forest', 'Plum', 'Ember', 'Graphite', 'Midnight', 'Ink',
+		'Carbon', 'Eclipse']! {
+		assert wallpaper_test_place(name) == index, name
+	}
+	// Terminal's body, the darkest, shows against every one of the dark ones.
+	for name in ['Black', 'Ink', 'Carbon', 'Eclipse']! {
+		color := wallpaper_colors[wallpaper_test_place(name)]
+		assert color.top != color.bottom, name
+		for shade in [color.top, color.bottom]! {
+			assert wallpaper_test_light(shade) < wallpaper_test_light(terminal_bg), name
+		}
+	}
+}
+
+fn test_wallpaper_rows_show_no_bands() {
+	for color in wallpaper_colors {
+		for height in [480, 800, 1080]! {
+			mut run := 1
+			mut falling := 0
+			mut rising := 0
+			for y in 0 .. height {
+				row := wallpaper_row(color, y, height)
+				for shift in [u32(16), 8, 0]! {
+					top := int((color.top >> shift) & 0xff)
+					bottom := int((color.bottom >> shift) & 0xff)
+					value := int((row >> shift) & 0xff)
+					// Never outside the gradient, and a flat colour stays exact.
+					assert value >= if top < bottom { top } else { bottom }
+					assert value <= if top > bottom { top } else { bottom }
+					if y > 0 {
+						step := value - int((wallpaper_row(color, y - 1, height) >> shift) & 0xff)
+						assert step >= -2 && step <= 2, color.name
+					}
+				}
+				if y > 0 && color.top != color.bottom {
+					before := wallpaper_row(color, y - 1, height)
+					run = if row == before { run + 1 } else { 1 }
+					// Undithered, one shade of Black fills 34 rows of 1080.
+					assert run <= 16, '${color.name}: ${run} rows alike at ${y} of ${height}'
+					if wallpaper_test_light(row) > wallpaper_test_light(before) {
+						rising++
+					} else if wallpaper_test_light(row) < wallpaper_test_light(before) {
+						falling++
+					}
+				}
+			}
+			assert color.top == color.bottom || (rising > 0 && falling > 0), color.name
+		}
+	}
+}
+
+fn test_wallpaper_pane_shows_each_colours_gradient_and_chooses_it() {
+	mut desktop := Desktop{}
+	mut app := SettingsApp{
+		desktop:  &desktop
+		category: .wallpaper
+	}
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
+	for index, color in wallpaper_colors {
+		swatch := element_named(root, '${settings_action_color}${index}') or { panic('missing ${color.name}') }
+		assert swatch.frame.x >= settings_padding
+		assert swatch.frame.x + swatch.frame.width <= 620 - settings_sidebar_span(620) - settings_padding
+		// Two rows hold them all.
+		assert swatch.frame.y <= settings_padding + 24 + swatch.frame.height + settings_row_gap
+		assert swatch.children.len == settings_wallpaper_strips + 2
+		assert swatch.children[2].box.bg == color.top
+		assert swatch.children.last().box.bg == color.bottom
+		mut under := 7.0
+		for strip in swatch.children[2..] {
+			assert strip.frame.y == under && strip.frame.height > 0
+			under += strip.frame.height
+		}
+		assert under == swatch.frame.height - 7
+	}
+	for narrow in [320, 180]! {
+		tree := app.build(ui.rect(0, 0, narrow, 200)) or { panic(err) }
+		swatch := element_named(tree, '${settings_action_color}0') or { panic('missing a narrow swatch') }
+		for child in swatch.children {
+			assert child.frame.width >= 0 && child.frame.height >= 0
+		}
+	}
+	app.handle('${settings_action_color}${wallpaper_midnight}') or { panic(err) }
+	assert app.desktop.settings.wallpaper_color == wallpaper_midnight
+	assert app.desktop.settings.wallpaper_image == -1
+	app.handle('${settings_action_color}${wallpaper_colors.len}') or { panic(err) }
+	assert app.desktop.settings.wallpaper_color == wallpaper_midnight
+}
+
+fn test_wallpaper_pane_offers_an_older_desktop_only_what_it_paints() {
+	saved := app_compositor_extended
+	defer { app_compositor_extended = saved }
+	app_compositor_extended = app_extended & ~app_extended_wallpapers
+	mut desktop := Desktop{}
+	mut app := SettingsApp{
+		desktop:  &desktop
+		category: .wallpaper
+	}
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
+	first := element_named(root, '${settings_action_color}0') or { panic('missing the first colour') }
+	assert first.children[2].box.bg == wallpaper_colors[wallpaper_midnight].top
+	if _ := element_named(root, '${settings_action_color}${wallpaper_colors_older}') {
+		assert false, 'an older desktop does not have this colour'
+	}
+	before := app.desktop.settings.wallpaper_color
+	app.handle('${settings_action_color}${wallpaper_colors_older}') or { panic(err) }
+	assert app.desktop.settings.wallpaper_color == before
 }

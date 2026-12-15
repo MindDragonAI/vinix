@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Regenerate audited declarations from the maintained exports and ABI schema.
 module hosttest
 
@@ -22,4 +23,14 @@ pub fn audit_headers_from_source(directory string, linux string) ! {
 	}
 	generate_sched_mm(os.join_path(linux, 'include/linux/sched/mm.h'),
 		os.join_path(directory, 'linux/sched/mm.h'))!
+	generate_driver_header(.elf, os.join_path(linux, DriverHeader.elf.source_path()),
+		os.join_path(directory, 'asm/elf.h'))!
+	generate_driver_header(.mm, os.join_path(linux, DriverHeader.mm.source_path()),
+		os.join_path(directory, 'linux/mm.h'))!
+	generate_driver_header(.ioprio, os.join_path(linux, DriverHeader.ioprio.source_path()),
+		os.join_path(directory, 'linux/ioprio.h'))!
+	generate_driver_header(.sock, os.join_path(linux, DriverHeader.sock.source_path()),
+		os.join_path(directory, 'net/sock.h'))!
+	generate_driver_header(.swap, os.join_path(linux, DriverHeader.swap.source_path()),
+		os.join_path(directory, 'linux/swap.h'))!
 }

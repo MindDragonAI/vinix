@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 import desktop.workflowcore
 
 struct FilesTab {
@@ -133,12 +134,12 @@ fn (a &FilesContextApp) row_path(action string) string {
 	return files_child_path(browser.path, browser.entries[i].name)
 }
 
-fn (a &FilesContextApp) highlight_selection(mut element ui2.Element) {
+fn (a &FilesContextApp) highlight_selection(mut element ui.Element) {
 	if a.is_row_action(element.id) {
 		path := a.row_path(element.id)
-		if a.selection.index(path) >= 0 { element = ui2.Element{...element, box: ui2.BoxStyle{...element.box, bg: files_sidebar_selected, transparent: false}} }
+		if a.selection.index(path) >= 0 { element = ui.Element{...element, box: ui.BoxStyle{...element.box, bg: files_sidebar_selected, transparent: false}} }
 		thumbnail := files_thumbnail_image(path)
-		if thumbnail.len > 0 { element = ui2.Element{...element, image_path: thumbnail, key: workflow_owned_image_key} }
+		if thumbnail.len > 0 { element = ui.Element{...element, image_path: thumbnail, key: workflow_owned_image_key} }
 		unsafe { path.free() }
 	}
 	for i in 0 .. element.children.len { a.highlight_selection(mut element.children[i]) }
@@ -151,11 +152,11 @@ fn (a &FilesContextApp) tabs_height() int {
 }
 
 fn (a &FilesContextApp) browser_height(height int) int {
-	available := height - a.tabs_height() - 34 - if a.operation_open { 66 } else { 0 }
+	available := height - a.tabs_height() - if a.operation_open { 66 } else { a.trash_status_height() }
 	return if available > 0 { available } else { 1 }
 }
 
-fn (mut a FilesContextApp) tab_strip(size ui2.Rect) []ui2.Element {
+fn (mut a FilesContextApp) tab_strip(size ui.Rect) []ui.Element {
 	a.ensure_tabs()
 	mut rows := frame_elements(a.tabs.len)
 	if a.tabs.len <= 1 { return rows }
@@ -163,13 +164,14 @@ fn (mut a FilesContextApp) tab_strip(size ui2.Rect) []ui2.Element {
 	top := if files_catalina { files_header_height() } else { 0 }
 	for i, tab in a.tabs {
 		path := if i == a.active_tab { a.files.current_path() } else { tab.path }
-		rows << ui2.button(tab.action, file_path_name(path), ui2.rect(f64(i * width), f64(top), f64(width), 30), ui2.BoxStyle{bg: if i == a.active_tab { body_panel } else { app_surface }}, ui2.TextStyle{color: body_text, size: 11})
+		rows << ui.button(tab.action, file_path_name(path), ui.rect(f64(i * width), f64(top), f64(width), 30), ui.BoxStyle{bg: if i == a.active_tab { body_panel } else { app_surface }}, ui.TextStyle{color: body_text, size: 11})
 	}
 	return rows
 }
 
 fn (a &FilesContextApp) path_at(x int, y int, width int) string {
-	if y < a.files.rows_top || y >= a.files.rows_top + a.files.rows_height || x < files_content_left(width) { return '' }
+	if y < a.files.rows_top || y >= a.files.rows_top + a.files.rows_height
+		|| x < files_content_left(width) || a.files.pointer_over_sidebar(x, y) { return '' }
 	if a.files.active_tag_id >= 0 {
 		if y < a.files.rows_top + 26 { return '' }
 		paths := a.files.settings.tagged_paths(a.files.active_tag_id)
@@ -249,7 +251,7 @@ fn (mut a FilesContextApp) workflow_key(input string) bool {
 }
 
 fn (mut a FilesContextApp) close_workflows() {
-	if a.worker_pid > 0 { C.kill(a.worker_pid, C.SIGTERM); mut status := 0; C.waitpid(a.worker_pid, unsafe { &status }, C.WNOHANG); a.worker_pid = 0 }
+	if a.worker_pid > 0 { C.kill(a.worker_pid, C.SIGTERM); mut status := i32(0); C.waitpid(a.worker_pid, unsafe { &status }, C.WNOHANG); a.worker_pid = 0 }
 	a.clear_selection_paths()
 	for i in 0 .. a.tabs.len { a.tabs[i].close() }
 	for undo in a.undo_operations { unsafe { undo.source.free(); undo.destination.free(); undo.trash_root.free(); undo.trash_bucket.free(); undo.backup.free() } }

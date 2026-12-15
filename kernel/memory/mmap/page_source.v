@@ -3,6 +3,7 @@ module mmap
 import errno
 import memory
 import numa
+import proc
 import resource
 import pager
 
@@ -23,6 +24,8 @@ mut:
 	offset u64
 	length u64
 	flags int
+	policy proc.NumaPolicy
+	policy_index u64
 	cached_private bool
 	direct bool
 	data_begin u64
@@ -43,13 +46,19 @@ fn range_page_source(local &MmapRangeLocal, virt u64) RangePageSource {
 		offset: u64(global.offset)
 		length: global.length
 		flags: local.flags
+		policy: local.policy
+		policy_index: range_policy_index(local, virt)
 		cached_private: global.private_cow
 		direct: local.flags & map_anonymous != 0
 			|| (global.segmented_file && !range_page_has_file_data(global, virt))
 	}
 	mut owner := unsafe { global }
 	owner.shadow_pagemap.l.acquire()
-	node := paged_find(owner.paged_pages, shadow_address(local, virt))
+	key := shadow_address(local, virt)
+	// Like a shmem fault, an allocation already in flight can use its
+	// policy snapshot while another alias changes the backing policy.
+	if local.shared_anonymous() { source.policy = owner.shared_policies.lookup(key) }
+	node := paged_find(owner.paged_pages, key)
 	if node != unsafe { nil } {
 		source.backing = voidptr(node.backing)
 		pager.retain(node.backing)
@@ -123,14 +132,34 @@ fn (source RangePageSource) give_back_cow(physical voidptr) {
 	memory.pmm_free(physical, 1)
 }
 
+fn (source RangePageSource) matches(current &MmapRangeLocal, file_page u64) bool {
+	return voidptr(current) == source.local_identity && current.global.serial == source.global_serial
+		&& current.generation == source.local_generation && file_page == source.file_page
+		&& current.flags == source.flags
+		&& (current.shared_anonymous() || current.policy == source.policy)
+}
+
 // One call owns exactly one source pin. Keeping the defer out of population
 // loops also keeps thousands of faults from retaining pins until mmap returns.
 fn fill_range_page(mut pagemap memory.Pagemap, _source RangePageSource,
-	virt u64, file_page u64) ? {
+	virt u64, file_page u64) ?PageFault {
 	mut source := _source
 	for _ in 0 .. 8 {
 		if !source.prepare() { source.close(); return none }
 		page := acquire_range_page(source, file_page) or { source.close(); return none }
+		if page == resource.mapping_eof {
+			pagemap.l.acquire()
+			current, _, current_page := addr2range(&pagemap, virt) or {
+				pagemap.l.release()
+				source.close()
+				return none
+			}
+			same := source.matches(current, current_page)
+			pagemap.l.release()
+			source.close()
+			// A replacement at this address needs its own fault.
+			return if same { .beyond_eof } else { .resolved }
+		}
 		install_range_page(mut pagemap, source, virt, file_page, page) or {
 			failure := errno.get()
 			source.close()
@@ -147,7 +176,7 @@ fn fill_range_page(mut pagemap memory.Pagemap, _source RangePageSource,
 			continue
 		}
 		source.close()
-		return
+		return .resolved
 	}
 	source.close()
 	errno.set(errno.eagain)
@@ -157,7 +186,7 @@ fn fill_range_page(mut pagemap memory.Pagemap, _source RangePageSource,
 fn acquire_range_page(source RangePageSource, file_page u64) ?voidptr {
 	if source.backing != unsafe { nil } { return pager.load(unsafe { &pager.Backing(source.backing) }) }
 	if source.direct {
-		page := numa.alloc_user_page()
+		page := numa.alloc_range_page(source.policy, source.policy_index, true)
 		if page == unsafe { nil } {
 			errno.set(errno.enomem)
 			return none
@@ -167,11 +196,12 @@ fn acquire_range_page(source RangePageSource, file_page u64) ?voidptr {
 	mut res := source.resource
 	mut page := res.mmap(source.handle, file_page, source.flags)
 	if page == unsafe { nil } { return none }
+	if page == resource.mapping_eof { return page }
 	if source.data_begin != 0 || source.data_end < page_size {
 		// ELF edge zero-fill belongs to this segment, not the cached vnode
 		// page or another segment/process mapping the same file page.
 		if source.flags & map_shared == 0 && memory.pmm_refcount(page) > 1 {
-			copy := numa.alloc_user_page_nozero()
+			copy := numa.alloc_range_page(source.policy, source.policy_index, false)
 			if copy == unsafe { nil } {
 				source.give_back(file_page, page)
 				errno.set(errno.enomem)
@@ -189,4 +219,29 @@ fn acquire_range_page(source RangePageSource, file_page u64) ?voidptr {
 		}
 	}
 	return page
+}
+
+fn (local &MmapRangeLocal) shared_anonymous() bool {
+	return local.flags & (map_shared | map_anonymous) == (map_shared | map_anonymous)
+}
+
+fn (local &MmapRangeLocal) has_private_file_cow() bool {
+	return local.flags & (map_shared | map_anonymous) == 0 && local.global.private_cow
+}
+
+fn range_policy_index(local &MmapRangeLocal, virt u64) u64 {
+	if uses_file_policy(local) {
+		return local.global.resource.stat.ino + u64(local.offset) / page_size + (virt - local.base) / page_size
+	}
+	if local.has_private_file_cow() {
+		return u64(local.offset) / page_size + (virt - local.base) / page_size
+	}
+	shadow := shadow_address(local, virt)
+	if local.shared_anonymous() {
+		// Linux biases shared anonymous pages by the backing inode.
+		// The shared shadow object's serial plays that role here.
+		return local.global.serial + (shadow - local.global.base) / page_size
+	}
+	if local.global.policy_origin == 0 { return shadow / page_size }
+	return local.global.policy_origin + (shadow - local.global.base) / page_size
 }

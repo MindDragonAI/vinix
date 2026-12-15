@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import compress.zlib
 import os
 
 // Hash the decoded ARGB artwork, so a fallback that silently substitutes a
@@ -47,6 +49,38 @@ fn icon_test_override() []u8 {
 	return icon_test_qoi_with_stream(stream)
 }
 
+fn test_native_png_icon_keeps_filtered_rgba_samples_at_draw_size() {
+	mut png := [u8(0x89), `P`, `N`, `G`, `\r`, `\n`, 0x1a, `\n`]
+	header := [u8(0), 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0]
+	// Sub on the first row and Paeth on the second. The second pixel in
+	// each row depends on its neighbour and preserves partial alpha.
+	raw := [u8(1), 10, 20, 30, 128, 4, 5, 6, 1, 4, 2, 3, 4, 1, 1, 2, 3, 1]
+	mut compressed := zlib.compress(raw) or { panic(err) }
+	capture_png_chunk(mut png, 'IHDR', header)
+	capture_png_chunk(mut png, 'IDAT', compressed)
+	capture_png_chunk(mut png, 'IEND', [])
+	source := decode_png(png) or { panic('filtered RGBA icon rejected') }
+	defer { unsafe { source.pixels.free() } }
+	assert source.pixels == [u32(0x800a141e), 0x810e1924, 0x810c1722, 0x820f1b27]
+	sized := sized_native_app_icon(&source, 1, 2)
+	defer { unsafe { sized.pixels.free() } }
+	assert sized.pixels == [u32(0x800a141e), 0x810c1722]
+
+	mut corrupt := [u8(0x89), `P`, `N`, `G`, `\r`, `\n`, 0x1a, `\n`]
+	compressed[compressed.len - 1] ^= 1
+	capture_png_chunk(mut corrupt, 'IHDR', header)
+	capture_png_chunk(mut corrupt, 'IDAT', compressed)
+	capture_png_chunk(mut corrupt, 'IEND', [])
+	if _ := decode_png(corrupt) { assert false, 'accepted a corrupt Adler-32 checksum' }
+	unsafe {
+		png.free()
+		header.free()
+		raw.free()
+		compressed.free()
+		corrupt.free()
+	}
+}
+
 fn test_app_icons_keep_original_artwork_without_an_installed_directory() {
 	root := icon_test_directory('missing')
 	missing := os.join_path(root, 'uninstalled')
@@ -75,20 +109,33 @@ fn test_app_icons_keep_original_artwork_without_an_installed_directory() {
 		'ios': u32(0xb8f5e17),
 		'activity':   u32(0xc09cf065)
 		'blender':    u32(0x84f0ad7f)
-		'calculator': u32(0x2957b9bb)
+		'calculator': u32(0x1247c14e)
 		'calendar':   u32(0x4b179024)
 		'capture':    u32(0xa5cd69f1)
 		'chromium':   u32(0x5740f3cd)
 		'clock':      u32(0xa3686f3d)
 		'disk_usage': u32(0xacf8a62c)
 		'doom':       u32(0x69a723b6)
-		'editor':     u32(0x86dfb77a)
+		'editor':     u32(0xd96412c2)
 		'files':      u32(0xbc4a6339)
 		'firefox':    u32(0x75b54b5e)
 		'minecraft':  u32(0xb77ccee8)
-		'settings':   u32(0x3d169df3)
+		'settings':   u32(0xd128282b)
 		'steam':      u32(0x2f793638)
 		'terminal':   u32(0x77f5f3db)
+		// Drawn by tools/genicons.v.
+		'preview': u32(0x314494db)
+		'console': u32(0x3fb252c1)
+		'system_information': u32(0xe4b3264f)
+		'archive': u32(0x188a5c3b)
+		'disk_utility': u32(0x4eba01ec)
+		'backup': u32(0xb5f023b6)
+		'notes': u32(0xb23127f5)
+		'reminders': u32(0x6b25c451)
+		'grapher': u32(0xfdd7da85)
+		'color_meter': u32(0x3075f54)
+		'dictionary': u32(0xe7bee545)
+		'software': u32(0xb4237f15)
 	}
 	assert expected.len == bundled_icon_paths.len
 	for path in bundled_icon_paths {
@@ -97,6 +144,50 @@ fn test_app_icons_keep_original_artwork_without_an_installed_directory() {
 		assert icon.width == 512 && icon.height == 512
 		assert icon.pixels.len == 512 * 512
 		assert icon_test_hash(icon.pixels) == expected[name]
+		unsafe {
+			name.free()
+			icon.pixels.free()
+		}
+	}
+}
+
+// The icons of Settings' categories, drawn by tools/genicons.v.
+fn test_settings_category_icons_are_the_drawn_artwork() {
+	expected := {
+		'settings_appearance': u32(0xc1dcb509)
+		'settings_taskbar': u32(0xac8f0165)
+		'settings_date_time': u32(0xfdfa7927)
+		'settings_language': u32(0x61be67f5)
+		'settings_theme': u32(0xa35cb104)
+		'settings_wallpaper': u32(0xe907a8c2)
+		'settings_wifi': u32(0xf6bfebd5)
+		'settings_display': u32(0xf33cb0e4)
+		'settings_battery': u32(0x943642b)
+		'settings_power': u32(0x70ae99f3)
+		'settings_keyboard': u32(0xefe531cc)
+		'settings_pointer': u32(0xc948693d)
+		'settings_graphics': u32(0xcd41decb)
+		'settings_about': u32(0x368450ef)
+		'settings_sound': u32(0xb33a671)
+		'settings_bluetooth': u32(0x5e4784bf)
+		'settings_printers': u32(0xbca43d9)
+		'settings_users': u32(0xd358cc7f)
+		'settings_network': u32(0x60c12373)
+		'settings_privacy': u32(0x52163011)
+		'settings_storage': u32(0x1386bb35)
+		'settings_updates': u32(0x857bbd7a)
+		'settings_accessibility': u32(0x314e6575)
+		'settings_clock': u32(0x361b4a59)
+		'settings_session': u32(0x58ebd161)
+		'settings_shortcuts': u32(0x9b869e53)
+		'settings_gestures': u32(0x93cbccd)
+	}
+	assert expected.len == settings_category_icons.len
+	for path in settings_category_icons {
+		name := path['asset:'.len..]
+		icon := embedded_app_icon(name)
+		assert icon.width == 160 && icon.height == 160, name
+		assert icon_test_hash(icon.pixels) == expected[name], name
 		unsafe {
 			name.free()
 			icon.pixels.free()
@@ -261,5 +352,26 @@ fn test_app_icon_sized_cache_evicts_without_replacing_fallback_with_missing_artw
 	assert d.sized_icons.len == sized_icon_limit && d.sized_icons[0].icon.width == 3
 	for entry in d.sized_icons {
 		assert !entry.missing
+	}
+}
+
+// Every Vinix application shows bundled artwork, and none borrows another's.
+fn test_every_vinix_application_has_artwork_of_its_own() {
+	titles := ['Files', 'Calculator', 'Terminal', 'Settings', 'Activity Monitor', 'Text Editor',
+		'Calendar', 'Clock', capture_app_title, 'Disk Usage', 'Preview', 'Console',
+		'System Information', 'Archive Utility', 'Disk Utility', 'Backup', 'Notes', 'Reminders',
+		'Grapher', 'Color Meter', 'Dictionary', 'Software']!
+	mut seen := []string{}
+	defer { unsafe { seen.free() } }
+	for title in titles {
+		mut icon := ''
+		for factory in available_apps {
+			if factory.title == title {
+				icon = factory.icon
+			}
+		}
+		assert bundled_icon_path(icon), title
+		assert icon !in seen, title
+		seen << icon
 	}
 }

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module workflowbuild
 
 import os
 import strings
 import hosttest
+import stagehost
+import encoding.hex
 
 pub fn run(program string, args []string) ! {
 	mut p := os.new_process(program)
@@ -26,14 +29,17 @@ pub fn test(v string, args []string, work string, name string) ! {
 	$if macos { cflags << ['-x', 'objective-c', '-framework', 'Cocoa', '-framework', 'QuartzCore'] }
 	cflags << ['${work}/test.c']
 	$if macos { cflags << ['-x', 'none'] }
+	vroot := os.dir(os.real_path(os.find_abs_path_of_executable(v)!))
+	capture := vroot + '/vlib/os/execute_capture_nix.c'
+	if os.is_file(capture) { cflags << capture }
+	fontstash := vroot + '/vlib/fontstash/fontstash_impl.c'
+	if os.is_file(fontstash) {
+		cflags << ['-I', vroot + '/thirdparty/fontstash', fontstash]
+	}
 	cflags << ['${work}/presenter.o', '-lpthread', '-lm', '-o', '${work}/test']
 	run('clang', cflags)!
 	println('Running ${name}')
 	run('${work}/test', [])!
-}
-
-fn literal(value string) string {
-	return "'" + value.replace('\\', '\\\\').replace("'", "\\'").replace('$', '\\$').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + "'"
 }
 
 pub fn stage(root string, ui string, dest string, cross bool) ! {
@@ -53,26 +59,33 @@ pub fn stage(root string, ui string, dest string, cross bool) ! {
 		os.write_file('${dest}/${name}', source)!
 	}
 	os.write_file('${dest}/v.mod', "Module { name: 'desktop_workflows' }\n")!
-	os.mkdir_all('${dest}/modules/ui2')!
-	os.write_file('${dest}/modules/ui2/v.mod', os.read_file('${ui}/v.mod')!.replace("'appkit',", ''))!
-	for directory in ['ui', 'linux', 'uikit', 'windows', 'assets'] {
-		os.cp_all('${ui}/${directory}', '${dest}/modules/ui2/${directory}', true)!
-		for name in os.ls('${dest}/modules/ui2/${directory}')! {
-			if name.ends_with('_tmp.v') { os.rm('${dest}/modules/ui2/${directory}/${name}')! }
+	os.mkdir_all('${dest}/modules/ui')!
+	os.write_file('${dest}/modules/ui/v.mod', stagehost.filter_manifest_subdirs(os.read_file('${ui}/v.mod')!)!)!
+	for directory in ['core', 'uikit', 'windows', 'assets'] {
+		os.cp_all('${ui}/${directory}', '${dest}/modules/ui/${directory}', true)!
+		for name in os.ls('${dest}/modules/ui/${directory}')! {
+			if name.ends_with('_tmp.v') { os.rm('${dest}/modules/ui/${directory}/${name}')! }
 		}
 	}
-	os.cp('${root}/desktop/tools/ui2_headless_bounds.v', '${dest}/modules/ui2/ui/vinix_headless_backend.v')!
-	bridge := '${dest}/modules/ui2/ui/vinix_headless_backend.v'
-	os.write_file(bridge, os.read_file(bridge)!.replace('(linux || vinix) && ui2_headless ?', 'ui2_headless ?'))!
-	vml := '${dest}/modules/ui2/ui/vml_embed.v'
+	for name in ['monitor_linux.v', 'monitor_nix.v'] {
+		path := '${dest}/modules/ui/core/${name}'
+		if os.is_file(path) {
+			staged := stagehost.staged_source(name, path)!
+			os.write_file_array(path, hex.decode(staged.str())!)!
+		}
+	}
+	os.cp('${root}/desktop/tools/ui2_headless_bounds.v', '${dest}/modules/ui/core/vinix_headless_backend.v')!
+	bridge := '${dest}/modules/ui/core/vinix_headless_backend.v'
+	os.write_file(bridge, os.read_file(bridge)!.replace('(linux || vinix) && ui_headless ?', 'ui_headless ?'))!
+	vml := '${dest}/modules/ui/core/vml_embed.v'
 	if os.exists(vml) {
 		mut source := os.read_file(vml)!.replace('(mut app VmlApp[T])', '(mut vml_app VmlApp[T])').replace('(app &VmlApp[T])', '(vml_app &VmlApp[T])')
 		for member in ['control_text', 'control_value', 'events', 'model', 'template', 'text_of', 'value_of'] { source = source.replace('app.${member}', 'vml_app.${member}') }
 		os.write_file(vml, source)!
 	}
-	for directory in ['ui', 'linux'] {
-		for name in ['file_dialog_linux.v', 'message_box_linux.v'] {
-			path := '${dest}/modules/ui2/${directory}/${name}'
+	for directory in ['core', 'linux'] {
+		for name in ['file_dialog_linux.v', 'message_box_linux.v', 'file_dialog_nix.v', 'message_box_nix.v'] {
+			path := '${dest}/modules/ui/${directory}/${name}'
 			if os.exists(path) { os.write_file(path, os.read_file(path)!.replace('os.execute(command)', "os.exec(['/bin/sh', '-c', command])"))! }
 		}
 	}
@@ -82,11 +95,7 @@ pub fn stage(root string, ui string, dest string, cross bool) ! {
 	for name in os.ls('${ui}/examples/calculator')! {
 		if !name.ends_with('.v') && os.is_file('${ui}/examples/calculator/${name}') { os.cp('${ui}/examples/calculator/${name}', '${dest}/${name}')! }
 	}
-	mut translations := "module main\nconst desktop_translation_files = {\n"
-	for name in os.ls('${root}/desktop/translations')! {
-		if name.ends_with('.tr') { translations += "'${name}': " + literal(os.read_file('${root}/desktop/translations/${name}')!) + ',\n' }
-	}
-	os.write_file('${dest}/translations_data.v', translations + '}\n')!
+	stagehost.stage_translations(dest, '${root}/desktop')!
 	mut icons := strings.new_builder(1024 * 1024)
 	icons.write_string('#include <string.h>\n#include <stddef.h>\n')
 	mut entries := []string{}

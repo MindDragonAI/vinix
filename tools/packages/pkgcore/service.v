@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import os
+import json2
 import tools.packages.pkgprotocol
 
 // An administrative client stores a root, an offline flag and an optional
@@ -28,13 +30,132 @@ fn (service Service) configuration() !Config {
 }
 
 pub fn (service Service) refresh() !Catalog {
+	return service.refresh_selected('', '')
+}
+
+// Refresh one configured source. Every other source must have a current,
+// authenticated snapshot for its exact configured identity.
+pub fn (service Service) refresh_repository(id string) !Catalog {
+	if !identifier(id) { return error('invalid repository ID') }
+	return service.refresh_selected(id, '')
+}
+
+// Refresh authenticated metadata and cache local objects under the currently
+// enrolled identity. The media path is used only during this call.
+pub fn (service Service) import_repository_media(id string, source string) !Catalog {
+	sources := [RepositoryMediaSource{ id: id, directory: source }]
+	defer { unsafe { sources.free() } }
+	return service.import_repository_media_batch(sources)
+}
+
+// Authenticate all selected publishers together before saving their shared
+// catalog and replay floors. Omitted publishers keep their current snapshots.
+pub fn (service Service) import_repository_media_batch(sources []RepositoryMediaSource) !Catalog {
+	if sources.len == 0 || sources.len > max_image_repository_indexes {
+		return error('offline media import requires at least one repository and directory pair')
+	}
+	mut selected := map[string]bool{}
+	defer { unsafe { selected.free() } }
+	for source in sources {
+		if !identifier(source.id) { return error('invalid repository ID') }
+		if !source.directory.starts_with('/') || !printable(source.directory, 4096) {
+			return error('offline repository media requires an absolute directory')
+		}
+		if source.id in selected { return error('duplicate offline media repository: ${source.id}') }
+		selected[source.id] = true
+	}
+	return service.import_repository_media_sources(sources, '', none)
+}
+
+// Import enrolled repositories found directly inside an exported bundle.
+pub fn (service Service) import_repository_media_bundle(source string) !Catalog {
+	if !source.starts_with('/') || !printable(source, 4096) {
+		return error('offline media bundle requires an absolute directory')
+	}
+	return service.import_repository_media_sources([], source, none)
+}
+
+// Import exactly the media named by an independently verified ISO receipt.
+pub fn (service Service) import_repository_media_bundle_with_receipt(source string, path string, expected_sha256 string) !Catalog {
+	catalog, mut result := service.import_repository_media_bundle_result(source, path, expected_sha256)!
+	result.close()
+	return catalog
+}
+
+// Return the verified digests from the same receipt used to publish the catalog.
+pub fn (service Service) import_repository_media_bundle_result(source string, path string, expected_sha256 string) !(Catalog, pkgprotocol.MediaImportResult) {
+	if !source.starts_with('/') || !printable(source, 4096) || !path.starts_with('/')
+		|| !printable(path, 4096) || !digest_valid(expected_sha256) {
+		return error('offline media receipt import requires absolute media and receipt paths and a SHA-256 digest')
+	}
+	text := read_metadata(path)!
+	defer { unsafe { text.free() } }
+	digest := index_digest(text)
+	defer { unsafe { digest.free() } }
+	if digest != expected_sha256 { return error('ISO package receipt SHA-256 differs from the expected digest') }
+	receipt := json2.decode[IsoPackageReceipt](text)!
+	defer { receipt.close_decoded() }
+	if receipt.format != 1 || !digest_valid(receipt.iso_sha256) || !digest_valid(receipt.configuration_sha256)
+		|| !digest_valid(receipt.deployment_sha256) || receipt.applications.len == 0
+		|| receipt.publishers.len == 0 || receipt.publishers.len > max_image_repository_indexes {
+		return error('offline media import requires an ISO package receipt with applications and bundled publishers')
+	}
+	catalog := service.import_repository_media_sources([], source, receipt)!
+	return catalog, pkgprotocol.MediaImportResult{
+		receipt_sha256: digest.clone()
+		deployment_sha256: receipt.deployment_sha256.clone()
+	}
+}
+
+fn (service Service) import_repository_media_sources(sources []RepositoryMediaSource, bundle string, receipt ?IsoPackageReceipt) !Catalog {
 	directory := service.directory()!
 	defer { unsafe { directory.free() } }
 	guard := acquire(directory)!
 	defer { guard.release() }
 	config := service.configuration()!
 	defer { close_decoded_configuration(config) }
-	return refresh_progress(config, directory, service.progress)
+	for source in sources {
+		if !config.repositories.any(it.id == source.id) { return error('${source.id}: repository is not configured') }
+	}
+	mut batch := RepositoryMediaBatch{ receipt: receipt }
+	defer { batch.close() }
+	if bundle != '' {
+		batch.open_bundle(bundle, config)!
+	} else {
+		for source in sources { batch.sources[source.id] = open_repository_media(source.directory)! }
+	}
+	return refresh_progress_from(config, directory, '', unsafe { &batch }, service.progress)
+}
+
+// Refuse a different URL or key for a previously displayed repository ID.
+pub fn (service Service) refresh_repository_with_identity(id string, fingerprint string) !Catalog {
+	if !identifier(id) { return error('invalid repository ID') }
+	if !digest_valid(fingerprint) { return error('invalid repository identity fingerprint') }
+	return service.refresh_selected(id, fingerprint)
+}
+
+fn check_repository_refresh_identity(config Config, id string, fingerprint string) ! {
+	for repository in config.repositories {
+		if repository.id != id { continue }
+		actual := pkgprotocol.repository_refresh_fingerprint(pkgprotocol.Repository{
+			id: repository.id, url: repository.url, public_key: repository.public_key
+		})
+		defer { free_owned_string(actual) }
+		if actual == fingerprint { return }
+		break
+	}
+	return error('${id}: repository identity changed; reload the repository list and review the current URL and publisher key')
+}
+
+fn (service Service) refresh_selected(id string, fingerprint string) !Catalog {
+	directory := service.directory()!
+	defer { unsafe { directory.free() } }
+	guard := acquire(directory)!
+	defer { guard.release() }
+	config := service.configuration()!
+	defer { close_decoded_configuration(config) }
+	if fingerprint != '' { check_repository_refresh_identity(config, id, fingerprint)! }
+	return refresh_progress(config, directory, id, service.progress)
 }
 
 pub fn (service Service) transact(operation string, names []string, options TransactionOptions) !State {
@@ -224,5 +345,5 @@ fn (service Service) run_mode(id string, input LaunchInput) !int {
 		// parent's lock while waiting for the child or its generation lease.
 		return run_in_session_request(prepared.config, id, input)
 	}
-	return run_leased_mode(prepared.config, prepared.directory, prepared.state, id, input)
+	return run_leased_mode_with_lease(prepared.config, prepared.directory, prepared.state, id, input, prepared.lease)
 }

@@ -661,6 +661,21 @@ Nouveau dossier
 files.quicklook.cannot_preview
 Impossible de prévisualiser ce fichier.
 -----
+files.quicklook.items
+{0} élément|{0} éléments
+-----
+files.quicklook.mono
+Mono
+-----
+files.quicklook.open
+Ouvrir
+-----
+files.quicklook.open_preview
+Ouvrir avec Aperçu
+-----
+files.quicklook.stereo
+Stéréo
+-----
 files.quicklook.truncated
 Affichage du début du fichier
 -----
@@ -955,6 +970,9 @@ Date et heure
 settings.category.display
 Écran
 -----
+settings.category.graphics
+Graphismes
+-----
 settings.category.keyboard
 Clavier
 -----
@@ -1040,7 +1058,7 @@ settings.display.built_in
 Écran intégré
 -----
 settings.display.dcp_required
-L'intégration du moteur DCP reste nécessaire.
+Écran intégré M1 : activez Apple DCP au démarrage.
 -----
 settings.display.enlarge
 Agrandissez Paramètres pour afficher les commandes.
@@ -1058,7 +1076,7 @@ settings.display.error.permission
 Accès refusé. Le réglage de luminosité exige un accès en écriture.
 -----
 settings.display.error.unavailable
-Pilote de luminosité indisponible.
+Le réglage de la luminosité est indisponible.
 -----
 settings.display.pending
 Demande de luminosité en attente dans le pilote d'écran.
@@ -1095,6 +1113,60 @@ Indisponible
 -----
 settings.display.unknown
 Inconnu
+-----
+settings.graphics.heading
+Ce qui dessine le bureau
+-----
+settings.graphics.note
+Le bureau, les fenêtres et le texte sont dessinés par l’un de ceux-ci.
+-----
+settings.graphics.automatic
+Automatique
+-----
+settings.graphics.automatic_note
+Le GPU s’il fonctionne, sinon le CPU
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+L’API graphique de Vinix sur le GPU, sans Mesa
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+Le pilote de Mesa, plus de mémoire
+-----
+settings.graphics.software
+Logiciel
+-----
+settings.graphics.software_note
+Le CPU dessine tout
+-----
+settings.graphics.restart_desktop
+Redémarrez le bureau pour choisir ceci.
+-----
+settings.graphics.unknown
+Le bureau n’a pas indiqué ce qui le dessine.
+-----
+settings.graphics.now
+Dessine
+-----
+settings.graphics.device
+Appareil
+-----
+settings.graphics.cpu
+CPU
+-----
+settings.graphics.mesa_restart
+Mesa dessinera après le redémarrage du bureau, qui ferme les fenêtres.
+-----
+settings.graphics.restart
+Redémarrer le bureau
+-----
+settings.graphics.problem
+Le mode choisi n’est pas utilisé :
 -----
 settings.keyboard.layout.french
 Français
@@ -1166,7 +1238,7 @@ settings.theme.macos_note_1
 Fenêtres gris clair au titre centré, trois
 -----
 settings.theme.macos_note_2
-pastilles colorées sur le bord gauche et un dock.
+pastilles colorées sur le bord gauche.
 -----
 settings.theme.note
 Aspect des fenêtres et de la barre des tâches.
@@ -1211,7 +1283,7 @@ settings.wifi.enlarge
 Agrandissez Paramètres pour afficher les commandes.
 -----
 settings.wifi.error.disabled
-Activez le Wi-Fi avant de rechercher.
+Activez d’abord le Wi-Fi.
 -----
 settings.wifi.error.invalid
 Réponse du pilote Wi-Fi invalide.
@@ -1230,6 +1302,36 @@ Périphérique Wi-Fi indisponible. Démarrez avec vinix.apple_wifi=1.
 -----
 settings.wifi.hidden_network
 <Réseau masqué>
+-----
+settings.wifi.join.button
+Connecter
+-----
+settings.wifi.join.cancel
+Annuler
+-----
+settings.wifi.join.password
+Mot de passe Wi-Fi
+-----
+settings.wifi.join.password_hint
+Utilisez 8 à 63 caractères ASCII imprimables.
+-----
+settings.wifi.join.unavailable
+Impossible de se connecter au Wi-Fi.
+-----
+settings.wifi.join.gone
+Ce réseau est indisponible. Relancez la recherche.
+-----
+settings.wifi.join.failed
+Impossible de se connecter à ce réseau.
+-----
+settings.wifi.join.save_failed
+Connexion établie, mais impossible d’enregistrer le réseau.
+-----
+settings.wifi.join.unsupported
+Cet adaptateur nécessite un réseau sécurisé.
+-----
+settings.wifi.join.unsupported_short
+Non compatible
 -----
 settings.wifi.list.driver_error
 Wi-Fi arrêté après une erreur du pilote ; redémarrez pour réessayer.
@@ -1286,7 +1388,7 @@ settings.wifi.signal
 {0} dBm
 -----
 settings.wifi.state.authenticated
-Liaison Wi-Fi authentifiée.
+Connecté au Wi-Fi.
 -----
 settings.wifi.state.connecting
 Connexion à un réseau Wi-Fi…
@@ -1622,7 +1724,7 @@ window.notes.line_3
 La disposition et la détection des clics
 -----
 window.notes.line_4
-viennent d'un arbre ui2 recréé à chaque image.
+viennent d'un arbre ui recréé à chaque image.
 -----
 window.outdated
 Mise à jour de Vinix
@@ -1891,6 +1993,12 @@ L'APK Android s'est fermé.
 activity.column.cpu_time
 Temps CPU (s)
 -----
+activity.column.gpu
+% GPU
+-----
+activity.column.gpu_time
+Temps GPU
+-----
 activity.column.ppid
 PID parent
 -----
@@ -1948,6 +2056,9 @@ Charge de la batterie : {0}
 activity.energy.current
 Intensité : {0} A
 -----
+activity.energy.package_power
+Puissance du boîtier du processeur (RAPL) : {0}
+-----
 activity.energy.power
 Puissance de la batterie : {0} W
 -----
@@ -1999,6 +2110,9 @@ Exécutable :
 activity.inspector.export
 Enregistrer
 -----
+activity.inspector.export_rates
+Enregistrer les taux
+-----
 activity.inspector.export_failed
 Impossible d'enregistrer le rapport.
 -----
@@ -2011,6 +2125,24 @@ Indisponible (fermé ou permission refusée)
 activity.inspector.files
 Fichiers / Sockets
 -----
+activity.inspector.files.soft_limit
+Limite souple de fichiers ouverts : {0}
+-----
+activity.inspector.files.hard_limit
+Limite stricte de fichiers ouverts : {0}
+-----
+activity.inspector.files.filesystem_uid
+UID du système de fichiers : {0}
+-----
+activity.inspector.files.filesystem_gid
+GID du système de fichiers : {0}
+-----
+activity.inspector.files.umask
+Masque de création des fichiers : {0}
+-----
+activity.inspector.files.unlimited
+Illimitée
+-----
 activity.inspector.files_unavailable
 Fichiers ouverts indisponibles (processus terminé ou accès refusé).
 -----
@@ -2019,6 +2151,27 @@ Mappages mémoire :
 -----
 activity.inspector.memory
 Mémoire
+-----
+activity.inspector.memory.locked
+Mémoire verrouillée : {0}
+-----
+activity.inspector.memory.locked_soft
+Limite souple de mémoire verrouillée : {0}
+-----
+activity.inspector.memory.locked_hard
+Limite stricte de mémoire verrouillée : {0}
+-----
+activity.inspector.memory.address_soft
+Limite souple d'espace d'adressage : {0}
+-----
+activity.inspector.memory.address_hard
+Limite stricte d'espace d'adressage : {0}
+-----
+activity.inspector.memory.minor_faults
+Défauts de page mineurs : {0}
+-----
+activity.inspector.memory.major_faults
+Défauts de page majeurs : {0}
 -----
 activity.inspector.memory_unavailable
 Mappages mémoire indisponibles (processus terminé ou accès refusé).
@@ -2149,6 +2302,12 @@ Chercher un nom ou un PID
 activity.sort_by.cpu_time
 Trier par temps CPU
 -----
+activity.sort_by.gpu
+Trier par utilisation du GPU
+-----
+activity.sort_by.gpu_time
+Trier par temps GPU
+-----
 activity.sort_by.ppid
 Trier par PID parent
 -----
@@ -2209,6 +2368,222 @@ Ressources
 activity.view.startup
 Démarrage
 -----
+activity.view.groups
+Groupes
+-----
+activity.groups.scope
+Temps GPU des membres échantillonnés
+-----
+activity.groups.skipped
+Processus ignorés : {0}
+-----
+activity.groups.live_count
+Directs / sous-arbre
+-----
+activity.groups.sampled_count
+Processus sondés
+-----
+activity.groups.rss
+RSS échantillonnée
+-----
+activity.groups.live_memory
+Mémoire imputée
+-----
+activity.groups.memory_peak
+Pic de mémoire imputée
+-----
+activity.groups.memory_anonymous
+Mémoire anonyme
+-----
+activity.groups.memory_kernel
+Réserves du noyau
+-----
+activity.groups.memory_anonymous_paged
+Mémoire anonyme paginée
+-----
+activity.groups.live_cpu
+CPU du groupe
+-----
+activity.groups.cpu_utilization
+CPU du groupe, %
+-----
+activity.groups.sampled_cpu
+CPU échantillonné
+-----
+activity.groups.memory_pressure
+Pression mémoire
+-----
+activity.groups.cpu_throttles
+Limitations CPU
+-----
+activity.groups.cpu_user_time
+Temps CPU utilisateur
+-----
+activity.groups.cpu_system_time
+Temps CPU système
+-----
+activity.groups.cpu_throttle_time
+Durée de bridage CPU prévue
+-----
+activity.groups.descendants
+Groupes descendants
+-----
+activity.groups.descendant_limit
+Limite de sous-groupes
+-----
+activity.groups.depth_limit
+Profondeur maximale
+-----
+activity.groups.local_freeze
+Pause locale
+-----
+activity.groups.effective_freeze
+Pause effective
+-----
+activity.groups.population
+Occupation
+-----
+activity.groups.populated
+Occupé
+-----
+activity.groups.empty
+Vide
+-----
+activity.groups.available_controllers
+Contrôleurs disponibles
+-----
+activity.groups.enabled_controllers
+Activés pour les sous-groupes
+-----
+activity.groups.configured_cpus
+Processeurs configurés
+-----
+activity.groups.configured_memory_nodes
+Nœuds mémoire configurés
+-----
+activity.groups.inherited
+Hérité
+-----
+activity.groups.effective_cpus
+Processeurs effectifs
+-----
+activity.groups.effective_memory_nodes
+Nœuds mémoire effectifs
+-----
+activity.groups.freeze_on
+Activée
+-----
+activity.groups.freeze_off
+Désactivée
+-----
+activity.groups.cpu_quota
+Quota CPU
+-----
+activity.groups.cpu_period
+Période CPU
+-----
+activity.groups.cpu_periods_elapsed
+Périodes CPU écoulées
+-----
+activity.groups.disk_read_ops
+Opérations de lecture
+-----
+activity.groups.disk_write_ops
+Opérations d’écriture
+-----
+activity.groups.disk_read_rate
+Débit de lecture
+-----
+activity.groups.disk_write_rate
+Débit d’écriture
+-----
+activity.groups.disk_read_ops_rate
+Lectures disque/s
+-----
+activity.groups.disk_write_ops_rate
+Écritures disque/s
+-----
+activity.groups.disk_read_device
+Disque principal en lecture
+-----
+activity.groups.disk_write_device
+Disque principal en écriture
+-----
+activity.rate.small_count
+<0,1
+-----
+activity.groups.disk_limit_devices
+Disques avec limites E/S locales
+-----
+activity.groups.disk_limit_types
+Types de limites E/S locales
+-----
+activity.groups.disk_limit_byte_rate
+Débit en octets
+-----
+activity.groups.disk_limit_operation_rate
+Opérations par seconde
+-----
+activity.groups.disk_limit_both_rates
+Octets et opérations
+-----
+activity.groups.disk_limit_none
+Aucune
+-----
+activity.groups.io_throttles
+Limitations disque
+-----
+activity.groups.memory_high
+Seuil mémoire
+-----
+activity.groups.memory_limit
+Limite mémoire
+-----
+activity.groups.memory_high_events
+Événements du seuil
+-----
+activity.groups.memory_limit_events
+Événements de limite
+-----
+activity.groups.memory_oom_events
+Événements OOM
+-----
+activity.groups.memory_oom_targets
+Processus ciblés (OOM)
+-----
+activity.groups.memory_oom_policy
+Politique OOM
+-----
+activity.groups.memory_oom_largest_process
+Plus gros processus
+-----
+activity.groups.memory_oom_whole_group
+Groupe entier
+-----
+activity.groups.swap
+Espace d’échange utilisé
+-----
+activity.groups.swap_limit
+Limite d’espace d’échange
+-----
+activity.groups.swap_limit_events
+Refus par limite d’échange
+-----
+activity.groups.tasks
+Tâches du sous-arbre
+-----
+activity.groups.task_limit
+Limite de tâches du groupe
+-----
+activity.groups.task_peak
+Pic de tâches
+-----
+activity.groups.task_denials
+Refus par quota
+-----
+activity.groups.unlimited
+Illimitée
+-----
 activity.startup.launch_ms
 {0} ms
 -----
@@ -2263,6 +2638,111 @@ Les compteurs d'E/S du processus sont indisponibles.
 activity.inspector.io.unknown
 Inconnu
 -----
+activity.inspector.diagnostics
+Historique
+-----
+activity.inspector.resource_group
+Groupe de ressources : {0}
+-----
+activity.inspector.cpu_affinity
+Affinité CPU du fil principal : {0}
+-----
+activity.inspector.scheduling.policy
+Politique du planificateur pour le fil principal : {0}
+-----
+activity.inspector.scheduling.nice
+Valeur nice du fil principal : {0}
+-----
+activity.inspector.scheduling.realtime_priority
+Priorité temps réel du fil principal : {0}
+-----
+activity.inspector.security.no_new_privs
+Aucun nouveau privilège : {0}
+-----
+activity.inspector.security.seccomp
+Mode seccomp : {0}
+-----
+activity.inspector.security.filters
+Filtres seccomp : {0}
+-----
+activity.inspector.security.on
+Actif
+-----
+activity.inspector.security.off
+Inactif
+-----
+activity.inspector.security.strict
+Strict
+-----
+activity.inspector.security.filter
+Filtre
+-----
+activity.inspector.capabilities.inheritable
+Capacités héritables: {0}
+-----
+activity.inspector.capabilities.permitted
+Capacités permises: {0}
+-----
+activity.inspector.capabilities.effective
+Capacités effectives: {0}
+-----
+activity.inspector.capabilities.bounding
+Plafond des capacités: {0}
+-----
+activity.inspector.capabilities.ambient
+Capacités ambiantes: {0}
+-----
+activity.inspector.oom_adjustment
+Ajustement OOM : {0}
+-----
+activity.inspector.exited
+Le processus s’est arrêté. Le Moniteur d’activité affiche les mesures conservées.
+-----
+activity.inspector.history
+Dernières mesures d’activité
+-----
+activity.inspector.history_time
+{0} depuis le début de la surveillance
+-----
+activity.inspector.history_usage
+Temps CPU {0} · Temps GPU {1} · Mémoire {2}
+-----
+activity.inspector.history_resident_change
+Variation de la mémoire résidente {0}
+-----
+activity.inspector.history_cpu_times
+CPU utilisateur {0} s · CPU système {1} s
+-----
+activity.inspector.history_cpu_rates
+Utilisation CPU utilisateur {0} · Utilisation CPU système {1}
+-----
+activity.inspector.history_cpu_percent
+{0} %
+-----
+activity.inspector.history_gpu_percent
+Utilisation des moteurs GPU {0} % (100 % = un moteur)
+-----
+activity.inspector.final_usage
+À la fin · Temps CPU {0} · Temps GPU {1} · Pic de mémoire {2}
+-----
+activity.inspector.history_counters
+Reçus {0} o · Envoyés {1} o · Réveils sur événement {2}
+-----
+activity.inspector.idle_dispatches
+Sélections après inactivité {0}
+-----
+activity.inspector.history_rates
+Réveils sur événement {0} · Sélections après inactivité {1}
+-----
+activity.inspector.history_disk_rates
+Lecture disque {0} · Écriture disque {1}
+-----
+activity.inspector.history_network_rates
+Réception réseau {0} · Envoi réseau {1}
+-----
+activity.inspector.history_page_fault_rates
+Défauts de page mineurs {0} · Défauts de page majeurs {1}
+-----
 activity.search.done
 Fermer la recherche
 -----
@@ -2289,6 +2769,15 @@ Effacer l'historique (Ctrl-L)
 -----
 activity.history.cleared
 Historique des ressources effacé
+-----
+activity.history.keep
+Garder l’historique
+-----
+activity.history.stop
+Arrêter la sauvegarde
+-----
+activity.history.unavailable
+L’historique privé des ressources est indisponible
 -----
 activity.filter.inactive
 Processus inactifs
@@ -4743,6 +5232,15 @@ Veille
 start.restart
 Redémarrer
 -----
+start.restart_macos
+Redémarrer sous macOS
+-----
+start.restart_vinix
+Redémarrer sous Vinix
+-----
+power.restart_targets_unavailable
+La sélection du disque de démarrage est indisponible.
+-----
 power.sleep_failed
 L'ordinateur n'a pas pu se mettre en veille.
 -----
@@ -4937,3 +5435,237 @@ Fermer la session
 -----
 start.xp.internet
 Internet
+-----
+app_selection.release.heading
+Applications de cette version
+-----
+app_selection.release.intro
+Examinez toutes les applications prévues par cette version.
+-----
+app_selection.release.removals
+La proposition peut supprimer d’autres paquets installés.
+-----
+app_selection.release.confirm
+Aucun changement avant votre confirmation dans Logiciels.
+-----
+app_selection.release.review
+Examiner les applications de la version
+-----
+app_selection.release.skip
+Ignorer pour le moment
+-----
+app_selection.release.save_failed
+Choix non enregistré. Vérifiez votre dossier personnel et réessayez.
+-----
+wine.package.starting
+Démarrage de l’application…
+-----
+wine.package.missing
+Le lanceur de paquets signés est indisponible.
+-----
+wine.package.exited
+L’application est fermée. Consultez son journal privé de lancement.
+-----
+wine.package.back
+Retour aux logiciels
+-----
+settings.category.pointer
+Souris et pavé tactile
+-----
+settings.pointer.speed
+Vitesse du pointeur
+-----
+settings.pointer.speed_note
+Distance parcourue par le pointeur pour un même geste. 100 % par défaut.
+-----
+settings.pointer.tablet_note
+Pavés tactiles et souris uniquement : dans une machine virtuelle, le pointeur suit l’hôte.
+-----
+settings.pointer.unavailable
+Ce système ne peut pas changer la vitesse du pointeur.
+-----
+settings.pointer.failed
+Impossible de changer la vitesse du pointeur.
+-----
+settings.pointer.restart
+Redémarrez le bureau pour changer la vitesse du pointeur.
+-----
+tray.share.title
+Partage d’écran
+-----
+tray.share.active_short
+Écran partagé
+-----
+tray.share.description
+Autorisez une personne à voir votre écran.
+-----
+tray.share.invite
+Inviter par SSH
+-----
+tray.share.waiting
+En attente d’une connexion SSH.
+-----
+tray.share.waiting_remaining
+Connexion SSH en attente. Encore {0}.
+-----
+tray.share.cancel
+Annuler l’invitation
+-----
+tray.share.viewer
+Une personne utilise ce compte.
+-----
+tray.share.confirm
+Partager l’écran avec cette personne ?
+-----
+tray.share.confirm_remaining
+Partager l’écran ? Encore {0}.
+-----
+tray.share.approve
+Partager l’écran
+-----
+tray.share.approve_timed
+Partager l’écran (15 min)
+-----
+tray.share.limit_view
+Arrêter dans 15 min
+-----
+tray.share.shorten_view
+Arrêter dans 5 min
+-----
+tray.share.transfers.cancel
+Annuler tous les transferts
+-----
+tray.share.timed_active
+Partage temporaire en lecture seule.
+-----
+tray.share.timed_remaining
+Lecture seule. Encore {0}.
+-----
+tray.share.video.pause
+Pause vidéo
+-----
+tray.share.video.resume
+Reprendre vidéo
+-----
+tray.share.video.paused
+Vidéo en pause
+-----
+tray.share.video.paused_remaining
+Vidéo en pause. Encore {0}.
+-----
+tray.share.deny
+Refuser
+-----
+tray.share.active
+Votre écran est partagé en lecture seule.
+-----
+tray.share.stop
+Arrêter le partage
+-----
+tray.share.failed
+Impossible d’ouvrir le socket de partage.
+-----
+tray.share.control
+Donner le contrôle (5 min)
+-----
+tray.share.control_active
+Clavier et souris contrôlés à distance.
+-----
+tray.share.control_revoked
+Contrôle local. Partage en cours.
+-----
+tray.share.control_short
+Contrôle
+-----
+tray.share.text.send
+Envoyer le texte copié
+-----
+tray.share.text.cancel_send
+Annuler l’envoi du texte
+-----
+tray.share.text.receive
+Recevoir le texte distant
+-----
+tray.share.text.cancel_receive
+Annuler la réception du texte
+-----
+tray.share.text.discard
+Écarter le texte distant
+-----
+tray.share.text.copy
+Copier le texte distant
+-----
+tray.share.text.waiting
+En attente du texte distant.
+-----
+tray.share.text.failed
+Échec du transfert de texte.
+-----
+tray.share.file.offer
+Proposer un fichier
+-----
+tray.share.file.cancel
+Annuler l’envoi
+-----
+tray.share.file.waiting
+En attente du téléchargement.
+-----
+tray.share.file.sending
+Envoi du fichier…
+-----
+tray.share.file.complete
+Fichier envoyé.
+-----
+tray.share.file.failed
+Échec du transfert.
+-----
+tray.share.file.invalid
+Choisissez un fichier ordinaire de 8 Mio maximum.
+-----
+tray.share.upload.receive
+Recevoir un fichier
+-----
+tray.share.upload.cancel
+Annuler la réception
+-----
+tray.share.upload.waiting
+En attente du fichier du spectateur.
+-----
+tray.share.upload.ready
+Le fichier est prêt à être enregistré.
+-----
+tray.share.upload.save
+Enregistrer le fichier reçu
+-----
+tray.share.upload.invalid
+Choisissez un nouveau nom dans un dossier à vous.
+-----
+tray.share.upload.failed
+L’envoi a échoué ou a expiré.
+-----
+tray.share.upload.saved
+Fichier reçu enregistré.
+-----
+tray.share.audio.allow
+Autoriser un extrait audio
+-----
+tray.share.audio.cancel
+Annuler l’audio du spectateur
+-----
+tray.share.audio.waiting
+En attente de l’extrait audio.
+-----
+tray.share.audio.waiting_remaining
+Audio en attente (reste {0}).
+-----
+tray.share.audio.playing
+Lecture de l’audio du spectateur.
+-----
+tray.share.audio.complete
+Extrait audio lu.
+-----
+tray.share.audio.failed
+Échec du transfert audio.
+-----
+tray.share.audio.expired
+Délai de réception audio écoulé.

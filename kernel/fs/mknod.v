@@ -96,6 +96,32 @@ fn (mut this MknodDeviceResource) mmap(handle voidptr, page u64, flags int) void
 	return backing.mmap(handle, page, flags)
 }
 
+fn (mut this MknodDeviceResource) admit_mapping_range(handle voidptr, offset u64, length u64,
+	mut request resource.MappingAdmission) bool {
+	mut backing := this.backing
+	return resource.admit_mapping_range(mut backing, handle, offset, length, mut request)
+}
+
+fn (mut this MknodDeviceResource) mapping_can_grow() bool {
+	mut backing := this.backing
+	return resource.mapping_can_grow(mut backing)
+}
+
+fn (mut this MknodDeviceResource) retain_mapping_range(handle voidptr, offset u64, length u64, flags int) bool {
+	mut backing := this.backing
+	return resource.retain_mapping_range(mut backing, handle, offset, length, flags)
+}
+
+fn (mut this MknodDeviceResource) release_mapping_range(handle voidptr, offset u64, length u64, flags int) {
+	mut backing := this.backing
+	resource.release_mapping_range(mut backing, handle, offset, length, flags)
+}
+
+fn (mut this MknodDeviceResource) mapping_attributes(handle voidptr, offset u64) u64 {
+	mut backing := this.backing
+	return resource.mapping_attributes(mut backing, handle, offset)
+}
+
 fn (mut this MknodDeviceResource) grow(_handle voidptr, _new_size u64) ? {
 	return
 }
@@ -302,7 +328,8 @@ pub fn syscall_mknodat(_ voidptr, dirfd int, _path charptr, mode u32, dev u64) (
 	// A device node needs the privilege to make one; a FIFO or a plain file
 	// does not, exactly as on Linux.
 	if (kind == stat.ifchr || kind == stat.ifblk)
-		&& (!proc.mac_trusted() || !proc.current_has_capability(proc.cap_mknod)) {
+		&& (!proc.mac_trusted() || !proc.current_has_capability(proc.cap_mknod)
+		|| !cgroup_device_mknod_permitted(kind, dev)) {
 		return errno.err, errno.eperm
 	}
 
@@ -336,6 +363,9 @@ pub fn syscall_mknodat(_ voidptr, dirfd int, _path charptr, mode u32, dev u64) (
 	}
 	require_access(parent_of_tgt_node, access_write | access_exec) or {
 		return errno.err, errno.get()
+	}
+	if is_mqueue_directory(parent_of_tgt_node) && kind != 0 && kind != stat.ifreg {
+		return errno.err, errno.eperm
 	}
 
 	mut dir := unsafe { parent_of_tgt_node }

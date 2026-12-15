@@ -16,7 +16,15 @@ pub fn (t &Thread) current_syscall() (i64, u64) {
 
 // The caller frees the text.
 pub fn (t &Thread) syscall_args_text() string {
-	mut text := lib.new_text(160)
+	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
+	unsafe { *text = lib.new_text(160) }
+	// Where the thread last was when it entered the kernel: for one spinning
+	// in user space or faulting over and over, the instruction it is on.
+	text.add('rip=0x')
+	text.add_radix(t.gpr_state.rip, 16, 0)
+	text.add(' rsp=0x')
+	text.add_radix(t.gpr_state.rsp, 16, 0)
+	text.add(' ')
 	text.add('rsi=0x')
 	text.add_radix(t.syscall_x1, 16, 0)
 	text.add(' rdx=0x')
@@ -57,6 +65,11 @@ pub mut:
 	user_stack   u64
 	syscall_num  u64
 	// Movable members
+	// During an openat2(RESOLVE_IN_ROOT) by this thread: the directory its
+	// walk treats as the root, and that directory's mount context (on the
+	// syscall's stack). Nil otherwise. See fs.syscall_openat_resolved.
+	resolve_root       voidptr
+	resolve_root_mount voidptr
 	// Linux task-local, sticky across clone/fork/exec. Atomic for procfs readers.
 	no_new_privs u32
 	// Linux task-local securebits, including the KEEP_CAPS behavior/lock pair.
@@ -68,8 +81,16 @@ pub mut:
 	// and alignment are checked in c/linuxkpi_task_v_primitives.c.
 	// The view adds no allocation.
 	linuxkpi_task [8]u64
+	// Published with scheduling policy, independently of PI donation.
+	linuxkpi_policy u32
 	tid           int
 	ns_tid        int
+	inspection_id u64
+	perf_clock &TaskPerfClock = unsafe { nil }
+	perf_dispatch_cpu_plus_one u64
+	perf_cpu_migrations u64
+	perf_page_faults u64
+	syscall_sample SyscallSample
 	// Correlates a selected seccomp action with this syscall's result.
 	audit_sequence u64
 	// Only the synchronous executable loader consults the staged domain.
@@ -86,6 +107,15 @@ pub mut:
 	pi_rank int
 	pi_closed bool
 	timer_slack_ns u64 = 50000
+	// The I/O priority ioprio_set(2) recorded, in the 16 bits Linux's I/O
+	// context keeps, and whether this thread has such a context. See ioprio.v.
+	ioprio_value   u16
+	ioprio_context bool
+	// personality(2), inherited by new threads and processes. See personality.v.
+	personality u32
+	// Default NUMA placement belongs to the thread making the allocation.
+	numa_policy NumaPolicy
+	numa_interleave NumaInterleaveCursor
 	// A filesystem change this thread made during its syscall that is not on
 	// the device yet. It is flushed on the way back to userspace, or once an
 	// exiting process' descriptors are closed, where no lock is held; see
@@ -137,6 +167,17 @@ pub mut:
 	pending_signal_codes    [64]int
 	pending_signal_values   [64]u64
 	pending_signal_overruns [64]int
+	// Senders of the pending thread-directed signals whose bits are set in
+	// pending_signal_sent; valid only while the signal is pending.
+	pending_signal_sent    u64
+	pending_signal_sources [64]SignalSource
+	// The information of the signal this thread last claimed, taken with the
+	// claim under the signal-information lock; see posixtimer.take_signal_info.
+	claimed_signal  int
+	claimed_timer   bool
+	claimed_sent    bool
+	claimed_source  SignalSource
+	claimed_overrun int
 	// Names, including explicit empty names, inherit from the creating task.
 	comm              string
 	comm_named        bool
@@ -167,8 +208,8 @@ pub mut:
 	// and kept across exec, so `chrt -f 50 ./program` gives the program the
 	// priority and not just the shell that asked for it.
 	sched SchedParams
-	// Kernel workers can request an ordinary nice weight without changing
-	// the shared kernel Process or the scheduling policy of other threads.
+	// Tasks can request an ordinary nice weight without changing the weight
+	// or scheduling policy of other threads in their process.
 	sched_nice_override     int
 	sched_has_nice_override bool
 	// Native constructor fault injection belongs to its calling task.
@@ -201,6 +242,8 @@ pub mut:
 	// number, for the report. See proc/pledge.v.
 	pledge_violation u64
 	pledge_syscall   i64
+	// Its second argument, which names the request for ioctl and fcntl.
+	pledge_argument  u64
 	// Linux thread bookkeeping, as on arm64: the futex word set_tid_address()
 	// or CLONE_CHILD_CLEARTID names, and the set_robust_list() head, both
 	// handed back when the thread exits.
@@ -229,6 +272,7 @@ pub mut:
 	// sigaltstack(2): where SA_ONSTACK handlers run.
 	sigaltstack_sp   u64
 	sigaltstack_size u64
+	sigaltstack_flags u32
 	// What the syscall a seccomp filter turned away returns: an errno, or 0.
 	seccomp_errno u64
 	seccomp_return u64

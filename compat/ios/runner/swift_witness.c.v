@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 // Concrete, unique, unconditional tables are borrowed from the caller's image
@@ -6,6 +7,30 @@ module main
 // Swift context call. Metadata and instantiation arguments are unused on this
 // path. Resilient/generic tables must be instantiated, never returned as-is.
 fn swift_witness_table_checked(conformance u64, metadata u64, arguments u64) !u64 {
+	if ios_runtime != unsafe { nil } && conformance != 0
+		&& conformance == ios_runtime.swift_optional_decoding_descriptor {
+		return swift_optional_decoding_table_checked(metadata, arguments)
+	}
+	if ios_runtime != unsafe { nil } && conformance != 0
+		&& conformance == ios_runtime.swift_optional_encoding_descriptor {
+		return swift_optional_encoding_table_checked(metadata, arguments)
+	}
+	if ios_runtime != unsafe { nil } && conformance != 0
+		&& conformance == ios_runtime.swift_indexing_iterator_conformance_descriptor {
+		return swift_indexing_iterator_table_checked(metadata)
+	}
+	if ios_runtime != unsafe { nil } && conformance != 0
+		&& conformance == ios_runtime.swift_merge_error_conformance_descriptor {
+		return swift_merge_error_table_checked(metadata)
+	}
+	if ios_runtime != unsafe { nil } && conformance != 0
+		&& conformance == ios_runtime.swift_array_decoding_descriptor {
+		return swift_array_decoding_table_checked(metadata, arguments)
+	}
+	if ios_runtime != unsafe { nil } && conformance != 0
+		&& conformance == ios_runtime.swift_array_encoding_descriptor {
+		return swift_array_encoding_table_checked(metadata, arguments)
+	}
 	if ios_runtime != unsafe { nil } && conformance != 0
 		&& conformance == ios_runtime.swift_string_protocol_descriptor {
 		return swift_string_protocol_table_checked(metadata, arguments)
@@ -37,7 +62,13 @@ fn swift_witness_table_checked(conformance u64, metadata u64, arguments u64) !u6
 		data := ios_runtime.swift_dispatch_flags_arena + u64(C.getpagesize())
 		if conformance in [data + 256, data + 272, data + 288]! {
 			swift_dispatch_algebra_table_checked(metadata)!
+			if metadata != data + 16 { return swift_dispatch_metadata_failure() }
 			return if conformance == data + 256 { data + 320 } else if conformance == data + 272 { data + 512 } else { data + 544 }
+		}
+		if conformance in [data + 1440, data + 1456, data + 1472]! {
+			swift_dispatch_algebra_table_checked(metadata)!
+			if metadata != data + 1280 { return swift_dispatch_metadata_failure() }
+			return if conformance == data + 1440 { data + 1504 } else if conformance == data + 1456 { data + 1696 } else { data + 1728 }
 		}
 	}
 	if ios_runtime != unsafe { nil } && ios_runtime.swift_set_arena != 0 {
@@ -94,6 +125,10 @@ fn swift_witness_table(conformance u64, metadata u64, arguments u64) u64 {
 }
 
 fn swift_witness_symbol(symbol string) ?u64 {
+	if address := swift_optional_decoding_symbol(symbol) { return address }
+	if address := swift_optional_encoding_symbol(symbol) { return address }
+	if address := swift_array_decoding_symbol(symbol) { return address }
+	if address := swift_array_encoding_symbol(symbol) { return address }
 	if symbol == '_$sSSSysMc' { return swift_string_protocol_descriptor_checked() or { panic(err) } }
 	if address := swift_dictionary_decoding_symbol(symbol) { return address }
 	if address := swift_dictionary_encoding_symbol(symbol) { return address }

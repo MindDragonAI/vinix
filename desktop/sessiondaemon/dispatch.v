@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sessiondaemon
 
 import desktop.sessioncore
@@ -37,6 +38,7 @@ const session_routes = [
 	SessionRoute{.dialog_take, session_handle_dialog_take, false},
 	SessionRoute{.services, session_handle_services, false},
 	SessionRoute{.notify, session_handle_notify, false},
+	SessionRoute{.notify_cancel, session_handle_notify_cancel, false},
 	SessionRoute{.alarm, session_handle_alarm, false},
 	SessionRoute{.alarm_cancel, session_handle_alarm_cancel, false},
 	SessionRoute{.action, session_handle_action, false},
@@ -55,7 +57,12 @@ const session_routes = [
 	SessionRoute{.service_import, session_handle_service_import, false},
 	SessionRoute{.service_remove, session_handle_service_remove, false},
 	SessionRoute{.service_enable, session_handle_service_enable, false},
+	SessionRoute{.service_status, session_handle_service_status, false},
+	SessionRoute{.service_authorized, session_handle_service_authorized, false},
+	SessionRoute{.desktop_health, session_handle_desktop_health, false},
+	SessionRoute{.service_logs, session_handle_service_logs, false},
 	SessionRoute{.shutdown, session_handle_shutdown, false},
+	SessionRoute{.service_dependencies, session_handle_service_dependencies, false},
 ]!
 
 fn session_handle_invalid(mut _ SessionDaemon, mut _ SessionRequest) !string {
@@ -202,10 +209,11 @@ fn session_handle_dialog_take(mut daemon SessionDaemon, mut request SessionReque
 }
 
 fn session_handle_services(mut daemon SessionDaemon, mut _ SessionRequest) !string {
-	mut w := sessioncore.Writer{}
+	mut w := &sessioncore.Writer{}
+	defer { unsafe { free(w) } }
 	w.add('vinix-service-status\t1\n')
 	for i in 0 .. daemon.supervisor.count {
-		v := daemon.supervisor.services[i]
+		v := unsafe { &daemon.supervisor.services[i] }
 		w.add('service\t')
 		w.number(i)
 		w.add('\t')
@@ -213,6 +221,46 @@ fn session_handle_services(mut daemon SessionDaemon, mut _ SessionRequest) !stri
 		for value in [int(v.state), v.pid, v.exit_status, int(v.enabled), v.failures]! {
 			w.add('\t')
 			w.number(value)
+		}
+		w.add('\n')
+	}
+	return w.finish()
+}
+
+fn session_handle_service_status(mut daemon SessionDaemon, mut request SessionRequest) !string {
+	detailed := request.message.count == 2
+	if detailed && request.message.fields[1].str() != sessioncore.service_status_detail_mode {
+		return error('invalid service status format')
+	}
+	now := if detailed { sessionipc.monotonic_millis() } else { i64(0) }
+	mut w := &sessioncore.Writer{}
+	defer { unsafe { free(w) } }
+	w.add(if detailed { sessioncore.service_status_detail_header } else { sessioncore.service_status_header })
+	for i in 0 .. daemon.supervisor.count {
+		v := unsafe { &daemon.supervisor.services[i] }
+		w.add(v.name.str())
+		w.add('\t')
+		w.add(sessioncore.service_state_names[int(v.state)])
+		for n in [int(v.enabled), int(v.requested()), v.pid]! {
+			w.add('\t')
+			w.number(n)
+		}
+		if detailed {
+			w.add('\t')
+			w.add(match v.last_outcome {
+				.none_ { 'none' }
+				.launch_failed { 'launch_failed' }
+				.wait_status { 'wait_status' }
+			})
+			w.add('\t')
+			if v.last_outcome == .wait_status { w.number(v.exit_status) } else { w.add('-') }
+			w.add('\t')
+			w.number(v.failures)
+			w.add('\t')
+			w.number(v.restart_limit)
+			w.add('\t')
+			if v.state == .backoff { w.number(if v.deadline > now { v.deadline - now } else { i64(0) }) }
+			else { w.add('-') }
 		}
 		w.add('\n')
 	}
@@ -227,6 +275,18 @@ fn session_handle_notify(mut daemon SessionDaemon, mut request SessionRequest) !
 	epoch, _ := sessionipc.desktop_realtime()
 	_ = daemon.notifications.post(owner, message.fields[1].str(), message.fields[2].str(), message.fields[3].str(), unsafe { sessioncore.Urgency(sessioncore.number(message.fields[4].str(), 0, 2)!) }, int(sessioncore.number(message.fields[5].str(), -1, 100)!), message.fields[6].str(), epoch)!
 	daemon.changed = true
+	return 'ok'
+}
+
+fn session_handle_notify_cancel(mut daemon SessionDaemon, mut request SessionRequest) !string {
+	mut writer := sessioncore.Writer{}
+	writer.add('pid.')
+	writer.number(request.peer.pid)
+	owner := writer.finish()
+	defer { unsafe { owner.free() } }
+	if daemon.notifications.withdraw(owner, request.message.fields[1].str()) {
+		daemon.changed = true
+	}
 	return 'ok'
 }
 
@@ -370,6 +430,9 @@ fn session_handle_policy_set(mut daemon SessionDaemon, mut request SessionReques
 }
 
 fn session_handle_take(mut daemon SessionDaemon, mut _ SessionRequest) !string {
+	// In production only the compositor event loop takes actions over the
+	// inherited control connection, even when the action queue is empty.
+	daemon.desktop_polled_ms = sessionipc.monotonic_millis()
 	if daemon.queue_count == 0 { return 'empty' }
 	a := unsafe { &daemon.queue[0] }
 	mut w := &sessioncore.Writer{}
@@ -459,8 +522,8 @@ fn session_handle_service_remove(mut daemon SessionDaemon, mut request SessionRe
 		}
 	}
 	if index < 0 { return error('unknown service') }
-	service := daemon.supervisor.services[index]
-	if service.enabled || service.pid != 0 || service.state !in [.stopped, .failed] {
+	service := unsafe { &daemon.supervisor.services[index] }
+	if service.enabled || service.requested() || service.pid != 0 || service.state !in [.stopped, .failed] {
 		return error('disable and stop the service before removal')
 	}
 	for i in 0 .. daemon.supervisor.count {
@@ -498,13 +561,42 @@ fn session_handle_service_remove(mut daemon SessionDaemon, mut request SessionRe
 fn session_handle_service_enable(mut daemon SessionDaemon, mut request SessionRequest) !string {
 	mut message := unsafe { &request.message }
 	index := int(sessioncore.number(message.fields[1].str(), 0, daemon.supervisor.count - 1)!)
-	previous := daemon.supervisor.services[index].enabled
-	daemon.supervisor.enable(index, sessioncore.number(message.fields[2].str(), 0, 1)! != 0)!
+	enabled := sessioncore.number(message.fields[2].str(), 0, 1)! != 0
+	daemon.set_service_enabled(index, enabled)!
+	return 'ok'
+}
+
+fn (mut daemon SessionDaemon) set_service_enabled(index int, enabled bool) ! {
+	previous := daemon.supervisor.services[index]
+	daemon.supervisor.enable(index, enabled)!
 	daemon.save_services() or {
-		daemon.supervisor.enable(index, previous) or {}
+		// Pre-rename failures preserve the entire running state. A
+		// post-rename sync error leaves the new snapshot visible as well.
+		if !sessioncore.snapshot_was_published(err) {
+			daemon.supervisor.services[index] = previous
+		}
 		return err
 	}
-	return 'ok'
+}
+
+fn session_handle_service_authorized(mut daemon SessionDaemon, mut request SessionRequest) !string {
+	if daemon.stop { return error('session is shutting down') }
+	message := unsafe { &request.message }
+	operation := message.fields[1].str()
+	name := message.fields[2].str()
+	for i in 0 .. daemon.supervisor.count {
+		service := &daemon.supervisor.services[i]
+		if service.name.str() != name { continue }
+		if service.system { return error('system service requires the desktop controls') }
+		match operation {
+			'start', 'stop' { daemon.supervisor.request_run(i, operation == 'start')! }
+			'restart' { daemon.supervisor.request_restart(i)! }
+			'enable', 'disable' { daemon.set_service_enabled(i, operation == 'enable')! }
+			else { return error('unknown service operation') }
+		}
+		return 'ok'
+	}
+	return error('unknown service')
 }
 
 fn session_handle_shutdown(mut daemon SessionDaemon, mut _ SessionRequest) !string {

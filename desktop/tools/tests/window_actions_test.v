@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 
 struct WindowActionsCloseApp {
 mut:
@@ -9,7 +10,7 @@ mut:
 	close_calls int
 }
 
-fn (mut _ WindowActionsCloseApp) build(_ ui2.Rect) !ui2.Element { return ui2.Element{} }
+fn (mut _ WindowActionsCloseApp) build(_ ui.Rect) !ui.Element { return ui.Element{} }
 
 fn (mut _ WindowActionsCloseApp) handle(_ string) ! {}
 

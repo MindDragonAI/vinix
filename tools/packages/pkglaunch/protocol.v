@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkglaunch
 
 import crypto.sha256
 import json2
 import tools.packages.pkgprotocol
+import tools.packages.audiopcm
 
 pub const action = 'packages-launch'
 pub const request_limit = 512 * 1024 // JSON escaping preserves the 64 KiB literal command contract
@@ -14,6 +16,25 @@ pub:
 	format int = 1
 	nonce string
 	arguments []string
+	display string
+	authority string
+	audio audiopcm.Capability
+}
+
+// Version one remains byte-for-byte compatible for non-X11 launches. Version
+// two adds one fixed private display pair, never an arbitrary environment map.
+struct LiteralRequest {
+	format int = 1
+	nonce string
+	arguments []string
+}
+
+struct DisplayRequest {
+	format int = 2
+	nonce string
+	arguments []string
+	display string
+	authority string
 }
 
 pub fn valid_nonce(value string) bool {
@@ -29,7 +50,7 @@ fn identifier(value string) bool {
 }
 
 // Only an installed package and its literal launch input can be selected. No
-// executable, account, environment, sandbox flag or administrative command.
+// executable, account, sandbox flag or administrative command.
 pub fn validate_arguments(arguments []string) ! {
 	if arguments.len < 2 || arguments.len > 772 || !identifier(arguments[1]) { return error('invalid isolated package launch') }
 	if arguments[0] in ['run', 'run-terminal', 'run-window'] {
@@ -58,12 +79,18 @@ pub fn validate_arguments(arguments []string) ! {
 }
 
 pub fn (request &Request) encode() !string {
-	if request.format != 1 || !valid_nonce(request.nonce) { return error('invalid isolated package request identity') }
+	if !valid_nonce(request.nonce) { return error('invalid isolated package request identity') }
 	validate_arguments(request.arguments)!
+	request.validate_display_shape()!
+	request.validate_audio_shape()!
 	mut bytes := []u8{cap: request_limit}
 	unsafe { bytes.flags |= .noslices }
 	defer { unsafe { bytes.free() } }
-	json2.encode_append(request, mut bytes)
+	if request.format == 1 {
+		json2.encode_append(LiteralRequest{ nonce: request.nonce, arguments: request.arguments }, mut bytes)
+	} else if request.format == 2 {
+		json2.encode_append(DisplayRequest{ nonce: request.nonce, arguments: request.arguments, display: request.display, authority: request.authority }, mut bytes)
+	} else { json2.encode_append(request, mut bytes) }
 	text := bytes.bytestr()
 	if text.len > request_limit { unsafe { text.free() }; return error('isolated package request is too large') }
 	return text
@@ -88,7 +115,9 @@ pub fn (request &Request) receipt(code int) string {
 	return result_prefix + request.nonce + ' ' + digest + ' ' + number
 }
 
-pub fn (request &Request) result(text string) !int {
+// The completion reader holds a value copy. A value receiver keeps that copy
+// on the stack while validation borrows its fields.
+pub fn (request Request) result(text string) !int {
 	if text.len > 128 { return error('isolated package completion receipt is invalid') }
 	number := text.all_after_last(' ')
 	defer { unsafe { number.free() } }
@@ -106,6 +135,6 @@ pub fn (request &Request) result(text string) !int {
 }
 
 pub fn (mut request Request) close() {
-	unsafe { request.nonce.free(); for value in request.arguments { value.free() }; (&array(&request.arguments)).free() }
+	unsafe { request.nonce.free(); request.display.free(); request.authority.free(); request.audio.path.free(); request.audio.manifest.free(); for value in request.arguments { value.free() }; (&array(&request.arguments)).free() }
 	request = Request{}
 }

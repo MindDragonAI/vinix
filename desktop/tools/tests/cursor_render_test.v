@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 import time
+import gfx
+import os
 
-fn cursor_test_tree(color u32) ui2.Element {
-	return ui2.view('cursor.scene', ui2.rect(0, 0, 160, 100), ui2.BoxStyle{ bg: 0x254769 }, [
-		ui2.view('cursor.patch', ui2.rect(50, 30, 32, 24), ui2.BoxStyle{ bg: color }, []ui2.Element{}),
+fn cursor_test_tree(color u32) ui.Element {
+	return ui.view('cursor.scene', ui.rect(0, 0, 160, 100), ui.BoxStyle{ bg: 0x254769 }, [
+		ui.view('cursor.patch', ui.rect(50, 30, 32, 24), ui.BoxStyle{ bg: color }, []ui.Element{}),
 	])
 }
 
@@ -14,6 +17,113 @@ fn cursor_test_pixels(d &Desktop) []u32 {
 	mut pixels := []u32{len: d.canvas.stride * d.canvas.physical_height}
 	unsafe { vmemcpy(pixels.data, d.canvas.pixels, pixels.len * 4) }
 	return pixels
+}
+
+fn test_idle_scanout_keeps_partial_frames_and_cursor_pixels() {
+	desktop_gfx_close()
+	desktop_gfx_use(gfx.recording_device())
+	mut screen := []u32{len: 176 * 100}
+	mut fb := Framebuffer{
+		fd: 0
+		base: unsafe { &u32(screen.data) }
+		width: 160
+		height: 100
+		stride: 176
+		r_shift: 20
+		g_shift: 10
+		scanout_compatible: true
+		scanout_10bit: true
+		graphics_claimed: true
+	}
+	mut d := Desktop{ canvas: new_screen_canvas(160, 100, 160, 100, 1), pointer_x: 15, pointer_y: 15 }
+	defer {
+		d.canvas.release()
+		d.free_wallpaper()
+		desktop_gfx_close()
+		unsafe {
+			d.cursor_backing.pixels.free()
+			screen.free()
+		}
+	}
+	tree := cursor_test_tree(0x113355)
+	updated := cursor_test_tree(0x8ca1b9)
+	defer {
+		free_tree(tree)
+		free_tree(updated)
+	}
+	d.render_clipped(tree, d.damage_clip(d.canvas_damage()), false)
+	fb.present(&d.canvas, 1)
+	fb.borrow_canvas(mut d.canvas)
+	assert d.canvas.borrowed_scanout && d.canvas.gpu_address == 0
+	assert d.canvas.stride == 176
+
+	d.on_pointer_move(52, 34)
+	d.move_cursor()
+	d.on_pointer_move(149, 90)
+	before := screen.clone()
+	defer { unsafe { before.free() } }
+	assert d.stage_scanout_frame(false)
+	assert d.surface_under(0, 0) == gfx.unpack_10bit_scanout(before[0])
+	mut damage := FrameDamage{}
+	damage.add(DamageRect{x: 50, y: 30, w: 32, h: 24, valid: true})
+	old_cursor, new_cursor := d.compose_partial_frame(updated, mut damage, false)
+	assert screen == before
+	fb.present_staged_damage(&d.canvas, &damage, old_cursor, new_cursor)
+	d.finish_scanout_frame()
+
+	d.restore_buffered_canvas()
+	assert !d.canvas.borrowed_scanout && d.canvas.gpu_address != 0
+	d.render_clipped(updated, d.damage_clip(d.canvas_damage()), false)
+	for y in 0 .. 100 {
+		for x in 0 .. 160 {
+			assert screen[y * fb.stride + x] == gfx.pack_10bit_scanout(d.canvas.pixel_at(y * d.canvas.stride + x))
+		}
+	}
+}
+
+fn test_idle_releases_unlinked_xwd_mappings() {
+	directory := os.join_path(os.temp_dir(), 'vinix-xwd-cache-${os.getpid()}')
+	os.mkdir(directory) or { panic(err) }
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'Xvfb_screen0')
+	os.write_file(path, 'framebuffer') or { panic(err) }
+	fd := desktop_open_ro_nonblock(path)
+	assert fd >= 0
+	mapping := desktop_mmap_readonly(fd, 11)
+	desktop_close(fd)
+	assert mapping != unsafe { nil }
+	previous := mapped_surfaces.len
+	mapped_surfaces << MappedSurface{
+		path: path.clone()
+		surface: XwdSurface{ mapping: mapping, size: 11 }
+	}
+	prune_mapped_surfaces()
+	assert mapped_surfaces.len == previous + 1
+	os.rm(path) or { panic(err) }
+	prune_mapped_surfaces()
+	assert mapped_surfaces.len == previous
+}
+
+fn test_canvas_records_open_patches_before_reusing_scratch() {
+	desktop_gfx_close()
+	desktop_gfx_use(gfx.recording_device())
+	desktop_gfx_commands.use_retained_scratch()
+	mut canvas := new_screen_canvas(64, 32, 64, 32, 1)
+	defer {
+		canvas.release()
+		desktop_gfx_close()
+	}
+	canvas.clear(0x112233)
+	canvas.begin_scene()
+	assert desktop_gfx_commands.scratch(1024, 1024, .xrgb8888) != none
+	assert desktop_gfx_commands.scratch(1024, 1023, .xrgb8888) != none
+	canvas.blend_pixel(4, 4, 0x5588bb, 255)
+	canvas.blend_pixel(36, 4, 0x7799bb, 255)
+	canvas.end_scene()
+	assert desktop_gfx_device.statistics().scratch_bytes == 8 * 1024 * 1024
+	assert unsafe { canvas.pixels[4 * canvas.stride + 4] } == 0x5588bb
+	assert unsafe { canvas.pixels[4 * canvas.stride + 36] } == 0x7799bb
+	assert unsafe { canvas.pixels[4 * canvas.stride + 37] } == 0x112233
 }
 
 fn test_plain_cursor_motion_keeps_the_scene_and_hover_unchanged() {
@@ -156,7 +266,7 @@ fn test_partial_presentation_copies_only_damage_on_each_output() {
 fn test_cursor_with_clock_render_cost() {
 	mut d := Desktop{ canvas: new_canvas(1920, 1080), pointer_x: 80, pointer_y: 100 }
 	d.settings.wallpaper_image = -1
-	tree := ui2.view('cursor.bench', ui2.rect(0, 0, 1920, 1080), ui2.BoxStyle{ bg: 0x254769 }, []ui2.Element{})
+	tree := ui.view('cursor.bench', ui.rect(0, 0, 1920, 1080), ui.BoxStyle{ bg: 0x254769 }, []ui.Element{})
 	for previous in [true, false] {
 		d.render_clipped(tree, d.damage_clip(d.canvas_damage()), false)
 		started := time.sys_mono_now()

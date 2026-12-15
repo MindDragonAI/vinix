@@ -5,10 +5,10 @@
 module main
 
 import os
-import ui2
+import ui
 import encoding.binary
 
-fn app_selection_test_element(root ui2.Element, name string) ?ui2.Element {
+fn app_selection_test_element(root ui.Element, name string) ?ui.Element {
 	if root.id == name || root.action_id == name {
 		return root
 	}
@@ -20,7 +20,7 @@ fn app_selection_test_element(root ui2.Element, name string) ?ui2.Element {
 	return none
 }
 
-fn app_selection_test_has_action_prefix(root ui2.Element, prefix string) bool {
+fn app_selection_test_has_action_prefix(root ui.Element, prefix string) bool {
 	if root.action_id.starts_with(prefix) || root.id.starts_with(prefix) {
 		return true
 	}
@@ -32,14 +32,14 @@ fn app_selection_test_has_action_prefix(root ui2.Element, prefix string) bool {
 	return false
 }
 
-fn app_selection_test_has_image(root ui2.Element, path string) bool {
+fn app_selection_test_has_image(root ui.Element, path string) bool {
 	if root.image_path == path {
 		return true
 	}
 	return root.children.any(app_selection_test_has_image(it, path))
 }
 
-fn app_selection_test_has_text(root ui2.Element, text string) bool {
+fn app_selection_test_has_text(root ui.Element, text string) bool {
 	if root.text == text {
 		return true
 	}
@@ -101,7 +101,6 @@ fn test_app_selection_offers_the_optional_apps_this_machine_can_install() {
 	mut state := app_selection_test_state()
 	begin_frame_elements()
 	root := state.element(&desktop)
-	defer { free_tree(root) }
 
 	assert root.kind == .screen
 	assert app_selection_test_element(root, 'apps.window') != none
@@ -121,6 +120,8 @@ fn test_app_selection_offers_the_optional_apps_this_machine_can_install() {
 	assert app_selection_test_element(root, 'apps.toggle.firefox') != none
 	assert app_selection_test_element(root, 'apps.toggle.keepassxc') != none
 	assert app_selection_test_element(root, 'apps.toggle.libreoffice') != none
+	// Release the initial tree before the next frame reuses its backing arrays.
+	free_tree(root)
 	for category in first_run_categories {
 		for i, app in first_run_apps {
 			if app.category == category {
@@ -672,10 +673,10 @@ fn test_first_run_ios_runtime_comes_from_the_image_release() {
 	root := os.join_path(os.temp_dir(), 'vinix-setup-release-${os.getpid()}')
 	os.mkdir_all(root + '/etc')!
 	defer { os.rmdir_all(root) or {} }
-	latest := 'https://github.com/vlang/vinix/releases/latest/download/vinix-ios-runtime-arm64'
+	latest := 'https://github.com/vinixorg/vinix/releases/latest/download/vinix-ios-runtime-arm64'
 	assert first_run_ios_runtime_url(root) == latest
 	os.write_file(root + '/etc/vinix-release', 'iso-2026-10-17-2\n')!
-	assert first_run_ios_runtime_url(root) == 'https://github.com/vlang/vinix/releases/download/iso-2026-10-17-2/vinix-ios-runtime-arm64'
+	assert first_run_ios_runtime_url(root) == 'https://github.com/vinixorg/vinix/releases/download/iso-2026-10-17-2/vinix-ios-runtime-arm64'
 	os.write_file(root + '/etc/vinix-release', '../../evil?x=1\n')!
 	assert first_run_ios_runtime_url(root) == latest
 }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sourcecommand
 
 import os
@@ -34,11 +35,16 @@ fn C.posix_spawnattr_destroy(voidptr) i32
 fn C.posix_spawnattr_setpgroup(voidptr, i32) i32
 fn C.posix_spawnattr_setflags(voidptr, i16) i32
 fn C.posix_spawnattr_setsigdefault(voidptr, voidptr) i32
-fn C.posix_spawnattr_setbinpref_np(voidptr, usize, &i32, &usize) i32
-fn C.poll(&C.pollfd, usize, i32) i32
+fn C.posix_spawnattr_setbinpref_np(voidptr, uint, &i32, &uint) i32
+fn C.vinix_source_sigemptyset(voidptr) i32
+fn C.vinix_source_sigaddset(voidptr, i32) i32
+$if macos || ios || freebsd || openbsd || dragonfly || android || termux {
+	fn C.poll(&C.pollfd, u32, i32) i32
+} $else {
+	fn C.poll(&C.pollfd, uint, i32) i32
+}
 fn C.waitid(i32, u32, &C.vinix_source_child_info, i32) i32
 fn C.waitpid(i32, &i32, i32) i32
-fn C.WIFEXITED(i32) i32
 fn C.WEXITSTATUS(i32) i32
 fn C.killpg(i32, i32) i32
 fn C.mkdtemp(&char) &char
@@ -51,6 +57,13 @@ pub fn temporary(prefix string) !string {
 }
 
 pub struct Output { pub: status int stdout string stderr string }
+
+fn spawn_signal_defaults(signals &C.sigset_t) ! {
+	if C.vinix_source_sigemptyset(signals) != 0 { return os.error_posix() }
+	for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] {
+		if C.vinix_source_sigaddset(signals, signal) != 0 { return os.error_posix() }
+	}
+}
 
 // Only use from a run_owned/capture_owned callback, which reserves the PID
 // until this observation and all callback work have finished.
@@ -159,6 +172,13 @@ pub fn capture_owned(argv []string, env map[string]string, timeout f64, limit in
 	return capture_policy(argv, env, timeout, limit, cancel, observe, spawned, context, shutdown_grace, false, false, '', '', false, '')
 }
 
+// One bounded pipe preserves stdout/stderr ordering while an owner observes
+// the reserved child identity. A directory uses SDK file actions, not a shell.
+pub fn capture_combined_owned(argv []string, env map[string]string, timeout f64, limit int, cancel fn () bool,
+	observe fn (string, voidptr) !, spawned fn (int, voidptr) !, context voidptr, shutdown_grace f64, directory string) !Output {
+	return capture_policy(argv, env, timeout, limit, cancel, observe, spawned, context, shutdown_grace, true, false, '', '', false, directory)
+}
+
 fn capture_policy(argv []string, env map[string]string, timeout f64, limit int, cancel fn () bool,
 	observe fn (string, voidptr) !, spawned fn (int, voidptr) !, context voidptr, shutdown_grace f64, combined bool, inherited bool, executable string, log string, append bool, directory string) !Output {
 	return capture_policy_arch(argv, env, timeout, limit, cancel, observe, spawned, context, shutdown_grace, combined, inherited, executable, log, append, directory, '', false)
@@ -227,13 +247,7 @@ fn capture_stream_input_arch(argv []string, env map[string]string, timeout f64, 
 	if C.posix_spawnattr_init(&attributes) != 0 { return error('cannot initialize spawn attributes') }
 	defer { C.posix_spawnattr_destroy(&attributes) }
 	mut signals := C.sigset_t{}
-	$if macos {
-		C.sigemptyset(unsafe { &u32(&signals) })
-		for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] { C.sigaddset(unsafe { &u32(&signals) }, signal) }
-	} $else {
-		C.sigemptyset(&signals)
-		for signal in [C.SIGINT, C.SIGTERM, C.SIGPIPE] { C.sigaddset(&signals, signal) }
-	}
+	spawn_signal_defaults(&signals)!
 	mut flags := i16(C.POSIX_SPAWN_SETPGROUP | C.POSIX_SPAWN_SETSIGDEF)
 	$if macos {
 		flags |= i16(C.POSIX_SPAWN_CLOEXEC_DEFAULT)
@@ -253,7 +267,7 @@ fn capture_stream_input_arch(argv []string, env map[string]string, timeout f64, 
 		}
 		if cpu != 0 {
 			preferences := [cpu, i32(C.CPU_TYPE_ANY)]!
-			mut selected := usize(0)
+			mut selected := uint(0)
 			status := C.posix_spawnattr_setbinpref_np(&attributes, 2, &preferences[0], &selected)
 			if status != 0 { return error_with_code('cannot configure host architecture preference', int(status)) }
 			if selected != 2 { return error('incomplete host architecture preference') }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import hosttest
@@ -39,6 +40,8 @@ fn setup(root string, delegate string) !Fixture {
 	hosttest.module_copy_file(os.join_path(hosttest.root(), 'scripts/build-limine-aarch64.sh'), os.join_path(root, 'scripts/build-limine-aarch64.sh'))!
 	os.mkdir_all(os.join_path(root, 'build-support/limine'))!
 	hosttest.module_copy_file(os.join_path(hosttest.root(), 'build-support/limine', patch), os.join_path(root, 'build-support/limine', patch))!
+	hosttest.module_copy_file(os.join_path(hosttest.root(), 'build-support/limine-binary.sh'),
+		os.join_path(root, 'build-support/limine-binary.sh'))!
 	source := os.join_path(root, 'boot-image/limine-src-12.9.3')
 	driver := os.join_path(source, 'common/protos/limine.c')
 	os.mkdir_all(os.dir(driver))!

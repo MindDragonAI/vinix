@@ -69,7 +69,8 @@ fn linux_positioned_iov(fdnum int, iov_ptr u64, iovcnt int, offset i64, write bo
 	defer { fd.unref() }
 	if fd.handle.flags & resource.o_path != 0 { return errno.err, errno.ebadf }
 	mode := fd.handle.resource.stat.mode
-	if stat.isifo(mode) || stat.issock(mode) || mode & stat.ifmt == stat.ifpipe {
+	if fd.handle.resource is resource.NoByteIOResource || stat.isifo(mode)
+		|| stat.issock(mode) || mode & stat.ifmt == stat.ifpipe {
 		return errno.err, errno.espipe
 	}
 	access_error := linux_iov_access_error(fd, write)
@@ -82,6 +83,13 @@ fn linux_positioned_iov(fdnum int, iov_ptr u64, iovcnt int, offset i64, write bo
 	if flags != 0 {
 		fd.handle.mac_check(if write { proc.mac_write } else { proc.mac_read }) or { return errno.err, errno.get() }
 		return errno.err, errno.eopnotsupp
+	}
+	if write {
+		bound := resource.write_request_limit(mut fd.handle.resource)
+		if bound != 0 {
+			fd.handle.mac_check(proc.mac_write) or { return errno.err, errno.get() }
+			return linux_bounded_writev(mut fd, vector, iovcnt, bound, offset)
+		}
 	}
 
 	mut total := u64(0)
@@ -213,10 +221,10 @@ fn syscall_linux_openat2(gpr_state voidptr, dirfd int, path charptr, how_ptr u64
 		return errno.err, errno.einval
 	}
 	// Link constraints apply throughout the actual VFS walk and creation
-	// retry; mount constraints check the actual alias route. Containment and
-	// cache-only lookup still lack enforcement, so combinations requesting
-	// either of those are refused.
-	if how.resolve & ~u64(fs.resolve_no_xdev | fs.resolve_no_symlinks | fs.resolve_no_magiclinks) != 0 {
+	// retry; mount constraints check the actual alias route; RESOLVE_IN_ROOT
+	// walks with the descriptor as the root. The VFS admits only the bounded
+	// existing-file subset of RESOLVE_BENEATH. Cache-only lookup stays refused.
+	if how.resolve & ~u64(fs.resolve_no_xdev | fs.resolve_no_symlinks | fs.resolve_no_magiclinks | fs.resolve_beneath | fs.resolve_in_root) != 0 {
 		return errno.err, errno.eopnotsupp
 	}
 	return fs.syscall_openat_resolved(gpr_state, dirfd, path, int(how.flags), u32(how.mode), how.resolve)
@@ -250,31 +258,53 @@ fn syscall_linux_sched_rr_get_interval(_ voidptr, raw_pid int, interval_ptr u64)
 	return 0, 0
 }
 
-// No eBPF interpreter, verifier, attachment or device-cgroup enforcement is
-// implemented. Report the Linux absent-syscall error so callers can select an
-// explicit fallback or refuse to launch. A dummy descriptor must never make a
-// sandbox believe that its access policy was installed.
-fn syscall_linux_bpf(_ voidptr, _cmd int, _attr u64, _size u32) (u64, u64) {
-	return errno.err, errno.enosys
-}
+const mb_global = i32(1 << 0)
+const mb_global_expedited = i32(1 << 1)
+const mb_register_global_bit = u8(2)
+const mb_register_global = i32(1 << mb_register_global_bit)
+const mb_private_expedited = i32(1 << 3)
+const mb_register_private_bit = u8(4)
+const mb_register_private = i32(1 << mb_register_private_bit)
+const mb_sync_core = i32(1 << 5)
+const mb_register_sync_core_bit = u8(6)
+const mb_register_sync_core = i32(1 << mb_register_sync_core_bit)
+const mb_get_registrations = i32(1 << 9)
+const mb_rendezvous_commands = mb_global | mb_global_expedited | mb_register_global | mb_private_expedited |
+	mb_register_private | mb_sync_core | mb_register_sync_core
 
-// Advertise only the instruction synchronization commands the platform can
-// execute. Wasmtime uses these before publishing newly compiled ARM64 code.
-fn syscall_linux_membarrier(_ voidptr, command int, flags u32, _cpu_id int) (u64, u64) {
+fn syscall_linux_membarrier(_ voidptr, command_word u64, flags u32, _cpu_id int) (u64, u64) {
+	command := i32(u32(command_word))
 	if flags != 0 { return errno.err, errno.einval }
 	if command == 0 {
-		return if sched.sync_core_supported() { u64(32 | 64) } else { u64(0) }, 0
+		available := if sched.membarrier_supported() { mb_rendezvous_commands } else { i32(0) }
+		return u64(mb_get_registrations | available), 0
 	}
-	if !sched.sync_core_supported() { return errno.err, errno.einval }
 	mut pagemap := proc.current_thread().process.pagemap
-	if command == 64 { // MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE
-		katomic.store(mut &pagemap.membarrier_sync_core_registered, true)
-		return 0, 0
+	if command == mb_get_registrations {
+		mut mask := katomic.load(&pagemap.membarrier_registrations)
+		// Linux reports the base private flag even for a sync-core-only
+		// registration, which leaves plain private invocation unauthorized.
+		if mask & u32(mb_register_sync_core) != 0 { mask |= u32(mb_register_private) }
+		return u64(mask), 0
 	}
-	if command == 32 { // MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE
-		if !katomic.load(&pagemap.membarrier_sync_core_registered) { return errno.err, errno.eperm }
-		sched.synchronize_core()
-		return 0, 0
+	if !sched.membarrier_supported() { return errno.err, errno.einval }
+	match command {
+		mb_register_global { katomic.bts(mut &pagemap.membarrier_registrations, mb_register_global_bit) }
+		mb_register_private { katomic.bts(mut &pagemap.membarrier_registrations, mb_register_private_bit) }
+		mb_register_sync_core { katomic.bts(mut &pagemap.membarrier_registrations, mb_register_sync_core_bit) }
+		mb_global, mb_global_expedited, mb_private_expedited {
+			if command == mb_private_expedited && katomic.load(&pagemap.membarrier_registrations) & u32(mb_register_private) == 0 {
+				return errno.err, errno.eperm
+			}
+			sched.synchronize_memory()
+		}
+		mb_sync_core {
+			if katomic.load(&pagemap.membarrier_registrations) & u32(mb_register_sync_core) == 0 {
+				return errno.err, errno.eperm
+			}
+			sched.synchronize_core()
+		}
+		else { return errno.err, errno.einval }
 	}
-	return errno.err, errno.einval
+	return 0, 0
 }

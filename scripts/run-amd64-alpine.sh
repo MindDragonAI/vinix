@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Build an Alpine x86_64 initramfs and boot it on Vinix under QEMU. The test
 # succeeds only after unmodified, dynamically linked Alpine BusyBox binaries
 # exercise exec, pipes, fork/wait, uname and ordinary shell execution.
@@ -123,7 +123,7 @@ echo "==> Booting Alpine amd64 on Vinix in QEMU..."
     -machine q35,smm=off \
     -accel "${VINIX_QEMU_ACCEL:-tcg}" \
     -cpu "${VINIX_QEMU_CPU:-max}" \
-    -m "${VINIX_QEMU_MEM:-512}" \
+    -m "${VINIX_QEMU_MEM:-2048}" \
     -smp 1 \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF_CODE" \
     "${BOOT_MEDIA_ARGS[@]}" \

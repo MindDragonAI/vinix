@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import json2
@@ -34,7 +35,7 @@ fn launch_owned_fixture(architecture string, kind string, width int) (Config, St
 	packages << Installed{ repository: 'publisher', public_key: key, sequence: 7,
 		package: Package{ id: 'app', version: '1.2.3', architecture: architecture, name: 'App', license: 'MIT', kind: kind,
 			runtime: if kind == 'native' { '' } else { 'runtime' }, entrypoint: 'bin/runner', dependencies: dependencies,
-			window_protocol: if kind == 'native' { 1 } else { 0 }, permissions: ['files', 'display', 'audio', 'network', 'process'],
+			window_protocol: 0, permissions: ['files', 'network', 'process'],
 			arguments: ['@APP@/a', '@DATA@/b', '@RUNTIME@/c', '@APP@:@DATA@:@RUNTIME@', '', '$(literal)'],
 			files: [Payload{ path: 'bin/runner', sha256: key, bytes: 1, executable: true }] } }
 	return Config{ architecture: architecture, launch_user: 'alex', repositories: [Repository{ id: 'publisher', url: 'https://example.invalid', public_key: key }] },
@@ -83,7 +84,6 @@ fn test_launch_plans_survive_source_state_and_sibling_retirement() {
 fn test_launch_plan_matrix_retires_success_storage_and_keeps_inputs_literal() {
 	os.write_file('/tmp/launch-owned-matrix', 'document')!
 	defer { os.rm('/tmp/launch-owned-matrix') or {} }
-	os.setenv('DISPLAY', ':fixture-display', true)
 	for architecture in ['aarch64', 'x86_64']! {
 		for kind in ['native', 'linux', 'windows', 'apple']! {
 			config, state := launch_owned_fixture(architecture, kind, 16)
@@ -92,10 +92,10 @@ fn test_launch_plan_matrix_retires_success_storage_and_keeps_inputs_literal() {
 					data_cwd: mode == 3, window: mode >= 4, documents: ['/tmp/launch-owned-matrix'],
 					arguments: if mode in [2, 3]! { ['', '--uid', '$(literal)', '@DATA@/literal'] } else { []string{} } }
 				mut selected := state
-				if mode == 5 {
+				if mode >= 4 {
 					mut packages := state.packages.clone()
 					last := packages.len - 1
-					packages[last] = Installed{ ...packages[last], package: Package{ ...packages[last].package, window_protocol: 2 } }
+					packages[last] = Installed{ ...packages[last], package: Package{ ...packages[last].package, window_protocol: if mode == 5 { 2 } else { 1 }, permissions: [...packages[last].package.permissions, 'display'] } }
 					selected = State{ ...state, packages: packages }
 				}
 				for _ in 0 .. 1 { mut warm := application_launch_plan(config, '/var/lib/vinix-packages', selected, 'app', '/home/user/data', 1000, 1000, input)!; warm.close() }
@@ -104,11 +104,13 @@ fn test_launch_plan_matrix_retires_success_storage_and_keeps_inputs_literal() {
 					mut plan := application_launch_plan(config, '/var/lib/vinix-packages', selected, 'app', '/home/user/data', 1000, 1000, input)!
 					assert plan.program == '/usr/bin/vinix-sandbox'
 					assert plan.directory == if input.data_cwd { '/home/user/data' } else { '/var/lib/vinix-packages/generations/42/apps/app' }
-					assert plan.arguments[5] == if input.window { 'stdio rpath wpath cpath flock exec prot_exec inet dns proc' }
+					assert plan.arguments[5] == if kind == 'windows' && input.terminal { 'stdio rpath wpath cpath flock exec prot_exec fattr sendfd recvfd tty inet dns proc unix' }
+						else if kind == 'windows' { 'stdio rpath wpath cpath flock exec prot_exec fattr sendfd recvfd inet dns proc unix' }
+						else if input.window { 'stdio rpath wpath cpath flock exec prot_exec inet dns proc unix' }
 						else if input.terminal { 'stdio rpath wpath cpath flock exec prot_exec tty inet dns proc unix' }
 						else { 'stdio rpath wpath cpath flock exec prot_exec inet dns proc unix' }
 					assert ('TERM=linux' in plan.arguments) == input.terminal
-					assert ('DISPLAY=:fixture-display' in plan.arguments) == !input.window
+					assert !plan.arguments.any(it.starts_with('DISPLAY=') || it.starts_with('XAUTHORITY='))
 					assert plan.arguments.last() == if input.command { '@DATA@/literal' } else { '/tmp/launch-owned-matrix' }
 					plan.close(); plan.close()
 				}
@@ -118,6 +120,47 @@ fn test_launch_plan_matrix_retires_success_storage_and_keeps_inputs_literal() {
 	}
 	$if track_heap ? { println('LAUNCH OWNERSHIP 36 architecture/kind/mode cases: 1000 plan/close cycles each retained 0 bytes') }
 	println('LAUNCH OWNERSHIP both architectures and native/Linux/Windows/Apple plans preserve promises, environment, templates and literal tails PASS')
+}
+
+fn test_process_grant_allows_local_ipc_without_additional_paths_or_display_context() {
+	for architecture in ['aarch64', 'x86_64']! {
+		for kind in ['native', 'linux', 'windows', 'apple']! {
+			config, fixture := launch_owned_fixture(architecture, kind, 0)
+			for mode in 0 .. if kind == 'native' { 4 } else { 2 } {
+				for process in [false, true]! {
+					window := mode >= 2
+					mut permissions := []string{}
+					if window { permissions << 'display' }
+					if process { permissions << 'process' }
+					mut packages := fixture.packages.clone()
+					last := packages.len - 1
+					packages[last] = Installed{ ...packages[last], package: Package{ ...packages[last].package,
+						permissions: permissions, window_protocol: if window { mode - 1 } else { 0 } } }
+					state := State{ ...fixture, packages: packages }
+					mut plan := application_launch_plan(config, '/packages', state, 'app', '/private/app', 1000, 1000,
+						LaunchInput{ terminal: mode == 1, window: window })!
+					promises := plan.arguments[5].split(' ')
+					assert ('proc' in promises) == process
+					assert ('unix' in promises) == process
+					assert promises.filter(it == 'unix').len <= 1
+					assert ('fattr' in promises) == (kind == 'windows')
+					assert promises.filter(it == 'fattr').len <= 1
+					assert 'inet' !in promises && 'dns' !in promises
+					assert ('tty' in promises) == (mode == 1)
+					assert !plan.arguments.any(it.starts_with('DISPLAY=') || it.starts_with('XAUTHORITY='))
+					mut paths := []string{}
+					for i, argument in plan.arguments {
+						if argument == '--unveil' { paths << plan.arguments[i + 1]; paths << plan.arguments[i + 2] }
+					}
+					mut expected := ['/packages/generations/42/apps/app', 'rx', '/private/app', 'rwc']
+					if kind != 'native' { expected << '/packages/generations/42/apps/runtime'; expected << 'rx' }
+					assert paths == expected, paths.str()
+					plan.close()
+				}
+			}
+		}
+	}
+	println('PROCESS IPC 40 plans: explicit child/local IPC grant, no additional paths, network or X11 context; absent grant omits IPC PASS')
 }
 
 fn test_launch_plan_dependency_and_document_growth_retires_storage() {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import os
@@ -87,6 +88,10 @@ fn release_history(repository string) !TrustHistory {
 // consumer policy. Force each advertised version so a newer working version
 // cannot hide a broken older one. Data declared "all" must resolve on both hosts.
 fn release_closures(index Index, public_key string) ! {
+	release_closures_with_pins(index, public_key, none)!
+}
+
+fn release_closures_with_pins(index Index, public_key string, deployment_pins ?&ReleaseDeploymentMatches) ! {
 	mut licenses := []string{}
 	mut candidates := []Installed{}
 	unsafe { licenses.flags |= .noslices; candidates.flags |= .noslices }
@@ -97,6 +102,14 @@ fn release_closures(index Index, public_key string) ! {
 			unsafe { licenses.push_many(pointer, 1) }
 		}
 		candidates << Installed{ package: p, repository: index.repository, public_key: public_key, sequence: index.sequence }
+	}
+	if mut deployment := deployment_pins {
+		matched := locked_deployment_candidates(Catalog{ packages: candidates }, DeploymentLock{ locked: deployment.pins })!
+		defer { unsafe { (&array(&matched)).free() } }
+		for candidate in matched {
+			owned := owned_plan_installed(candidate)
+			unsafe { deployment.packages.push_many(&owned, 1) }
+		}
 	}
 	candidates.sort_with_compare(candidate_order)
 	policy := Policy{ licenses: licenses, allow_firmware: true, reserve_bytes: 0 }
@@ -115,8 +128,8 @@ fn release_closures(index Index, public_key string) ! {
 			defer { unsafe { search.diagnostic.free(); free(search) } }
 			fixed[0] = root_index
 			result := search.solve_fixed(p.dependencies, fixed) or {
-				message := 'publisher dependency closure failed for ${p.id}/${p.architecture}/${p.version} on ${architecture}: ${err}'
 				cause := err.msg()
+				message := 'publisher dependency closure failed for ${p.id}/${p.architecture}/${p.version} on ${architecture}: ${cause}'
 				unsafe { cause.free(); err.free() }
 				return error(message)
 			}

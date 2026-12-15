@@ -14,14 +14,28 @@ export VINIX_SYSTEM_SESSION=1
 
 cd /root || exit 1
 
+if [ -x /usr/bin/vinix-wine-host ]; then
+    /usr/bin/vinix-wine-host --prepare-socket-parent || echo "init: private X11 hosting unavailable; unsafe socket directory refused"
+fi
+
 if [ -x /usr/sbin/vinix-volume ]; then
     /usr/sbin/vinix-volume boot-restore || echo "init: volume restore failed; continuing to the recovery desktop or shell"
+fi
+
+if [ -x /usr/libexec/vinix-diagnostics-boot ]; then
+	/usr/libexec/vinix-diagnostics-boot --prepare-first-frame </dev/null
 fi
 
 # Collect before starting applications. Persistence follows the filesystem
 # backing /var/log; the supervisor reports collector failures on the console.
 if [ -x /usr/libexec/vinix-security-audit-supervise ]; then
 	/usr/libexec/vinix-security-audit-supervise </dev/null &
+fi
+if [ -x /usr/sbin/vinix-security-events ]; then
+	/usr/sbin/vinix-security-events </dev/null &
+fi
+if [ -x /usr/libexec/vinix-diagnostics-boot ]; then
+	/usr/libexec/vinix-diagnostics-boot </dev/null &
 fi
 
 # /run is on the system disk and outlives a reboot. Drop last boot's answer
@@ -101,7 +115,11 @@ while :; do
 	# A non-interactive shell starts a background command with stdin on
 	# /dev/null. The compositor reads the keyboard from stdin, so hand it the
 	# console explicitly.
-	"$desktop" </dev/console &
+	if [ "$desktop" = /usr/bin/vinix-desktop-gpu ]; then
+		/usr/sbin/vinix-session graphical --desktop "$desktop" --fallback-desktop /usr/bin/vinix-desktop </dev/console &
+	else
+		/usr/sbin/vinix-session graphical --desktop "$desktop" </dev/console &
+	fi
 	desktop_pid=$!
 	exited_pid=$desktop_pid
 	wait "$desktop_pid"

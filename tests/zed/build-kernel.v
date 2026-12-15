@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Freeze the kernel and build it away from the concurrently edited checkout.
 module main
 
@@ -35,8 +36,9 @@ fn main() {
 			os.symlink('${root}/kernel/${dependency}', destination)!
 		}
 	}
-	for path in ['memory/virtual.v', 'aarch64/gic/gic.v', 'sched/sched_arm64.v',
-		'sched/membarrier_arm64.v', 'sched/membarrier_amd64.v', 'syscall/table/linux_compat.v'] {
+	for path in ['memory/virtual.v', 'memory/mmap/mmap.v', 'aarch64/gic/gic.v', 'sched/sched_arm64.v',
+		'sched/membarrier_arm64.v', 'sched/membarrier_amd64.v', 'sched/tlb_amd64.v',
+		'syscall/table/linux_compat.v'] {
 		copy_changed('${root}/kernel/${path}', '${work}/kernel/${path}')!
 	}
 	// Older snapshots use integer zero for this two-pointer return. Normalize
@@ -53,6 +55,6 @@ fn main() {
 	linker := os.getenv_opt('LD_LLD') or { '/opt/homebrew/opt/lld/bin/ld.lld' }
 	run('make', ['-C', '${work}/kernel', '-j4', 'ARCH=${arch}', 'LIMINE_MP=1', 'CC=${llvm}/clang',
 		'LD_AARCH64=${linker}', 'LD_X86_64=${linker}', 'AR=${llvm}/llvm-ar', 'V=${v}',
-		'VFLAGS=-new-compiler -no-memory-limit', 'PROD=1'])!
+		'VFLAGS=-no-memory-limit', 'PROD=1'])!
 	os.cp('${work}/kernel/bin/vinix', '${root}/build-aarch64-zed/kernel-${arch}')!
 }

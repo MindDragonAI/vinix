@@ -40,12 +40,10 @@ adapter. Guard tests preserve Unicode boundaries and each original allocator
 set. Forced compiler failures verify seven disposable-owner retirements per
 profile. Cold shell entrypoints run from outside the checkout.
 
-The four current network fixture builds still fail under the selected compiler:
-it introduces undeclared `memdup` calls for production stack records. The native
-port retains the strict compiler flags and allocator guard. Network source
-generation passes, and the complete failure path and owner retirement are
-checked; no successful network fixture execution is claimed. This change adds
-no kernel build, guest boot or physical hardware evidence.
+In the original qualification, the four network fixtures stopped before
+execution because the compiler introduced undeclared `memdup` calls for
+production stack records. Source generation, failure handling and temporary
+directory retirement passed under the original compiler.
 
 The qualification compiler is an isolated V 0.5.2 `c6bb06f` build, with a private
 stdlib declaration-header correction for its truncated RAND_MAX preprocessor
@@ -55,3 +53,9 @@ original Git controls, generated artifacts and receipts are under
 `/tmp/vinix-native-policy-qualification-x86-complete` and
 `/tmp/vinix-native-policy-qualification-san-complete`. Local receipts support
 the checks; the maintained commands do not depend on those directories.
+
+The 8 December 2026 host replay staged the production DHCP trace and echo
+modules and supplied the host-only runtime hooks. All four network fixtures
+passed with V 0.5.3 `5efa06d` and Apple clang 21 on arm64 macOS, with ASan,
+UBSan and the allocator-import guard enabled. The echo live-patch hook uses
+the default inactive policy in this fixture.

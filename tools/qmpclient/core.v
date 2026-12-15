@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module qmpclient
 
 import json2
@@ -12,7 +13,11 @@ import time
 #include <errno.h>
 #include <sys/socket.h>
 struct C.pollfd { mut: fd i32 events i16 revents i16 }
-fn C.poll(&C.pollfd, usize, i32) i32
+$if macos || ios || freebsd || openbsd || dragonfly || android || termux {
+	fn C.poll(&C.pollfd, u32, i32) i32
+} $else {
+	fn C.poll(&C.pollfd, uint, i32) i32
+}
 pub struct Monitor {
 mut:
 	connection &unix.StreamConn = unsafe { nil }
@@ -52,6 +57,12 @@ fn connect_greeting(path string, deadline u64, cancel fn () bool, accept_errors 
 	mut open := false
 	defer { if !open { monitor.close() } }
 	if C.fcntl(connection.sock.handle, C.F_SETFD, C.FD_CLOEXEC) != 0 || C.fcntl(connection.sock.handle, C.F_SETFL, C.O_NONBLOCK) != 0 { return os.error_posix() }
+	$if macos {
+		one := i32(1)
+		if C.setsockopt(connection.sock.handle, C.SOL_SOCKET, C.SO_NOSIGPIPE, &one, u32(sizeof(one))) != 0 {
+			return os.error_posix()
+		}
+	}
 	if checked {
 		for {
 			greeting := monitor.line()!
@@ -132,10 +143,11 @@ fn (mut monitor Monitor) send(object map[string]json2.Any) ! {
 }
 
 fn (mut monitor Monitor) send_text(request string) ! {
+	flags := $if macos { 0 } $else { C.MSG_NOSIGNAL }
 	mut position := 0
 	for position < request.len {
 		monitor.ready(true)!
-		count := unsafe { C.send(monitor.connection.sock.handle, request.str + position, usize(request.len - position), 0) }
+		count := unsafe { C.send(monitor.connection.sock.handle, request.str + position, uint(request.len - position), flags) }
 		if count < 0 { if C.errno in [C.EINTR, C.EAGAIN] { continue }; return os.error_posix() }
 		if count == 0 { return error('QMP closed') }
 		position += int(count)

@@ -9,6 +9,7 @@ module mmu
 // tables use a 16 KiB granule and are implemented in pgtable.v.
 
 import gpu.agx.pgtable
+import gpu.agx.admission
 import gpu.agx.alloc as gpu_alloc
 import gpu.agx.vm as agxvm
 import klock
@@ -16,6 +17,8 @@ import katomic
 import aarch64.cpu
 import memory
 import aarch64.timer
+import event
+import event.eventstruct
 
 pub const uat_num_contexts = 64
 pub const uat_kernel_flush_slot = 64
@@ -70,12 +73,19 @@ mut:
 }
 
 pub struct UatContext {
+pub:
+	identity       u64 // non-reused VM-private BO reservation domain
 pub mut:
-	id             u32
+	id             u32 // internal identity within the owning DRM file
 	pgtable        &pgtable.UatPgtable = unsafe { nil }
 	active         bool
 	lock           klock.Lock
-	vm_id          u32
+	vm_id          u32 // userspace name assigned by the owning DRM file
+	detached       bool // protected by the owning file's lock
+	closed_mappings_pending bool // GEM_CLOSE retirement pending under the file lock
+	inflight       u64 // atomic callback and aggregate submission pins
+	binding_epoch  u64 // changes whenever this VM's firmware root is installed
+	binding_gate   admission.Gate // serializes G13 submission binds across slot waits
 	dummy_phys     u64
 	kernel_start   u64
 	kernel_end     u64
@@ -83,6 +93,15 @@ pub mut:
 	driver_private gpu_alloc.HeapAllocator
 mut:
 	driver_buffers []&UatBuffer
+}
+
+__global context_identity_lock klock.Lock
+__global context_identities = agxvm.IdentityPool{}
+
+fn allocate_context_identity() ?u64 {
+	context_identity_lock.acquire()
+	defer { context_identity_lock.release() }
+	return context_identities.allocate()
 }
 
 // Driver-owned backing mapped into a user UAT context. These objects occupy
@@ -106,7 +125,7 @@ mut:
 
 pub struct UatManager {
 pub mut:
-	contexts             [uat_num_contexts]&UatContext
+	contexts             [uat_num_contexts]&UatContext // published user roots
 	kernel_lower_pgtable &pgtable.UatPgtable = unsafe { nil }
 	kernel_pgtable       &pgtable.UatPgtable = unsafe { nil }
 	handoff              &UatHandoff = unsafe { nil }
@@ -120,6 +139,12 @@ pub mut:
 	handoff_abi          UatHandoffAbi
 	handoff_initialized  bool
 	lock                 klock.Lock
+mut:
+	slot_users        [uat_num_contexts]u64
+	slot_release      [uat_num_contexts]u64
+	slot_release_clock u64
+	slot_released      eventstruct.Event
+	g13_slots_retired  bool
 }
 
 __global (
@@ -156,6 +181,7 @@ pub fn new_manager(ttbs_base u64, handoff_base u64, pagetables_base u64, ias u32
 		// to firmware and are left untouched.
 		if ias != 39 || !upper.clear_external_root_entry(2) {
 			pgtable.destroy(lower)
+			pgtable.destroy(upper)
 			println('uat mmu: invalid G13 reserved TTBR1 geometry')
 			return none
 		}
@@ -329,56 +355,50 @@ fn (mut mgr UatManager) publish_initial_context_roots() {
 	}
 	cpu.dsb_sy()
 	handoff_unlock(mgr.handoff)
+	// The global TTBR1 invalidation also removes stale bootloader entries
+	// from every cleared user slot before the new graph is published.
+	mgr.kernel_lower_pgtable.bind_tlb(0)
+	mgr.kernel_pgtable.bind_tlb(0)
 }
 
 pub fn (mut mgr UatManager) create_context(kernel_start u64, kernel_end u64) ?&UatContext {
-	if !agxvm.valid_window(kernel_start, kernel_end) {
-		return none
-	}
+	window := agxvm.driver_window(kernel_start, kernel_end) or { return none }
 	mgr.lock.acquire()
 	defer {
 		mgr.lock.release()
 	}
-	for i := u32(1); i < uat_num_contexts; i++ {
-		if mgr.contexts[i] == unsafe { nil } {
-			kernel_half_size := ((kernel_end - kernel_start) >> 1) & ~pgtable.uat_pg_mask
-			kernel_midpoint := kernel_start + kernel_half_size
-			if kernel_half_size == 0 || kernel_midpoint >= kernel_end {
-				return none
-			}
-			mut pt := pgtable.new_pgtable(mgr.ias, mgr.oas) or { return none }
-			dummy_phys := u64(memory.pmm_alloc_aligned_fallible(4, 4))
-			if dummy_phys == 0 {
-				pgtable.destroy(pt)
-				return none
-			}
-			if !pt.map(uat_unknown_page, dummy_phys, pgtable.uat_pgsz, pgtable.gpu_prot_gpu_shared_rw) {
-				memory.pmm_free(voidptr(dummy_phys), 4)
-				pgtable.destroy(pt)
-				return none
-			}
-			mut ctx := &UatContext{
-				id: i
-				pgtable: pt
-				active: true
-				vm_id: i
-				dummy_phys: dummy_phys
-				kernel_start: kernel_start
-				kernel_end: kernel_end
-				driver_gpu: gpu_alloc.new_heap('uat-user-gpu', kernel_start, kernel_midpoint)
-				driver_private: gpu_alloc.new_heap('uat-user-private', kernel_midpoint, kernel_end)
-			}
-			// Nothing slices the list, so growing it can free the old buffer.
-			ctx.driver_buffers.flags |= .noslices
-			mgr.contexts[i] = ctx
-			return ctx
-		}
+	identity := allocate_context_identity() or { return none }
+	mut pt := pgtable.new_pgtable(mgr.ias, mgr.oas) or { return none }
+	dummy_pages := pgtable.uat_pgsz / memory.page_size
+	dummy_phys := u64(memory.pmm_alloc_aligned_fallible(dummy_pages, dummy_pages))
+	if dummy_phys == 0 {
+		pgtable.destroy(pt)
+		return none
 	}
-	return none
+	if !pt.map(uat_unknown_page, dummy_phys, pgtable.uat_pgsz, pgtable.gpu_prot_gpu_shared_rw) {
+		memory.pmm_free(voidptr(dummy_phys), dummy_pages)
+		pgtable.destroy(pt)
+		return none
+	}
+	mut ctx := &UatContext{
+		identity: identity
+		pgtable: pt
+		active: true
+		dummy_phys: dummy_phys
+		kernel_start: window.start
+		kernel_end: window.end
+		driver_gpu: gpu_alloc.new_heap('uat-user-gpu', window.start, window.midpoint)
+		driver_private: gpu_alloc.new_heap('uat-user-private', window.midpoint, window.end)
+	} @[freed]
+	// Nothing slices the list, so growing it can free the old buffer.
+	ctx.driver_buffers.flags |= .noslices
+	return ctx
 }
 
+// Caller holds the final file owner after mappings, queue backing and job
+// captures have retired. The context pointer is consumed by this call.
 pub fn (mut mgr UatManager) destroy_context(ctx &UatContext) {
-	if ctx == unsafe { nil } || ctx.id == 0 || ctx.id >= uat_num_contexts {
+	if ctx == unsafe { nil } {
 		return
 	}
 	mgr.lock.acquire()
@@ -388,15 +408,11 @@ pub fn (mut mgr UatManager) destroy_context(ctx &UatContext) {
 	mgr.unbind_context(ctx)
 	mut owned := unsafe { ctx }
 	owned.release_all_driver_buffers()
-	owned.active = false
-	if owned.pgtable != unsafe { nil } {
-		pgtable.destroy(owned.pgtable)
-	}
+	pgtable.destroy(owned.pgtable)
 	if owned.dummy_phys != 0 {
-		memory.pmm_free(voidptr(owned.dummy_phys), 4)
-		owned.dummy_phys = 0
+		memory.pmm_free(voidptr(owned.dummy_phys), pgtable.uat_pgsz / memory.page_size)
 	}
-	mgr.contexts[ctx.id] = unsafe { nil }
+	unsafe { free(owned) }
 }
 
 // Allocate physically contiguous, CPU-visible memory in the half of Mesa's
@@ -420,7 +436,11 @@ pub fn (mut ctx UatContext) alloc_driver_buffer_aligned(size u64, private bool,
 		|| alignment & pgtable.uat_pg_mask != 0 {
 		return none
 	}
-	aligned_size := (size + alignment - 1) & ~(alignment - 1)
+	// The per-VM allocators in Asahi have a 32 KiB minimum alignment, even
+	// when the requested object and UAT page alignment are smaller.
+	actual_alignment := if alignment < agxvm.driver_page_size { agxvm.driver_page_size } else { alignment }
+	if size > ~u64(0) - (actual_alignment - 1) { return none }
+	aligned_size := (size + actual_alignment - 1) & ~(actual_alignment - 1)
 	pages := aligned_size / memory.page_size
 
 	ctx.lock.acquire()
@@ -440,12 +460,12 @@ pub fn (mut ctx UatContext) alloc_driver_buffer_aligned(size u64, private bool,
 	}
 
 	va := if private {
-		ctx.driver_private.alloc(aligned_size, alignment) or {
+		ctx.driver_private.alloc(aligned_size, actual_alignment) or {
 			memory.pmm_free(voidptr(phys), pages)
 			return none
 		}
 	} else {
-		ctx.driver_gpu.alloc(aligned_size, alignment) or {
+		ctx.driver_gpu.alloc(aligned_size, actual_alignment) or {
 			memory.pmm_free(voidptr(phys), pages)
 			return none
 		}
@@ -456,13 +476,11 @@ pub fn (mut ctx UatContext) alloc_driver_buffer_aligned(size u64, private bool,
 		pgtable.gpu_prot_gpu_shared_rw
 	}
 	mut pt := unsafe { ctx.pgtable }
-	if !pt.map(va, phys, aligned_size, protection) {
+	if !pt.map_new(va, phys, aligned_size, protection) {
 		if private {
-			ctx.driver_private.release(va)
-			ctx.driver_private.gc()
+			ctx.driver_private.cancel_unpublished(va)
 		} else {
-			ctx.driver_gpu.release(va)
-			ctx.driver_gpu.gc()
+			ctx.driver_gpu.cancel_unpublished(va)
 		}
 		memory.pmm_free(voidptr(phys), pages)
 		return none
@@ -482,9 +500,8 @@ pub fn (mut ctx UatContext) alloc_driver_buffer_aligned(size u64, private bool,
 }
 
 // Convert a cached driver allocation to the corresponding uncached mapping
-// while its PTEs and physical backing are still valid. The caller must next
-// issue a firmware invalidation, unmap it, and issue the final translation
-// invalidation; see m1n1 GPUAllocator.free and Asahi KernelMapping::drop.
+// while its PTEs and physical backing are still valid. Reprotect completes
+// the GPU TLBI before the caller checks whether an ASC cache flush is needed.
 pub fn (mut ctx UatContext) reprotect_driver_buffer_uncached(buffer &UatBuffer) bool {
 	if buffer == unsafe { nil } {
 		return false
@@ -572,8 +589,8 @@ fn (mut ctx UatContext) release_driver_buffer_locked(buffer &UatBuffer) {
 	}
 }
 
-// Remove a driver-buffer translation but retain its physical backing until
-// the caller has completed the matching firmware UAT invalidation.
+// Remove the translation and complete the GPU TLBI before backing can be
+// freed. The caller has already resolved any outstanding ASC cache flush.
 pub fn (mut ctx UatContext) unmap_driver_buffer(buffer &UatBuffer) bool {
 	if buffer == unsafe { nil } {
 		return false
@@ -610,10 +627,7 @@ pub fn (mut ctx UatContext) release_driver_buffer(buffer &UatBuffer) {
 		if voidptr(candidate) == voidptr(buffer) {
 			ctx.release_driver_buffer_locked(candidate)
 			ctx.driver_buffers.delete(index)
-			// Its owner lets go of it here, so the record goes as well. Jobs
-			// and render buffers allocate these for every frame.
-			// release_all_driver_buffers() keeps its records, which owners
-			// may still hold.
+			// Jobs and render buffers relinquish each record here.
 			unsafe { free(candidate) }
 			break
 		}
@@ -625,12 +639,17 @@ pub fn (mut ctx UatContext) release_driver_buffer(buffer &UatBuffer) {
 
 fn (mut ctx UatContext) release_all_driver_buffers() {
 	ctx.lock.acquire()
-	for index := ctx.driver_buffers.len - 1; index >= 0; index-- {
-		ctx.release_driver_buffer_locked(ctx.driver_buffers[index])
+	for buffer in ctx.driver_buffers {
+		ctx.release_driver_buffer_locked(buffer)
+		unsafe { free(buffer) }
 	}
-	ctx.driver_buffers.clear()
 	ctx.driver_gpu.gc()
 	ctx.driver_private.gc()
+	unsafe {
+		ctx.driver_buffers.free()
+		ctx.driver_gpu.allocations.free()
+		ctx.driver_private.allocations.free()
+	}
 	ctx.lock.release()
 }
 
@@ -641,17 +660,93 @@ pub fn (buffer &UatBuffer) cpu_address() voidptr {
 	return voidptr(buffer.phys + higher_half)
 }
 
-pub fn (mgr &UatManager) bind_context(ctx &UatContext) {
-	if !mgr.handoff_initialized || ctx == unsafe { nil } || ctx.pgtable == unsafe { nil }
-		|| ctx.id >= uat_num_contexts {
-		return
+// G13 callers serialize slot reads with publication and eviction.
+pub fn (ctx &UatContext) is_bound() bool {
+	return ctx.pgtable != unsafe { nil } && ctx.pgtable.tlb_bound
+}
+
+// Zero denotes a VM without a resident user root.
+pub fn (ctx &UatContext) bound_slot() u32 {
+	return if ctx.is_bound() { u32(ctx.pgtable.tlb_asid) } else { u32(0) }
+}
+
+// The GPU manager lock keeps the caller's VM resident across this snapshot
+// and any ensuing FwCtl transaction. The handoff lock makes the ASC slot
+// and published root one observation, like Asahi's cached-mapping teardown.
+pub fn (mut mgr UatManager) g13_cache_flush_required(ctx &UatContext, slot u32) ?bool {
+	mgr.lock.acquire()
+	defer { mgr.lock.release() }
+	if !mgr.handoff_initialized || mgr.handoff_abi != .v12_3 || mgr.handoff == unsafe { nil }
+		|| mgr.ttbs == unsafe { nil } || slot == 0 || slot >= uat_num_contexts
+		|| ctx == unsafe { nil } || ctx.bound_slot() != slot || voidptr(mgr.contexts[slot]) != voidptr(ctx) {
+		return none
 	}
-	asid := u64(ctx.id) << ttbr_asid_shift
+	expected := ctx.pgtable.l1_phys | (u64(slot) << ttbr_asid_shift) | ttbr_valid
 	handoff_lock(mgr.handoff)
+	current := katomic.load(&mgr.handoff.cur_slot)
+	published := unsafe { katomic.load(&mgr.ttbs[slot].ttb0) }
+	handoff_unlock(mgr.handoff)
+	return current == slot && published == expected
+}
+
+// Caller holds both MMU and handoff locks. The ASC flushes its translations
+// and cache on a context switch. Keep its selected root until it switches
+// away, and leave any incomplete firmware invalidation with its old owner.
+fn (mgr &UatManager) select_context_slot_locked(leased bool) u32 {
+	current := if leased { katomic.load(&mgr.handoff.cur_slot) } else { u32(0) }
+	mut oldest := u32(0)
+	mut oldest_age := u64(0)
+	for slot := u32(1); slot < uat_num_contexts; slot++ {
+		if !leased {
+			if mgr.contexts[slot] == unsafe { nil } { return slot }
+			continue
+		}
+		if slot == current || katomic.load(&mgr.handoff.flush[slot].state) != 0
+			|| mgr.slot_users[slot] != 0 { continue }
+		// Root removal preserves the allocator's release age. Only slots
+		// that have never been used carry the initial release time.
+		age := mgr.slot_release_clock - mgr.slot_release[slot]
+		if oldest == 0 || age > oldest_age {
+			oldest = slot
+			oldest_age = age
+		}
+	}
+	return oldest
+}
+
+// G13 acquires a user of the slot for each prepared job. G17 keeps an eager
+// binding for the VM's lifetime. A zero return acquires no binding.
+pub fn (mgr &UatManager) bind_context(ctx &UatContext) u32 {
+	// The firmware handoff lock excludes the ASC. The manager lock also
+	// excludes other AP threads, including a different VM's root removal.
+	mut owner := unsafe { mgr }
+	owner.lock.acquire()
+	defer { owner.lock.release() }
+	if mgr.g13_slots_retired || !mgr.handoff_initialized || ctx == unsafe { nil }
+		|| !ctx.active || ctx.pgtable == unsafe { nil } {
+		return 0
+	}
+	leased := mgr.handoff_abi == .v12_3
+	bound := ctx.bound_slot()
+	if bound != 0 {
+		if leased {
+			if mgr.slot_users[bound] == ~u64(0) { return 0 }
+			owner.slot_users[bound]++
+		}
+		return bound
+	}
+	handoff_lock(mgr.handoff)
+	slot := mgr.select_context_slot_locked(leased)
+	if slot == 0 {
+		handoff_unlock(mgr.handoff)
+		return 0
+	}
+	replaced := mgr.contexts[slot]
+	asid := u64(slot) << ttbr_asid_shift
 	unsafe {
 		mut slots := mgr.ttbs
-		slots[ctx.id].ttb0 = ctx.pgtable.l1_phys | asid | ttbr_valid
-		slots[ctx.id].ttb1 = if mgr.map_kernel_to_user {
+		slots[slot].ttb0 = ctx.pgtable.l1_phys | asid | ttbr_valid
+		slots[slot].ttb1 = if mgr.map_kernel_to_user {
 			mgr.kernel_pgtable.l1_phys | asid | ttbr_valid
 		} else {
 			u64(0)
@@ -659,31 +754,99 @@ pub fn (mgr &UatManager) bind_context(ctx &UatContext) {
 	}
 	cpu.dsb_sy()
 	handoff_unlock(mgr.handoff)
+	mut pt := unsafe { ctx.pgtable }
+	if replaced != unsafe { nil } {
+		mut previous := unsafe { replaced.pgtable }
+		pt.replace_tlb(mut previous, u8(slot))
+	} else {
+		pt.bind_tlb(u8(slot))
+	}
+	mut installed := unsafe { ctx }
+	installed.binding_epoch++
+	owner.contexts[slot] = installed
+	owner.slot_users[slot] = if leased { u64(1) } else { u64(0) }
+	return slot
 }
 
-pub fn (mgr &UatManager) unbind_context(ctx &UatContext) {
-	if !mgr.handoff_initialized || ctx == unsafe { nil } || ctx.id >= uat_num_contexts {
+// A job retains its slot through command and buffer cleanup, including
+// quarantine. The last release leaves the resident root available for reuse.
+pub fn (mut mgr UatManager) release_g13_slot(ctx &UatContext, slot u32) {
+	mgr.lock.acquire()
+	defer { mgr.lock.release() }
+	assert slot != 0 && slot < uat_num_contexts
+	assert voidptr(mgr.contexts[slot]) == voidptr(ctx) && mgr.slot_users[slot] != 0
+	mgr.slot_users[slot]--
+	if mgr.slot_users[slot] == 0 {
+		if mgr.g13_slots_retired {
+			mgr.contexts[slot] = unsafe { nil }
+			return
+		}
+		mgr.slot_release_clock++
+		mgr.slot_release[slot] = mgr.slot_release_clock
+		event.trigger_n(mut mgr.slot_released, 1)
+	}
+}
+
+// The GPU manager took mgr.lock before stopping the ASC, excluding any
+// thread using the firmware handoff lock. Retire hardware roots now. Job
+// and staging leases keep their software records until the users leave.
+pub fn (mut mgr UatManager) retire_g13_slots_locked() {
+	if mgr.handoff_abi != .v12_3 || mgr.g13_slots_retired { return }
+	mgr.g13_slots_retired = true
+	for slot in 1 .. uat_num_contexts {
+		ctx := mgr.contexts[slot]
+		if ctx == unsafe { nil } { continue }
+		unsafe {
+			mut slots := mgr.ttbs
+			slots[slot].ttb0 = 0
+			slots[slot].ttb1 = 0
+		}
+		cpu.dsb_sy()
+		mut pt := unsafe { ctx.pgtable }
+		pt.unbind_tlb()
+		if mgr.slot_users[slot] == 0 { mgr.contexts[slot] = unsafe { nil } }
+	}
+	event.trigger(mut mgr.slot_released, true)
+}
+
+// Caller holds mgr.lock.
+pub fn (mut mgr UatManager) unbind_context(ctx &UatContext) {
+	if !mgr.handoff_initialized || ctx == unsafe { nil } { return }
+	slot := ctx.bound_slot()
+	if slot == 0 || slot >= uat_num_contexts {
 		return
 	}
+	assert voidptr(mgr.contexts[slot]) == voidptr(ctx) && mgr.slot_users[slot] == 0
 	handoff_lock(mgr.handoff)
 	unsafe {
 		mut slots := mgr.ttbs
-		slots[ctx.id].ttb0 = 0
-		slots[ctx.id].ttb1 = 0
+		slots[slot].ttb0 = 0
+		slots[slot].ttb1 = 0
 	}
 	cpu.dsb_sy()
 	handoff_unlock(mgr.handoff)
+	mut pt := unsafe { ctx.pgtable }
+	pt.unbind_tlb()
+	mgr.contexts[slot] = unsafe { nil }
+	if mgr.handoff_abi == .v12_3 {
+		event.trigger_n(mut mgr.slot_released, 1)
+	}
 }
 
 // Map a driver-owned allocation into context zero. Lower addresses use TTBR0;
 // canonical high addresses use the reserved firmware-compatible TTBR1 root.
 pub fn (mgr &UatManager) map_kernel(iova u64, phys u64, size u64, prot u64) bool {
-	if iova < (u64(1) << mgr.ias) {
-		mut pt := unsafe { mgr.kernel_lower_pgtable }
-		return pt.map(iova, phys, size, prot)
+	return mgr.map_kernel_status(iova, phys, size, prot) == 0
+}
+
+pub fn (mgr &UatManager) map_kernel_status(iova u64, phys u64, size u64, prot u64) int {
+	mut pt := unsafe {
+		if iova < (u64(1) << mgr.ias) { mgr.kernel_lower_pgtable } else { mgr.kernel_pgtable }
 	}
-	mut pt := unsafe { mgr.kernel_pgtable }
-	return pt.map(iova, phys, size, prot)
+	if mgr.handoff_abi == .v12_3 {
+		return pt.map_new_status(iova, phys, size, prot)
+	}
+	return if pt.map(iova, phys, size, prot) { 0 } else { -12 }
 }
 
 // Reprotect an existing context-zero mapping without changing its physical
@@ -698,8 +861,8 @@ pub fn (mgr &UatManager) reprotect_kernel(iova u64, size u64, prot u64) bool {
 	return pt.reprotect(iova, size, prot)
 }
 
-// Remove a driver-owned context-zero mapping. This is primarily used to
-// unwind a partially constructed firmware MMIO aperture before MSG_INIT.
+// Remove a driver-owned context-zero mapping. A published root completes
+// its GPU TLBI before returning; an unpublished root has no translations.
 pub fn (mgr &UatManager) unmap_kernel(iova u64, size u64) {
 	if iova < (u64(1) << mgr.ias) {
 		mut pt := unsafe { mgr.kernel_lower_pgtable }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 struct StageTarget { name string device u64 inode u64 }
@@ -138,7 +139,9 @@ fn stage_leaf_names(directory int) ![]string {
 			|| child.st_mode & 0o170000 == 0o040000 {
 			return error('generation contents changed or removal failed; retain the tree and retry retirement after inspection')
 		}
-		names << name
+		// readdir owns this buffer and closedir releases it. Retirement unlinks
+		// these names only after enumeration has finished.
+		names << name.clone()
 	}
 	retained = true
 	return names

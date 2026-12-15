@@ -9,11 +9,12 @@
 module main
 
 import os
-import ui2
+import ui
 import encoding.base64
 import math
+import desktop.diagnosticlog
 
-fn tree_has_id(element ui2.Element, id string) bool {
+fn tree_has_id(element ui.Element, id string) bool {
 	if element.id == id {
 		return true
 	}
@@ -25,7 +26,7 @@ fn tree_has_id(element ui2.Element, id string) bool {
 	return false
 }
 
-fn tree_has_native_button(element ui2.Element, id string, checked bool) bool {
+fn tree_has_native_button(element ui.Element, id string, checked bool) bool {
 	if element.id == id {
 		return element.kind == .button && element.native_style && element.checked == checked
 	}
@@ -37,7 +38,7 @@ fn tree_has_native_button(element ui2.Element, id string, checked bool) bool {
 	return false
 }
 
-fn tree_contains_text(element ui2.Element, text string) bool {
+fn tree_contains_text(element ui.Element, text string) bool {
 	if element.text.contains(text) {
 		return true
 	}
@@ -49,7 +50,7 @@ fn tree_contains_text(element ui2.Element, text string) bool {
 	return false
 }
 
-fn tree_text_dump(element ui2.Element) string {
+fn tree_text_dump(element ui.Element) string {
 	mut text := element.text + '\n'
 	for child in element.children {
 		text += tree_text_dump(child)
@@ -65,7 +66,16 @@ fn close_remote(mut app NativeApp) {
 
 fn main() {
 	if options := app_process_options(arguments()[1..]) {
+		if options.name.starts_with('diagnostic-fixture-') {
+			run_app_diagnostic_fixture(options)
+			return
+		}
 		run_app_process(options)
+		return
+	}
+	if arguments().contains('--app-diagnostics-integration') {
+		if arguments().contains('--require-vinix') { assert os.exists('/dev/processes') }
+		check_app_diagnostics()
 		return
 	}
 	if arguments().contains('--terminal-integration') {
@@ -74,6 +84,12 @@ fn main() {
 		check_terminal_word_line_client(mut desktop)
 		check_terminal_block_client(mut desktop)
 		desktop.clipboard.close_request()
+		return
+	}
+	if arguments().contains('--battery-history-integration') {
+		desktop_ignore_broken_pipe()
+		mut desktop := Desktop{}
+		check_settings_battery_history_client(mut desktop)
 		return
 	}
 	if arguments().contains('--prepare-precision-gui') {
@@ -142,10 +158,15 @@ fn main() {
 	if os.getenv('VINIX_RESPONSE_FD') != '' {
 		assert arguments().len == 1
 		assert os.getenv('VINIX_REQUEST_FD').int() >= 3
+		assert os.getenv('LANG') == 'C.UTF-8'
 		os.fd_write(os.getenv('VINIX_RESPONSE_FD').int(), 'S')
 		return
 	}
 	desktop_ignore_broken_pipe()
+	standalone_only := arguments().contains('--standalone-app-integration')
+	if !standalone_only {
+		check_app_diagnostics()
+	}
 	standalone := desktop_spawn_app(arguments()[0], 'voffice-calc', 0, 'en', true, '', 0) or {
 		panic('could not start standalone app fixture')
 	}
@@ -162,6 +183,10 @@ fn main() {
 	desktop_close(standalone.to_child)
 	desktop_close(standalone.from_child)
 	assert desktop_wait_child(standalone.pid) == 0
+	if standalone_only {
+		println('STANDALONE APP INTEGRATION PASS')
+		return
+	}
 
 	// A silent application process must not be able to hold the system session
 	// before its first framebuffer present (or during a later Settings action).
@@ -265,6 +290,55 @@ fn main() {
 	assert cadence_app.next_poll_interval() == remote_poll_hint_max_ms
 	cadence_app.poll_interval_ms = 0
 	assert cadence_app.next_poll_interval() == 0
+	cadence_app.closed = true
+	assert cadence_desktop.idle_wait_interval(1000, 16) == 1000
+
+	// Exercise Witty's one-byte replies through the actual remote poll path.
+	// An explicit refresh must restore the fast cadence even when the first
+	// reply arrives before the terminal has produced any output.
+	mut witty_requests := [2]i32{}
+	mut witty_replies := [2]i32{}
+	assert C.pipe(&witty_requests[0]) == 0
+	assert C.pipe(&witty_replies[0]) == 0
+	mut witty := RemoteApp{
+		request_fd: int(witty_requests[1])
+		response_fd: int(witty_replies[0])
+		polling: true
+		keyboard: true
+		poll_interval_ms: 24
+		idle_poll_interval_ms: witty_idle_poll_interval_ms
+	}
+	for i in 0 .. int(quiet_polls_before_idle) {
+		witty.last_poll_ms = desktop_monotonic_ms() - 24
+		assert send_app_response(witty_replies[1], true, AppWireState{}, [u8(0)])
+		assert !witty.poll()
+		assert witty.next_poll_interval() == if i + 1 == int(quiet_polls_before_idle) {
+			witty_idle_poll_interval_ms
+		} else {
+			u64(24)
+		}
+	}
+	assert !remote_app_poll_due(witty.next_poll_interval(), witty.poll_sampled, 1000, 1024)
+	assert witty.next_poll_interval() == witty_idle_poll_interval_ms
+	witty.poll_sampled = false
+	assert send_app_response(witty_replies[1], true, AppWireState{}, [u8(0)])
+	assert !witty.poll()
+	assert witty.next_poll_interval() == 24
+	witty.last_poll_ms = desktop_monotonic_ms() - 24
+	assert send_app_response(witty_replies[1], true, AppWireState{}, [u8(1)])
+	assert witty.poll()
+	assert !witty.poll_sampled && witty.next_poll_interval() == 24
+	witty.set_poll_visible(false)
+	assert witty.next_poll_interval() == witty_idle_poll_interval_ms
+	witty.last_poll_ms = desktop_monotonic_ms() - witty_idle_poll_interval_ms
+	assert send_app_response(witty_replies[1], true, AppWireState{}, [u8(1)])
+	assert witty.poll()
+	assert witty.poll_sampled && witty.next_poll_interval() == witty_idle_poll_interval_ms
+	witty.set_poll_visible(true)
+	assert !witty.poll_sampled && witty.next_poll_interval() == 24
+	for fd in [witty_requests[0], witty_requests[1], witty_replies[0], witty_replies[1]]! {
+		desktop_close(fd)
+	}
 
 	mut desktop := Desktop{}
 	mut files := start_remote_app_at_with_timeout(arguments()[0], available_apps[0], mut desktop,
@@ -278,7 +352,7 @@ fn main() {
 		// one tree during session startup.
 		assert C.fcntl(files.response_fd, C.F_GETFL) & C.O_NONBLOCK != 0
 	}
-	files_tree := files.build(ui2.rect(0, 0, 460, 326)) or { panic(err) }
+	files_tree := files.build(ui.rect(0, 0, 460, 326)) or { panic(err) }
 	assert files_tree.kind == .screen
 	assert tree_has_id(files_tree, files_action_up)
 	files.handle(files_action_up) or { panic(err) }
@@ -300,14 +374,14 @@ fn main() {
 	assert C.kill(crashed_pid, C.SIGKILL) == 0
 	mut failure_was_isolated := false
 	mut first_failure := ''
-	crashing_files.build(ui2.rect(0, 0, 460, 326)) or {
+	crashing_files.build(ui.rect(0, 0, 460, 326)) or {
 		failure_was_isolated = true
 		first_failure = err.msg().clone()
 	}
 	assert failure_was_isolated
 	assert first_failure != ''
 	mut failure_was_preserved := false
-	crashing_files.build(ui2.rect(0, 0, 460, 326)) or {
+	crashing_files.build(ui.rect(0, 0, 460, 326)) or {
 		failure_was_preserved = err.msg() == first_failure
 	}
 	assert failure_was_preserved
@@ -341,7 +415,7 @@ fn main() {
 	}
 	settings.handle(settings_scale_200_action) or { panic(err) }
 	assert desktop_requested_scale() == desktop_scale_200
-	settings_tree := settings.build(ui2.rect(0, 0, 620, 386)) or { panic(err) }
+	settings_tree := settings.build(ui.rect(0, 0, 620, 386)) or { panic(err) }
 	assert settings_tree.kind == .screen
 	assert tree_has_id(settings_tree, settings_scale_100_action)
 	assert tree_has_native_button(settings_tree, settings_scale_100_action, false)
@@ -353,7 +427,7 @@ fn main() {
 		app_response_timeout_ms) or {
 		panic(err)
 	}
-	capture_tree := capture.build(ui2.rect(0, 0, 560, 396)) or { panic(err) }
+	capture_tree := capture.build(ui.rect(0, 0, 560, 396)) or { panic(err) }
 	assert tree_has_id(capture_tree, capture_action_take_screenshot)
 	free_tree(capture_tree)
 	capture.handle(capture_action_delay_5) or { panic(err) }
@@ -373,13 +447,13 @@ fn main() {
 		app_response_timeout_ms) or {
 		panic(err)
 	}
-	terminal_tree := terminal.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+	terminal_tree := terminal.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 	assert terminal_tree.kind == .screen
 	free_tree(terminal_tree)
-	maximized_tree := terminal.build(ui2.rect(0, 0, 1780, 1264)) or { panic(err) }
+	maximized_tree := terminal.build(ui.rect(0, 0, 1780, 1264)) or { panic(err) }
 	assert maximized_tree.kind == .screen
 	free_tree(maximized_tree)
-	restored_tree := terminal.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+	restored_tree := terminal.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 	assert restored_tree.kind == .screen
 	free_tree(restored_tree)
 
@@ -392,7 +466,7 @@ fn main() {
 			mut echoed := false
 			for _ in 0 .. 20 {
 				terminal.poll()
-				input_tree := terminal.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+				input_tree := terminal.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 				echoed = tree_contains_text(input_tree, 'vinix-remote-input')
 				free_tree(input_tree)
 				if echoed {
@@ -419,13 +493,106 @@ fn main() {
 	desktop_restore_requested_scale()
 }
 
+fn diagnostic_fixture_wait(ignore_term bool) {
+	if ignore_term { unsafe { C.signal(C.SIGTERM, C.SIG_IGN) } }
+	for { desktop_sleep_ms(25) }
+}
+
+fn run_app_diagnostic_fixture(options AppProcessOptions) {
+	match options.name {
+		'diagnostic-fixture-signal' {
+			C.kill(C.getpid(), C.SIGKILL)
+			return
+		}
+		'diagnostic-fixture-exit' { exit(23) }
+		'diagnostic-fixture-startup' { diagnostic_fixture_wait(true) }
+		'diagnostic-fixture-eof' {
+			desktop_close(options.response_fd)
+			diagnostic_fixture_wait(false)
+		}
+		else {}
+	}
+	assert send_app_response(options.response_fd, true, AppWireState{}, app_hello())
+	if options.name == 'diagnostic-fixture-request' { diagnostic_fixture_wait(true) }
+	for {
+		command, _, _, _, payload := receive_app_request(options.request_fd) or { return }
+		free_app_payload(payload)
+		if options.name == 'diagnostic-fixture-response' {
+			// A writer may go silent in the middle of the response header.
+			assert desktop_write_all(options.response_fd, c'x', 1)
+			diagnostic_fixture_wait(true)
+		}
+		if command == .close {
+			assert send_app_response(options.response_fd, true, AppWireState{}, []u8{})
+			if options.name == 'diagnostic-fixture-close' { diagnostic_fixture_wait(true) }
+			return
+		}
+		assert send_app_error(options.response_fd, AppWireState{}, 'private response payload')
+	}
+}
+
+fn check_app_diagnostics() {
+	desktop_ignore_broken_pipe()
+	home := os.join_path(os.real_path(os.temp_dir()), 'vinix-app-diagnostics-${os.getpid()}')
+	os.mkdir(home, mode: 0o700) or { panic(err) }
+	defer { os.rmdir_all(home) or {} }
+	mut desktop := Desktop{home: home}
+	// Each failed startup uses real exec, waitpid and private log I/O.
+	for suffix in ['signal', 'exit', 'startup', 'eof'] {
+		factory := AppFactory{title: 'private window title', process_name: 'diagnostic-fixture-${suffix}'}
+		if mut unexpected := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop, 500) {
+			close_remote(mut unexpected)
+			panic('fixture startup unexpectedly succeeded')
+		}
+	}
+	for suffix in ['healthy', 'request', 'response', 'close'] {
+		factory := AppFactory{title: 'private window title', process_name: 'diagnostic-fixture-${suffix}'}
+		mut client := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop, 5000) or { panic(err) }
+		assert client is RemoteApp
+		if mut client is RemoteApp {
+			pid := client.pid
+			if suffix == 'healthy' {
+				reply := client.transact(.handle, 0, 0, 'private request payload') or { panic(err) }
+				assert !reply.ok
+				assert reply.payload.bytestr() == 'private response payload'
+				client.close()
+			} else if suffix == 'close' {
+				reply := client.transact(.close, 0, 0, '') or { panic(err) }
+				assert reply.ok
+				client.finish_transport(.application_exit_timeout, 100, 100)
+			} else {
+				payload := if suffix == 'request' { 'private request payload'.repeat(150_000) } else { '' }
+				if _ := client.transact_with_timeout(.build, 240, 180, payload, 100) {
+					panic('stalled fixture unexpectedly replied')
+				}
+			}
+			assert client.closed && client.pid == -1 && client.request_fd == -1 && client.response_fd == -1
+			assert desktop_wait_child(pid) == -1
+			client.close()
+		}
+	}
+	journal := diagnosticlog.session(home) or { panic(err) }
+	summary := journal.summary() or { panic(err) }
+	assert summary.events == [diagnosticlog.Count{.process_crash, 1}, diagnosticlog.Count{.process_failed, 1},
+		diagnosticlog.Count{.application_request_timeout, 1}, diagnosticlog.Count{.application_response_timeout, 2},
+		diagnosticlog.Count{.application_exit_timeout, 1}]
+	log := os.read_file(os.join_path(home, '.vinix-diagnostics', 'events.jsonl')) or { panic(err) }
+	assert !log.contains('private') && !log.contains(home)
+	assert !log.contains('diagnostic-fixture-healthy') && !log.contains('diagnostic-fixture-eof')
+	assert log.contains('"kind":"process_crash","component":"diagnostic-fixture-signal"')
+	assert log.contains('"kind":"process_failed","component":"diagnostic-fixture-exit"')
+	assert log.contains('"kind":"application_response_timeout","component":"diagnostic-fixture-startup"')
+	assert log.contains('"value":23') && log.contains('"value":500')
+	println('APP DIAGNOSTICS PASS')
+}
+
 fn integration_assert_file(path string, expected string) {
 	actual := os.read_file(path) or { panic(err) }
 	defer { unsafe { actual.free() } }
 	assert actual == expected, path
 }
 
-fn integration_assert_text(mut app NativeApp, size ui2.Rect, expected string) {
+fn integration_assert_text(mut app NativeApp, size ui.Rect, expected string) {
 	tree := app.build(size) or { panic(err) }
 	defer { free_tree(tree) }
 	assert tree_contains_text(tree, expected), 'Missing ${expected}: ${tree_text_dump(tree)}'
@@ -451,6 +618,7 @@ fn check_current_utility_workflow_clients(mut desktop Desktop) {
 	check_programmer_calculator_client(mut desktop)
 	check_editor_selection_client(home)
 	check_settings_search_client(mut desktop)
+	check_settings_battery_history_client(mut desktop)
 	check_activity_view_client(home, mut desktop)
 	check_terminal_copy_client(mut desktop)
 	check_preview_orientation_client(home, mut desktop)
@@ -538,7 +706,7 @@ fn check_utility_recovery_clients(mut desktop Desktop) {
 	println('IPC utility recovery workflows passed')
 }
 
-fn integration_tree_enabled(element ui2.Element, id string) bool {
+fn integration_tree_enabled(element ui.Element, id string) bool {
 	if element.id == id || element.action_id == id { return element.enabled }
 	for child in element.children {
 		if integration_tree_enabled(child, id) { return true }
@@ -640,7 +808,7 @@ fn check_calculator_bits_client(mut desktop Desktop) {
 	app.handle('calculator.programmer.base.hex') or { panic(err) }
 	if mut app is RemoteApp { app.paste_input('0xA'); app.key_input('+') }
 	app.handle('calculator.programmer.bits') or { panic(err) }
-	bits := app.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+	bits := app.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 	bit := integration_element_named(bits, 'calculator.programmer.bit.3') or { panic('missing serialized bit 3') }
 	integration_refinement_require(bit.text == '1' && bit.checked, 'Initial programmer bit 3 must be set')
 	assert !tree_has_id(bits, 'calculator.programmer.bit.8')
@@ -654,21 +822,21 @@ fn check_calculator_bits_client(mut desktop Desktop) {
 	integration_assert_integer(mut app, ['15', 'F', '17', '1111']!)
 	app.handle('calculator.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, 'F')
-	integration_assert_text(mut app, ui2.rect(0, 0, 620, 576), tr('clipboard.copy.copied'))
+	integration_assert_text(mut app, ui.rect(0, 0, 620, 576), tr('clipboard.copy.copied'))
 	app.handle('calculator.programmer.width.64') or { panic(err) }
 	for _ in 0 .. 7 { app.handle('calculator.programmer.bits.next') or { panic(err) } }
-	high := app.build(ui2.rect(0, 0, 180, 300)) or { panic(err) }
+	high := app.build(ui.rect(0, 0, 180, 300)) or { panic(err) }
 	integration_refinement_require((integration_tree_text(high, 'calculator.programmer.bits.range') or { panic('missing high byte range') }) == '63 - 56', 'Compact bit page must show the high byte')
 	assert tree_has_id(high, 'calculator.programmer.bit.63') && !tree_has_id(high, 'calculator.programmer.bit.0')
 	for child in high.children { integration_assert_frame_inside(child, 180, 300) }
 	free_tree(high)
 	app.handle('calculator.programmer.bit.63') or { panic(err) }
-	wide := app.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+	wide := app.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 	integration_refinement_require((integration_programmer_readout(wide, 0) or { panic('missing wide integer') }) == '9223372036854775823', 'Bit 63 must retain all lower bits exactly')
 	free_tree(wide)
 	app.handle('calculator.programmer.history.1') or { panic(err) }
 	integration_assert_integer(mut app, ['12', 'C', '14', '1100']!)
-	recalled := app.build(ui2.rect(0, 0, 180, 300)) or { panic(err) }
+	recalled := app.build(ui.rect(0, 0, 180, 300)) or { panic(err) }
 	integration_refinement_require((integration_tree_text(recalled, 'calculator.programmer.bits.range') or { panic('missing restored byte range') }) == '7 - 0', 'History must restore width and clamp the compact bit page')
 	assert tree_has_id(recalled, 'calculator.programmer.bit.7') && !tree_has_id(recalled, 'calculator.programmer.bit.63')
 	free_tree(recalled)
@@ -683,7 +851,7 @@ fn check_calculator_bits_client(mut desktop Desktop) {
 }
 
 fn integration_refinement_reminders_rows(mut app NativeApp, expected [5]int) {
-	tree := app.build(ui2.rect(0, 0, 800, 736)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 800, 736)) or { panic(err) }
 	defer { free_tree(tree) }
 	mut row := 0
 	for child in tree.children {
@@ -721,7 +889,7 @@ fn check_reminders_direction_client(home string, mut desktop Desktop) {
 	integration_refinement_reminders_rows(mut app, [2, 1, 3, 0, 4]!)
 	app.handle('reminders.direction.toggle') or { panic(err) }
 	integration_refinement_reminders_rows(mut app, [1, 3, 2, 0, 4]!)
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 736), 'Direction draft stays attached')
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 736), 'Direction draft stays attached')
 	app.handle('reminders.sort.title') or { panic(err) }
 	integration_refinement_reminders_rows(mut app, [2, 4, 0, 1, 3]!)
 	app.handle('reminders.direction.toggle') or { panic(err) }
@@ -734,7 +902,7 @@ fn check_reminders_direction_client(home string, mut desktop Desktop) {
 	integration_refinement_file(export, '"Title","Due","Completed (0 or 1)","Priority"\n"alpha","2028-02-29 09:00",0,"High"\n"alpha","2028-02-29 09:00",0,"Low"\n"Alpha","2028-02-29",1,"High"\n"Zeta","",0,"None"\n"Undated","",0,"Medium"\n')
 	integration_refinement_file(path, record)
 	app.handle('reminders.export_csv') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 736), tr('reminders.export_exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 736), tr('reminders.export_exists'))
 	integration_refinement_file(path, record)
 	println('IPC Reminders four directions, stable ties, undated-last, retained draft, exact ordered CSV and unchanged record passed')
 }
@@ -753,19 +921,19 @@ fn check_grapher_svg_client(home string, mut desktop Desktop) {
 	storage_remote_field(mut app, 'grapher.document_path', document)
 	app.handle('grapher.document_save_as') or { panic(err) }
 	storage_remote_field(mut app, 'grapher.svg_path', path)
-	page := app.build(ui2.rect(0, 0, 320, 340)) or { panic(err) }
+	page := app.build(ui.rect(0, 0, 320, 340)) or { panic(err) }
 	assert tree_has_id(page, 'grapher.svg_path') && tree_has_id(page, 'grapher.export_svg')
 	for child in page.children { integration_assert_frame_inside(child, 320, 340) }
 	free_tree(page)
 	app.handle('grapher.export_svg') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 320, 340), tr('grapher.svg_saved'))
+	integration_assert_text(mut app, ui.rect(0, 0, 320, 340), tr('grapher.svg_saved'))
 	svg := os.read_file(path) or { panic(err) }
 	defer { unsafe { svg.free() } }
 	integration_refinement_require(svg.starts_with('<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640">\n') && svg.ends_with('</g></svg>\n'), 'Grapher must write a standalone SVG document')
 	integration_refinement_require(svg.contains('<desc>y = sqrt(x)</desc>') && svg.contains('<path id="curve"') && svg.contains('clip-path="url(#plot)"'), 'Grapher SVG must contain the plotted expression and clipped vector curve')
 	assert !svg.contains('nan') && !svg.contains('NaN') && !svg.contains('Infinity')
 	app.handle('grapher.export_svg') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 320, 340), tr('grapher.svg_exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 320, 340), tr('grapher.svg_exists'))
 	integration_refinement_file(path, svg)
 	integration_refinement_file(document, 'VINIX-GRAPH 1\nexpression=sqrt(x)\nxmin=-2\nxmax=2\nymin=-1\nymax=2\n')
 	// Math expression syntax has no XML metacharacters. Exercise the same
@@ -785,7 +953,7 @@ fn check_grapher_svg_client(home string, mut desktop Desktop) {
 }
 
 fn integration_refinement_notes_body(mut app NativeApp, expected string) {
-	tree := app.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	defer { free_tree(tree) }
 	body := integration_element_named(tree, 'notes.body') or { panic('missing Notes body') }
 	mut bytes := []u8{cap: notes_body_limit}
@@ -820,11 +988,11 @@ fn check_notes_import_client(home string, mut desktop Desktop) {
 	app.handle('notes.import') or { panic(err) }
 	storage_remote_field(mut app, 'notes.import_path', path)
 	app.handle('notes.import_confirm') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 820, 576), tr('notes.import_saved'))
+	integration_assert_text(mut app, ui.rect(0, 0, 820, 576), tr('notes.import_saved'))
 	integration_refinement_notes_body(mut app, 'Imported café 日本語\nsecond\nthird\n')
 	expected := 'VINIX-NOTES 1\n3\n1 10 35\nDraft keptUnsaved café 日本語\nsecond line\n2 24 38\nImported café 日本語Imported café 日本語\nsecond\nthird\n\n'
 	integration_refinement_file(store, expected)
-	imported := app.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	imported := app.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_has_id(imported, 'notes.row.0') && tree_has_id(imported, 'notes.row.1') && !tree_has_id(imported, 'notes.row.2')
 	assert !integration_tree_enabled(imported, 'notes.undo') && !integration_tree_enabled(imported, 'notes.redo')
 	free_tree(imported)
@@ -839,7 +1007,7 @@ fn check_notes_import_client(home string, mut desktop Desktop) {
 	app.handle('notes.import') or { panic(err) }
 	storage_remote_field(mut app, 'notes.import_path', invalid)
 	app.handle('notes.import_confirm') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 820, 576), tr('notes.invalid_text'))
+	integration_assert_text(mut app, ui.rect(0, 0, 820, 576), tr('notes.invalid_text'))
 	integration_refinement_file(store, expected)
 	app.handle('notes.import_cancel') or { panic(err) }
 	app.handle('notes.import_confirm') or { panic(err) }
@@ -859,7 +1027,7 @@ fn check_notes_import_client(home string, mut desktop Desktop) {
 	app.handle('notes.import') or { panic(err) }
 	storage_remote_field(mut app, 'notes.import_path', path)
 	app.handle('notes.import_confirm') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 820, 576), tr('notes.conflict'))
+	integration_assert_text(mut app, ui.rect(0, 0, 820, 576), tr('notes.conflict'))
 	integration_refinement_file(store, changed)
 	app.handle('notes.import_cancel') or { panic(err) }
 	app.handle('notes.import_confirm') or { panic(err) }
@@ -932,7 +1100,7 @@ fn check_calculator_width_client(mut desktop Desktop) {
 	app.handle('calculator.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, '255')
 	if mut app is RemoteApp { app.paste_input('256') }
-	integration_assert_text(mut app, ui2.rect(0, 0, 620, 576), tr('calculator.programmer.error.range'))
+	integration_assert_text(mut app, ui.rect(0, 0, 620, 576), tr('calculator.programmer.error.range'))
 	integration_assert_integer(mut app, ['255', 'FF', '377', '11111111']!)
 	app.handle('calculator.programmer.clear') or { panic(err) }
 	app.handle('calculator.programmer.width.16') or { panic(err) }
@@ -942,7 +1110,7 @@ fn check_calculator_width_client(mut desktop Desktop) {
 	integration_assert_integer(mut app, ['255', 'FF', '377', '11111111']!)
 	app.handle('calculator.programmer.history.0') or { panic(err) }
 	integration_assert_integer(mut app, ['65535', 'FFFF', '177777', '1111111111111111']!)
-	tree := app.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 	width := integration_element_named(tree, 'calculator.programmer.width.16') or { panic('missing width choice') }
 	assert width.checked && width.text == tr('calculator.programmer.width.16')
 	free_tree(tree)
@@ -957,7 +1125,7 @@ fn check_calculator_width_client(mut desktop Desktop) {
 
 fn integration_assert_reminders_order(mut app NativeApp, expected [3]string) {
 	// The Direction row leaves three task slots at height 656 (two at 616).
-	tree := app.build(ui2.rect(0, 0, 800, 656)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 800, 656)) or { panic(err) }
 	defer { free_tree(tree) }
 	mut row := 0
 	for child in tree.children {
@@ -982,7 +1150,7 @@ fn check_reminders_sort_client(home string, mut desktop Desktop) {
 	app.handle('reminders.sort.priority') or { panic(err) }
 	integration_assert_reminders_order(mut app, ['reminders.row.1', 'reminders.row.2', 'reminders.row.0']!)
 	app.handle('reminders.edit') or { panic(err) }
-	editor := app.build(ui2.rect(0, 0, 800, 616)) or { panic(err) }
+	editor := app.build(ui.rect(0, 0, 800, 616)) or { panic(err) }
 	title_field := integration_element_named(editor, 'reminders.title') or { panic('missing title editor') }
 	assert title_field.children.len == 1 && title_field.children[0].kind == .text_field
 	assert title_field.children[0].text == 'Zebra'
@@ -990,7 +1158,7 @@ fn check_reminders_sort_client(home string, mut desktop Desktop) {
 	storage_remote_field(mut app, 'reminders.title', 'unsaved draft')
 	app.handle('reminders.sort.due') or { panic(err) }
 	integration_assert_reminders_order(mut app, ['reminders.row.2', 'reminders.row.1', 'reminders.row.0']!)
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 616), 'unsaved draft')
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 616), 'unsaved draft')
 	app.handle('reminders.cancel') or { panic(err) }
 	app.handle('reminders.sort.title') or { panic(err) }
 	integration_assert_reminders_order(mut app, ['reminders.row.2', 'reminders.row.1', 'reminders.row.0']!)
@@ -1025,7 +1193,7 @@ fn check_console_severity_client(home string, mut desktop Desktop) {
 	app.handle('console.load') or { panic(err) }
 	storage_remote_field(mut app, 'console.filter', 'keep')
 	app.handle('console.severity.error') or { panic(err) }
-	tree := app.build(ui2.rect(0, 0, 800, 536)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 800, 536)) or { panic(err) }
 	assert tree_contains_text(tree, 'ERROR keep caf\xc3\xa9') && !tree_contains_text(tree, 'INFO keep')
 	assert !tree_contains_text(tree, 'plain ERROR keep') && !tree_contains_text(tree, 'DEBUG keep')
 	free_tree(tree)
@@ -1033,15 +1201,15 @@ fn check_console_severity_client(home string, mut desktop Desktop) {
 	app.handle('console.export') or { panic(err) }
 	integration_assert_file(export, 'ERROR keep caf\xc3\xa9\n')
 	app.handle('console.severity.unmarked') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 536), 'plain ERROR keep')
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 536), 'plain ERROR keep')
 	app.handle('console.export') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 536), tr('console.export_exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 536), tr('console.export_exists'))
 	integration_assert_file(export, 'ERROR keep caf\xc3\xa9\n')
 	os.write_file(path, '[WARN] keep replacement\n') or { panic(err) }
 	app.handle('console.refresh') or { panic(err) }
 	app.handle('console.severity.warning') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 380, 400), '[WARN] keep replacement')
-	tiny := app.build(ui2.rect(0, 0, 240, 180)) or { panic(err) }
+	integration_assert_text(mut app, ui.rect(0, 0, 380, 400), '[WARN] keep replacement')
+	tiny := app.build(ui.rect(0, 0, 240, 180)) or { panic(err) }
 	assert tree_has_id(tiny, 'console.resize')
 	for child in tiny.children { integration_assert_frame_inside(child, 240, 180) }
 	free_tree(tiny)
@@ -1054,7 +1222,7 @@ fn check_terminal_block_client(mut desktop Desktop) {
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
-	free_tree(app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) })
+	free_tree(app.build(ui.rect(0, 0, 560, 316)) or { panic(err) })
 	integration_wait_terminal_prompt(mut app)
 	if mut app is RemoteApp { app.key_input("\x15printf 'blockA caf\\303\\251\\n\\nblockC Z\\n'\r") }
 	mut first_y := 0
@@ -1063,7 +1231,7 @@ fn check_terminal_block_client(mut desktop Desktop) {
 	mut found := false
 	for _ in 0 .. 300 {
 		if mut app is RemoteApp { app.poll() }
-		tree := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 		mut next_first := 0
 		mut next_last := 0
 		for child in tree.children {
@@ -1080,7 +1248,7 @@ fn check_terminal_block_client(mut desktop Desktop) {
 		desktop_sleep_ms(100)
 	}
 	if !found {
-		tree := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 		eprintln('IPC Terminal block rows did not settle; rendered text follows:')
 		for child in tree.children { if child.text.len > 0 { eprintln(child.text) } }
 		free_tree(tree)
@@ -1096,7 +1264,7 @@ fn check_terminal_block_client(mut desktop Desktop) {
 	integration_assert_clipboard(&desktop, 'caf\xc3\xa9\n    \nZ   ')
 	app.handle(terminal_action_selection_mode) or { panic(err) }
 	if mut app is RemoteApp { app.pointer_event(.down, .right, 0, 550, 310, 560, 316) }
-	text := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+	text := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 	mode := integration_element_named(text, terminal_action_selection_mode) or { panic('missing selection mode') }
 	assert !mode.checked && mode.text == tr('terminal.selection.text')
 	assert !integration_tree_enabled(text, terminal_action_copy)
@@ -1123,7 +1291,7 @@ fn check_calculator_random_client(mut desktop Desktop) {
 	app.handle('calculator.memory.add') or { panic(err) }
 	if mut app is RemoteApp { app.key_input('c1+2=c2+1e-') }
 	app.handle('calculator.scientific.random') or { panic(err) }
-	tree := app.build(ui2.rect(0, 0, 620, 566)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 620, 566)) or { panic(err) }
 	value := (integration_tree_text(tree, 'display') or { panic('missing Calculator display') }).clone()
 	defer { unsafe { value.free() } }
 	assert tree_has_id(tree, 'calculator.scientific.random')
@@ -1146,11 +1314,11 @@ fn check_calculator_random_client(mut desktop Desktop) {
 	assert math.is_finite(operand) && operand >= 0 && operand < 1
 	app.handle('calculator.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, value)
-	rand_history := app.build(ui2.rect(0, 0, 620, 566)) or { panic(err) }
+	rand_history := app.build(ui.rect(0, 0, 620, 566)) or { panic(err) }
 	assert tree_contains_text(rand_history, tr('calculator.scientific.random') + ' = ' + value)
 	free_tree(rand_history)
 	if mut app is RemoteApp { app.key_input('==') }
-	result_tree := app.build(ui2.rect(0, 0, 620, 566)) or { panic(err) }
+	result_tree := app.build(ui.rect(0, 0, 620, 566)) or { panic(err) }
 	result := integration_tree_text(result_tree, 'display') or { panic('missing Calculator result') }
 	assert math.abs(calculator_numeric_value(result) - (2 + 2 * operand)) < 1e-13
 	assert tree_contains_text(result_tree, '1 + 2 = 3')
@@ -1172,8 +1340,8 @@ fn check_reminders_priority_client(home string, mut desktop Desktop) {
 	factory := app_factory_named('vinix-reminders') or { panic('Reminders is not registered') }
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 616), 'Legacy task')
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 616), tr('reminders.priority.none'))
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 616), 'Legacy task')
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 616), tr('reminders.priority.none'))
 	integration_assert_file(path, legacy)
 	app.handle('reminders.row.0') or { panic(err) }
 	app.handle('reminders.edit') or { panic(err) }
@@ -1182,9 +1350,9 @@ fn check_reminders_priority_client(home string, mut desktop Desktop) {
 	integration_assert_file(path, legacy)
 	app.handle('reminders.edit') or { panic(err) }
 	app.handle('reminders.priority.high') or { panic(err) }
-	chosen := app.build(ui2.rect(0, 0, 800, 616)) or { panic(err) }
+	chosen := app.build(ui.rect(0, 0, 800, 616)) or { panic(err) }
 	control := integration_element_named(chosen, 'reminders.priority.high') or { panic('missing High priority') }
-	assert control.kind == .button && control.box.bg == app_accent
+	assert control.kind == .button && control.box.bg == control_chosen_face
 	assert control.text == tr('reminders.priority.high')
 	free_tree(chosen)
 	app.handle('reminders.save') or { panic(err) }
@@ -1210,10 +1378,10 @@ fn check_reminders_priority_client(home string, mut desktop Desktop) {
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut reopened) }
 	for priority in ['reminders.priority.low', 'reminders.priority.medium', 'reminders.priority.none']! {
-		integration_assert_text(mut reopened, ui2.rect(0, 0, 800, 696), tr(priority))
+		integration_assert_text(mut reopened, ui.rect(0, 0, 800, 696), tr(priority))
 	}
 	reopened.handle('reminders.filter.completed') or { panic(err) }
-	integration_assert_text(mut reopened, ui2.rect(0, 0, 800, 616), tr('reminders.priority.high'))
+	integration_assert_text(mut reopened, ui.rect(0, 0, 800, 616), tr('reminders.priority.high'))
 	println('IPC Reminders v1 preservation, v2 priority migration, four levels, completion, CSV and reopen passed')
 }
 
@@ -1252,7 +1420,7 @@ fn check_capture_cursor_client(mut desktop Desktop) {
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
-	initial := app.build(ui2.rect(0, 0, 560, 396)) or { panic(err) }
+	initial := app.build(ui.rect(0, 0, 560, 396)) or { panic(err) }
 	assert integration_tree_enabled(initial, capture_action_cursor)
 	assert tree_contains_text(initial, tr('capture.cursor.shown'))
 	free_tree(initial)
@@ -1262,7 +1430,7 @@ fn check_capture_cursor_client(mut desktop Desktop) {
 	assert desktop.capture.request.hide_cursor && desktop.capture.request.delay == 5
 	assert desktop.capture.report.phase == .screenshot_countdown
 	sequence := desktop.capture.request.sequence
-	active := app.build(ui2.rect(0, 0, 560, 396)) or { panic(err) }
+	active := app.build(ui.rect(0, 0, 560, 396)) or { panic(err) }
 	assert !integration_tree_enabled(active, capture_action_cursor)
 	assert tree_contains_text(active, tr('capture.cursor.hidden'))
 	free_tree(active)
@@ -1276,7 +1444,7 @@ fn check_capture_cursor_client(mut desktop Desktop) {
 	countdown_report := desktop.capture.report
 	// Transport a recording report without opening a writer in this headless compositor.
 	desktop.capture.report.phase = .recording
-	recording := app.build(ui2.rect(0, 0, 560, 396)) or { panic(err) }
+	recording := app.build(ui.rect(0, 0, 560, 396)) or { panic(err) }
 	assert !integration_tree_enabled(recording, capture_action_cursor)
 	free_tree(recording)
 	app.handle(capture_action_cursor) or { panic(err) }
@@ -1312,7 +1480,7 @@ fn integration_wait_terminal_prompt(mut app NativeApp) {
 	mut prompt_stable := 0
 	for _ in 0 .. 300 {
 		if mut app is RemoteApp { app.poll() }
-		tree := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 		mut matched := false
 		for child in tree.children {
 			if child.kind != .label || int(child.frame.y) < terminal_padding
@@ -1334,7 +1502,7 @@ fn integration_wait_terminal_prompt(mut app NativeApp) {
 	}
 	if prompt.len > 0 { unsafe { prompt.free() } }
 	if !ready {
-		tree := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 		eprintln('IPC Terminal shell prompt did not settle; rendered text follows:')
 		for child in tree.children { if child.text.len > 0 { eprintln(child.text) } }
 		free_tree(tree)
@@ -1348,7 +1516,7 @@ fn check_terminal_word_line_client(mut desktop Desktop) {
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
-	free_tree(app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) })
+	free_tree(app.build(ui.rect(0, 0, 560, 316)) or { panic(err) })
 	word := 'café_42'
 	if mut app is RemoteApp {
 		assert app.clipboard_copy && app.pointer && app.keyboard
@@ -1367,7 +1535,7 @@ fn check_terminal_word_line_client(mut desktop Desktop) {
 	mut stable := 0
 	for _ in 0 .. 300 {
 		if mut app is RemoteApp { app.poll() }
-		tree := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 		mut matched := false
 		for child in tree.children {
 			if child.text != 'ipcword_42 café_42 tail' { continue }
@@ -1393,7 +1561,7 @@ fn check_terminal_word_line_client(mut desktop Desktop) {
 	}
 	defer { if line.len > 0 { unsafe { line.free() } } }
 	if !found {
-		tree := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 		eprintln('IPC Terminal Unicode output row did not settle; rendered text follows:')
 		for child in tree.children { if child.text.len > 0 { eprintln(child.text) } }
 		free_tree(tree)
@@ -1407,7 +1575,7 @@ fn check_terminal_word_line_client(mut desktop Desktop) {
 		app.pointer_event(.down, .right, 0, x, y, 560, 316)
 		app.pointer_event(.up, .right, 0, x, y, 560, 316)
 	}
-	menu := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+	menu := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 	assert tree_has_id(menu, terminal_action_context_panel)
 	for action in [terminal_action_find, terminal_action_copy, terminal_action_selection_mode,
 		terminal_action_clear_history]! { assert tree_has_id(menu, action) }
@@ -1432,7 +1600,7 @@ fn check_terminal_word_line_client(mut desktop Desktop) {
 	println('IPC Terminal context menu Copy, double-click Unicode word, triple-click physical line and Cmd-C clipboard passed')
 }
 
-fn integration_element_named(element ui2.Element, id string) ?ui2.Element {
+fn integration_element_named(element ui.Element, id string) ?ui.Element {
 	if element.id == id || element.action_id == id { return element }
 	for child in element.children {
 		found := integration_element_named(child, id) or { continue }
@@ -1442,7 +1610,7 @@ fn integration_element_named(element ui2.Element, id string) ?ui2.Element {
 }
 
 fn integration_assert_calculator_display(mut app NativeApp, expected string) {
-	tree := app.build(ui2.rect(0, 0, 620, 566)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 620, 566)) or { panic(err) }
 	display := integration_element_named(tree, 'display') or { panic('missing Calculator display') }
 	assert display.text == expected
 	free_tree(tree)
@@ -1483,7 +1651,7 @@ fn check_preview_resize_client(home string, mut desktop Desktop) {
 	app.handle(preview_action_open) or { panic(err) }
 	storage_remote_field(mut app, preview_action_resize_width, '1')
 	app.handle(preview_action_resize) or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 566), tr('preview.status.resized'))
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 566), tr('preview.status.resized'))
 	storage_remote_field(mut app, preview_action_export_path, output)
 	app.handle(preview_action_export_png) or { panic(err) }
 	integration_assert_resize_pixel(output)
@@ -1491,8 +1659,8 @@ fn check_preview_resize_client(home string, mut desktop Desktop) {
 	app.handle(preview_action_resize) or { panic(err) }
 	storage_remote_field(mut app, preview_action_resize_width, '8192')
 	app.handle(preview_action_resize) or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 566), tr('preview.status.resize_invalid'))
-	state := app.build(ui2.rect(0, 0, 800, 566)) or { panic(err) }
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 566), tr('preview.status.resize_invalid'))
+	state := app.build(ui.rect(0, 0, 800, 566)) or { panic(err) }
 	assert integration_tree_enabled(state, preview_action_undo_crop)
 	free_tree(state)
 	app.handle(preview_action_undo_crop) or { panic(err) }
@@ -1504,7 +1672,7 @@ fn check_preview_resize_client(home string, mut desktop Desktop) {
 	app.handle(preview_action_export_png) or { panic(err) }
 	integration_assert_resize_pixel(redo)
 	app.handle(preview_action_export_png) or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 566), tr('preview.status.exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 566), tr('preview.status.exists'))
 	integration_assert_resize_pixel(redo)
 	println('IPC Preview alpha-weighted resize, protected export and exact Undo/Redo passed')
 }
@@ -1532,15 +1700,15 @@ fn check_calculator_precision_client(mut desktop Desktop) {
 	app.handle('calculator.scientific.root') or { panic(err) }
 	if mut app is RemoteApp { app.key_input('0=') }
 	integration_assert_calculator_display(mut app, tr('calculator.error'))
-	integration_assert_text(mut app, ui2.rect(0, 0, 620, 566), tr('calculator.error.domain'))
+	integration_assert_text(mut app, ui.rect(0, 0, 620, 566), tr('calculator.error.domain'))
 	app.handle('C') or { panic(err) }
 	if mut app is RemoteApp { app.key_input('1E=') }
 	integration_assert_calculator_display(mut app, tr('calculator.error'))
-	integration_assert_text(mut app, ui2.rect(0, 0, 620, 566), tr('calculator.error.exponent'))
+	integration_assert_text(mut app, ui.rect(0, 0, 620, 566), tr('calculator.error.exponent'))
 	println('IPC Calculator EE arithmetic, odd negative root and domain guards passed')
 }
 
-fn integration_assert_frame_inside(element ui2.Element, width f64, height f64) {
+fn integration_assert_frame_inside(element ui.Element, width f64, height f64) {
 	assert element.frame.x >= 0 && element.frame.y >= 0
 	assert element.frame.width >= 0 && element.frame.height >= 0
 	assert element.frame.x + element.frame.width <= width
@@ -1555,14 +1723,14 @@ fn check_grapher_compact_client(home string, mut desktop Desktop) {
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
-	compact := app.build(ui2.rect(0, 0, 320, 340)) or { panic(err) }
+	compact := app.build(ui.rect(0, 0, 320, 340)) or { panic(err) }
 	for child in compact.children { integration_assert_frame_inside(child, 320, 340) }
 	assert integration_element_named(compact, 'grapher.page.graph') != none
 	free_tree(compact)
 	path := system_information_join_path(home, 'compact-graph.png')
 	defer { unsafe { path.free() } }
 	storage_remote_field(mut app, 'grapher.png_path', path)
-	image_page := app.build(ui2.rect(0, 0, 320, 340)) or { panic(err) }
+	image_page := app.build(ui.rect(0, 0, 320, 340)) or { panic(err) }
 	assert integration_element_named(image_page, 'grapher.png_path') != none
 	assert integration_element_named(image_page, 'grapher.export_png') != none
 	assert integration_element_named(image_page, 'grapher.expression') == none
@@ -1570,13 +1738,13 @@ fn check_grapher_compact_client(home string, mut desktop Desktop) {
 	free_tree(image_page)
 	app.handle('grapher.export_png') or { panic(err) }
 	assert os.exists(path)
-	integration_assert_text(mut app, ui2.rect(0, 0, 320, 340), tr('grapher.png_saved'))
+	integration_assert_text(mut app, ui.rect(0, 0, 320, 340), tr('grapher.png_saved'))
 	if mut app is RemoteApp { app.key_input('\x0c') }
-	graph_page := app.build(ui2.rect(0, 0, 320, 340)) or { panic(err) }
+	graph_page := app.build(ui.rect(0, 0, 320, 340)) or { panic(err) }
 	assert integration_element_named(graph_page, 'grapher.expression') != none
 	assert integration_element_named(graph_page, 'grapher.png_path') == none
 	free_tree(graph_page)
-	tiny := app.build(ui2.rect(0, 0, 180, 96)) or { panic(err) }
+	tiny := app.build(ui.rect(0, 0, 180, 96)) or { panic(err) }
 	for child in tiny.children { integration_assert_frame_inside(child, 180, 96) }
 	assert integration_element_named(tiny, 'grapher.plot') != none
 	free_tree(tiny)
@@ -1592,14 +1760,14 @@ fn check_clock_duration_client(mut desktop Desktop) {
 	app.handle('clock.timer.duration') or { panic(err) }
 	storage_remote_field(mut app, 'clock.timer.duration.field', '24:00:01')
 	app.handle('clock.timer.duration.apply') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 400, 370), tr('clock.timer.duration.invalid'))
-	integration_assert_text(mut app, ui2.rect(0, 0, 400, 370), '00:05:00')
+	integration_assert_text(mut app, ui.rect(0, 0, 400, 370), tr('clock.timer.duration.invalid'))
+	integration_assert_text(mut app, ui.rect(0, 0, 400, 370), '00:05:00')
 	storage_remote_field(mut app, 'clock.timer.duration.field', '00:00:07')
 	if mut app is RemoteApp { app.key_input('\r') }
-	integration_assert_text(mut app, ui2.rect(0, 0, 400, 370), '00:00:07')
+	integration_assert_text(mut app, ui.rect(0, 0, 400, 370), '00:00:07')
 	app.handle('clock.timer.duration') or { panic(err) }
 	storage_remote_field(mut app, 'clock.timer.duration.field', '00:00:02\n')
-	integration_assert_text(mut app, ui2.rect(0, 0, 400, 370), '00:00:07')
+	integration_assert_text(mut app, ui.rect(0, 0, 400, 370), '00:00:07')
 	if mut app is RemoteApp { app.key_input('\x1b') }
 	app.handle('clock.timer.add') or { panic(err) }
 	app.handle('clock.timer.preset.1') or { panic(err) }
@@ -1607,22 +1775,22 @@ fn check_clock_duration_client(mut desktop Desktop) {
 	app.handle('clock.timer.select.0') or { panic(err) }
 	app.handle('clock.timer.duration') or { panic(err) }
 	storage_remote_field(mut app, 'clock.timer.duration.field', '00:00:01')
-	draft := app.build(ui2.rect(0, 0, 400, 370)) or { panic(err) }
+	draft := app.build(ui.rect(0, 0, 400, 370)) or { panic(err) }
 	assert !integration_tree_enabled(draft, 'clock.timer.toggle')
 	assert integration_tree_enabled(draft, 'clock.timer.duration.apply')
 	free_tree(draft)
 	app.handle('clock.timer.duration.apply') or { panic(err) }
 	app.handle('clock.timer.toggle') or { panic(err) }
-	running := app.build(ui2.rect(0, 0, 400, 370)) or { panic(err) }
+	running := app.build(ui.rect(0, 0, 400, 370)) or { panic(err) }
 	assert !integration_tree_enabled(running, 'clock.timer.duration')
 	free_tree(running)
 	app.handle('clock.timer.duration') or { panic(err) }
 	app.handle('clock.timer.select.1') or { panic(err) }
 	desktop_sleep_ms(1100)
 	if mut app is RemoteApp { app.last_poll_ms = 0; app.poll() }
-	integration_assert_text(mut app, ui2.rect(0, 0, 400, 370), tr('clock.timer.finished'))
+	integration_assert_text(mut app, ui.rect(0, 0, 400, 370), tr('clock.timer.finished'))
 	app.handle('clock.timer.select.1') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 400, 370), tr('clock.stop'))
+	integration_assert_text(mut app, ui.rect(0, 0, 400, 370), tr('clock.stop'))
 	println('IPC Clock exact duration validation, cancellation and independent expiry passed')
 }
 
@@ -1641,7 +1809,7 @@ fn check_grapher_png_client(home string, mut desktop Desktop) {
 	}
 	storage_remote_field(mut app, 'grapher.png_path', path)
 	app.handle('grapher.export_png') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 840, 636), tr('grapher.png_saved'))
+	integration_assert_text(mut app, ui.rect(0, 0, 840, 636), tr('grapher.png_saved'))
 	bytes := os.read_bytes(path) or { panic(err) }
 	defer { unsafe { bytes.free() } }
 	mut dimensions := [3]int{}
@@ -1661,7 +1829,7 @@ fn check_grapher_png_client(home string, mut desktop Desktop) {
 	}
 	assert curve_pixels > 100
 	if mut app is RemoteApp { app.key_input('\r') }
-	integration_assert_text(mut app, ui2.rect(0, 0, 840, 636), tr('grapher.png_exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 840, 636), tr('grapher.png_exists'))
 	preserved := os.read_bytes(path) or { panic(err) }
 	assert preserved == bytes
 	unsafe { preserved.free() }
@@ -1669,7 +1837,7 @@ fn check_grapher_png_client(home string, mut desktop Desktop) {
 	storage_remote_field(mut app, 'grapher.png_path', fresh)
 	app.handle('grapher.export_png') or { panic(err) }
 	assert !os.exists(fresh)
-	integration_assert_text(mut app, ui2.rect(0, 0, 840, 636), tr('grapher.expression_invalid'))
+	integration_assert_text(mut app, ui.rect(0, 0, 840, 636), tr('grapher.expression_invalid'))
 	println('IPC Grapher PNG pixels, gaps and destination protection passed')
 }
 
@@ -1684,22 +1852,22 @@ fn check_notes_history_client(mut desktop Desktop) {
 	app.handle('notes.save') or { panic(err) }
 	storage_remote_field(mut app, 'notes.body', 'Second complete paste Ж')
 	if mut app is RemoteApp { app.key_input('\x1a') }
-	integration_assert_text(mut app, ui2.rect(0, 0, 820, 576), 'First complete paste 日本語')
-	ready := app.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	integration_assert_text(mut app, ui.rect(0, 0, 820, 576), 'First complete paste 日本語')
+	ready := app.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert integration_tree_enabled(ready, 'notes.redo')
 	free_tree(ready)
 	app.handle('notes.save') or { panic(err) }
 	if mut app is RemoteApp { app.key_input('\x19') }
-	integration_assert_text(mut app, ui2.rect(0, 0, 820, 576), 'Second complete paste Ж')
+	integration_assert_text(mut app, ui.rect(0, 0, 820, 576), 'Second complete paste Ж')
 	app.handle('notes.undo') or { panic(err) }
 	if mut app is RemoteApp { app.paste_input('different complete paste') }
-	changed := app.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	changed := app.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert !integration_tree_enabled(changed, 'notes.redo')
 	free_tree(changed)
 	app.handle('notes.undo') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 820, 576), 'First complete paste 日本語')
+	integration_assert_text(mut app, ui.rect(0, 0, 820, 576), 'First complete paste 日本語')
 	app.handle('notes.new') or { panic(err) }
-	new_note := app.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	new_note := app.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert !integration_tree_enabled(new_note, 'notes.undo')
 	assert !integration_tree_enabled(new_note, 'notes.redo')
 	free_tree(new_note)
@@ -1720,28 +1888,28 @@ fn check_clock_named_timer_client(mut desktop Desktop) {
 	storage_remote_field(mut app, 'clock.timer.name', 'Work Ж')
 	app.handle('clock.timer.toggle') or { panic(err) }
 	app.handle('clock.timer.select.0') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 376), 'Tea 日本語')
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 376), tr('clock.stop'))
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 376), 'Tea 日本語')
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 376), tr('clock.stop'))
 	app.handle('clock.timer.toggle') or { panic(err) }
 	app.handle('clock.timer.less') or { panic(err) }
 	app.handle('clock.timer.toggle') or { panic(err) }
 	app.handle('clock.timer.select.1') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 376), 'Work Ж')
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 376), tr('clock.stop'))
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 376), 'Work Ж')
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 376), tr('clock.stop'))
 	desktop_sleep_ms(1100)
 	if mut app is RemoteApp { app.last_poll_ms = 0; app.poll() }
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 376), tr('clock.timer.finished'))
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 376), tr('clock.timer.finished'))
 	app.handle('clock.timer.select.1') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 376), tr('clock.stop'))
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 376), tr('clock.stop'))
 	app.handle('clock.timer.toggle') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 376), tr('clock.start'))
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 376), tr('clock.start'))
 	app.handle('clock.timer.add') or { panic(err) }
 	app.handle('clock.timer.add') or { panic(err) }
-	full := app.build(ui2.rect(0, 0, 560, 376)) or { panic(err) }
+	full := app.build(ui.rect(0, 0, 560, 376)) or { panic(err) }
 	assert !integration_tree_enabled(full, 'clock.timer.add')
 	free_tree(full)
 	app.handle('clock.timer.remove') or { panic(err) }
-	removed := app.build(ui2.rect(0, 0, 560, 376)) or { panic(err) }
+	removed := app.build(ui.rect(0, 0, 560, 376)) or { panic(err) }
 	assert integration_tree_enabled(removed, 'clock.timer.add')
 	free_tree(removed)
 	println('IPC Clock independent named timers, expiry and bounds passed')
@@ -1784,10 +1952,10 @@ fn check_preview_crop_recovery_client(home string, mut desktop Desktop, recovery
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
 	app.handle(open_action) or { panic(err) }
-	free_tree(app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) })
+	free_tree(app.build(ui.rect(0, 0, 800, 576)) or { panic(err) })
 	app.handle(preview_action_actual) or { panic(err) }
 	app.handle(preview_action_select) or { panic(err) }
-	layout := app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) }
+	layout := app.build(ui.rect(0, 0, 800, 576)) or { panic(err) }
 	viewport := integration_element_named(layout, preview_action_image) or { panic('missing Preview viewport') }
 	// The independent 4x3 image is centered at 100%. Resolve its origin from
 	// the real viewport so toolbar rows do not invalidate pointer coverage.
@@ -1801,11 +1969,11 @@ fn check_preview_crop_recovery_client(home string, mut desktop Desktop, recovery
 		app.pointer_event(.move, .no_button, 0, image_x + 2, image_y + 2, 800, 576)
 		app.pointer_event(.up, .left, 0, image_x + 2, image_y + 2, 800, 576)
 	}
-	selection := app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) }
+	selection := app.build(ui.rect(0, 0, 800, 576)) or { panic(err) }
 	assert integration_tree_enabled(selection, preview_action_crop)
 	free_tree(selection)
 	app.handle(preview_action_crop) or { panic(err) }
-	cropped := app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) }
+	cropped := app.build(ui.rect(0, 0, 800, 576)) or { panic(err) }
 	assert tree_contains_text(cropped, '2 × 2 px')
 	assert tree_contains_text(cropped, 'Image cropped.')
 	assert !integration_tree_enabled(cropped, preview_action_crop)
@@ -1823,11 +1991,11 @@ fn check_preview_crop_recovery_client(home string, mut desktop Desktop, recovery
 	expected := [u8(55), 77, 12, 255, 105, 77, 13, 255, 55, 147, 13, 255, 105, 147, 14, 255]!
 	for index, byte in expected { assert unsafe { pixels[index] } == byte }
 	if recovery {
-		ready := app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) }
+		ready := app.build(ui.rect(0, 0, 800, 576)) or { panic(err) }
 		assert integration_tree_enabled(ready, preview_action_undo_crop)
 		free_tree(ready)
 		if mut app is RemoteApp { app.key_input('\x1a') }
-		undone := app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) }
+		undone := app.build(ui.rect(0, 0, 800, 576)) or { panic(err) }
 		assert tree_contains_text(undone, '4 × 3 px')
 		assert tree_contains_text(undone, 'Crop undone. Redo restores it.')
 		assert integration_tree_enabled(undone, preview_action_redo_crop)
@@ -1837,7 +2005,7 @@ fn check_preview_crop_recovery_client(home string, mut desktop Desktop, recovery
 		app.handle(preview_action_export_png) or { panic(err) }
 		integration_assert_same_image_pixels(undo_path, path, 4, 3)
 		if mut app is RemoteApp { app.key_input('\x19') }
-		redone := app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) }
+		redone := app.build(ui.rect(0, 0, 800, 576)) or { panic(err) }
 		assert tree_contains_text(redone, '2 × 2 px')
 		assert tree_contains_text(redone, 'Crop restored. Export PNG to save.')
 		assert integration_tree_enabled(redone, preview_action_undo_crop)
@@ -1856,7 +2024,7 @@ fn check_preview_crop_recovery_client(home string, mut desktop Desktop, recovery
 		else { 'IPC Preview pointer selection, exact 2x2 crop, PNG and original bytes passed' })
 }
 
-fn integration_tree_element(element ui2.Element, id string) ?ui2.Element {
+fn integration_tree_element(element ui.Element, id string) ?ui.Element {
 	if element.id == id || element.action_id == id { return element }
 	for child in element.children {
 		if found := integration_tree_element(child, id) { return found }
@@ -1882,14 +2050,14 @@ fn check_hyperbolic_calculator_client(mut desktop Desktop) {
 		for index, action in actions {
 			app.handle('C') or { panic(err) }
 			if mut app is RemoteApp { app.paste_input(inputs[index]) }
-			controls := app.build(ui2.rect(0, 0, 540, 430)) or { panic(err) }
+			controls := app.build(ui.rect(0, 0, 540, 430)) or { panic(err) }
 			control := integration_tree_element(controls, action) or { panic('missing serialized hyperbolic control') }
 			assert control.kind == .button && control.text == tr(action)
 			assert control.frame.width >= 28 && control.frame.height >= 28
 			integration_assert_frame_inside(control, 540, 430)
 			app.handle(if control.action_id.len > 0 { control.action_id } else { control.id }) or { panic(err) }
 			free_tree(controls)
-			result := app.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+			result := app.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 			text := integration_tree_text(result, 'display') or { panic('missing hyperbolic result') }
 			assert math.abs(text.f64() - expected[index]) < 1e-14
 			assert !tree_contains_text(result, '[DEG]') && !tree_contains_text(result, '[RAD]')
@@ -1904,7 +2072,7 @@ fn check_hyperbolic_calculator_client(mut desktop Desktop) {
 		if mut app is RemoteApp { app.paste_input(['0', '1', '-1', '711']![index]) }
 		app.handle(action) or { panic(err) }
 		integration_calculator_display(mut app, tr('calculator.error'))
-		integration_assert_text(mut app, ui2.rect(0, 0, 620, 576), tr(if index < 3 {
+		integration_assert_text(mut app, ui.rect(0, 0, 620, 576), tr(if index < 3 {
 			'calculator.error.domain'
 		} else { 'calculator.error.nonfinite' }))
 		if mut app is RemoteApp { app.key_input('7') }
@@ -1914,7 +2082,7 @@ fn check_hyperbolic_calculator_client(mut desktop Desktop) {
 		app.handle('C') or { panic(err) }
 		if mut app is RemoteApp { app.paste_input('710') }
 		app.handle(action) or { panic(err) }
-		result := app.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+		result := app.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 		text := integration_tree_text(result, 'display') or { panic('missing large hyperbolic result') }
 		assert math.is_finite(text.f64()) && math.abs(text.f64() / 1.1169973830808557e308 - 1) < 1e-14
 		free_tree(result)
@@ -1948,7 +2116,7 @@ fn check_calendar_search_client(home string, mut desktop Desktop) {
 	defer { close_remote(mut app) }
 	query := '日本語 cafe ж'
 	if mut app is RemoteApp { assert app.keyboard && app.polling; app.key_input('\x06'); app.paste_input(query) }
-	results := app.build(ui2.rect(0, 0, 740, 520)) or { panic(err) }
+	results := app.build(ui.rect(0, 0, 740, 520)) or { panic(err) }
 	assert (integration_tree_text(results, 'calendar.search') or { panic('missing Calendar search') }) == query
 	assert tree_contains_text(results, '5 matching events')
 	for row, action in ['calendar.event.row.3', 'calendar.event.row.2',
@@ -1960,7 +2128,7 @@ fn check_calendar_search_client(home string, mut desktop Desktop) {
 	assert tree_contains_text(results, '2029-12-31') && tree_contains_text(results, '2031-03-04')
 	free_tree(results)
 	app.handle('calendar.event.row.0') or { panic(err) }
-	editor := app.build(ui2.rect(0, 0, 740, 520)) or { panic(err) }
+	editor := app.build(ui.rect(0, 0, 740, 520)) or { panic(err) }
 	date := date_long_text(2031, 3, 4, calendar_weekday(2031, 3, 4))
 	assert tree_contains_text(editor, date)
 	unsafe { date.free() }
@@ -1975,19 +2143,19 @@ fn check_calendar_search_client(home string, mut desktop Desktop) {
 	assert model.count == 6 && model.items[0].year == 2031 && model.items[0].month == 3 && model.items[0].day == 4
 	assert model.items[0].minutes == 600 && model.items[0].title == 'IPC 日本語 meeting late edited'
 	model.free_items()
-	saved := app.build(ui2.rect(0, 0, 740, 520)) or { panic(err) }
+	saved := app.build(ui.rect(0, 0, 740, 520)) or { panic(err) }
 	assert (integration_tree_text(saved, 'calendar.search') or { panic('lost Calendar search after save') }) == query
 	assert tree_contains_text(saved, 'IPC 日本語 meeting late edited')
 	free_tree(saved)
 	// One visible result makes actual paging observable over fragmented requests.
-	free_tree(app.build(ui2.rect(0, 0, 400, 210)) or { panic(err) })
+	free_tree(app.build(ui.rect(0, 0, 400, 210)) or { panic(err) })
 	if mut app is RemoteApp { app.key_input('\x1b'); app.key_input('['); app.key_input('6~') }
-	next := app.build(ui2.rect(0, 0, 400, 210)) or { panic(err) }
+	next := app.build(ui.rect(0, 0, 400, 210)) or { panic(err) }
 	assert (integration_tree_text(next, 'calendar.search') or { panic('missing paged query') }) == query
 	assert tree_has_id(next, 'calendar.event.row.2') && !tree_has_id(next, 'calendar.event.row.3')
 	free_tree(next)
 	if mut app is RemoteApp { app.key_input('\x1bO'); app.key_input('B') }
-	ss3 := app.build(ui2.rect(0, 0, 400, 210)) or { panic(err) }
+	ss3 := app.build(ui.rect(0, 0, 400, 210)) or { panic(err) }
 	assert (integration_tree_text(ss3, 'calendar.search') or { panic('missing SS3 query') }) == query
 	assert tree_has_id(ss3, 'calendar.event.row.1') && !tree_has_id(ss3, 'calendar.event.row.2')
 	free_tree(ss3)
@@ -1995,7 +2163,7 @@ fn check_calendar_search_client(home string, mut desktop Desktop) {
 	mut escaped := false
 	for _ in 0 .. 100 {
 		if mut app is RemoteApp { app.poll() }
-		tree := app.build(ui2.rect(0, 0, 740, 520)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 740, 520)) or { panic(err) }
 		escaped = !tree_has_id(tree, 'calendar.search.back') && tree_has_id(tree, calendar_action_today)
 		free_tree(tree)
 		if escaped { break }
@@ -2003,9 +2171,9 @@ fn check_calendar_search_client(home string, mut desktop Desktop) {
 	}
 	assert escaped
 	if mut app is RemoteApp { app.key_input('\x06'); app.paste_input('no-match-Ж😀-987654') }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), tr('calendar.search.empty'))
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), tr('calendar.search.empty'))
 	app.handle('calendar.search.clear') or { panic(err) }
-	month := app.build(ui2.rect(0, 0, 740, 520)) or { panic(err) }
+	month := app.build(ui.rect(0, 0, 740, 520)) or { panic(err) }
 	assert !tree_has_id(month, 'calendar.search.back') && tree_has_id(month, calendar_action_today)
 	free_tree(month)
 	println('IPC Calendar Unicode token search, chronological dates, saved editor navigation, fragmented paging and Escape passed')
@@ -2051,7 +2219,7 @@ fn check_disk_usage_capacity_client(home string, mut desktop Desktop) {
 	storage_remote_field(mut app, disk_usage_action_report_path, path)
 	app.handle(disk_usage_action_export) or { panic(err) }
 	saved_report := tr_fill('disk_usage.report.saved', path)
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 546), saved_report)
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 546), saved_report)
 	unsafe { saved_report.free() }
 	record := os.read_file(path) or { panic(err) }
 	defer { unsafe { record.free() } }
@@ -2063,7 +2231,7 @@ fn check_disk_usage_capacity_client(home string, mut desktop Desktop) {
 	available := integration_csv_counter(record, 'filesystem_available') or { panic('missing filesystem available') }
 	assert total == expected.total && total > 5 && used <= total && free == total - used && available <= free
 	app.handle(disk_usage_action_capacity) or { panic(err) }
-	for size in [ui2.rect(0, 0, 880, 546), ui2.rect(0, 0, 400, 250)]! {
+	for size in [ui.rect(0, 0, 880, 546), ui.rect(0, 0, 400, 250)]! {
 		capacity := app.build(size) or { panic(err) }
 		assert tree_has_id(capacity, disk_usage_action_inventory) && tree_has_id(capacity, disk_usage_action_capacity)
 		for key in ['disk_usage.capacity.total', 'disk_usage.capacity.used',
@@ -2079,11 +2247,11 @@ fn check_disk_usage_capacity_client(home string, mut desktop Desktop) {
 	storage_remote_field(mut app, disk_usage_action_root, missing)
 	app.handle(disk_usage_action_scan_path) or { panic(err) }
 	app.handle(disk_usage_action_capacity) or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 400, 250), tr('disk_usage.capacity.unavailable'))
+	integration_assert_text(mut app, ui.rect(0, 0, 400, 250), tr('disk_usage.capacity.unavailable'))
 	println('IPC Disk Usage filesystem cards and raw CSV snapshot distinct from five inventory bytes, unavailable root passed')
 }
 
-fn integration_grapher_chart_signature(element ui2.Element) ?u64 {
+fn integration_grapher_chart_signature(element ui.Element) ?u64 {
 	if element.id == 'grapher.chart' {
 		assert element.children.len > 100
 		mut signature := u64(1469598103934665603)
@@ -2111,27 +2279,27 @@ fn check_grapher_document_client(home string, mut desktop Desktop) {
 	for index, text in fields { storage_remote_field(mut app, grapher_field_actions[index], text) }
 	app.handle('grapher.plot') or { panic(err) }
 	storage_remote_field(mut app, 'grapher.document_path', path)
-	before := app.build(ui2.rect(0, 0, 840, 636)) or { panic(err) }
+	before := app.build(ui.rect(0, 0, 840, 636)) or { panic(err) }
 	assert tree_has_id(before, 'grapher.document_save_as') && tree_has_id(before, 'grapher.document_open')
 	signature := integration_grapher_chart_signature(before) or { panic('missing serialized chart') }
 	free_tree(before)
 	app.handle('grapher.document_save_as') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 840, 636), 'Graph document saved.')
+	integration_assert_text(mut app, ui.rect(0, 0, 840, 636), 'Graph document saved.')
 	expected := 'VINIX-GRAPH 1\nexpression=sin(x)+x/2\nxmin=-3\nxmax=3\nymin=-4\nymax=4\n'
 	integration_assert_file(path, expected)
 	app.handle('grapher.document_save_as') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 840, 636), 'This path already exists.')
+	integration_assert_text(mut app, ui.rect(0, 0, 840, 636), 'This path already exists.')
 	integration_assert_file(path, expected)
 	for index, text in ['x*x', '-2', '2', '-1', '5']! {
 		storage_remote_field(mut app, grapher_field_actions[index], text)
 	}
 	app.handle('grapher.plot') or { panic(err) }
-	changed := app.build(ui2.rect(0, 0, 840, 636)) or { panic(err) }
+	changed := app.build(ui.rect(0, 0, 840, 636)) or { panic(err) }
 	changed_signature := integration_grapher_chart_signature(changed) or { panic('missing changed chart') }
 	assert changed_signature != signature
 	free_tree(changed)
 	app.handle('grapher.document_open') or { panic(err) }
-	opened := app.build(ui2.rect(0, 0, 840, 636)) or { panic(err) }
+	opened := app.build(ui.rect(0, 0, 840, 636)) or { panic(err) }
 	for index, text in fields {
 		assert (integration_tree_text(opened, grapher_field_actions[index]) or { panic('missing graph field') }) == text
 	}
@@ -2175,20 +2343,20 @@ fn check_archive_selection_client(home string, mut desktop Desktop) {
 	defer { close_remote(mut app) }
 	storage_remote_field(mut app, 'archive.path', path)
 	app.handle('archive.browse') or { panic(err) }
-	storage_remote_wait(mut app, ui2.rect(0, 0, 800, 656), 'Archive validated.')
+	storage_remote_wait(mut app, ui.rect(0, 0, 800, 656), 'Archive validated.')
 	storage_remote_field(mut app, 'archive.destination', destination)
 	app.handle('archive.extract_selected') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 800, 656), 'Select at least one entry')
+	integration_assert_text(mut app, ui.rect(0, 0, 800, 656), 'Select at least one entry')
 	assert !os.exists(destination)
 	app.handle('archive.row.0') or { panic(err) }
-	selected := app.build(ui2.rect(0, 0, 800, 656)) or { panic(err) }
+	selected := app.build(ui.rect(0, 0, 800, 656)) or { panic(err) }
 	assert (integration_tree_text(selected, 'archive.row.0') or { panic('missing folder toggle') }) == '[x]'
 	assert (integration_tree_text(selected, 'archive.row.1') or { panic('missing member toggle') }) == '[x]'
 	assert (integration_tree_text(selected, 'archive.row.4') or { panic('missing sibling toggle') }) == '[ ]'
 	assert tree_contains_text(selected, 'documents/日本語.txt')
 	free_tree(selected)
 	app.handle('archive.extract_selected') or { panic(err) }
-	storage_remote_wait(mut app, ui2.rect(0, 0, 800, 656), 'Archive extracted.')
+	storage_remote_wait(mut app, ui.rect(0, 0, 800, 656), 'Archive extracted.')
 	integration_assert_file(member, 'selected 😀\n')
 	integration_assert_file(empty_member, '')
 	assert !os.exists(omitted)
@@ -2202,21 +2370,21 @@ fn check_system_information_search_client(home string, mut desktop Desktop) {
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
-	free_tree(app.build(ui2.rect(0, 0, 780, 516)) or { panic(err) })
+	free_tree(app.build(ui.rect(0, 0, 780, 516)) or { panic(err) })
 	if mut app is RemoteApp { app.key_input('\x06'); app.paste_input('kernel') }
-	matching := app.build(ui2.rect(0, 0, 780, 516)) or { panic(err) }
+	matching := app.build(ui.rect(0, 0, 780, 516)) or { panic(err) }
 	assert (integration_tree_text(matching, 'system_information.search') or { panic('missing report search') }) == 'kernel'
 	assert tree_contains_text(matching, 'Kernel') && !tree_has_id(matching, 'system_information.search.empty')
 	free_tree(matching)
 	query := 'vinix-no-such-report-Ж😀-987654'
 	if mut app is RemoteApp { app.key_input('\x06'); app.paste_input(query) }
-	empty := app.build(ui2.rect(0, 0, 780, 516)) or { panic(err) }
+	empty := app.build(ui.rect(0, 0, 780, 516)) or { panic(err) }
 	assert (integration_tree_text(empty, 'system_information.search') or { panic('missing report search') }) == query
 	assert tree_has_id(empty, 'system_information.search.empty')
 	free_tree(empty)
 	storage_remote_field(mut app, 'system_information.path', path)
 	app.handle('system_information.export') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 780, 516), 'Report saved')
+	integration_assert_text(mut app, ui.rect(0, 0, 780, 516), 'Report saved')
 	report := os.read_file(path) or { panic(err) }
 	defer { unsafe { report.free() } }
 	for section in ['\nOverview\n', '\nHardware\n', '\nStorage\n', '\nInstalled packages\n']! {
@@ -2233,7 +2401,7 @@ fn check_system_information_search_client(home string, mut desktop Desktop) {
 		app.key_input('\x1bO')
 		app.key_input('A')
 	}
-	navigated := app.build(ui2.rect(0, 0, 780, 516)) or { panic(err) }
+	navigated := app.build(ui.rect(0, 0, 780, 516)) or { panic(err) }
 	assert (integration_tree_text(navigated, 'system_information.search') or { panic('missing navigated search') }) == query
 	assert tree_has_id(navigated, 'system_information.search.empty')
 	free_tree(navigated)
@@ -2244,7 +2412,7 @@ fn check_system_information_search_client(home string, mut desktop Desktop) {
 	mut escaped := false
 	for _ in 0 .. 100 {
 		if mut app is RemoteApp { app.poll() }
-		tree := app.build(ui2.rect(0, 0, 780, 516)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 780, 516)) or { panic(err) }
 		escaped = (integration_tree_text(tree, 'system_information.search') or { panic('missing Escape search') }) == ''
 		free_tree(tree)
 		if escaped { break }
@@ -2253,7 +2421,7 @@ fn check_system_information_search_client(home string, mut desktop Desktop) {
 	assert escaped
 	if mut app is RemoteApp { app.key_input('\x06'); app.paste_input('kernel') }
 	app.handle('system_information.search.clear') or { panic(err) }
-	cleared := app.build(ui2.rect(0, 0, 780, 516)) or { panic(err) }
+	cleared := app.build(ui.rect(0, 0, 780, 516)) or { panic(err) }
 	assert (integration_tree_text(cleared, 'system_information.search') or { panic('missing cleared search') }) == ''
 	assert !tree_has_id(cleared, 'system_information.search.empty')
 	free_tree(cleared)
@@ -2305,7 +2473,7 @@ fn check_preview_orientation_client(home string, mut desktop Desktop) {
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
 	app.handle(open_action) or { panic(err) }
-	free_tree(app.build(ui2.rect(0, 0, 800, 576)) or { panic(err) })
+	free_tree(app.build(ui.rect(0, 0, 800, 576)) or { panic(err) })
 	storage_remote_field(mut app, preview_action_export_path, export_path)
 	app.handle(preview_action_export_png) or { panic(err) }
 	integration_assert_image_size(export_path, 3, 2)
@@ -2330,7 +2498,7 @@ fn check_terminal_copy_client(mut desktop Desktop) {
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
-	free_tree(app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) })
+	free_tree(app.build(ui.rect(0, 0, 560, 316)) or { panic(err) })
 	expected := 'vinix-copy-日本語'
 	if mut app is RemoteApp {
 		assert app.clipboard_copy && app.pointer && app.keyboard
@@ -2341,7 +2509,7 @@ fn check_terminal_copy_client(mut desktop Desktop) {
 	mut y := 0
 	for _ in 0 .. 50 {
 		if mut app is RemoteApp { app.poll() }
-		tree := app.build(ui2.rect(0, 0, 560, 316)) or { panic(err) }
+		tree := app.build(ui.rect(0, 0, 560, 316)) or { panic(err) }
 		for child in tree.children {
 			at := child.text.index(expected) or { continue }
 			x = terminal_padding + integration_terminal_cells(child.text, at) * terminal_column_width
@@ -2363,17 +2531,17 @@ fn check_terminal_copy_client(mut desktop Desktop) {
 	}
 	app.handle('term.selection.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, expected)
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 316), tr('clipboard.copy.copied'))
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 316), tr('clipboard.copy.copied'))
 	assert desktop.clipboard.set_local_text('Cmd-C must replace this text')
 	if mut app is RemoteApp { app.key_input('\x1b[99;9u') }
 	integration_assert_clipboard(&desktop, expected)
-	integration_assert_text(mut app, ui2.rect(0, 0, 560, 316), tr('clipboard.copy.copied'))
+	integration_assert_text(mut app, ui.rect(0, 0, 560, 316), tr('clipboard.copy.copied'))
 	if mut app is RemoteApp { app.key_input('\x03') }
 	integration_assert_clipboard(&desktop, expected)
 	println('IPC Terminal UTF-8 pointer selection, Copy, Cmd-C and Ctrl-C passed')
 }
 
-fn integration_programmer_readout(element ui2.Element, row int) ?string {
+fn integration_programmer_readout(element ui.Element, row int) ?string {
 	if row >= 0 && row < 4 && element.id == ['calculator.programmer.readout.dec',
 		'calculator.programmer.readout.hex', 'calculator.programmer.readout.oct',
 		'calculator.programmer.readout.bin']![row] {
@@ -2386,7 +2554,7 @@ fn integration_programmer_readout(element ui2.Element, row int) ?string {
 }
 
 fn integration_assert_integer(mut app NativeApp, expected [4]string) {
-	tree := app.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 	defer { free_tree(tree) }
 	assert tree_has_id(tree, 'calculator.programmer.equals')
 	for row, text in expected {
@@ -2414,7 +2582,7 @@ fn check_programmer_calculator_client(mut desktop Desktop) {
 		app.handle('calculator.copy') or { panic(err) }
 		integration_assert_clipboard(&desktop, ['18446744073709551615', 'FFFFFFFFFFFFFFFF',
 			'1777777777777777777777', '1111111111111111111111111111111111111111111111111111111111111111']![index])
-		integration_assert_text(mut app, ui2.rect(0, 0, 620, 576), tr('clipboard.copy.copied'))
+		integration_assert_text(mut app, ui.rect(0, 0, 620, 576), tr('clipboard.copy.copied'))
 	}
 	app.handle('calculator.programmer.base.dec') or { panic(err) }
 	if mut app is RemoteApp { app.key_input('+1=') }
@@ -2431,11 +2599,11 @@ fn check_programmer_calculator_client(mut desktop Desktop) {
 		app.paste_input('64')
 		app.key_input('=')
 	}
-	integration_assert_text(mut app, ui2.rect(0, 0, 620, 576), tr('calculator.programmer.error.shift'))
+	integration_assert_text(mut app, ui.rect(0, 0, 620, 576), tr('calculator.programmer.error.shift'))
 	integration_assert_integer(mut app, ['64', '40', '100', '1000000']!)
 	app.handle('calculator.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, '1111111111111111111111111111111111111111111111111111111111111111')
-	integration_assert_text(mut app, ui2.rect(0, 0, 620, 576), tr('clipboard.copy.empty'))
+	integration_assert_text(mut app, ui.rect(0, 0, 620, 576), tr('clipboard.copy.empty'))
 	app.handle('calculator.programmer.clear') or { panic(err) }
 	app.handle('calculator.programmer.base.hex') or { panic(err) }
 	if mut app is RemoteApp {
@@ -2445,7 +2613,7 @@ fn check_programmer_calculator_client(mut desktop Desktop) {
 	}
 	integration_assert_integer(mut app, ['10', 'A', '12', '1010']!)
 	if mut app is RemoteApp { app.paste_input('0x10000000000000000') }
-	integration_assert_text(mut app, ui2.rect(0, 0, 620, 576), tr('calculator.programmer.error.range'))
+	integration_assert_text(mut app, ui.rect(0, 0, 620, 576), tr('calculator.programmer.error.range'))
 	integration_assert_integer(mut app, ['10', 'A', '12', '1010']!)
 	if mut app is RemoteApp { app.key_input('\x10=') }
 	integration_calculator_display(mut app, '5')
@@ -2501,7 +2669,7 @@ fn check_editor_selection_client(home string) {
 		app.key_input('\x01\x03')
 	}
 	integration_assert_clipboard(&desktop, document)
-	selected := app.build(ui2.rect(0, 0, 700, 500)) or { panic(err) }
+	selected := app.build(ui.rect(0, 0, 700, 500)) or { panic(err) }
 	assert tree_has_id(selected, 'editor.selection.highlight')
 	free_tree(selected)
 	if mut app is RemoteApp { app.key_input('\x18') }
@@ -2526,7 +2694,7 @@ fn check_editor_selection_client(home string) {
 	app.handle(editor_action_save) or { panic(err) }
 	integration_assert_file(path, document)
 	// Build first to establish the child's viewport before pointer packets.
-	viewport := app.build(ui2.rect(0, 0, 700, 500)) or { panic(err) }
+	viewport := app.build(ui.rect(0, 0, 700, 500)) or { panic(err) }
 	free_tree(viewport)
 	if mut app is RemoteApp {
 		app.pointer_event(.down, .left, 0, 18, 90, 700, 500)
@@ -2543,7 +2711,7 @@ fn check_editor_selection_client(home string) {
 		app.key_input('\x03')
 	}
 	integration_assert_clipboard(&desktop, 'й😀\nse')
-	dragged := app.build(ui2.rect(0, 0, 700, 500)) or { panic(err) }
+	dragged := app.build(ui.rect(0, 0, 700, 500)) or { panic(err) }
 	assert tree_has_id(dragged, 'editor.selection.highlight')
 	free_tree(dragged)
 	if mut app is RemoteApp { app.paste_input('Z') }
@@ -2583,7 +2751,7 @@ fn check_editor_selection_client(home string) {
 		assert !clock.handle_native_operation(editor_bytes_text(request))
 	}
 	integration_assert_clipboard(&desktop, 'calc\n\x1b\x7f\t日本語')
-	free_tree(clock.build(ui2.rect(0, 0, 540, 420)) or { panic(err) })
+	free_tree(clock.build(ui.rect(0, 0, 540, 420)) or { panic(err) })
 	println('IPC Editor selection, clipboard acknowledgement, pointer and paste passed')
 }
 
@@ -2592,29 +2760,41 @@ fn check_settings_search_client(mut desktop Desktop) {
 	mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut app) }
+	size := ui.rect(0, 0, 760, 576)
+	last := settings_category_actions[settings_categories.index(.gestures)]
+	initial := app.build(size) or { panic(err) }
+	assert !tree_has_id(initial, last)
+	assert integration_tree_has_image(initial, SettingsCategory.appearance.icon())
+	free_tree(initial)
 	if mut app is RemoteApp {
-		assert app.pid > 0 && app.keyboard && app.polling
+		assert app.pid > 0 && app.keyboard && app.polling && app.pointer
+		app.pointer_event(.scroll, .no_button, -100, 30, 80, 760, 576)
+	}
+	scrolled := app.build(size) or { panic(err) }
+	assert tree_has_id(scrolled, last) && tree_has_id(scrolled, 'settings.search.field')
+	free_tree(scrolled)
+	if mut app is RemoteApp {
 		app.key_input('\x06window buttons')
 	}
-	results := app.build(ui2.rect(0, 0, 760, 576)) or { panic(err) }
+	results := app.build(ui.rect(0, 0, 760, 576)) or { panic(err) }
 	assert tree_has_id(results, 'settings.search.result.0') && !tree_has_id(results, 'settings.search.result.1')
 	free_tree(results)
 	if mut app is RemoteApp {
 		app.key_input('\x1b')
 		app.key_input('[B\r')
 	}
-	appearance := app.build(ui2.rect(0, 0, 760, 576)) or { panic(err) }
+	appearance := app.build(ui.rect(0, 0, 760, 576)) or { panic(err) }
 	assert tree_has_id(appearance, 'settings.side.0') && !tree_has_id(appearance, 'settings.search.result.0')
 	free_tree(appearance)
 	if mut app is RemoteApp {
 		app.key_input('\x06')
 		app.paste_input('brightness')
 	}
-	display_results := app.build(ui2.rect(0, 0, 760, 576)) or { panic(err) }
+	display_results := app.build(ui.rect(0, 0, 760, 576)) or { panic(err) }
 	assert tree_has_id(display_results, 'settings.search.result.0')
 	free_tree(display_results)
 	app.handle('settings.search.result.0') or { panic(err) }
-	display := app.build(ui2.rect(0, 0, 760, 576)) or { panic(err) }
+	display := app.build(ui.rect(0, 0, 760, 576)) or { panic(err) }
 	assert tree_has_id(display, settings_scale_100_action) && !tree_has_id(display, 'settings.search.result.0')
 	free_tree(display)
 	if mut app is RemoteApp {
@@ -2622,13 +2802,55 @@ fn check_settings_search_client(mut desktop Desktop) {
 		app.paste_input('keyboard french')
 		app.key_input('\r')
 	}
-	keyboard := app.build(ui2.rect(0, 0, 760, 576)) or { panic(err) }
+	keyboard := app.build(ui.rect(0, 0, 760, 576)) or { panic(err) }
 	assert tree_has_id(keyboard, 'settings.keyboard.enable.3')
 	free_tree(keyboard)
-	println('IPC Settings search and keyboard pane navigation passed')
+	println('IPC Settings sidebar scrolling, search and keyboard pane navigation passed')
 }
 
-fn integration_tree_background(element ui2.Element, id string) ?u32 {
+fn check_settings_battery_history_client(mut desktop Desktop) {
+	factory := app_factory_named('vinix-settings') or { panic('Settings is not registered') }
+	previous_cache := desktop_battery_cache
+	defer { desktop_battery_cache = previous_cache }
+	start := desktop_monotonic_ms() / 2
+	desktop_battery_cache = BatteryCache{}
+	desktop_battery_cache.store(start, BatteryReading{ percent: 80, source: .device })
+	for _ in 0 .. 2 {
+		mut app := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
+			app_response_timeout_ms) or { panic(err) }
+		defer { close_remote(mut app) }
+		app.handle(settings_category_actions[settings_categories.index(.battery)]) or { panic(err) }
+		desktop_battery_cache.store(desktop_monotonic_ms(), BatteryReading{
+			percent: 68
+			source: .supply
+			status: .discharging
+			to_empty_s: 7200
+		})
+		tree := app.build(ui.rect(0, 0, 760, 576)) or { panic(err) }
+		defer { free_tree(tree) }
+		assert integration_tree_text(tree, 'settings.battery.percent') or { '' } == '68%'
+		assert integration_tree_text(tree, 'settings.battery.estimate') or { '' } == 'About 2 hours'
+		assert tree_has_id(tree, 'settings.battery.graph.current')
+		graph := integration_tree_element(tree, 'settings.battery.graph') or { panic('missing graph') }
+		assert graph.children.any(it.box.bg == battery_level && it.frame.height == 2
+			&& it.frame.y == battery_graph_y(80, int(graph.frame.height)))
+	}
+	println('IPC Settings renders session battery history on open and reopen')
+}
+
+fn integration_tree_has_image(element ui.Element, path string) bool {
+	if element.kind == .image && element.image_path == path {
+		return true
+	}
+	for child in element.children {
+		if integration_tree_has_image(child, path) {
+			return true
+		}
+	}
+	return false
+}
+
+fn integration_tree_background(element ui.Element, id string) ?u32 {
 	if element.id == id { return element.box.bg }
 	for child in element.children {
 		if color := integration_tree_background(child, id) { return color }
@@ -2662,16 +2884,16 @@ fn check_activity_view_client(home string, mut desktop Desktop) {
 	mut reopened := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut reopened) }
-	resources := reopened.build(ui2.rect(0, 0, 900, 600)) or { panic(err) }
+	resources := reopened.build(ui.rect(0, 0, 900, 600)) or { panic(err) }
 	assert tree_has_id(resources, 'activity.resources')
 	network_color := integration_tree_background(resources, 'activity.resources.network') or { panic('missing Network tab') }
 	assert network_color == app_accent
 	free_tree(resources)
 	reopened.handle('activity.view.processes') or { panic(err) }
-	processes := reopened.build(ui2.rect(0, 0, 900, 600)) or { panic(err) }
+	processes := reopened.build(ui.rect(0, 0, 900, 600)) or { panic(err) }
 	assert tree_has_id(processes, 'activity.sort.ppid')
 	tree_color := integration_tree_background(processes, 'activity.tree') or { panic('missing hierarchy control') }
-	assert tree_color == files_sidebar_selected
+	assert tree_color == control_chosen_face
 	free_tree(processes)
 	println('IPC Activity saved view and reopen passed')
 }
@@ -2714,25 +2936,25 @@ fn check_dictionary_workflow_client(home string, mut desktop Desktop) {
 	defer { close_remote(mut app) }
 	storage_remote_field(mut app, 'dictionary.path', path)
 	app.handle('dictionary.load') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), 'IPC electronic machine 日本語.')
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), 'IPC electronic machine 日本語.')
 	storage_remote_field(mut app, 'dictionary.query', '  COMPUTER  ')
 	app.handle('dictionary.lookup') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), tr('dictionary.ready'))
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), tr('dictionary.ready'))
 	storage_remote_field(mut app, 'dictionary.query', 'comp')
-	prefix := app.build(ui2.rect(0, 0, 880, 620)) or { panic(err) }
+	prefix := app.build(ui.rect(0, 0, 880, 620)) or { panic(err) }
 	assert tree_has_id(prefix, 'dictionary.result.0') && tree_has_id(prefix, 'dictionary.result.1')
 	assert !tree_has_id(prefix, 'dictionary.result.2')
 	free_tree(prefix)
 	app.handle('dictionary.result.1') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), 'IPC computing definition.')
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), 'IPC computing definition.')
 	storage_remote_field(mut app, 'dictionary.query', 'DATA_structure')
 	app.handle('dictionary.lookup') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), 'IPC organized collection.')
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), 'IPC organized collection.')
 	app.handle('dictionary.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, 'data structure\n\nIPC organized collection.')
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), tr('clipboard.copy.copied'))
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), tr('clipboard.copy.copied'))
 	app.handle('dictionary.back') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), 'IPC computing definition.')
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), 'IPC computing definition.')
 	if mut app is RemoteApp { app.key_input('\x03') }
 	integration_assert_clipboard(&desktop, 'computing\n\nIPC computing definition.')
 	app.handle('dictionary.forward') or { panic(err) }
@@ -2740,12 +2962,12 @@ fn check_dictionary_workflow_client(home string, mut desktop Desktop) {
 	app.handle('dictionary.export') or { panic(err) }
 	integration_assert_file(export_path, 'data structure\n\nIPC organized collection.')
 	app.handle('dictionary.export') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), tr('dictionary.export_exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), tr('dictionary.export_exists'))
 	integration_assert_file(export_path, 'data structure\n\nIPC organized collection.')
 	storage_remote_field(mut app, 'dictionary.path', bad_path)
 	app.handle('dictionary.load') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), tr('dictionary.unavailable'))
-	integration_assert_text(mut app, ui2.rect(0, 0, 880, 620), 'IPC organized collection.')
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), tr('dictionary.unavailable'))
+	integration_assert_text(mut app, ui.rect(0, 0, 880, 620), 'IPC organized collection.')
 	println('IPC Dictionary lookup and exclusive export passed')
 }
 
@@ -2783,7 +3005,7 @@ fn check_calendar_interchange_client(home string, mut desktop Desktop) {
 	app.handle('calendar.ics.open') or { panic(err) }
 	storage_remote_field(mut app, 'calendar.ics.import_path', input)
 	app.handle('calendar.ics.import') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), tr('calendar.ics.imported'))
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), tr('calendar.ics.imported'))
 	stored := os.read_file(store) or { panic(err) }
 	defer { unsafe { stored.free() } }
 	assert stored.contains('IPC all-day 日本語') && stored.contains('IPC local meeting')
@@ -2795,11 +3017,11 @@ fn check_calendar_interchange_client(home string, mut desktop Desktop) {
 	assert exported.contains('DTSTART:20261005T143000\r\n')
 	assert exported.contains('SUMMARY:IPC all-day 日本語\r\n') && exported.contains('LOCATION:Room\\, A\r\n')
 	app.handle('calendar.ics.export') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), tr('calendar.ics.export_exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), tr('calendar.ics.export_exists'))
 	integration_assert_file(export_path, exported)
 	storage_remote_field(mut app, 'calendar.ics.import_path', unsupported)
 	app.handle('calendar.ics.import') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), tr('calendar.ics.unsupported'))
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), tr('calendar.ics.unsupported'))
 	integration_assert_file(store, stored)
 	storage_remote_field(mut app, 'calendar.ics.export_path', preserved_export)
 	app.handle('calendar.ics.export') or { panic(err) }
@@ -2841,11 +3063,11 @@ fn check_editor_workflow_client(home string, mut desktop Desktop) {
 	assert session.windows.len == 1 && session.focus == 9200
 	session.end_session(.keep_running)
 	assert session.running && session.windows.len == 1 && C.kill(pid, 0) == 0
-	integration_assert_text(mut app, ui2.rect(0, 0, 700, 500), 'IPC unsaved 日本語')
+	integration_assert_text(mut app, ui.rect(0, 0, 700, 500), 'IPC unsaved 日本語')
 	app.handle(editor_action_guard_save) or { panic(err) }
 	storage_remote_field(mut app, editor_action_save_as_path, existing)
 	app.handle(editor_action_save_as_create) or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 700, 500), tr('editor.workflow.exists'))
+	integration_assert_text(mut app, ui.rect(0, 0, 700, 500), tr('editor.workflow.exists'))
 	integration_assert_file(existing, 'preserved existing file')
 	assert !native_app_prepare_close(mut app)
 	storage_remote_field(mut app, editor_action_save_as_path, saved)
@@ -2858,8 +3080,8 @@ fn check_editor_workflow_client(home string, mut desktop Desktop) {
 	app.handle(editor_action_open) or { panic(err) }
 	app.handle(editor_action_discard) or { panic(err) }
 	app.handle(editor_action_confirm_discard) or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 700, 500), 'Retained after failed Open')
-	integration_assert_text(mut app, ui2.rect(0, 0, 700, 500), tr('editor.status.cannot_open'))
+	integration_assert_text(mut app, ui.rect(0, 0, 700, 500), 'Retained after failed Open')
+	integration_assert_text(mut app, ui.rect(0, 0, 700, 500), tr('editor.status.cannot_open'))
 	assert !os.exists(missing)
 	app.handle(editor_action_save) or { panic(err) }
 	integration_assert_file(saved, 'IPC unsaved 日本語\nRetained after failed Open')
@@ -2870,7 +3092,7 @@ fn check_editor_workflow_client(home string, mut desktop Desktop) {
 	app.handle(editor_action_confirm_discard) or { panic(err) }
 	assert !native_app_prepare_close(mut app)
 	app.handle(editor_action_discard) or { panic(err) }
-	confirmation := app.build(ui2.rect(0, 0, 700, 500)) or { panic(err) }
+	confirmation := app.build(ui.rect(0, 0, 700, 500)) or { panic(err) }
 	assert tree_has_id(confirmation, editor_action_confirm_discard)
 	free_tree(confirmation)
 	app.handle(editor_action_confirm_discard) or { panic(err) }
@@ -2896,11 +3118,11 @@ fn check_files_trash_client(home string, mut desktop Desktop) {
 	app.handle(file_context_delete) or { panic(err) }
 	assert !os.exists(path)
 	app.handle('files.trash.open') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), 'Trash café 日本語.txt')
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), 'Trash café 日本語.txt')
 	app.handle('files.trash.row.0') or { panic(err) }
 	os.write_file(path, 'IPC replacement must survive') or { panic(err) }
 	app.handle('files.trash.restore') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), tr('files.trash.conflict'))
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), tr('files.trash.conflict'))
 	integration_assert_file(path, 'IPC replacement must survive')
 	os.rm(path) or { panic(err) }
 	app.handle('files.trash.restore') or { panic(err) }
@@ -2911,23 +3133,23 @@ fn check_files_trash_client(home string, mut desktop Desktop) {
 	assert !os.exists(path)
 	app.handle('files.trash.open') or { panic(err) }
 	app.handle('files.trash.confirm') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), 'Trash café 日本語.txt')
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), 'Trash café 日本語.txt')
 	app.handle('files.trash.empty') or { panic(err) }
-	armed := app.build(ui2.rect(0, 0, 740, 520)) or { panic(err) }
+	armed := app.build(ui.rect(0, 0, 740, 520)) or { panic(err) }
 	assert tree_has_id(armed, 'files.trash.confirm') && tree_has_id(armed, 'files.trash.cancel')
 	free_tree(armed)
 	app.handle('files.trash.cancel') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), 'Trash café 日本語.txt')
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), 'Trash café 日本語.txt')
 	app.handle('files.trash.empty') or { panic(err) }
 	app.handle('files.trash.confirm') or { panic(err) }
-	integration_assert_text(mut app, ui2.rect(0, 0, 740, 520), tr('files.trash.empty_list'))
+	integration_assert_text(mut app, ui.rect(0, 0, 740, 520), tr('files.trash.empty_list'))
 	assert !os.exists(path)
 	close_remote(mut app)
 	mut reopened := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut reopened) }
 	reopened.handle('files.trash.open') or { panic(err) }
-	integration_assert_text(mut reopened, ui2.rect(0, 0, 740, 520), tr('files.trash.empty_list'))
+	integration_assert_text(mut reopened, ui.rect(0, 0, 740, 520), tr('files.trash.empty_list'))
 	println('IPC Files Trash restore and guarded empty passed')
 }
 
@@ -2950,7 +3172,7 @@ fn check_new_utility_clients(mut desktop Desktop) {
 	preview.handle(preview_action_export_path) or { panic(err) }
 	if mut preview is RemoteApp { preview.paste_input(image_export) }
 	preview.handle(preview_action_export_png) or { panic(err) }
-	preview_tree := preview.build(ui2.rect(0, 0, 800, 576)) or { panic(err) }
+	preview_tree := preview.build(ui.rect(0, 0, 800, 576)) or { panic(err) }
 	assert tree_has_id(preview_tree, preview_action_image)
 	assert tree_contains_text(preview_tree, 'PNG image exported.')
 	free_tree(preview_tree)
@@ -2979,7 +3201,7 @@ fn check_new_utility_clients(mut desktop Desktop) {
 		console.paste_input(log_export)
 	}
 	console.handle('console.export') or { panic(err) }
-	console_tree := console.build(ui2.rect(0, 0, 800, 536)) or { panic(err) }
+	console_tree := console.build(ui.rect(0, 0, 800, 536)) or { panic(err) }
 	assert tree_contains_text(console_tree, 'alpha ready')
 	assert !tree_contains_text(console_tree, 'beta warning')
 	free_tree(console_tree)
@@ -2996,7 +3218,7 @@ fn check_new_utility_clients(mut desktop Desktop) {
 	info.handle('system_information.path') or { panic(err) }
 	if mut info is RemoteApp { info.paste_input(report_path) }
 	info.handle('system_information.export') or { panic(err) }
-	info_tree := info.build(ui2.rect(0, 0, 780, 516)) or { panic(err) }
+	info_tree := info.build(ui.rect(0, 0, 780, 516)) or { panic(err) }
 	assert tree_has_id(info_tree, 'system_information.refresh')
 	assert tree_contains_text(info_tree, 'Report saved'), 'System Information export: ${tree_text_dump(info_tree)}'
 	free_tree(info_tree)
@@ -3018,7 +3240,7 @@ fn storage_remote_field(mut app NativeApp, action string, text string) {
 	}
 }
 
-fn storage_remote_wait(mut app NativeApp, size ui2.Rect, text string) {
+fn storage_remote_wait(mut app NativeApp, size ui.Rect, text string) {
 	for _ in 0 .. 500 {
 		if mut app is RemoteApp { app.poll() }
 		tree := app.build(size) or { panic(err) }
@@ -3072,13 +3294,13 @@ fn check_storage_utility_clients(mut desktop Desktop) {
 	}
 	archive.handle('archive.create') or { panic(err) }
 	if mut archive is RemoteApp { assert !archive.poll_sampled }
-	storage_remote_wait(mut archive, ui2.rect(0, 0, 800, 656), 'TAR created.')
+	storage_remote_wait(mut archive, ui.rect(0, 0, 800, 656), 'TAR created.')
 	storage_remote_field(mut archive, 'archive.path', archive_path)
 	archive.handle('archive.browse') or { panic(err) }
-	storage_remote_wait(mut archive, ui2.rect(0, 0, 800, 656), 'Archive validated.')
+	storage_remote_wait(mut archive, ui.rect(0, 0, 800, 656), 'Archive validated.')
 	storage_remote_field(mut archive, 'archive.destination', extracted)
 	archive.handle('archive.extract') or { panic(err) }
-	storage_remote_wait(mut archive, ui2.rect(0, 0, 800, 656), 'Archive extracted.')
+	storage_remote_wait(mut archive, ui.rect(0, 0, 800, 656), 'Archive extracted.')
 	close_remote(mut archive)
 	extracted_text := os.read_file(extracted_note) or { panic(err) }
 	assert extracted_text == 'Native storage workflow 日本語\n'
@@ -3090,7 +3312,7 @@ fn check_storage_utility_clients(mut desktop Desktop) {
 	storage_remote_field(mut backup, 'backup.source', source)
 	storage_remote_field(mut backup, 'backup.store', store)
 	backup.handle('backup.start') or { panic(err) }
-	storage_remote_wait(mut backup, ui2.rect(0, 0, 760, 536), 'Backup completed.')
+	storage_remote_wait(mut backup, ui.rect(0, 0, 760, 536), 'Backup completed.')
 	backup.handle('backup.refresh') or { panic(err) }
 	// The completed snapshot is the only version in this fresh store.
 	for _ in 0 .. 30 {
@@ -3100,7 +3322,7 @@ fn check_storage_utility_clients(mut desktop Desktop) {
 	backup.handle('backup.version.0') or { panic(err) }
 	storage_remote_field(mut backup, 'backup.restore_path', restored)
 	backup.handle('backup.restore') or { panic(err) }
-	storage_remote_wait(mut backup, ui2.rect(0, 0, 760, 536), 'Restore completed.')
+	storage_remote_wait(mut backup, ui.rect(0, 0, 760, 536), 'Restore completed.')
 	close_remote(mut backup)
 	restored_text := os.read_file(restored_note) or { panic(err) }
 	assert restored_text == 'Native storage workflow 日本語\n'
@@ -3112,7 +3334,7 @@ fn check_storage_utility_clients(mut desktop Desktop) {
 	storage_remote_field(mut disk, 'disk_utility.path', long_report)
 	if mut disk is RemoteApp { disk.key_input('\x7f\x7f\x7f\x7f\x7f') }
 	disk.handle('disk_utility.export') or { panic(err) }
-	disk_tree := disk.build(ui2.rect(0, 0, 780, 560)) or { panic(err) }
+	disk_tree := disk.build(ui.rect(0, 0, 780, 560)) or { panic(err) }
 	assert tree_contains_text(disk_tree, 'Report saved'), 'Disk Utility export: ${tree_text_dump(disk_tree)}'
 	free_tree(disk_tree)
 	close_remote(mut disk)
@@ -3146,10 +3368,10 @@ fn check_productivity_utility_clients(mut desktop Desktop) {
 	notes.handle('notes.new') or { panic(err) }
 	storage_remote_field(mut notes, 'notes.title', 'IPC note 😀')
 	storage_remote_field(mut notes, 'notes.body', 'Native note 日本語\nSecond line')
-	storage_remote_wait(mut notes, ui2.rect(0, 0, 820, 576), 'Saved')
+	storage_remote_wait(mut notes, ui.rect(0, 0, 820, 576), 'Saved')
 	storage_remote_field(mut notes, 'notes.export_path', note_export)
 	notes.handle('notes.export') or { panic(err) }
-	note_tree := notes.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	note_tree := notes.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_contains_text(note_tree, 'Text exported.')
 	free_tree(note_tree)
 	close_remote(mut notes)
@@ -3158,7 +3380,7 @@ fn check_productivity_utility_clients(mut desktop Desktop) {
 	unsafe { note_text.free() }
 	mut reopened_notes := start_remote_app_at_with_timeout(arguments()[0], notes_factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
-	reloaded_notes := reopened_notes.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	reloaded_notes := reopened_notes.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_contains_text(reloaded_notes, 'IPC note 😀')
 	assert tree_contains_text(reloaded_notes, 'Native note 日本語')
 	free_tree(reloaded_notes)
@@ -3172,14 +3394,14 @@ fn check_productivity_utility_clients(mut desktop Desktop) {
 	storage_remote_field(mut reminders, 'reminders.title', 'IPC task 日本語')
 	storage_remote_field(mut reminders, 'reminders.due', '2000-02-29 12:30')
 	reminders.handle('reminders.save') or { panic(err) }
-	task_tree := reminders.build(ui2.rect(0, 0, 800, 616)) or { panic(err) }
+	task_tree := reminders.build(ui.rect(0, 0, 800, 616)) or { panic(err) }
 	assert tree_contains_text(task_tree, 'Tasks saved.')
 	free_tree(task_tree)
 	reminders.handle('reminders.toggle') or { panic(err) }
 	reminders.handle('reminders.filter.completed') or { panic(err) }
 	storage_remote_field(mut reminders, 'reminders.export_path', task_export)
 	reminders.handle('reminders.export_csv') or { panic(err) }
-	export_tree := reminders.build(ui2.rect(0, 0, 800, 616)) or { panic(err) }
+	export_tree := reminders.build(ui.rect(0, 0, 800, 616)) or { panic(err) }
 	assert tree_contains_text(export_tree, 'Export saved.')
 	free_tree(export_tree)
 	close_remote(mut reminders)
@@ -3189,7 +3411,7 @@ fn check_productivity_utility_clients(mut desktop Desktop) {
 	mut reopened_tasks := start_remote_app_at_with_timeout(arguments()[0], reminders_factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	reopened_tasks.handle('reminders.filter.completed') or { panic(err) }
-	reloaded_tasks := reopened_tasks.build(ui2.rect(0, 0, 800, 616)) or { panic(err) }
+	reloaded_tasks := reopened_tasks.build(ui.rect(0, 0, 800, 616)) or { panic(err) }
 	assert tree_contains_text(reloaded_tasks, 'IPC task 日本語')
 	free_tree(reloaded_tasks)
 	close_remote(mut reopened_tasks)
@@ -3199,7 +3421,7 @@ fn check_productivity_utility_clients(mut desktop Desktop) {
 		app_response_timeout_ms) or { panic(err) }
 	storage_remote_field(mut grapher, 'grapher.expression', 'sqrt(x)')
 	grapher.handle('grapher.plot') or { panic(err) }
-	graph_tree := grapher.build(ui2.rect(0, 0, 840, 636)) or { panic(err) }
+	graph_tree := grapher.build(ui.rect(0, 0, 840, 636)) or { panic(err) }
 	assert tree_has_id(graph_tree, 'grapher.chart')
 	assert tree_contains_text(graph_tree, 'Plotted with gaps')
 	free_tree(graph_tree)
@@ -3209,7 +3431,7 @@ fn check_productivity_utility_clients(mut desktop Desktop) {
 	assert graph_text.starts_with('x,y\n-10,\n')
 	assert graph_text.contains('\n0,0\n')
 	grapher.handle('grapher.export') or { panic(err) }
-	existing_tree := grapher.build(ui2.rect(0, 0, 840, 636)) or { panic(err) }
+	existing_tree := grapher.build(ui.rect(0, 0, 840, 636)) or { panic(err) }
 	assert tree_contains_text(existing_tree, 'That destination already exists.')
 	free_tree(existing_tree)
 	unchanged_graph := os.read_file(graph_export) or { panic(err) }
@@ -3218,7 +3440,7 @@ fn check_productivity_utility_clients(mut desktop Desktop) {
 	close_remote(mut grapher)
 }
 
-fn integration_tree_text(element ui2.Element, id string) ?string {
+fn integration_tree_text(element ui.Element, id string) ?string {
 	if element.id == id { return element.text }
 	for child in element.children {
 		if text := integration_tree_text(child, id) { return text }
@@ -3227,7 +3449,7 @@ fn integration_tree_text(element ui2.Element, id string) ?string {
 }
 
 fn integration_calculator_display(mut app NativeApp, expected string) {
-	tree := app.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 	value := integration_tree_text(tree, 'display') or { panic('missing Calculator display') }
 	assert value == expected, 'Calculator displayed ${value}, expected ${expected}'
 	free_tree(tree)
@@ -3240,7 +3462,7 @@ fn check_scientific_calculator_client(mut desktop Desktop) {
 	mut calculator := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut calculator) }
-	basic := calculator.build(ui2.rect(0, 0, 340, 516)) or { panic(err) }
+	basic := calculator.build(ui.rect(0, 0, 340, 516)) or { panic(err) }
 	assert tree_has_id(basic, 'calculator.mode.scientific')
 	assert !tree_has_id(basic, 'calculator.scientific.sqrt')
 	free_tree(basic)
@@ -3253,7 +3475,7 @@ fn check_scientific_calculator_client(mut desktop Desktop) {
 	integration_calculator_display(mut calculator, '3')
 	calculator.handle('calculator.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, '3')
-	integration_assert_text(mut calculator, ui2.rect(0, 0, 620, 576), tr('clipboard.copy.copied'))
+	integration_assert_text(mut calculator, ui.rect(0, 0, 620, 576), tr('clipboard.copy.copied'))
 	calculator.handle('calculator.scientific.cube') or { panic(err) }
 	integration_calculator_display(mut calculator, '27')
 	calculator.handle('calculator.scientific.cbrt') or { panic(err) }
@@ -3279,7 +3501,7 @@ fn check_scientific_calculator_client(mut desktop Desktop) {
 	calculator.handle('calculator.angle.radians') or { panic(err) }
 	if mut calculator is RemoteApp { calculator.paste_input('1.5707963267948966') }
 	calculator.handle('calculator.scientific.cos') or { panic(err) }
-	radians := calculator.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+	radians := calculator.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 	cosine := integration_tree_text(radians, 'display') or { panic('missing radians result') }
 	assert math.abs(cosine.f64()) < 1e-12
 	assert tree_has_id(radians, 'calculator.angle.radians')
@@ -3291,24 +3513,24 @@ fn check_scientific_calculator_client(mut desktop Desktop) {
 	calculator.handle('C') or { panic(err) }
 	if mut calculator is RemoteApp { calculator.paste_input('-1') }
 	calculator.handle('calculator.scientific.sqrt') or { panic(err) }
-	domain := calculator.build(ui2.rect(0, 0, 620, 576)) or { panic(err) }
+	domain := calculator.build(ui.rect(0, 0, 620, 576)) or { panic(err) }
 	domain_display := integration_tree_text(domain, 'display') or { panic('missing error display') }
 	assert domain_display == tr('calculator.error')
 	assert tree_contains_text(domain, tr('calculator.error.domain'))
 	free_tree(domain)
 	calculator.handle('calculator.copy') or { panic(err) }
 	integration_assert_clipboard(&desktop, '3')
-	integration_assert_text(mut calculator, ui2.rect(0, 0, 620, 576), tr('clipboard.copy.empty'))
+	integration_assert_text(mut calculator, ui.rect(0, 0, 620, 576), tr('clipboard.copy.empty'))
 	calculator.handle('C') or { panic(err) }
 	if mut calculator is RemoteApp { calculator.paste_input('25') }
 	calculator.handle('calculator.scientific.sqrt') or { panic(err) }
 	integration_calculator_display(mut calculator, '5')
-	narrow := calculator.build(ui2.rect(0, 0, 340, 516)) or { panic(err) }
+	narrow := calculator.build(ui.rect(0, 0, 340, 516)) or { panic(err) }
 	assert tree_contains_text(narrow, tr('calculator.scientific.resize'))
 	assert !tree_has_id(narrow, 'calculator.scientific.sqrt')
 	free_tree(narrow)
 	calculator.handle('calculator.mode.basic') or { panic(err) }
-	restored := calculator.build(ui2.rect(0, 0, 340, 516)) or { panic(err) }
+	restored := calculator.build(ui.rect(0, 0, 340, 516)) or { panic(err) }
 	assert tree_has_id(restored, '5') && tree_has_id(restored, 'display')
 	assert !tree_has_id(restored, 'calculator.scientific.sqrt')
 	free_tree(restored)
@@ -3334,7 +3556,7 @@ fn check_notes_close_client(mut notes NativeApp, factory AppFactory, mut desktop
 		assert C.fcntl(notes.response_fd, C.F_GETFD) >= 0
 	}
 	assert C.kill(pid, 0) == 0
-	refused := notes.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	refused := notes.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_has_id(refused, 'notes.keep_editing') && tree_has_id(refused, 'notes.discard')
 	assert !tree_has_id(refused, 'notes.confirm_discard')
 	assert tree_contains_text(refused, 'Native note 日本語')
@@ -3347,7 +3569,7 @@ fn check_notes_close_client(mut notes NativeApp, factory AppFactory, mut desktop
 	mut discard := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut discard) }
-	repaired := discard.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	repaired := discard.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_contains_text(repaired, 'IPC repaired note 😀')
 	assert tree_contains_text(repaired, 'Native note 日本語')
 	free_tree(repaired)
@@ -3359,7 +3581,7 @@ fn check_notes_close_client(mut notes NativeApp, factory AppFactory, mut desktop
 	discard.handle('notes.confirm_discard') or { panic(err) }
 	assert !native_app_prepare_close(mut discard)
 	discard.handle('notes.discard') or { panic(err) }
-	confirmation := discard.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	confirmation := discard.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_has_id(confirmation, 'notes.confirm_discard')
 	assert tree_contains_text(confirmation, 'Discarded IPC text 日本語')
 	free_tree(confirmation)
@@ -3369,7 +3591,7 @@ fn check_notes_close_client(mut notes NativeApp, factory AppFactory, mut desktop
 	mut durable := start_remote_app_at_with_timeout(arguments()[0], factory, mut desktop,
 		app_response_timeout_ms) or { panic(err) }
 	defer { close_remote(mut durable) }
-	unchanged := durable.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	unchanged := durable.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_contains_text(unchanged, 'IPC repaired note 😀')
 	assert tree_contains_text(unchanged, 'Native note 日本語')
 	assert !tree_contains_text(unchanged, 'Discarded IPC text 日本語')
@@ -3421,7 +3643,7 @@ fn check_color_meter_client() {
 		assert meter.color_sample.width == 32 && meter.color_sample.height == 24
 		assert meter.color_sample.x == 4 && meter.color_sample.y == 5 && meter.color_sample.count == 1
 	}
-	sample := meter.build(ui2.rect(0, 0, 620, 516)) or { panic(err) }
+	sample := meter.build(ui.rect(0, 0, 620, 516)) or { panic(err) }
 	assert tree_has_id(sample, 'color_meter.magnifier') && tree_has_id(sample, 'color_meter.copy_hex')
 	assert tree_contains_text(sample, '#123456') && tree_contains_text(sample, 'rgb(18, 52, 86)')
 	free_tree(sample)
@@ -3442,13 +3664,13 @@ fn check_color_meter_client() {
 	assert desktop.clipboard.local_available
 	assert unsafe { tos(&desktop.clipboard.local_bytes[0], desktop.clipboard.local_length) } == '#123456'
 	integration_session_paste(mut desktop, mut recipient, key_cmd_v)
-	hex_pasted := recipient.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	hex_pasted := recipient.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_contains_text(hex_pasted, '#123456')
 	free_tree(hex_pasted)
 	meter.handle('color_meter.copy_rgb') or { panic(err) }
 	assert unsafe { tos(&desktop.clipboard.local_bytes[0], desktop.clipboard.local_length) } == 'rgb(18, 52, 86)'
 	integration_session_paste(mut desktop, mut recipient, '\x16')
-	rgb_pasted := recipient.build(ui2.rect(0, 0, 820, 576)) or { panic(err) }
+	rgb_pasted := recipient.build(ui.rect(0, 0, 820, 576)) or { panic(err) }
 	assert tree_contains_text(rgb_pasted, 'rgb(18, 52, 86)') && !tree_contains_text(rgb_pasted, '#123456')
 	free_tree(rgb_pasted)
 	assert native_app_prepare_close(mut recipient)
@@ -3475,7 +3697,7 @@ fn check_color_meter_client() {
 		assert meter.poll()
 		assert meter.color_sample.rgb == 0xfedcba && meter.color_sample.sequence > sequence
 	}
-	live := meter.build(ui2.rect(0, 0, 620, 516)) or { panic(err) }
+	live := meter.build(ui.rect(0, 0, 620, 516)) or { panic(err) }
 	assert tree_contains_text(live, '#FEDCBA')
 	assert tree_contains_text(live, tr('color_meter.live_status'))
 	free_tree(live)
@@ -3487,7 +3709,7 @@ fn check_color_meter_client() {
 		assert meter.color_sample.sequence == sequence && meter.color_sample.rgb == 0xfedcba
 		assert meter.next_poll_interval() == 1000
 	}
-	frozen := meter.build(ui2.rect(0, 0, 620, 516)) or { panic(err) }
+	frozen := meter.build(ui.rect(0, 0, 620, 516)) or { panic(err) }
 	assert tree_contains_text(frozen, '#FEDCBA') && tree_contains_text(frozen, tr('color_meter.frozen'))
 	free_tree(frozen)
 	// Physical X remains9 while the other axis follows a2x pointer. Both
@@ -3521,7 +3743,7 @@ fn check_color_meter_client() {
 		assert meter.color_sample.status == .unavailable && meter.color_sample.count == 0
 		assert !meter.closed
 	}
-	unavailable := meter.build(ui2.rect(0, 0, 620, 516)) or { panic(err) }
+	unavailable := meter.build(ui.rect(0, 0, 620, 516)) or { panic(err) }
 	assert tree_contains_text(unavailable, tr('color_meter.unavailable'))
 	assert !tree_contains_text(unavailable, '#FEDCBA')
 	assert !tree_contains_text(unavailable, '#987654')

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgadmin
 
 import authproto
@@ -97,10 +98,14 @@ fn test_admin_output_requires_bound_receipt_and_exact_eof() {
 	request := Request{ nonce: '0123456789abcdef0123456789abcdef', arguments: arguments }
 	receipt := request.receipt(37); defer { unsafe { receipt.free() } }
 	oversized := 'x'.repeat(16385); defer { unsafe { oversized.free() } }
+	media := pkgprotocol.media_import_result_prefix
+	media_at_limit := media + 'x'.repeat(pkgprotocol.media_import_result_limit)
 	inputs := [receipt + '\n', 'diagnostic\nVINIX-PACKAGE-PROGRESS {"phase":"check"}\n' + receipt + '\n',
-		oversized + '\n' + receipt + '\n', receipt.replace(request.nonce, 'ffffffffffffffffffffffffffffffff') + '\n',
+		oversized + '\n' + receipt + '\n', media_at_limit + '\n' + receipt + '\n',
+		receipt.replace(request.nonce, 'ffffffffffffffffffffffffffffffff') + '\n',
 		receipt + '\nextra', receipt.clone(), 'diagnostic\n', '', receipt + '\n\n',
-		result_prefix + oversized + '\n', pkgprotocol.progress_prefix + oversized + '\n', receipt + 'x\n']
+		result_prefix + oversized + '\n', pkgprotocol.progress_prefix + oversized + '\n', receipt + 'x\n',
+		media_at_limit + 'x\n' + receipt + '\n', media + oversized + '\n' + receipt + '\n']
 	defer { unsafe { inputs.free() } }
 	path := os.temp_dir() + '/vinix-admin-stream-' + os.getpid().str(); defer { unsafe { path.free() } }
 	before := admin_client_fds()
@@ -112,14 +117,14 @@ fn test_admin_output_requires_bound_receipt_and_exact_eof() {
 		$if track_heap ? { C.vinix_heap_begin() }
 		for _ in 0 .. admin_client_cycles() {
 			assert C.lseek(fd, 0, C.SEEK_SET) == 0
-			if status := receive_output(fd, request) { assert index < 3 && status == 37 } else {
+			if status := receive_output(fd, request) { assert index < 4 && status == 37 } else {
 				message := admin_client_error(err)
-				wanted := if index == 3 { 'administrator package completion receipt is invalid' }
-					else if index == 11 { 'invalid administrator package result code' }
-					else if index in [4, 8]! { 'data followed the administrator package completion receipt' }
-					else if index in [9, 10]! { 'administrator protocol output exceeds its bound' }
+				wanted := if index == 4 { 'administrator package completion receipt is invalid' }
+					else if index == 12 { 'invalid administrator package result code' }
+					else if index in [5, 9]! { 'data followed the administrator package completion receipt' }
+					else if index in [10, 11, 13, 14]! { 'administrator protocol output exceeds its bound' }
 					else { 'administrator package completion was lost; check package state before retrying' }
-				assert index >= 3 && message == wanted
+				assert index >= 4 && message == wanted
 				unsafe { message.free() }
 			}
 		}
@@ -192,7 +197,7 @@ fn test_admin_approval_errors_own_their_diagnostics_after_reply_retirement() {
 }
 fn admin_fixture_accept(listener int) !int {
 	mut readiness := Poll{ fd: i32(listener), events: 1 }
-	if C.vinix_package_admin_poll(unsafe { &readiness }, 1, 30000) <= 0 { return error('fixture accept timeout') }
+	if C.vinix_package_admin_poll(voidptr(&readiness), 1, 30000) <= 0 { return error('fixture accept timeout') }
 	fd := C.accept(listener, unsafe { nil }, unsafe { nil })
 	if fd < 0 { return error('fixture accept failed') }
 	return fd
@@ -287,7 +292,7 @@ fn test_root_service_exercises_complete_ordinary_administration_callers() {
 	path := root + '/auth.sock'; defer { unsafe { path.free() } }
 	location := address(path)!; listener := C.socket(C.AF_UNIX, C.SOCK_STREAM, 0); assert listener >= 0
 	defer { C.close(listener) }
-	assert C.bind(listener, unsafe { &location }, u32(sizeof(C.vinix_package_admin_address))) == 0
+	assert C.bind(listener, voidptr(&location), u32(sizeof(C.vinix_package_admin_address))) == 0
 	assert C.listen(listener, 8) == 0; os.chmod(path, 0o666)!
 	arguments := ['--progress', '--offline', 'policy-apply', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '/etc/a space; $literal "quote" \\ 💡.json']
 	defer { unsafe { (&array(&arguments)).free() } }

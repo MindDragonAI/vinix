@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import os
@@ -6,6 +7,15 @@ import os
 // Framework class descriptors provide inheritance and native subclass layout.
 // Their API methods are implemented individually; absent methods still fail.
 fn framework_symbol(library string, symbol string) ?u64 {
+	if library == '/System/Library/Frameworks/Metal.framework/Metal' {
+		if address := metal_device_symbol(symbol) { return address }
+	}
+	if library == '/System/Library/Frameworks/GameKit.framework/GameKit' {
+		if address := game_center_symbol(symbol) { return address }
+	}
+	if library == '/System/Library/Frameworks/AVFAudio.framework/AVFAudio' {
+		if address := audio_application_symbol(symbol) { return address }
+	}
 	if library == '/System/Library/Frameworks/SwiftUI.framework/SwiftUI' {
 		if address := swiftui_vstack_symbol(symbol) { return address }
 		if address := swiftui_vstack_init_symbol(symbol) { return address }
@@ -17,6 +27,8 @@ fn framework_symbol(library string, symbol string) ?u64 {
 		if address := swiftui_tuple_nominal_symbol(symbol) { return address }
 		if address := swiftui_tuple_init_symbol(symbol) { return address }
 		if address := swiftui_opacity_symbol(symbol) { return address }
+		if address := swiftui_view_protocol_symbol(symbol) { return address }
+		if address := swiftui_uiview_representable_symbol(symbol) { return address }
 		if address := swiftui_modified_symbol(symbol) { return address }
 		if address := swiftui_localized_key_symbol(symbol) { return address }
 		if address := swiftui_alignment_symbol(symbol) { return address }
@@ -48,6 +60,7 @@ fn framework_symbol(library string, symbol string) ?u64 {
 		if address := swiftui_text_localized_symbol(symbol) { return address }
 	}
 	if library == '/System/Library/Frameworks/StoreKit.framework/StoreKit' {
+		if address := storekit_purchase_symbol(symbol) { return address }
 		if address := storekit_constant_symbol(symbol) { return address }
 		if address := storefront_symbol(symbol) { return address }
 		if address := refund_symbol(symbol) { return address }
@@ -60,6 +73,9 @@ fn framework_symbol(library string, symbol string) ?u64 {
 	}
 	if library == '/System/Library/Frameworks/CoreHaptics.framework/CoreHaptics' {
 		if address := corehaptics_constant_symbol(symbol) { return address }
+	}
+	if library == '/System/Library/Frameworks/GameController.framework/GameController' {
+		if address := game_controller_symbol(symbol) { return address }
 	}
 	if library == '/System/Library/Frameworks/Network.framework/Network' {
 		if address := nw_symbol(symbol) { return address }
@@ -142,6 +158,12 @@ fn framework_symbol(library string, symbol string) ?u64 {
 			'_$s10Foundation14LocalizedErrorPAAE13failureReasonSSSgvg',
 			'_$s10Foundation14LocalizedErrorPAAE18recoverySuggestionSSSgvg',
 			'_$s10Foundation14LocalizedErrorPAAE10helpAnchorSSSgvg',
+			'_$s10Foundation14LocalizedErrorMp', '_$s10Foundation14LocalizedErrorTL',
+			'_$s10Foundation14LocalizedErrorPs0C0Tb',
+			'_$s10Foundation14LocalizedErrorP16errorDescriptionSSSgvgTq',
+			'_$s10Foundation14LocalizedErrorP13failureReasonSSSgvgTq',
+			'_$s10Foundation14LocalizedErrorP18recoverySuggestionSSSgvgTq',
+			'_$s10Foundation14LocalizedErrorP10helpAnchorSSSgvgTq',
 			'_$s10Foundation8CalendarV10IdentifierO7iso8601yA2EmFWC',
 			'_$s10Foundation8CalendarV10IdentifierOMa', '_$s10Foundation8CalendarV10IdentifierOMn',
 			'_$s10Foundation8CalendarV10identifierA2C10IdentifierOh_tcfC',
@@ -174,6 +196,9 @@ fn framework_symbol(library string, symbol string) ?u64 {
 		if address := iosurface_symbol(symbol) { return address }
 	}
 	if library == '/System/Library/Frameworks/AVFoundation.framework/AVFoundation' {
+		if address := av_player_symbol(symbol) { return address }
+		if address := capture_discovery_symbol(symbol) { return address }
+		if address := capture_audio_symbol(symbol) { return address }
 		if address := avfoundation_constant_symbol(symbol) { return address }
 	}
 	if library == '/System/Library/Frameworks/CFNetwork.framework/CFNetwork' {
@@ -223,6 +248,9 @@ fn framework_symbol(library string, symbol string) ?u64 {
 	if library == '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation' && symbol == '_CFRunLoopGetMain' {
 		return u64(unsafe { voidptr(cf_run_loop_get_main) })
 	}
+	if library == '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation' && symbol == '_CFRunLoopGetCurrent' {
+		return u64(unsafe { voidptr(cf_run_loop_get_current) })
+	}
 	if library == '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation' && symbol == '_CFStringCompare' {
 		return u64(unsafe { voidptr(cf_string_compare) })
 	}
@@ -242,6 +270,11 @@ fn framework_symbol(library string, symbol string) ?u64 {
 		return u64(unsafe { voidptr(cf_uuid_get_uuid_bytes) })
 	}
 	if address := core_foundation_symbol(symbol) { return address }
+	if symbol in ['_OBJC_CLASS_$_CTTelephonyNetworkInfo', '_OBJC_METACLASS_$_CTTelephonyNetworkInfo']! {
+		if library != '/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony' { return none }
+		cls := ios_runtime.names['CTTelephonyNetworkInfo']
+		return if symbol == '_OBJC_CLASS_$_CTTelephonyNetworkInfo' { cls } else { read64(cls) }
+	}
 	for prefix in ['_OBJC_CLASS_$_', '_OBJC_METACLASS_$_'] {
 		if symbol.starts_with(prefix) {
 			if _ := dispatch_objc_import_name(symbol) { return none }
@@ -298,6 +331,8 @@ fn framework_empty_dictionary() u64 {
 }
 
 fn framework_object(symbol string) u64 {
+	C.ios_objc_initialize_lock()
+	defer { C.ios_objc_initialize_unlock() }
 	if address := ios_runtime.framework_data[symbol] { return read64(address) }
 	allocator := symbol in ['_kCFAllocatorSystemDefault', '_kCFAllocatorNull']!
 	object := objc_allocate(ios_runtime.names[if allocator { 'NSObject' } else { 'NSNumber' }])
@@ -353,18 +388,6 @@ fn ns_string_from_selector(selector &char) u64 {
 	return make_string(selector)
 }
 
-fn ns_search_paths(directory u64, domain u64, expand bool) u64 {
-	_ = expand
-	if directory != 9 || domain != 1 { panic('iOS: unsupported Foundation search path/domain') }
-	path := os.getenv('VINIX_IOS_DOCUMENTS')
-	documents := if path != '' { path } else { os.join_path(os.dir(ios_runtime.bundle), 'Documents') }
-	os.mkdir_all(documents) or { panic('iOS: cannot create Documents directory: ${err}') }
-	array := objc_allocate(ios_runtime.names['NSArray'])
-	mut header := obj_header(array)
-	array_append(mut header, make_string(unsafe { &char(documents.str) }))
-	return objc_autorelease(array)
-}
-
 fn C.ios_nslog()
 
 @[export: 'ios_nslog_stack']
@@ -377,6 +400,8 @@ fn framework_constant(symbol string) ?u64 {
 		'_UIApplicationWillResignActiveNotification' { 'UIApplicationWillResignActiveNotification' }
 		'_UISceneDidActivateNotification' { 'UISceneDidActivateNotification' }
 		'_UISceneWillDeactivateNotification' { 'UISceneWillDeactivateNotification' }
+		'_UISceneWillEnterForegroundNotification' { 'UISceneWillEnterForegroundNotification' }
+		'_UISceneDidEnterBackgroundNotification' { 'UISceneDidEnterBackgroundNotification' }
 		'_UIWindowSceneSessionRoleApplication' { 'UIWindowSceneSessionRoleApplication' }
 		'_NSCocoaErrorDomain' { 'NSCocoaErrorDomain' }
 		'_NSMachErrorDomain' { 'NSMachErrorDomain' }
@@ -443,9 +468,6 @@ fn framework_constant(symbol string) ?u64 {
 		'_kCTForegroundColorFromContextAttributeName' { 'CTForegroundColorFromContext' }
 		'_NSDefaultRunLoopMode' { 'kCFRunLoopDefaultMode' }
 		'_NSLocaleIdentifier' { 'kCFLocaleIdentifierKey' }
-		'_GCControllerDidConnectNotification' { 'GCControllerDidConnectNotification' }
-		'_GCControllerDidDisconnectNotification' { 'GCControllerDidDisconnectNotification' }
-		'_GCControllerDidBecomeCurrentNotification' { 'GCControllerDidBecomeCurrentNotification' }
 		'_GCKeyboardDidConnectNotification' { 'GCKeyboardDidConnectNotification' }
 		'_GCKeyboardDidDisconnectNotification' { 'GCKeyboardDidDisconnectNotification' }
 		'_GCMouseDidConnectNotification' { 'GCMouseDidConnectNotification' }

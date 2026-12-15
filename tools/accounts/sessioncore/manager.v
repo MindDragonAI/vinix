@@ -28,21 +28,56 @@
 //	from a session
 //	  switch                -> the session is stopped; the login screen shows
 //	  logout                -> the session's processes are ended
+//	  power ACTION          -> shut down or restart into a selected OS
 module sessioncore
 
 import accountcore
 import authclient
 import authproto
+import desktop.diagnosticlog
 import os
 
 #include <sys/socket.h>
 #include <signal.h>
 #include <poll.h>
+#include <sys/time.h>
 
 fn C.socketpair(domain int, kind int, protocol int, fds &i32) int
 fn C.kill(pid int, signal int) int
 fn C.poll(fds voidptr, count u64, timeout int) int
 fn C.usleep(microseconds u32) int
+fn C.setsockopt(int, int, int, voidptr, u32) int
+fn C.signal(int, voidptr) voidptr
+
+struct ChannelTimeout {
+	seconds      i64
+	microseconds i64
+}
+
+// Borrow only the field's array header while copying its bytes. Calling a
+// pointer receiver on a nested Frame field would promote the whole Frame to
+// the heap in a manual-free build.
+fn copy_login_field(field []u8) []u8 { return field.clone() }
+
+fn login_field_text(field []u8) string { return field.bytestr() }
+
+fn mark_active_uid(uid u32) {
+	text := uid.str()
+	mark_active(text)
+	unsafe { text.free() }
+}
+
+__global manager_signal = i32(0)
+
+fn manager_signal_handler(signal i32) { manager_signal = signal }
+
+fn bound_channel(fd int) ! {
+	timeout := ChannelTimeout{ seconds: 2 }
+	if C.setsockopt(fd, C.SOL_SOCKET, C.SO_RCVTIMEO, &timeout, u32(sizeof(timeout))) != 0
+		|| C.setsockopt(fd, C.SOL_SOCKET, C.SO_SNDTIMEO, &timeout, u32(sizeof(timeout))) != 0 {
+		return error('cannot bound the session channel')
+	}
+}
 
 pub const op_login = u16(64)
 pub const op_power = u16(65)
@@ -60,6 +95,8 @@ pub struct ManagerConfig {
 pub:
 	greeter []string // the login screen's program and arguments
 	desktop []string // a session's first program and arguments
+	greeter_fallback []string // tried in the same child only if execve fails
+	desktop_fallback []string
 	socket  string = authclient.default_socket
 	system  string = '/usr/sbin/vinix-system'
 	// Started in each new session with the password that was typed, to
@@ -80,25 +117,45 @@ struct Manager {
 	config ManagerConfig
 mut:
 	sessions []Session
+	power_command string
 }
 
 fn load_accounts() !accountcore.Database {
 	store := accountcore.Store{}
 	held := store.lock(false)!
 	defer { held.release() }
-	return store.load()
+	// Session selection needs public account/group identities, never hashes.
+	return store.load_public()
 }
 
 // The processes of a login session, as the kernel lists them.
 fn session_pids(session u32) []int {
 	mut pids := []int{}
-	for entry in os.ls('/proc') or { []string{} } {
+	pids.flags |= .noslices
+	entries := os.ls('/proc') or {
+		discard_manager_error(err)
+		return pids
+	}
+	defer { unsafe { entries.free() } }
+	for entry in entries {
 		pid := entry.int()
 		if pid <= 1 {
 			continue
 		}
-		text := os.read_file('/proc/${entry}/sessionid') or { continue }
-		if u32(text.trim_space().u64()) == session {
+		path := '/proc/' + entry + '/sessionid'
+		text := os.read_file(path) or {
+			discard_manager_error(err)
+			unsafe { path.free() }
+			continue
+		}
+		unsafe { path.free() }
+		trimmed := text.trim_space()
+		matched := u32(trimmed.u64()) == session
+		unsafe {
+			trimmed.free()
+			text.free()
+		}
+		if matched {
 			pids << pid
 		}
 	}
@@ -115,15 +172,18 @@ fn signal_session(session u32, signal int) {
 		return
 	}
 	mut seen := map[int]bool{}
+	defer { unsafe { seen.free() } }
 	for _ in 0 .. 50 {
 		mut fresh := 0
-		for pid in session_pids(session) {
+		pids := session_pids(session)
+		for pid in pids {
 			if pid !in seen {
 				fresh++
 				seen[pid] = true
 			}
 			C.kill(pid, signal)
 		}
+		unsafe { pids.free() }
 		if fresh == 0 {
 			return
 		}
@@ -135,7 +195,10 @@ fn end_session(session u32) {
 	signal_session(session, C.SIGCONT)
 	signal_session(session, C.SIGTERM)
 	for _ in 0 .. 20 {
-		if session_pids(session).len == 0 {
+		pids := session_pids(session)
+		empty := pids.len == 0
+		unsafe { pids.free() }
+		if empty {
 			return
 		}
 		C.usleep(100_000)
@@ -144,10 +207,15 @@ fn end_session(session u32) {
 }
 
 fn reply(fd int, status u16, text string) {
-	frame := if text == '' { authproto.Frame{
+	mut frame := if text == '' {
+		authproto.Frame{
 			code: status
-		} } else { authproto.text_frame(status, text) }
-	authproto.write_frame(fd, frame) or {}
+		}
+	} else {
+		authproto.text_frame(status, text)
+	}
+	authproto.write_frame(fd, frame) or { discard_manager_error(err) }
+	frame.close()
 }
 
 // Whether there is something to read on `fd` within the time given.
@@ -168,23 +236,39 @@ fn (mut m Manager) find_session(uid u32) int {
 	return -1
 }
 
+fn report_child_failure(name string, pid int, status int) {
+	if event := diagnosticlog.process_failure(name, pid, status) {
+		diagnosticlog.report_system(event)
+	}
+}
+
 // Check a name and a password from the login screen. The answer is the
 // frame to send back; the user is set when the answer is yes.
-fn (m &Manager) check_login(mut request authproto.Frame) (authproto.Frame, ?accountcore.User) {
+fn (m &Manager) check_login(request authproto.Frame) (authproto.Frame, ?accountcore.User) {
 	if request.fields.len != 2 {
 		return authproto.text_frame(authproto.status_invalid, 'login takes a user and a password'), none
 	}
-	name := request.text(0)
-	answer := authclient.ask(m.config.socket, authproto.op_verify, name.bytes(), request.fields[1]) or {
-		return authproto.text_frame(authproto.status_failed, err.msg()), none
+	typed_name := login_field_text(request.fields[0])
+	defer { unsafe { typed_name.free() } }
+	name := typed_name.to_lower_ascii()
+	defer { unsafe { name.free() } }
+	if !accountcore.valid_name(name) || request.fields[1].len == 0 || request.fields[1].len > 128 {
+		return authproto.Frame{ code: authproto.status_denied }, none
+	}
+	mut answer := verify_login(m.config.socket, name, request.fields[1]) or {
+		return manager_failure(err), none
 	}
 	if answer.code != authproto.status_ok {
 		return answer, none
 	}
-	db := load_accounts() or { return authproto.text_frame(authproto.status_failed, err.msg()), none }
-	user := db.user(name) or { return authproto.Frame{
-		code: authproto.status_denied
-	}, none }
+	answer.close()
+	mut db := load_accounts() or { return manager_failure(err), none }
+	defer { db.close() }
+	user := db.user(name) or {
+		return authproto.Frame{
+			code: authproto.status_denied
+		}, none
+	}
 	// The password of an account that is not a person's, if it had one,
 	// would still not be a way to a session.
 	if !accountcore.is_person(user) {
@@ -194,7 +278,7 @@ fn (m &Manager) check_login(mut request authproto.Frame) (authproto.Frame, ?acco
 	}
 	return authproto.Frame{
 		code: authproto.status_ok
-	}, user
+	}, user.owned_copy()
 }
 
 // Show the login screen until someone has logged in, and return who, and
@@ -202,11 +286,13 @@ fn (m &Manager) check_login(mut request authproto.Frame) (authproto.Frame, ?acco
 // by the caller as soon as the session has been started.
 fn (mut m Manager) greet() (accountcore.User, []u8) {
 	for {
-		db := load_accounts() or {
-			eprintln('vinix-session: ${err.msg()}')
+		if manager_signal != 0 { return accountcore.User{}, []u8{} }
+		mut db := load_accounts() or {
+			report_manager_error(err, 'vinix-session: ')
 			C.usleep(2_000_000)
 			continue
 		}
+		defer { db.close() }
 		greeter := db.user('greeter') or {
 			eprintln('vinix-session: there is no greeter account; run vinix-account init')
 			C.usleep(2_000_000)
@@ -217,9 +303,15 @@ fn (mut m Manager) greet() (accountcore.User, []u8) {
 			C.usleep(1_000_000)
 			continue
 		}
+		bound_channel(int(line[0])) or {
+			discard_manager_error(err)
+			C.close(line[0])
+			C.close(line[1])
+			continue
+		}
 		mark_active('')
-		started := start(db, greeter, m.config.greeter, true, int(line[1]), Unlock{}) or {
-			eprintln('vinix-session: the login screen could not be started: ${err.msg()}')
+		started := start_fallback(db, greeter, m.config.greeter, m.config.greeter_fallback, true, int(line[1]), Unlock{}) or {
+			report_manager_error(err, 'vinix-session: the login screen could not be started: ')
 			C.close(line[0])
 			C.close(line[1])
 			C.usleep(2_000_000)
@@ -229,33 +321,58 @@ fn (mut m Manager) greet() (accountcore.User, []u8) {
 		mut chosen := ?accountcore.User(none)
 		mut typed := []u8{}
 		for {
-			mut request := authproto.read_frame(int(line[0])) or { break }
+			if manager_signal != 0 { break }
+			mut status := i32(0)
+			if C.waitpid(started.pid, &status, C.WNOHANG) == started.pid {
+				report_child_failure('greeter', started.pid, status)
+				break
+			}
+			if !readable(int(line[0]), 500) { continue }
+			mut request := authproto.read_frame(int(line[0])) or {
+				discard_manager_error(err)
+				break
+			}
 			match request.code {
 				op_login {
 					// A copy first: asking the service wipes what it was sent.
-					mut password := if request.fields.len == 2 { request.fields[1].clone() } else { []u8{} }
-					answer, user := m.check_login(mut request)
-					if _ := user {
-						typed = password.clone()
+					mut password := if request.fields.len == 2 {
+						copy_login_field(request.fields[1])
+					} else {
+						[]u8{}
 					}
-					accountcore.wipe(mut password)
-					request.wipe()
-					authproto.write_frame(int(line[0]), answer) or {}
+					mut answer, user := m.check_login(request)
+					if _ := user {
+						typed = unsafe { password }
+					} else {
+						accountcore.wipe(mut password)
+						unsafe { password.free() }
+					}
+					request.close()
+					authproto.write_frame(int(line[0]), answer) or { discard_manager_error(err) }
+					answer.close()
 					if who := user {
 						chosen = who
 						break
 					}
 				}
 				op_power {
-					what := request.text(0)
+					what := if request.fields.len == 1 {
+						login_field_text(request.fields[0])
+					} else {
+						''.clone()
+					}
+					request.close()
 					if what == 'off' || what == 'restart' {
 						reply(int(line[0]), authproto.status_ok, '')
-						os.execvp(m.config.system, ['power', what]) or {}
+						manager_signal = if what == 'off' { C.SIGUSR2 } else { C.SIGTERM }
+						unsafe { what.free() }
+						break
 					}
+					unsafe { what.free() }
 					reply(int(line[0]), authproto.status_invalid, 'power off or restart')
 				}
 				else {
-					request.wipe()
+					request.close()
 					reply(int(line[0]), authproto.status_invalid, 'unknown request')
 				}
 			}
@@ -277,60 +394,108 @@ fn (mut m Manager) greet() (accountcore.User, []u8) {
 
 // Run `user`'s session until it ends or steps aside: start it, or continue
 // it if it was stopped.
-fn (mut m Manager) attend(user accountcore.User, typed []u8) {
+fn (mut m Manager) prepare_session(user accountcore.User, typed []u8) ?int {
+	// start() forks the unlock helper's address space. The root parent must
+	// erase its copy before entering the potentially hours-long session loop.
+	defer { retire_login_password(typed) }
 	mut index := m.find_session(user.uid)
 	if index >= 0 {
 		// Theirs was waiting. The seat first: a continued process may use
 		// the display at once.
-		give_seat(m.sessions[index].session) or { eprintln('vinix-session: ${err.msg()}') }
-		mark_active(user.uid.str())
+		give_seat(m.sessions[index].session) or {
+			report_manager_error(err, 'vinix-session: ')
+			return none
+		}
+		mark_active_uid(user.uid)
 		m.sessions[index].stopped = false
 		signal_session(m.sessions[index].session, C.SIGCONT)
 	} else {
-		db := load_accounts() or {
-			eprintln('vinix-session: ${err.msg()}')
-			return
+		mut db := load_accounts() or {
+			report_manager_error(err, 'vinix-session: ')
+			return none
 		}
+		defer { db.close() }
 		mut line := [2]i32{}
 		if C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &line[0]) != 0 {
-			return
+			return none
 		}
-		started := start(db, user, m.config.desktop, true, int(line[1]), Unlock{
-			secret: typed
-			helper: m.config.keyring
-		}) or {
-			eprintln('vinix-session: ${err.msg()}')
+		bound_channel(int(line[0])) or {
+			discard_manager_error(err)
 			C.close(line[0])
 			C.close(line[1])
-			return
+			return none
+		}
+		// Native application sandboxes cannot shed supplementary groups after
+		// the compositor has become an ordinary user. Drop those memberships
+		// while this child is still privileged; seat access and primary IDs stay
+		// with the account, and administrative actions use the root broker.
+		started := start_profile(db, user, m.config.desktop, m.config.desktop_fallback, true, int(line[1]), Unlock{
+			secret: typed
+			helper: m.config.keyring
+		}, true) or {
+			report_manager_error(err, 'vinix-session: ')
+			C.close(line[0])
+			C.close(line[1])
+			return none
 		}
 		C.close(line[1])
-		mark_active(user.uid.str())
+		mark_active_uid(user.uid)
 		m.sessions << Session{
-			user:    user
+			user:    user.owned_copy()
 			pid:     started.pid
 			session: started.session
 			control: int(line[0])
 		}
 		index = m.sessions.len - 1
 	}
+	return index
+}
+
+fn (mut m Manager) attend(user accountcore.User, typed []u8) {
+	index := m.prepare_session(user, typed) or { return }
 	session := m.sessions[index]
 	for {
+		if manager_signal != 0 { break }
 		// The session's first process ending is the session ending.
 		mut status := i32(0)
 		if C.waitpid(session.pid, &status, C.WNOHANG) == session.pid {
+			report_child_failure('compositor', session.pid, status)
 			break
 		}
 		if !readable(session.control, 500) {
 			continue
 		}
 		mut request := authproto.read_frame(session.control) or {
-			// The line closed; wait for the process itself.
-			C.usleep(200_000)
-			continue
+			// A broken or stalled control line ends the seat owner. It must
+			// not leave a compositor running while a new greeter takes over.
+			discard_manager_error(err)
+			break
 		}
 		code := request.code
-		request.wipe()
+		if code == op_power {
+			what := if request.fields.len == 1 {
+				login_field_text(request.fields[0])
+			} else {
+				''.clone()
+			}
+			request.close()
+			m.power_command = authproto.power_command(what)
+			if m.power_command != '' {
+				reply(session.control, authproto.status_ok, '')
+				manager_signal = if what == 'off' { C.SIGUSR2 } else { C.SIGTERM }
+				unsafe { what.free() }
+				break
+			}
+			unsafe { what.free() }
+			reply(session.control, authproto.status_invalid, 'unknown power action')
+			continue
+		}
+		valid := request.fields.len == 0
+		request.close()
+		if !valid {
+			reply(session.control, authproto.status_invalid, 'unexpected fields')
+			continue
+		}
 		if code == op_switch {
 			// Away from the seat before the answer, stopped after it: the
 			// session reads the answer when it is continued.
@@ -352,21 +517,69 @@ fn (mut m Manager) attend(user accountcore.User, typed []u8) {
 	release_seat(session.session)
 	end_session(session.session)
 	C.close(session.control)
-	mut status := i32(0)
-	C.waitpid(session.pid, &status, C.WNOHANG)
+	// end_session has sent SIGKILL if the bounded graceful interval did not
+	// finish. Retire our direct child before forgetting the session or
+	// admitting another greeter; a nonblocking wait can leave its corpse.
+	wait(session.pid)
+	m.sessions[index].user.close()
 	m.sessions.delete(index)
 }
 
-// Run the machine's sessions. Does not return.
+// A signal interrupts bounded channel waits. Revoke and end every owned login
+// before returning to init or handing a fixed power request to the system tool.
 pub fn run_manager(config ManagerConfig) {
+	run_manager_with_registration(-1, config)
+}
+
+fn run_manager_with_registration(registration_fd int, config ManagerConfig) {
+	manager_signal = 0
+	for signal in [C.SIGHUP, C.SIGTERM, C.SIGUSR1, C.SIGUSR2] {
+		unsafe { C.signal(signal, voidptr(manager_signal_handler)) }
+	}
+	unsafe { C.signal(C.SIGPIPE, C.SIG_IGN) }
 	mut manager := Manager{
 		config: config
 	}
-	for {
-		user, mut typed := manager.greet()
-		manager.attend(user, typed)
+	manager.sessions.flags |= .noslices
+	if registration_fd >= 0 {
+		mut user, password := registration_login(registration_fd, config.socket) or {
+			report_manager_error(err, 'vinix-session: first-run login: ')
+			accountcore.User{}, []u8{}
+		}
+		if manager_signal == 0 && accountcore.is_person(user) { manager.attend(user, password) }
+		user.close()
+		retire_login_password(password)
+		unsafe { password.free() }
+	}
+	for manager_signal == 0 {
+		mut user, mut typed := manager.greet()
+		if manager_signal == 0 { manager.attend(user, typed) }
+		user.close()
 		// The session has it now, or did not need it: either way it does
 		// not stay in a process that is root.
 		accountcore.wipe(mut typed)
+		unsafe { typed.free() }
+	}
+	mark_active('')
+	for mut session in manager.sessions {
+		release_seat(session.session)
+		end_session(session.session)
+		C.close(session.control)
+		wait(session.pid)
+		session.user.close()
+	}
+	unsafe { manager.sessions.free() }
+	if manager_signal == C.SIGTERM || manager_signal == C.SIGUSR1 || manager_signal == C.SIGUSR2 {
+		what := if manager_signal != C.SIGTERM {
+			'off'
+		} else if manager.power_command != '' {
+			manager.power_command
+		} else {
+			'restart'
+		}
+		os.execvp(config.system, ['power', what]) or {
+			discard_manager_error(err)
+			eprintln('vinix-session: power request failed')
+		}
 	}
 }

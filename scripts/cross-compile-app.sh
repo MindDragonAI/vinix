@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Build the committed desktop for AArch64 and publish it as one or more native
 # applications to running QEMU guests:
 #
@@ -14,8 +14,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/build-support/find-v.sh"
 cd "$ROOT"
-BOOTSTRAP="${VINIX_V_BOOTSTRAP:-$HOME/.cache/v/v1-fallback/0.5.2/v}"
-if [ ! -x "$BOOTSTRAP" ]; then BOOTSTRAP="$V"; fi
+# V no longer ships its 0.5.2 fallback; the current compiler runs the driver.
+BOOTSTRAP="${VINIX_V_BOOTSTRAP:-$V}"
 exec env -u VEXE "$BOOTSTRAP" run desktop/tools/workflow_driver.v publish "$@"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -42,14 +42,14 @@ done
 
 if [ -n "${VINIX_UI2_SOURCE:-}" ]; then
     UI2_SOURCE="$VINIX_UI2_SOURCE"
-elif [ -f "$SCRIPT_DIR/../ui2/v.mod" ]; then
-    UI2_SOURCE="$SCRIPT_DIR/../ui2"
+elif [ -f "$SCRIPT_DIR/../ui/v.mod" ]; then
+    UI2_SOURCE="$SCRIPT_DIR/../ui"
 else
-    UI2_SOURCE="$SCRIPT_DIR/third_party/ui2"
+    UI2_SOURCE="$SCRIPT_DIR/third_party/ui"
 fi
 
 if [ ! -f "$UI2_SOURCE/v.mod" ]; then
-    echo "ERROR: ui2 source is missing: $UI2_SOURCE" >&2
+    echo "ERROR: ui source is missing: $UI2_SOURCE" >&2
     exit 1
 fi
 
