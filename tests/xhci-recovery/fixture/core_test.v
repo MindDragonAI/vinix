@@ -144,6 +144,22 @@ fn completion(i int, code u32, residual u32) Event {
 	}
 }
 
+fn ecm_event(ev Event) bool {
+	return event_slot(ev) == 16
+}
+
+fn test_ethernet_transfers_do_not_reach_hid_recovery() {
+	fixture()
+	ev := completion(0, cc_stall, 0)
+	handle_event(Event{
+		...ev
+		control: (ev.control & 0xffffff) | (u32(16) << 24)
+	})
+	assert xhci_unexpected_events == 0
+	assert xhci_transfer_errors == 0
+	assert xhci_functions[0].queued
+}
+
 fn test_success_short_packet_and_one_outstanding() {
 	fixture()
 	queue_report(mut xhci_functions[0])
