@@ -146,3 +146,11 @@ fn test_installer_screen_has_valid_ui2_identity() {
 	assert !install_ready(state)
 	state.downloading = false
 }
+
+fn test_bundle_keeps_light_appearance_for_the_fixed_light_ui() {
+	plist := os.join_path(os.dir(@FILE), 'Info.plist')
+	result := os.exec(['/usr/bin/plutil', '-extract', 'NSRequiresAquaSystemAppearance', 'raw',
+		'-expect', 'bool', '-o', '-', plist])
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == 'true'
+}
