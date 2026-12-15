@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 #include "@VMODROOT/heap_tracker.h"
@@ -53,7 +54,11 @@ fn test_start_menu_paged_rendering_releases_frame_text_and_reuses_hit_targets() 
 		d.free_wallpaper()
 		free_fonts(mut d.fonts)
 		for _, icon in d.native_asset_icons {
-			unsafe { icon.pixels.free() free(icon) }
+			unsafe {
+				for size in icon.sizes { size.pixels.free() }
+				icon.sizes.free()
+				free(icon)
+			}
 		}
 		unsafe { free(d.canvas.pixels) d.targets.free() d.cursor_backing.pixels.free() d.native_asset_icons.free() }
 	}

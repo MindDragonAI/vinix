@@ -17,20 +17,73 @@ fn inspection_capable(caller &Process, target &Process) bool {
 	return caller.caps.effective & (u64(1) << cap_sys_ptrace) != 0
 }
 
-fn inspection_allowed(caller &Process, target &Process, real_creds bool) bool {
+enum InspectionCredentials {
+	real
+	effective
+	filesystem
+}
+
+fn inspection_allowed(caller &Process, target &Process, credentials InspectionCredentials) bool {
 	if !mac_peer_allowed(caller, target) { return false }
-	if voidptr(caller) == voidptr(target) || inspection_capable(caller, target) {
-		return true
+	if voidptr(caller) == voidptr(target) || inspection_capable(caller, target) { return true }
+	if dumpability(target) != 1 || voidptr(caller.ns.user) != voidptr(target.ns.user) { return false }
+	return inspection_credentials_match(caller, inspection_identity(target), credentials)
+}
+
+// The same scalar checks apply to a live target or an exit record. A record
+// never pins Process, Namespace or MAC policy storage after exit.
+struct InspectionIdentity {
+	user_ns u64
+	domain u32
+	dumpable u32
+	uid u32
+	euid u32
+	suid u32
+	gid u32
+	egid u32
+	sgid u32
+	permitted u64
+}
+
+fn inspection_identity(target &Process) InspectionIdentity {
+	return InspectionIdentity{
+		user_ns: user_namespace_id(target)
+		domain: target.mac_domain
+		dumpable: dumpability(target)
+		uid: target.uid
+		euid: target.euid
+		suid: target.suid
+		gid: target.gid
+		egid: target.egid
+		sgid: target.sgid
+		permitted: target.caps.permitted
 	}
-	if dumpability(target) != 1 || voidptr(caller.ns.user) != voidptr(target.ns.user) {
-		return false
+}
+
+fn inspection_exit_allowed(caller &Process, target InspectionIdentity) bool {
+	if caller.mac_domain != 0 && caller.mac_domain != target.domain { return false }
+	same_namespace := user_namespace_id(caller) == target.user_ns
+	if (is_initial_namespace(caller.ns.user) || same_namespace)
+		&& caller.caps.effective & (u64(1) << cap_sys_ptrace) != 0 { return true }
+	return same_namespace && target.dumpable == 1
+		&& inspection_credentials_match(caller, target, .effective)
+}
+
+fn inspection_credentials_match(caller &Process, target InspectionIdentity, credentials InspectionCredentials) bool {
+	uid := match credentials {
+		.real { caller.uid }
+		.effective { caller.euid }
+		.filesystem { caller.fsuid }
 	}
-	uid := if real_creds { caller.uid } else { caller.euid }
-	gid := if real_creds { caller.gid } else { caller.egid }
-	caps := if real_creds { caller.caps.permitted } else { caller.caps.effective }
+	gid := match credentials {
+		.real { caller.gid }
+		.effective { caller.egid }
+		.filesystem { caller.fsgid }
+	}
+	caps := if credentials == .real { caller.caps.permitted } else { caller.caps.effective }
 	return target.uid == uid && target.euid == uid && target.suid == uid
 		&& target.gid == gid && target.egid == gid && target.sgid == gid
-		&& target.caps.permitted & ~caps == 0
+		&& target.permitted & ~caps == 0
 }
 
 // Whether the calling process may read where process `pid` keeps things: its
@@ -57,7 +110,7 @@ pub fn may_inspect_locked(target &Process) bool {
 		return false
 	}
 	current := current_thread().process
-	return inspection_allowed(current, target, false)
+	return inspection_allowed(current, target, .effective)
 }
 
 // get_robust_list uses READ_REALCREDS, as process_vm_* does. The caller holds
@@ -67,7 +120,18 @@ pub fn may_inspect_realcreds_locked(target &Process) bool {
 		return false
 	}
 	current := current_thread().process
-	return inspection_allowed(current, target, true)
+	return inspection_allowed(current, target, .real)
+}
+
+// The debugger has to retain access through every observed stop and read.
+// Even CAP_SYS_PTRACE does not bypass these checks in the opt-in child ABI.
+pub fn may_trace_child_locked(tracer &Process, child &Process) bool {
+	return tracer != unsafe { nil } && !tracer.exiting && !tracer.constructing
+		&& tracer.accounting_id != 0 && tracer.pid == child.ppid && !child.exiting
+		&& voidptr(tracer.numbered_in) == voidptr(child.numbered_in)
+		&& voidptr(tracer.ns.user) == voidptr(child.ns.user)
+		&& mac_peer_allowed(tracer, child) && dumpability(child) == 1
+		&& inspection_credentials_match(tracer, inspection_identity(child), .real)
 }
 
 pub struct ProcessInspection {
@@ -84,10 +148,25 @@ pub fn inspect_pagemap(local_pid int) ?ProcessInspection {
 	lock_table()
 	defer { unlock_table() }
 	caller := current_thread().process
-	pid := global_id_in(caller.numbered_in, local_pid)
-	if pid <= 0 || pid >= max_pid {
+	target := inspection_target_locked(caller, local_pid)
+	if target == unsafe { nil } || target.exiting || target.pagemap == unsafe { nil } {
 		errno.set(errno.esrch)
 		return none
+	}
+	if !inspection_allowed(caller, target, .real) {
+		errno.set(errno.eperm)
+		return none
+	}
+	return ProcessInspection{
+		pagemap:       retain_inspection_locked(target.pagemap)
+		fault_missing: voidptr(target) == voidptr(caller)
+	}
+}
+
+fn inspection_target_locked(caller &Process, local_pid int) &Process {
+	pid := global_id_in(caller.numbered_in, local_pid)
+	if pid <= 0 || pid >= max_pid {
+		return unsafe { nil }
 	}
 	mut target := processes[pid]
 	if target == unsafe { nil } {
@@ -96,25 +175,75 @@ pub fn inspect_pagemap(local_pid int) ?ProcessInspection {
 			target = t.process
 		}
 	}
-	if target == unsafe { nil } || target.pid <= 0 || target.exiting
-		|| target.pagemap == unsafe { nil }
+	if target == unsafe { nil } || target.constructing || target.pid <= 0
 		|| (numbers_own(caller.numbered_in)
 			&& voidptr(target.numbered_in) != voidptr(caller.numbered_in)) {
+		return unsafe { nil }
+	}
+	return target
+}
+
+// move_pages uses READ_REALCREDS for an explicit PID. Hold the old map
+// through the complete vector even if the target exits or replaces it.
+pub fn pin_page_location_pagemap(local_pid int) ?&memory.Pagemap {
+	lock_table()
+	defer { unlock_table() }
+	caller := current_thread().process
+	target := if local_pid == 0 { caller } else { inspection_target_locked(caller, local_pid) }
+	if target == unsafe { nil } {
 		errno.set(errno.esrch)
 		return none
 	}
-	if !inspection_allowed(caller, target, true) {
+	if local_pid != 0 && !inspection_allowed(caller, target, .real) {
 		errno.set(errno.eperm)
 		return none
 	}
-	mut pagemap := target.pagemap
+	if target.exiting || target.pagemap == unsafe { nil } {
+		errno.set(errno.einval)
+		return none
+	}
+	return retain_inspection_locked(target.pagemap)
+}
+
+// The table protects the target identity, credentials and current pagemap
+// until its destruction can see this reference.
+fn retain_inspection_locked(map_ &memory.Pagemap) &memory.Pagemap {
+	mut pagemap := unsafe { map_ }
 	pagemap.l.acquire()
 	pagemap.inspection_refs++
 	pagemap.l.release()
-	return ProcessInspection{
-		pagemap:       pagemap
-		fault_missing: voidptr(target) == voidptr(caller)
+	return pagemap
+}
+
+pub fn pin_advice_pagemap(record &PidFile, valid_advice bool) ?&memory.Pagemap {
+	lock_table()
+	defer { unlock_table() }
+	target := pidfd_target_locked(record)
+	if target == unsafe { nil } {
+		errno.set(errno.esrch)
+		return none
 	}
+	if !valid_advice {
+		errno.set(errno.einval)
+		return none
+	}
+	pagemap := target.pagemap
+	if target.exiting || pagemap == unsafe { nil } {
+		errno.set(errno.esrch)
+		return none
+	}
+	caller := current_thread().process
+	if voidptr(pagemap) != voidptr(caller.pagemap) {
+		if !inspection_allowed(caller, target, .filesystem) {
+			errno.set(errno.eacces)
+			return none
+		}
+		if !has_capability(caller, cap_sys_nice) {
+			errno.set(errno.eperm)
+			return none
+		}
+	}
+	return retain_inspection_locked(pagemap)
 }
 
 // Allocation call chains expose kernel addresses and the global tracker can
@@ -123,4 +252,15 @@ pub fn may_read_kernel_diagnostics() bool {
 	p := current_thread().process
 	return mac_trusted() && p.euid == 0 && is_initial_namespace(p.ns.user)
 		&& has_capability(p, cap_sys_admin)
+}
+
+// kernel_id() for a caller that holds the process table lock, so a number it
+// resolves cannot change hands before the lookup that uses it.
+pub fn kernel_id_locked(local int) int {
+	viewer := current_pid_namespace()
+	if !numbers_own(viewer) || local <= 0 {
+		return local
+	}
+	global := global_id_in(viewer, local)
+	return if global > 0 { global } else { max_pid }
 }

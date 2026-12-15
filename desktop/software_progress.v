@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 import tools.packages.pkgprotocol
 
 fn software_progress_command(arguments []string) bool {
-	return arguments.len > 0 && arguments[0] in ['update', 'install', 'remove', 'upgrade', 'repair', 'apply', 'deploy', 'deployment-apply', 'rollback', 'verify', 'mirror', 'mirror-apply', 'mirror-deployment-apply']
+	return arguments.len > 0 && arguments[0] in ['update', 'update-media', 'install', 'remove', 'upgrade', 'repair', 'apply', 'deploy', 'deployment-apply', 'deployment-add-apply', 'rollback', 'verify', 'mirror', 'mirror-apply', 'mirror-deployment-apply']
 }
 
 fn (mut a SoftwareApp) clear_progress() {
@@ -24,7 +25,11 @@ fn software_progress_text(event pkgprotocol.Progress) string {
 		'metadata' { 'Reading signed metadata: ${event.repository}/${event.path} · ${current} bytes' }
 		'download' { 'Downloading ${event.package}/${event.path} · ${current} / ${total} bytes' }
 		'copy' { 'Copying ${event.package}/${event.path} · ${current} / ${total} bytes' }
-		'verify' { if event.package == '' { 'Verifying installed packages…'.clone() } else { 'Verifying ${event.package}/${event.path}…' } }
+		'verify' {
+			if event.package != '' { 'Verifying ${event.package}/${event.path}…' }
+			else if event.repository != '' { 'Verifying signed metadata: ${event.repository}/${event.path}' }
+			else { 'Verifying installed packages…'.clone() }
+		}
 		'stage' { 'Staged ${current} / ${total} packages' }
 		'activate' { 'Activating the complete package set…'.clone() }
 		'complete' { 'Package operation completed.'.clone() }
@@ -33,6 +38,13 @@ fn software_progress_text(event pkgprotocol.Progress) string {
 }
 
 fn (mut a SoftwareApp) operation_line(line string) {
+	if line.starts_with(pkgprotocol.media_import_result_prefix) {
+		if a.repository_worker == .media_import && a.snapshot_receipt {
+			a.read_media_import_result(unsafe { tos(line.str + pkgprotocol.media_import_result_prefix.len,
+				line.len - pkgprotocol.media_import_result_prefix.len) })
+		}
+		return
+	}
 	if line.starts_with(pkgprotocol.progress_prefix) {
 		mut event := pkgprotocol.decode_progress(unsafe { tos(line.str + pkgprotocol.progress_prefix.len, line.len - pkgprotocol.progress_prefix.len) }) or {
 			unsafe { err.free() }
@@ -43,6 +55,10 @@ fn (mut a SoftwareApp) operation_line(line string) {
 		a.progress_seen = true
 		text := if a.verification_running() && event.phase == 'complete' {
 			'Verification checks finished; waiting for the service to exit.'.clone()
+		} else if a.repository_worker == .media_import && event.phase == 'complete' {
+			'Media import finished; waiting for the service to exit.'.clone()
+		} else if a.repository_worker in [.refresh, .targeted_refresh] && event.phase == 'complete' {
+			'Repository refresh finished; waiting for the service to exit.'.clone()
 		} else { software_progress_text(event) }
 		a.set_status(text)
 		unsafe { text.free() }
@@ -57,6 +73,7 @@ fn (mut a SoftwareApp) operation_line(line string) {
 	// Keep human success text/late diagnostics for final admission, without
 	// replacing the waiting status with success-looking output in the meantime.
 	if a.verification_running() && a.progress_seen && a.progress_snapshot.phase == 'complete' { return }
+	if a.repository_worker == .media_import && a.progress_seen && a.progress_snapshot.phase == 'complete' { return }
 	tail := software_output_tail(a.output)
 	a.set_status(tail)
 	unsafe { tail.free() }
@@ -71,6 +88,10 @@ fn (mut a SoftwareApp) operation_output(bytes string) {
 			a.progress_skip = false
 		} else if !a.progress_skip {
 			if a.progress_pending.len >= pkgprotocol.progress_limit {
+				if a.repository_worker == .media_import && a.snapshot_receipt
+					&& editor_bytes_text(a.progress_pending).starts_with(pkgprotocol.media_import_result_prefix) {
+					a.snapshot_import_result_invalid = true
+				}
 				a.progress_pending.clear()
 				a.progress_skip = true
 				a.output_truncated = true
@@ -85,15 +106,15 @@ fn (mut a SoftwareApp) finish_operation_output() {
 	a.progress_skip = false
 }
 
-fn (a &SoftwareApp) progress_bar(width int, height int) ui2.Element {
+fn (a &SoftwareApp) progress_bar(width int, height int) ui.Element {
 	event := a.progress_snapshot
 	fraction := if event.total > 0 { f64(event.current) / f64(event.total) } else { 0.0 }
 	mut fill := frame_elements(1)
-	fill << ui2.view('', ui2.rect(0, 0, f64(width - 28) * fraction, 6),
-		ui2.BoxStyle{ bg: settings_choice_bg, radius: 3 }, [])
-	return ui2.Element{
-		...ui2.view('software.progress', ui2.rect(14, f64(height - 100), f64(width - 28), 6),
-			ui2.BoxStyle{ bg: body_panel, radius: 3 }, fill)
+	fill << ui.view('', ui.rect(0, 0, f64(width - 28) * fraction, 6),
+		ui.BoxStyle{ bg: settings_choice_bg, radius: 3 }, [])
+	return ui.Element{
+		...ui.view('software.progress', ui.rect(14, f64(height - 100), f64(width - 28), 6),
+			ui.BoxStyle{ bg: body_panel, radius: 3 }, fill)
 		accessibility_role: 'progressbar'
 		accessibility_label: 'Package operation progress'
 		accessibility_value: a.status

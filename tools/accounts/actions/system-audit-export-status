@@ -1,0 +1,4 @@
+description = Export kernel security event collection state and pending counts
+auth = admin
+exec = /usr/sbin/vinix-security-events
+arg = --export-status

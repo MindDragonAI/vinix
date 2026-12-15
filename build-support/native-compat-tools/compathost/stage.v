@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module compathost
 
 import hosttest
@@ -27,7 +28,7 @@ fn install(source string, destination string, mode u32, prefix string) ! {
 	data := os.read_bytes(source)!
 	mut sent := 0
 	for sent < data.len {
-		count := unsafe { C.write(fd, &data[sent], usize(data.len - sent)) }
+		count := unsafe { C.write(fd, &data[sent], uint(data.len - sent)) }
 		if count < 0 {
 			if C.errno == C.EINTR { continue }
 			return error_with_code('Cannot write staged temporary file', int(C.errno))
@@ -118,10 +119,17 @@ fn stage_command(args []string, security bool) !int {
 		})!
 	}
 	if security {
+		// The default image must contain the privileged service and first-account
+		// bootstrap before init can launch its ordinary graphical manager.
+		// Match tools/accounts/build.v: V's library emits an i64 wait status
+		// for C's int pointer, which current GCC otherwise treats as an error.
+		userland_cc := [...cc, '-w', '-Wno-error=incompatible-pointer-types']
+		run(['sh', root() + '/build-support/run-v-tool.sh', root() + '/tools/accounts/stage.v',
+			'--arch', arch, '--staging', staging, '--cc-argv', json2.encode(userland_cc), '--include-security-events'])!
 		// Both desktop builders already stage these utilities. Keep package
 		// distribution in the same native V build path on both architectures.
 		run(['sh', root() + '/build-support/run-v-tool.sh', root() + '/tools/packages/stage.v',
-			'--arch', arch, '--staging', staging, '--cc-argv', json2.encode(cc)])!
+			'--arch', arch, '--staging', staging, '--cc-argv', json2.encode(userland_cc)])!
 		install(root() + '/build-support/security-audit/run-collector', staging + '/usr/libexec/vinix-security-audit-supervise', 0o755, '.security-tool-')!
 		log := staging + '/var/log/vinix-audit'
 		if os.is_link(log) { return error('Audit log staging directory cannot be a symlink') }

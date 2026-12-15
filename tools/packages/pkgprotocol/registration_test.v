@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgprotocol
 
 import json2
@@ -106,6 +107,22 @@ fn test_registration_syntax_checks_unused_fields_with_bounded_nesting() {
 	assert registration_refused(text.replace('"format":1,', '"format":1,"extra":' + '['.repeat(34) + 'null' + ']'.repeat(34) + ','))
 	mut bounded := decode_registration(text.replace('"format":1,', '"format":1,"extra":' + '['.repeat(32) + 'null' + ']'.repeat(32) + ','))!
 	bounded.close()
+}
+
+fn test_registration_applies_bare_mime_rules_after_json_decoding() {
+	text := registration_fixture()
+	for value in ['/', 'text/', '/plain', 'text/plain/extra', 'text/ plain', 'text/plain ',
+		'text/pl\\ain', 'text/é', 'text/*', 'text/.plain', 'text/plain;charset=utf-8'] {
+		encoded := json2.encode(value)
+		input := text.replace('"text/plain"', encoded)
+		if !registration_refused(input) { panic('registration admitted malformed MIME association') }
+	}
+	for value in ['application/vnd.example.editor+json', 'x-scheme-handler/https', 'Text/Plain'] {
+		input := text.replace('"text/plain"', json2.encode(value))
+		mut snapshot := decode_registration(input)!
+		if snapshot.packages[0].associations != [value] { panic('registration changed literal MIME identity') }
+		snapshot.close()
+	}
 }
 
 fn test_registration_bounds_packages_fields_collections_and_reply_size() {

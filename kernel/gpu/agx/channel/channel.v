@@ -54,6 +54,16 @@ pub mut:
 	write_off  u32 // write_ptr offset in the state object
 	faulted    u32 // sticky protocol error, observed by the firmware worker
 	lock       klock.Lock
+mut:
+	host_write_ptr u32 // expected shared write pointer, protected by lock
+	published      u64 // host enqueue count, protected by lock
+}
+
+// The index serves callers that serialize producers through completion.
+// The sequence also distinguishes a reused index after the lock was dropped.
+pub struct TxTicket {
+	index    u32
+	sequence u64
 }
 
 // Generic receive channel (firmware -> driver)
@@ -73,6 +83,14 @@ pub mut:
 
 pub fn new_tx_channel(name string, state_va u64, state_phys u64, ring_va u64,
 	ring_phys u64, ring_size u32, entry_size u32) TxChannel {
+	return tx_channel_with_write_offset(name, state_va, state_phys, ring_va, ring_phys, ring_size, entry_size, 0x20)
+}
+
+// Seed the host cursor from initialized channel state before it is shared
+// with firmware. Fresh production rings start at zero.
+fn tx_channel_with_write_offset(name string, state_va u64, state_phys u64, ring_va u64,
+	ring_phys u64, ring_size u32, entry_size u32, write_off u32) TxChannel {
+	initial := if state_phys == 0 { u32(0) } else { unsafe { katomic.load(&u32(state_phys + higher_half + write_off)) } }
 	return TxChannel{
 		name: name
 		state_base: state_va
@@ -81,15 +99,14 @@ pub fn new_tx_channel(name string, state_va u64, state_phys u64, ring_va u64,
 		ring_phys: ring_phys
 		ring_size: ring_size
 		entry_size: entry_size
-		write_off: 0x20
+		write_off: write_off
+		host_write_ptr: initial
 	}
 }
 
 pub fn new_fwctl_tx_channel(name string, state_va u64, state_phys u64, ring_va u64,
 	ring_phys u64, ring_size u32, entry_size u32) TxChannel {
-	mut channel := new_tx_channel(name, state_va, state_phys, ring_va, ring_phys, ring_size, entry_size)
-	channel.write_off = 0x10
-	return channel
+	return tx_channel_with_write_offset(name, state_va, state_phys, ring_va, ring_phys, ring_size, entry_size, 0x10)
 }
 
 pub fn new_rx_channel(name string, state_va u64, state_phys u64, ring_va u64,
@@ -121,6 +138,11 @@ pub fn (mut ch TxChannel) enqueue(data voidptr) bool {
 // this command. Firmware-control requests use this token for synchronous UAT
 // invalidation; regular channels can ignore it through enqueue().
 pub fn (mut ch TxChannel) enqueue_with_token(data voidptr) ?u32 {
+	ticket := ch.enqueue_tracked(data) or { return none }
+	return ticket.index
+}
+
+pub fn (mut ch TxChannel) enqueue_tracked(data voidptr) ?TxTicket {
 	if data == unsafe { nil } || ch.state_phys == 0 || ch.ring_phys == 0
 		|| ch.ring_size < 2 || ch.entry_size == 0 {
 		return none
@@ -134,7 +156,7 @@ pub fn (mut ch TxChannel) enqueue_with_token(data voidptr) ?u32 {
 	}
 
 	read_ptr := unsafe { &u32(ch.state_phys + higher_half) }
-	mut write_ptr := unsafe { &u32(ch.state_phys + higher_half + ch.write_off) }
+	write_ptr := unsafe { &u32(ch.state_phys + higher_half + ch.write_off) }
 	wp := katomic.load(write_ptr)
 	rp := katomic.load(read_ptr)
 	// G13 pointers are indices, not monotonically increasing counters. Apple
@@ -161,8 +183,56 @@ pub fn (mut ch TxChannel) enqueue_with_token(data voidptr) ?u32 {
 	// the AP/ASC coherency boundary; the release store alone is not the full
 	// device-observation barrier required by that contract.
 	katomic.sync()
-	katomic.store(mut write_ptr, next_wp)
-	return next_wp
+	ch.publish_write_pointer_locked(next_wp)
+	return TxTicket{index: next_wp, sequence: ch.published}
+}
+
+// The caller holds ch.lock, has validated the reservation, and has made the
+// complete ring entry visible to firmware before advancing this pointer.
+pub fn (mut ch TxChannel) publish_write_pointer_locked(next u32) {
+	mut write_ptr := unsafe { &u32(ch.state_phys + higher_half + ch.write_off) }
+	katomic.store(mut write_ptr, next)
+	ch.host_write_ptr = next
+	ch.published++
+}
+
+// A ticket belongs to the issuing channel until it is torn down. All
+// producers on that channel must publish through enqueue_tracked.
+// The ticket and host enqueue count predict the write pointer. Once that
+// matches, the unread count distinguishes passage of the ticket even after
+// newer commands wrap the ring.
+pub fn (mut ch TxChannel) ticket_consumed(ticket TxTicket) ?bool {
+	ch.lock.acquire()
+	defer { ch.lock.release() }
+	if ch.state_phys == 0 { return none }
+	read_ptr := ch.read_pointer()
+	write_ptr := unsafe { katomic.load(&u32(ch.state_phys + higher_half + ch.write_off)) }
+	if !ch.validate_pointers(read_ptr, write_ptr) { return none }
+	capacity := u64(ch.ring_size)
+	later := ch.published - ticket.sequence
+	expected_write := (u64(ticket.index) + later % capacity) % capacity
+	if u64(write_ptr) != expected_write {
+		katomic.store(mut &ch.faulted, u32(1))
+		return none
+	}
+	unread := (u64(write_ptr) + capacity - u64(read_ptr)) % capacity
+	return later >= unread
+}
+
+// The caller serializes producers from enqueue through completion. The host
+// write pointer must still name the most recently published command.
+pub fn (mut ch TxChannel) serialized_token_consumed(token u32) ?bool {
+	ch.lock.acquire()
+	defer { ch.lock.release() }
+	if ch.state_phys == 0 { return none }
+	read_ptr := ch.read_pointer()
+	write_ptr := unsafe { katomic.load(&u32(ch.state_phys + higher_half + ch.write_off)) }
+	if !ch.validate_pointers(read_ptr, write_ptr) { return none }
+	if write_ptr != token {
+		katomic.store(mut &ch.faulted, u32(1))
+		return none
+	}
+	return read_ptr == token
 }
 
 pub fn (ch &TxChannel) read_pointer() u32 {
@@ -177,8 +247,20 @@ pub fn (mut ch RxChannel) dequeue(data voidptr) bool {
 	return ch.dequeue_subchannel(data, 0)
 }
 
-// Read one firmware-log subchannel. Other RX channel types use index zero.
 pub fn (mut ch RxChannel) dequeue_subchannel(data voidptr, index u32) bool {
+	return ch.read_subchannel(data, index, true)
+}
+
+pub fn (mut ch RxChannel) peek(data voidptr) bool {
+	return ch.peek_subchannel(data, 0)
+}
+
+// Reading without acknowledgement keeps the log payload available to the host.
+pub fn (mut ch RxChannel) peek_subchannel(data voidptr, index u32) bool {
+	return ch.read_subchannel(data, index, false)
+}
+
+fn (mut ch RxChannel) read_subchannel(data voidptr, index u32, consume bool) bool {
 	if data == unsafe { nil } || ch.state_phys == 0 || ch.ring_phys == 0
 		|| ch.ring_size < 2 || ch.entry_size == 0 || index >= ch.subchannels {
 		return false
@@ -211,52 +293,28 @@ pub fn (mut ch RxChannel) dequeue_subchannel(data voidptr, index u32) bool {
 		C.memcpy(data, src, ch.entry_size)
 	}
 
-	new_rp := (rp + 1) % ch.ring_size
-	// Do not let firmware reuse the slot before the entire entry is read.
-	katomic.sync()
-	katomic.store(mut read_ptr, new_rp)
-	return true
-}
-
-// Read the next entry without advancing the read pointer
-pub fn (ch &RxChannel) peek(data voidptr) bool {
-	return ch.peek_subchannel(data, 0)
-}
-
-pub fn (ch &RxChannel) peek_subchannel(data voidptr, index u32) bool {
-	if data == unsafe { nil } || ch.state_phys == 0 || ch.ring_phys == 0
-		|| ch.ring_size < 2 || ch.entry_size == 0 || index >= ch.subchannels || ch.has_fault() {
-		return false
-	}
-	state_offset := u64(index) * u64(sizeof(RingHeader))
-	read_ptr := unsafe { &u32(ch.state_phys + higher_half + state_offset) }
-	write_ptr := unsafe { &u32(ch.state_phys + higher_half + state_offset + 0x20) }
-	rp := katomic.load(read_ptr)
-	wp := katomic.load(write_ptr)
-
-	if rp >= ch.ring_size || wp >= ch.ring_size || rp == wp {
-		return false
-	}
-
-	offset := (u64(index) * u64(ch.ring_size) + u64(rp)) * u64(ch.entry_size)
-	src := unsafe { voidptr(ch.ring_phys + higher_half + offset) }
-	unsafe {
-		C.memcpy(data, src, ch.entry_size)
+	if consume {
+		// Do not let firmware reuse the slot before the host finishes reading.
+		katomic.sync()
+		katomic.store(mut read_ptr, (rp + 1) % ch.ring_size)
 	}
 	return true
 }
 
 // Check if the transmit channel is full
-pub fn (ch &TxChannel) is_full() bool {
+pub fn (mut ch TxChannel) is_full() bool {
 	if ch.state_phys == 0 || ch.ring_phys == 0 || ch.ring_size < 2
-		|| ch.entry_size == 0 || ch.has_fault() {
+		|| ch.entry_size == 0 {
 		return true
 	}
+	ch.lock.acquire()
+	defer { ch.lock.release() }
+	if ch.has_fault() { return true }
 	read_ptr := unsafe { &u32(ch.state_phys + higher_half) }
 	write_ptr := unsafe { &u32(ch.state_phys + higher_half + ch.write_off) }
 	wp := katomic.load(write_ptr)
 	rp := katomic.load(read_ptr)
-	return wp >= ch.ring_size || rp >= ch.ring_size || (wp + 1) % ch.ring_size == rp
+	return wp != ch.host_write_ptr || wp >= ch.ring_size || rp >= ch.ring_size || (wp + 1) % ch.ring_size == rp
 }
 
 // Check if the receive channel is empty
@@ -282,7 +340,7 @@ pub fn (mut ch TxChannel) validate_pointers(read_ptr u32, write_ptr u32) bool {
 	if ch.has_fault() {
 		return false
 	}
-	if ch.ring_size < 2 || read_ptr >= ch.ring_size || write_ptr >= ch.ring_size {
+	if ch.ring_size < 2 || read_ptr >= ch.ring_size || write_ptr >= ch.ring_size || write_ptr != ch.host_write_ptr {
 		katomic.store(mut &ch.faulted, u32(1))
 		return false
 	}

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 import tools.packages.pkgprotocol
 
 fn (mut a SoftwareApp) clear_deployment_audit_report() {
@@ -15,15 +16,19 @@ fn (mut a SoftwareApp) clear_deployment_audit_report() {
 
 fn (mut a SoftwareApp) clear_deployment_audit() {
 	a.clear_deployment_audit_report()
-	unsafe { a.audit_path.free(); a.audit_query.free() }
+	unsafe { a.audit_path.free(); a.audit_query.free(); a.audit_expected_sha256.free() }
 	a.audit_query = []u8{}; a.audit_differences_only = false
-	a.audit_path = ''; a.audit_mode = false
+	a.audit_path = ''; a.audit_expected_sha256 = ''; a.audit_mode = false; a.audit_additions = false
 }
 
 fn (mut a SoftwareApp) read_deployment_audit() {
 	a.clear_deployment_audit_report()
 	a.focus = false; a.select_all = false
-	mut args := ['--json', 'deployment-audit', a.audit_path]
+	mut args := []string{cap: 4}
+	args << '--json'
+	args << if a.audit_additions { 'deployment-add-audit' } else { 'deployment-audit' }
+	args << a.audit_path
+	if a.audit_expected_sha256 != '' { args << a.audit_expected_sha256 }
 	a.start(args, true)
 	unsafe { (&array(&args)).free() }
 	if a.worker != unsafe { nil } {
@@ -33,6 +38,15 @@ fn (mut a SoftwareApp) read_deployment_audit() {
 }
 
 fn (mut a SoftwareApp) begin_deployment_audit() {
+	digest := a.saved_media_deployment_digest()
+	a.begin_deployment_audit_with_digest(digest != '', digest)
+}
+
+fn (mut a SoftwareApp) begin_deployment_audit_mode(additions bool) {
+	a.begin_deployment_audit_with_digest(additions, '')
+}
+
+fn (mut a SoftwareApp) begin_deployment_audit_with_digest(additions bool, expected_sha256 string) {
 	path := editor_bytes_text(a.deployment_path)
 	if !software_deployment_path_valid(path) {
 		a.set_status('Enter an absolute deployment file path without control characters (at most 4096 bytes).')
@@ -41,7 +55,9 @@ fn (mut a SoftwareApp) begin_deployment_audit() {
 	a.clear_review()
 	a.clear_deployment_audit()
 	a.audit_path = path.clone()
+	a.audit_expected_sha256 = expected_sha256.clone()
 	a.audit_mode = true
+	a.audit_additions = additions
 	a.read_deployment_audit()
 }
 
@@ -88,6 +104,16 @@ fn (mut a SoftwareApp) load_deployment_audit(code int) bool {
 		a.set_status('Deployment audit exit status disagrees with its result. Reload the report.')
 		return false
 	}
+	if a.audit_additions && report.rows.any(it.status == 'unexpected') {
+		report.close()
+		a.set_status('Invalid release coverage response. Reload the report.')
+		return false
+	}
+	if a.audit_expected_sha256 != '' && report.deployment_sha256 != a.audit_expected_sha256 {
+		report.close()
+		a.set_status('The coverage report identifies a different lock SHA-256. Check the saved file before retrying.')
+		return false
+	}
 	a.audit_snapshot = report
 	a.audit_ready = true
 	mut differences := 0
@@ -100,7 +126,10 @@ fn (mut a SoftwareApp) load_deployment_audit(code int) bool {
 	a.audit_summary = 'Generation ' + generation + ' · ' + count + ' packages · ' + changed + ' differences'
 	unsafe { count.free(); changed.free(); generation.free() }
 	a.filter_deployment_audit()
-	a.set_status(if report.matches { 'Installed metadata matches the deployment lock. Health and current trust are separate checks.' }
+	a.set_status(if a.audit_additions {
+		if report.matches { 'Installed metadata covers the release lock. Health and current trust are separate checks.' }
+		else { 'Release coverage differs. Inspect the rows and review release additions to reconcile the pinned apps.' }
+	} else if report.matches { 'Installed metadata matches the deployment lock. Health and current trust are separate checks.' }
 		else { 'Installed metadata differs. Inspect the rows, then request a fresh deployment review to reconcile the complete application set.' })
 	return true
 }
@@ -152,8 +181,11 @@ fn (mut a SoftwareApp) handle_deployment_audit(event_id string) {
 			// reads it anew and binds a fresh authenticated deployment proposal.
 			a.deployment_path.clear()
 			for byte in a.audit_path { a.deployment_path << byte }
+			additions := a.audit_additions
+			expected_sha256 := a.audit_expected_sha256.clone()
 			a.clear_deployment_audit()
-			a.begin_deployment_review()
+			a.begin_deployment_review_with_digest(additions, expected_sha256)
+			unsafe { expected_sha256.free() }
 		}
 		'software.audit.previous' { if a.details_page > 0 { a.details_page-- } }
 		'software.audit.next' { if a.details_page + 1 < a.details_pages.len { a.details_page++ } }
@@ -172,36 +204,51 @@ fn (mut a SoftwareApp) handle_deployment_audit(event_id string) {
 	}
 }
 
-fn (mut a SoftwareApp) build_deployment_audit_compact(width int, height int) ui2.Element {
-	mut children := frame_elements(5)
+fn (mut a SoftwareApp) build_deployment_audit_compact(width int, height int) ui.Element {
+	mut children := frame_elements(9)
+	idle := a.worker == unsafe { nil }
+	failed := idle && a.failure_pages.len > 0
+	if width < 320 || height < 240 {
+		children << software_label('Deployment check · enlarge for details', 14, 8, width - 28, 28, false)
+		button_width := if failed { (width - 42) / 2 } else { if width > 202 { 174 } else { width - 28 } }
+		children << software_button(if idle { 'software.audit.back' } else { 'software.audit.stop' },
+			if idle { 'Back' } else { 'Stop check' }, 14, 46, button_width)
+		if failed { children << software_button('software.failure', 'Failure', (width + 14) / 2, 46, button_width) }
+		if height > 112 { children << software_label(a.status, 14, 84, width - 28, height - 92, false) }
+		return ui.screen(app_surface, children)
+	}
+	children << software_label(if a.audit_additions { 'Release coverage' } else { 'Installed deployment check' }, 14, 8, width - 28, 28, false)
 	children << software_button(if a.worker == unsafe { nil } { 'software.audit.back' } else { 'software.audit.stop' },
-		if a.worker == unsafe { nil } { 'Back to deployment' } else { 'Stop check' }, 14, 8, if width > 188 { 174 } else { width - 28 })
-	children << software_label('Installed deployment check', 14, 46, width - 28, 28, false)
-	if a.audit_ready { children << software_label(a.audit_results, 14, 80, width - 28, 28, false) }
-	reading := a.worker == unsafe { nil } && a.audit_ready && a.details_pages.len > 0 && height >= 220
-	if reading { children << software_button('software.report.read', 'Read report', 14, 114, if width > 188 { 174 } else { width - 28 }) }
-	y := if reading { 152 } else if a.audit_ready { 114 } else { 80 }
-	children << software_label(if reading { 'Enlarge to search or filter packages.' } else { 'Enlarge this window to search packages, filter differences and inspect deployment details.' },
-		14, y, width - 28, if reading { height - y - 8 } else if height > 180 { 60 } else { 28 }, false)
-	return ui2.screen(app_surface, children)
+		if idle { 'Back to deployment' } else { 'Stop check' }, 14, 46, 140)
+	if idle { children << software_button('software.audit.reload', 'Reload check', width - 154, 46, 140) }
+	children << software_label(a.status, 14, 84, width - 28, 28, false)
+	children << software_label(if a.audit_ready { a.audit_results } else if idle { 'Reload to compare installed metadata.' }
+		else { 'Wait for the report or stop this check.' }, 14, 118, width - 28, 28, false)
+	reading := idle && a.audit_ready && a.details_pages.len > 0
+	button_width := if failed && reading { (width - 52) / 3 } else { 140 }
+	if a.status_readable() { children << software_button('software.status', 'Read status', 14, 156, button_width) }
+	if reading { children << software_button('software.report.read', 'Read report', if failed { 26 + button_width } else { width - 154 }, 156, button_width) }
+	if failed { children << software_button('software.failure', if reading { 'Failure' } else { 'Failure details' }, width - 14 - button_width, 156, button_width) }
+	children << software_label('Enlarge to search or filter packages.', 14, 194, width - 28, height - 202, false)
+	return ui.screen(app_surface, children)
 }
 
-fn (mut a SoftwareApp) build_deployment_audit(width int, height int) ui2.Element {
+fn (mut a SoftwareApp) build_deployment_audit(width int, height int) ui.Element {
 	previous_size := a.page_rows
 	a.page_rows = (height - 334) / 30
 	if a.page_rows > software_row_actions.len { a.page_rows = software_row_actions.len }
 	if a.page_rows != previous_size { a.keep_audit_selection_visible() }
 	mut children := frame_elements(56)
-	children << software_label('Installed deployment check', 14, 8, width - 202, 28, false)
+	children << software_label(if a.audit_additions { 'Release coverage' } else { 'Installed deployment check' }, 14, 8, width - 202, 28, false)
 	children << software_button(if a.worker == unsafe { nil } { 'software.audit.back' } else { 'software.audit.stop' },
 		if a.worker == unsafe { nil } { 'Back to deployment' } else { 'Stop check' }, width - 188, 8, 174)
 	children << software_label(a.audit_summary, 14, 46, width - 28, 36, false)
 	if a.audit_ready {
 		children << software_label('Search', 14, 90, 56, 28, false)
 		children << console_field('software.audit.search', if a.audit_query.len == 0 { '' } else { editor_bytes_text(a.audit_query) }, 76, 90, width - 252, a.audit_focus)
-		children << ui2.button('software.audit.differences', 'Differences only', ui2.rect(f64(width - 164), 90, 150, 28),
-			ui2.BoxStyle{ bg: if a.audit_differences_only { settings_choice_bg } else { body_panel }, radius: 3 },
-			ui2.TextStyle{ color: body_text, size: 12, align: .center })
+		children << ui.button('software.audit.differences', 'Differences only', ui.rect(f64(width - 164), 90, 150, 28),
+			ui.BoxStyle{ bg: if a.audit_differences_only { settings_choice_bg } else { body_panel }, radius: 3 },
+			ui.TextStyle{ color: body_text, size: 12, align: .center })
 		children << software_label(a.audit_results, 14, height - 206, 236, 28, false)
 		if a.audit_matching.len == 0 {
 			children << software_label(if a.audit_snapshot.rows.len == 0 { 'No package metadata in either set.' }
@@ -212,10 +259,10 @@ fn (mut a SoftwareApp) build_deployment_audit(width int, height int) ui2.Element
 			if index >= a.audit_matching.len { break }
 			row_index := a.audit_matching[index]
 			row := a.audit_snapshot.rows[row_index]
-			children << ui2.Element{
-				...ui2.button(software_row_actions[slot], row.status + ': ' + row.id, ui2.rect(14, f64(128 + slot * 30), 236, 28),
-					ui2.BoxStyle{ bg: if row_index == a.audit_selected { settings_choice_bg } else { body_panel }, radius: 3 },
-					ui2.TextStyle{ color: body_text, size: 12, align: .left })
+			children << ui.Element{
+				...ui.button(software_row_actions[slot], row.status + ': ' + row.id, ui.rect(14, f64(128 + slot * 30), 236, 28),
+					ui.BoxStyle{ bg: if row_index == a.audit_selected { settings_choice_bg } else { body_panel }, radius: 3 },
+					ui.TextStyle{ color: body_text, size: 12, align: .left })
 				key: workflow_owned_text_key
 			}
 		}
@@ -227,9 +274,10 @@ fn (mut a SoftwareApp) build_deployment_audit(width int, height int) ui2.Element
 		children << software_button('software.audit.next', 'Next detail', 428, height - 168, 142)
 		children << software_button('software.audit.up', 'Previous packages', 14, height - 168, 110)
 		children << software_button('software.audit.down', 'Next packages', 136, height - 168, 110)
-		children << software_button('software.audit.review', 'Review deployment', 396, height - 130, 174)
+		children << software_button('software.audit.review', if a.audit_additions { 'Review release additions' }
+			else { 'Review deployment' }, 396, height - 130, 174)
 	}
 	if a.worker == unsafe { nil } { children << software_button('software.audit.reload', 'Reload check', 14, height - 130, 160) }
 	a.add_status_footer(mut children, width, height, false)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }

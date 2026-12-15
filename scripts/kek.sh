@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Deploy Vinix to the M1 ESP, verify it landed, and say what to look for. The
 # desktop modes use Limine's transparent gzip loading so the full image fits
 # the M1's separate 500 MiB ESP; free space on the macOS data volume does not
@@ -7,8 +7,9 @@
 # Installed on the M1 by scripts/push-to-m1.sh; edit it in the repo, not in place, or
 # the next push overwrites your changes.
 #
-#   sudo ~/code/kek.sh          boot into the desktop with Wi-Fi and the
-#                               experimental Apple GPU (default)
+#   sudo ~/code/kek.sh          desktop with Apple GPU, Wi-Fi and automatic
+#                               panel/external display selection (desktop)
+#   sudo ~/code/kek.sh desktop-brightness   explicit built-in panel DCP probe
 #   sudo ~/code/kek.sh full     BusyBox shell userland + terminal
 #   sudo ~/code/kek.sh diag     minimal initramfs, no terminal, stage bars only
 #   sudo ~/code/kek.sh halt N   power off at stage N -- machine turning itself
@@ -19,10 +20,10 @@
 #                               AGX render test is available from the shell
 #   sudo ~/code/kek.sh gpu-probe  kernel/RTKit probe only; allows an image
 #                               without Mesa for early bring-up diagnostics
-#   sudo ~/code/kek.sh desktop-gpu   desktop + experimental Apple GPU
+#   sudo ~/code/kek.sh desktop-gpu   same as desktop
 #   sudo ~/code/kek.sh desktop-sound desktop + M1 Air sound, no GPU or Wi-Fi
-#   sudo ~/code/kek.sh desktop-basic desktop alone: software rendering, no GPU,
-#                               Wi-Fi or speakers
+#   sudo ~/code/kek.sh desktop-basic software rendering with GPU, DCP, Wi-Fi
+#                               and speakers off
 #   sudo ~/code/kek.sh fsck     check and repair the Vinix disk, deploy nothing
 #
 # Vinix's disk: vinix-disk.conf beside the checkout (~/code/vinix-disk.conf)
@@ -32,29 +33,26 @@
 # deployment first checks and repairs it here (e2fsck from Homebrew's
 # e2fsprogs); after such a stop, boot macOS and run this with `fsck`.
 #   sudo ~/code/kek.sh sound-diag    low-level speaker test, no GPU or Wi-Fi
-#   sudo ~/code/kek.sh desktop-wifi  desktop + experimental BCM4378 Wi-Fi
+#   sudo ~/code/kek.sh desktop-wifi  desktop + DCP + BCM4378 Wi-Fi, software rendering
 #   sudo ~/code/kek.sh studio   desktop on a Studio Display selected by the
 #                               boot firmware; post-boot attach reboots once
 #
-# GPU, DCP and Wi-Fi below are off by default in the kernel. This M1 deployment
-# helper explicitly enables GPU and Wi-Fi for its normal desktop mode so that
-# the accelerated desktop and Firefox paths are exercised on hardware. The
-# read-only SMC battery client is enabled in every ARM64 mode and safely
-# declines non-Apple device trees. Use `desktop-wifi` to recover the previous
-# software-desktop mode if the experimental GPU probe resets the machine.
+# The automatic profiles (desktop, desktop-gpu, desktop-wifi) keep DCP
+# available for the built-in panel and preserve external firmware scanout.
+# Wi-Fi is enabled in all three. Only desktop-wifi uses software rendering.
+# The boot menu offers recovery entries for Wi-Fi and DCP. The read-only SMC battery client
+# is enabled in every ARM64 mode and safely declines non-Apple device trees.
+# Use `desktop-wifi` for software rendering if the GPU probe resets the machine.
 #
 #   sudo ~/code/kek.sh battery  shell + explicit SMC battery flag; read-only.
 #                               `cat /dev/battery` reports the charge
-#   sudo ~/code/kek.sh dcp      shell + incomplete display-coprocessor probe;
-#                               it does not provide panel brightness yet
+#   sudo ~/code/kek.sh dcp      shell + experimental built-in panel brightness
 #   sudo ~/code/kek.sh storage  shell + the SSD, read-only. Nothing is written:
 #                               authorising that needs a partition named by
 #                               PARTUUID, which scripts/deploy-m1-efi.sh takes as
 #                               --ans-rw= and this mode deliberately does not
 #   sudo ~/code/kek.sh drivers  shell + battery, DCP, GPU and Wi-Fi together
-#   sudo ~/code/kek.sh desktop-drivers   desktop + all four; Settings exposes
-#                               Wi-Fi, but brightness stays disabled until a
-#                               real IOMFB backend creates its device
+#   sudo ~/code/kek.sh desktop-drivers   desktop + all four drivers
 #
 set -euo pipefail
 
@@ -116,10 +114,15 @@ if [ "${1:-}" = fsck ]; then
     exit 0
 fi
 
-case "${1:-desktop}" in
-    desktop)
-        FLAGS=(--apple-gpu --apple-wifi --native-resolution --desktop-initramfs)
-        MODE="desktop + Apple GPU + Wi-Fi"
+PROFILE="${1:-desktop}"
+case "$PROFILE" in
+    desktop|desktop-gpu)
+        FLAGS=(--apple-gpu --apple-wifi --desktop-initramfs)
+        MODE="automatic display desktop + Apple GPU + Wi-Fi"
+        ;;
+    desktop-brightness)
+        FLAGS=(--apple-gpu --apple-wifi --apple-dcp --desktop-initramfs)
+        MODE="built-in panel desktop + Apple GPU + Wi-Fi"
         ;;
     diag)
         FLAGS=(--native-resolution --minimal-initramfs --no-early-term)
@@ -157,25 +160,21 @@ case "${1:-desktop}" in
         FLAGS=(--apple-gpu --gpu-probe-only --native-resolution --minimal-initramfs)
         MODE="diagnostic + Apple GPU probe"
         ;;
-    desktop-gpu)
-        FLAGS=(--apple-gpu --native-resolution --desktop-initramfs)
-        MODE="desktop + Apple GPU"
-        ;;
     desktop-sound)
-        FLAGS=(--native-resolution --desktop-initramfs --apple-speakers)
+        FLAGS=(--native-resolution --desktop-initramfs --no-apple-dcp --apple-speakers)
         MODE="desktop + M1 Air sound (software rendering)"
         ;;
     desktop-basic)
-        FLAGS=(--native-resolution --desktop-initramfs --no-apple-speakers)
-        MODE="desktop (software rendering, no GPU, Wi-Fi or speakers)"
+        FLAGS=(--native-resolution --desktop-initramfs --no-apple-dcp --no-apple-speakers)
+        MODE="desktop (software rendering, GPU, DCP, Wi-Fi and speakers off)"
         ;;
     sound-diag)
         FLAGS=(--native-resolution --sound-initramfs)
         MODE="M1 Air speaker test (no GPU or Wi-Fi)"
         ;;
     desktop-wifi)
-        FLAGS=(--apple-wifi --native-resolution --desktop-initramfs)
-        MODE="desktop + Apple Wi-Fi"
+        FLAGS=(--apple-wifi --desktop-initramfs)
+        MODE="automatic display desktop + Apple Wi-Fi (software rendering)"
         ;;
     studio)
         FLAGS=(--apple-studio-display --apple-wifi --desktop-initramfs)
@@ -207,8 +206,20 @@ case "${1:-desktop}" in
         exit 0
         ;;
     *)
-        echo "error: unknown mode '$1' (use: desktop | desktop-basic | desktop-sound | sound-diag | fsck | studio | full | gpu | gpu-probe | gpu-diag | desktop-gpu | desktop-wifi | battery | dcp | storage | drivers | desktop-drivers | diag | halt N | selftest)" >&2
+        echo "error: unknown mode '$1' (use: desktop | desktop-basic | desktop-sound | sound-diag | fsck | studio | full | gpu | gpu-probe | gpu-diag | desktop-gpu | desktop-brightness | desktop-wifi | battery | dcp | storage | drivers | desktop-drivers | diag | halt N | selftest)" >&2
         exit 1
+        ;;
+esac
+
+# The speakers caused boot problems on the M1 Air (2026-11-29). Until that is
+# understood only the two sound modes turn them on.
+case "$PROFILE" in
+    desktop-sound|sound-diag) ;;
+    *)
+        if [[ " ${FLAGS[*]} " != *" --no-apple-speakers "* ]]; then
+            FLAGS+=(--no-apple-speakers)
+            MODE="$MODE, speakers off"
+        fi
         ;;
 esac
 
@@ -334,7 +345,7 @@ first thing to check:
 
 Then, on the shell:
   cat /dev/battery       the charge, as the desktop's taskbar reads it
-  ls /dev/apple-panel-bl absent until the real DCP/IOMFB backend is implemented
+  cat /dev/apple-panel-bl  requested and measured panel brightness
   ls /dev/wlan0          the Wi-Fi control/raw Ethernet device
   wifi-ctl status        chip identity and firmware/radio state
 
@@ -373,6 +384,21 @@ so it answers "was the kernel entered?" and nothing else.
   7  survived the page-table switch
 HALT
     ;;
+esac
+
+case " ${FLAGS[*]} " in
+    *" --apple-studio-display "*|*" --no-apple-dcp "*) ;;
+    *" --desktop-initramfs "*|*" --apple-dcp "*|*" --all-drivers "*)
+        cat <<'DCP'
+
+For built-in panel brightness, look for:
+  dcp-backlight: /dev/apple-panel-bl online
+
+If Settings still reports brightness unavailable, capture the preceding
+dcp-backlight messages with dmesg. If the display goes blank during boot,
+choose "Vinix without Apple DCP" from the Limine boot menu.
+DCP
+        ;;
 esac
 
 if [ "$MODE" = "diagnostic" ]; then

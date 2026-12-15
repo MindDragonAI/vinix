@@ -492,6 +492,7 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 
 	gpr_state := unsafe { &cpulocal.GPRState(_gpr_state) }
 	timer.stop()
+	warmboot_checkpoint(cpu.read_tpidr_el1())
 	if trace_gpu_dispatch {
 		println('exec[gpu]/sched: scheduler interrupts disabled and timer stopped')
 	}
@@ -550,6 +551,10 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 		proc.charge_cgroup_cpu(mut current_thread, now_ns)
 		proc.tick_cpu_time(mut current_thread, now_ns)
 		if unsafe { _gpr_state != nil } {
+			current_thread.tick_pc = gpr_state.pc
+			current_thread.tick_lr = gpr_state.x30
+			current_thread.tick_sp = gpr_state.sp
+			current_thread.tick_pstate = gpr_state.pstate
 			deliver_signal_on_tick(current_thread, gpr_state)
 		}
 	}
@@ -682,6 +687,7 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 		proc.set_current_thread(cpu_local.cpu_number, unsafe { nil })
 		publish_dispatch_priority(cpu_local.cpu_number, unsafe { nil }, now_ns)
 		katomic.store(mut &cpu_local.is_idle, true)
+		cpu_local.idle_dispatch_pending = true
 		kernel_pagemap.switch_to()
 		// Nothing was running here: this is await()'s own poll asking for work
 		// and finding none, so returning to its loop is exactly right.
@@ -689,6 +695,10 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 	}
 
 	current_thread = next_thread
+	if cpu_local.idle_dispatch_pending {
+		cpu_local.idle_dispatch_pending = false
+		proc.account_idle_dispatch(current_thread.process)
+	}
 	publish_dispatch_priority(cpu_local.cpu_number, current_thread, now_ns)
 	trace_gpu_restore := trace_gpu_next || trace_gpu_interrupt
 	if trace_gpu_restore {
@@ -699,6 +709,7 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 		println('exec[gpu]/sched: replacement published; starting CPU-time accounting')
 	}
 	proc.begin_cpu_time(mut current_thread, now_ns)
+	proc.account_task_perf_dispatch(mut current_thread, cpu_local.cpu_number)
 	if trace_gpu_restore {
 		println('exec[gpu]/sched: CPU-time accounting started')
 	}
@@ -1199,6 +1210,8 @@ pub fn syscall_new_thread(_ voidptr, pc voidptr, stack u64) (u64, u64) {
 	}
 
 	mut new_thread := new_user_thread(process, false, pc, unsafe { nil }, stack, empty_string_array, empty_string_array, unsafe { nil }, false) or { return errno.err, errno.get() }
+	new_thread.numa_policy = current_thread.numa_policy
+	new_thread.numa_interleave = current_thread.numa_interleave
 
 	enqueue_thread(new_thread, false)
 
@@ -1271,6 +1284,8 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 		securebits: proc.securebits_state(proc.current_thread())
 		process: process
 		ttbr0: process.pagemap.tagged_root()
+		sched_nice_override: initial_user_nice(process)
+		sched_has_nice_override: true
 		gpr_state: gpr_state
 		timeslice: 5000
 		running_on: u64(-1)
@@ -1394,7 +1409,14 @@ pub fn new_cloned_thread(_process &proc.Process, _source &proc.Thread, state &cp
 		comm_named: source.comm_named
 		affinity_mask: source.affinity_mask
 		sched: inherited_sched_params(source)
+		sched_nice_override: inherited_nice(source)
+		sched_has_nice_override: true
 		timer_slack_ns: source.timer_slack_ns
+		ioprio_value: proc.inherited_io_priority(source)
+		ioprio_context: proc.inherited_io_context(source)
+		personality: source.personality
+		numa_policy: source.numa_policy
+		numa_interleave: source.numa_interleave
 	} }
 	charge_transferred = true
 
@@ -1549,9 +1571,8 @@ fn await_impl(trace_gpu_handoff bool) {
 
 		if cpuidle.waits(virtual_idle) && !proc.scheduling_policies_in_use() {
 			if !virtual_idle {
-				// WFI on hardware, asked for with vinix.apple_idle=wfi: the
-				// input this loop polls is looked at once per wake instead
-				// of continuously, and the idle timer wakes it every tick.
+				// Poll platform input once per wake. The idle timer wakes
+				// the CPU every tick.
 				poll_platform_input()
 			}
 			// The WFI this loop has always executed here, now chosen, timed

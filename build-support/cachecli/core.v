@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module cachecli
 
@@ -34,7 +35,7 @@ pub fn publish(path string, text string) ! {
 	}
 	mut written := 0
 	for written < text.len {
-		count := unsafe { C.write(fd, text.str + written, usize(text.len - written)) }
+		count := unsafe { C.write(fd, text.str + written, uint(text.len - written)) }
 		if count < 0 {
 			if C.errno == C.EINTR { continue }
 			return os.error_posix()
@@ -48,6 +49,11 @@ pub fn publish(path string, text string) ! {
 }
 
 fn content(argv []string) !int {
+	if argv.len > 0 && argv[0] == '--package-image' {
+		if argv.len != 2 { return error_with_code('usage: content-key --package-image aarch64|x86_64', 2) }
+		println(cachekey.package_image_key(argv[1], os.environ())!)
+		return 0
+	}
 	metadata := argv.len > 0 && argv[0] == '--metadata'
 	paths := if metadata { argv[1..] } else { argv }
 	if paths.len == 0 {

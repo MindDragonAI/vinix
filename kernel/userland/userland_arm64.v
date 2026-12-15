@@ -113,6 +113,8 @@ pub fn syscall_sigreturn(gpr_state_ptr voidptr, context_arg voidptr, old_mask_ar
 	mut frame := unsafe { &cpulocal.GPRState(gpr_state_ptr) }
 	mut restored := cpulocal.GPRState{}
 	mut restored_mask := u64(0)
+	mut restored_stack := [3]u64{}
+	mut restore_stack := false
 
 	if t.sigentry != 0 {
 		// Vinix/mlibc mode: context and mask passed as args (user x0, x1)
@@ -165,6 +167,10 @@ pub fn syscall_sigreturn(gpr_state_ptr voidptr, context_arg voidptr, old_mask_ar
 			if public_context != user_sp + linux_frame_ucontext_offset() {
 				exit_with_fatal_signal(u8(sigsegv))
 			}
+			if !usercopy.copy_from_user(unsafe { voidptr(&restored_stack[0]) }, public_context + 16, stack_t_size) {
+				return errno.err, errno.efault
+			}
+			restore_stack = true
 			if !usercopy.copy_from_user(voidptr(&restored.x0), public_context + 184, 31 * sizeof(u64)) {
 				return errno.err, errno.efault
 			}
@@ -185,6 +191,12 @@ pub fn syscall_sigreturn(gpr_state_ptr voidptr, context_arg voidptr, old_mask_ar
 		return errno.err, errno.einval
 	}
 	sanitize_sigreturn_context(mut restored)
+	if restore_stack {
+		// Linux AArch64 has already restored the interrupted SP when applying
+		// uc_stack. In particular, a return to the main stack can replace it.
+		restore_sigaltstack(unsafe { voidptr(&restored) }, restored_stack[0], u32(restored_stack[1]),
+			restored_stack[2])
+	}
 
 	t.gpr_state = restored
 	t.masked_signals = restored_mask & ~unblockable_mask()
@@ -259,13 +271,14 @@ const sigreturn_page_base = u64(0x70000000000)
 const sigreturn_page_span = u64(0x40000000)
 const linux_sa_restorer = 0x04000000
 
-fn sigreturn_page_address() u64 {
+fn sigreturn_page_address(randomize bool) u64 {
+	if !randomize { return sigreturn_page_base }
 	mut random := u64(0)
 	krandom.fill(voidptr(&random), sizeof(random), true)
 	return sigreturn_page_base + (random % (sigreturn_page_span / page_size)) * page_size
 }
 
-fn install_sigreturn_page(mut pagemap memory.Pagemap) ?u64 {
+fn install_sigreturn_page(mut pagemap memory.Pagemap, randomize bool) ?u64 {
 	page := memory.pmm_alloc(1)
 	if page == unsafe { nil } {
 		errno.set(errno.enomem)
@@ -277,7 +290,7 @@ fn install_sigreturn_page(mut pagemap memory.Pagemap) ?u64 {
 		code[1] = u32(0xd4000001)
 	}
 	cpu.sync_instruction_cache(u64(page) + higher_half, page_size)
-	address := sigreturn_page_address()
+	address := sigreturn_page_address(randomize)
 	mmap.map_range(mut pagemap, address, u64(page), page_size, mmap.prot_read | mmap.prot_exec,
 		mmap.map_private) or {
 		memory.pmm_free(page, 1)
@@ -315,7 +328,8 @@ pub fn interrupt_return(context &cpulocal.GPRState) {
 	if t == unsafe { nil } || context.pstate & 0xf != 0 { return }
 	pending := proc.pending_signals(t)
 	deliverable := ~t.masked_signals | unblockable_mask()
-	if !katomic.load(&t.must_exit) && !owes_job_stop(t) && pending & deliverable == 0 { return }
+	if !katomic.load(&t.must_exit) && !owes_job_stop(t) && !owes_exec_trace_stop(t)
+		&& pending & deliverable == 0 { return }
 	t.async_context = *context
 	mut frame := unsafe { context }
 	frame.pc = u64(voidptr(async_signal_entry))
@@ -351,7 +365,7 @@ fn async_signal_entry() {
 }
 
 pub fn dispatch_a_signal(context &cpulocal.GPRState) {
-	dispatch_a_signal_with_fault(context, false, 0, 0)
+	dispatch_a_signal_with_fault(context, 0, 0, 0, 0)
 }
 
 // Native signal frames lack SIMD state, so the asynchronous trampoline only
@@ -417,8 +431,11 @@ pub fn prepare_syscall_restart(context &cpulocal.GPRState) {
 // Linux SA_SIGINFO handlers need the fault address and a usable ucontext. QEMU
 // user mode depends on both: translated memory accesses deliberately fault in
 // the host and its SIGSEGV handler turns that host context into a guest fault.
-fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fault_address u64, fault_esr u64) {
+fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, fault_signal u8,
+	fault_address u64, esr u64, fault_code i32) {
+	synchronous := fault_signal != 0
 	job_boundary()
+	trace_exec_at(voidptr(context))
 	mut t := unsafe { proc.current_thread() }
 	restarting := t.restarting_syscall
 	t.restarting_syscall = false
@@ -428,23 +445,33 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 	if which == -1 {
 		return
 	}
-	timer_info := if shared { posixtimer.SignalInfo{} } else { posixtimer.signal_info(t, which) }
-	if !shared { posixtimer.acknowledge_signal(mut t, which) }
+	// Timer or sender information, taken with the claim it describes.
+	timer_info := posixtimer.take_signal_info(mut t, which, shared)
 
-	sigaction := t.sigactions[which]
+	sigaction := take_signal_action(mut t, which, t.sigentry == 0)
 	handler := sigaction.sa_sigaction
 
 	if which == sigstop || (handler == sig_dfl && stop_signal(which)) {
+		if which == sigstop && trace_stop_at(voidptr(context), which, timer_info, 0) { return }
 		request_group_stop(mut t, which)
 		return
 	}
 	if handler == sig_ign { return }
 	if handler == sig_dfl {
 		if !has_default_ignore_action(which) && which != sigcont {
+			if which == int(fault_signal) {
+				exit_with_hardware_fault(u8(which), context, fault_code, fault_address, esr)
+			}
+			if which == sigabrt && timer_info.self_directed {
+				exit_signal(u8(which), FaultFrame{pc: context.pc, sp: context.sp, fp: context.x29})
+			}
 			exit_with_fatal_signal(u8(which))
 		}
 		return
 	}
+
+	ec := (esr >> 26) & 0x3f
+	fault_esr := if ec == 0x20 || ec == 0x24 { esr } else { u64(0) }
 
 	// A handler that did not ask for SA_RESTART sees the syscall fail with
 	// EINTR instead of running again behind its back.
@@ -471,7 +498,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 	// SA_ONSTACK runs the handler on the stack sigaltstack(2) registered, which
 	// is the only way a SIGSEGV handler can run after a stack overflow.
 	mut stack_top := context.sp
-	if wants_altstack(t, sigaction) {
+	if wants_altstack(t, sigaction, context) {
 		stack_top = lib.align_down(t.sigaltstack_sp + t.sigaltstack_size, 16)
 		t.on_sigaltstack = true
 	}
@@ -494,6 +521,11 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 
 		mut siginfo := SigInfo{}
 		siginfo.si_signo = i32(which)
+		if timer_info.sent {
+			siginfo.si_code = i32(timer_info.code)
+			siginfo.si_pid = timer_info.pid
+			siginfo.si_uid = i32(timer_info.uid)
+		}
 
 		// The stack may be unmapped or too small for the frame, for instance a
 		// preemption signal that arrives with the SP deep in a small stack.
@@ -564,6 +596,8 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 			*&i32(info_base) = i32(which)
 			*&i32(info_base + 8) = if timer_info.found {
 				i32(timer_info.code)
+			} else if fault_code != 0 {
+				fault_code
 			} else if synchronous && (fault_esr & 0x3f) >= 0x0c {
 				2 // SEGV_ACCERR
 			} else if synchronous {
@@ -574,6 +608,13 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 			*&u64(info_base + 16) = fault_address
 			if timer_info.found {
 				*&i32(info_base + 20) = i32(timer_info.overrun)
+				*&u64(info_base + 24) = timer_info.value
+			}
+			// A sent signal: si_code, si_pid and si_uid, and si_value when queued.
+			if timer_info.sent && !synchronous {
+				*&i32(info_base + 8) = i32(timer_info.code)
+				*&i32(info_base + 16) = timer_info.pid
+				*&u32(info_base + 20) = timer_info.uid
 				*&u64(info_base + 24) = timer_info.value
 			}
 			if seccomp_info.pending {
@@ -588,6 +629,10 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 			// its 128 bytes are followed by eight bytes of alignment before
 			// mcontext at 176. The reserved extension records are 16-byte
 			// aligned after pstate.
+			// uc_stack saves the configured stack, not the live SS_ONSTACK flag.
+			*&u64(uc_base + 16) = t.sigaltstack_sp
+			*&u32(uc_base + 24) = if t.sigaltstack_size == 0 { u32(ss_disable) | (t.sigaltstack_flags & ss_autodisarm) } else { t.sigaltstack_flags }
+			*&u64(uc_base + 32) = t.sigaltstack_size
 			*&u64(uc_base + 40) = previous_mask
 			*&u64(uc_base + 176) = fault_address
 			C.memcpy(voidptr(uc_base + 184), context, 31 * sizeof(u64))
@@ -617,6 +662,13 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 			exit_with_fatal_signal(u8(sigsegv))
 		}
 
+		// The saved context retains the configuration; handler entry disarms it.
+		if t.sigaltstack_flags & ss_autodisarm != 0 {
+			t.sigaltstack_sp = 0
+			t.sigaltstack_size = 0
+			t.sigaltstack_flags = u32(ss_disable)
+		}
+
 		// Set up handler invocation
 		t.gpr_state = *context
 		t.gpr_state.sp = signal_sp
@@ -637,7 +689,7 @@ fn dispatch_a_signal_with_fault(context &cpulocal.GPRState, synchronous bool, fa
 // Unlike sendsig(), this must not enqueue the thread which is already running.
 // The return value tells the exception path whether a usable handler replaced
 // the faulting PC; otherwise the normal fatal handling still applies.
-pub fn dispatch_sync_signal(context &cpulocal.GPRState, signal u8) bool {
+pub fn dispatch_sync_signal(context &cpulocal.GPRState, signal u8, esr u64) bool {
 	if signal == 0 || signal > 64 {
 		return false
 	}
@@ -651,37 +703,44 @@ pub fn dispatch_sync_signal(context &cpulocal.GPRState, signal u8) bool {
 	}
 	original_pc := context.pc
 	katomic.bts(mut &current_thread.pending_signals, signal - 1)
-	dispatch_a_signal_with_fault(context, true, context.pc, 0)
+	dispatch_a_signal_with_fault(context, signal, context.pc, esr, 0)
 	return context.pc != original_pc
 }
 
 // Deliver a synchronous memory fault with the host address and ESR preserved
 // for an SA_SIGINFO handler.
-pub fn dispatch_sync_fault(context &cpulocal.GPRState, fault_address u64, fault_esr u64) bool {
+pub fn dispatch_sync_fault(context &cpulocal.GPRState, fault_address u64, fault_esr u64,
+	signal u8, fault_code i32) bool {
 	mut current_thread := proc.current_thread()
 	if current_thread == unsafe { nil } {
 		return false
 	}
 	original_pc := context.pc
-	katomic.bts(mut &current_thread.pending_signals, u8(sigsegv - 1))
-	dispatch_a_signal_with_fault(context, true, fault_address, fault_esr)
+	katomic.bts(mut &current_thread.pending_signals, signal - 1)
+	dispatch_a_signal_with_fault(context, signal, fault_address, fault_esr, fault_code)
 	return context.pc != original_pc
 }
 
 // Whether the thread is running on its alternate signal stack now, for
 // sigaltstack(2) in signal.v.
-fn thread_on_sigaltstack(t &proc.Thread) bool {
-	return t.on_sigaltstack
+fn thread_on_sigaltstack(t &proc.Thread, context voidptr) bool {
+	if t.sigaltstack_flags & ss_autodisarm != 0 {
+		return false
+	}
+	frame := unsafe { &cpulocal.GPRState(context) }
+	return frame.sp > t.sigaltstack_sp && frame.sp - t.sigaltstack_sp <= t.sigaltstack_size
 }
 
-fn wants_altstack(t &proc.Thread, sigaction proc.SigAction) bool {
+fn wants_altstack(t &proc.Thread, sigaction proc.SigAction, context &cpulocal.GPRState) bool {
 	// SA_ONSTACK is 1 << 1 for Vinix and 1 << 27 for Linux.
 	if sigaction.sa_flags & sa_onstack == 0 && sigaction.sa_flags & int(0x08000000) == 0 {
 		return false
 	}
 	// Nesting onto an alternate stack already in use would overwrite the frame
 	// the outer handler is standing on.
-	return t.sigaltstack_sp != 0 && t.sigaltstack_size != 0 && !t.on_sigaltstack
+	// A nested sigreturn clears the bookkeeping flag while the outer handler
+	// is still active. Use the interrupted user SP to preserve its frame.
+	return t.sigaltstack_sp != 0 && t.sigaltstack_size != 0 && !thread_on_sigaltstack(t, context)
 }
 
 // Enter the handler by rewriting the exception frame that the syscall exit path
@@ -751,8 +810,8 @@ pub fn start_program(execve bool, dir &fs.VFSNode, _path string, argv []string, 
 	parent := if execve {
 		fs.parent_and_mount_for(fs.at_fdcwd, _path, prog_mount) or { free_exec_arguments(_path, argv, envp); return none }
 	} else { unsafe { dir } }
-	prog_node := if execve { fs.get_node_on_mount(parent, _path, true, prog_mount) }
-		else { fs.get_node_and_mount(parent, _path, true, prog_mount) } or {
+	held := if execve { fs.retain_path_target_on_mount(parent, _path, true, prog_mount) }
+		else { fs.retain_path_target_and_mount(parent, _path, prog_mount) } or {
 		if execve { free_exec_arguments(_path, argv, envp) }
 		return none
 	}
@@ -760,25 +819,13 @@ pub fn start_program(execve bool, dir &fs.VFSNode, _path string, argv []string, 
 	if execve && path.str != _path.str && !argv.any(it.str == _path.str) {
 		unsafe { _path.free() }
 	}
-	return start_program_node(execve, dir, prog_node, prog_mount, path, argv, envp, stdin_path,
+	return start_program_node(execve, dir, held, prog_mount, path, argv, envp, stdin_path,
 		stdout_path, stderr_path, false)
-}
-
-// What follows the first `prefix` bytes of an environment entry, as a view
-// into it: nothing to free, and good only for as long as the entry is.
-fn env_value(entry string, prefix int) string {
-	return unsafe { tos(entry.str + prefix, entry.len - prefix) }
-}
-
-// Whether `entry` is `name` followed by `value`, without building that.
-fn env_entry_is(entry string, name string, value string) bool {
-	return entry.len == name.len + value.len && entry.starts_with(name)
-		&& entry.ends_with(value)
 }
 
 // The part of exec that follows finding the program. execveat(2) on a
 // descriptor comes here directly: a memfd has no name to be found by.
-pub fn start_program_node(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, description bool) ?&proc.Process {
+fn start_program_node(execve bool, dir &fs.VFSNode, held fs.PathTarget, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, description bool) ?&proc.Process {
 	mut mac_thread := proc.current_thread()
 	mac_previous := mac_thread.mac_loading
 	if execve { mac_thread.mac_loading = true }
@@ -787,20 +834,26 @@ pub fn start_program_node(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, p
 	// interpreter included. What the kernel picks itself -- the ELF
 	// interpreter, the x86 translator -- is not, as OpenBSD does not judge
 	// ld.so.
-	if execve && !fs.policy_check(prog_node, proc.policy_exec) {
+	if execve && !fs.policy_check(held.node, proc.policy_exec) {
+		failure := errno.get()
+		fs.release_path_target(held)
 		free_exec_arguments(path, argv, envp)
+		errno.set(failure)
 		return none
 	}
-	return load_program_node(execve, dir, prog_node, prog_mount, path, argv, envp, stdin_path, stdout_path,
+	return load_program_node(execve, dir, held, prog_mount, path, argv, envp, stdin_path, stdout_path,
 		stderr_path, description)
 }
 
 // Frees what an exec was handed when it fails, unless load_program_image()
 // has handed that on to an interpreter or translator's exec, which frees it.
-fn load_program_node(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, description bool) ?&proc.Process {
+fn load_program_node(execve bool, dir &fs.VFSNode, held fs.PathTarget, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, description bool) ?&proc.Process {
 	handed_on := unsafe { &bool(C.vinix_stack_alloc(sizeof(bool))) }
 	unsafe { *handed_on = false }
-	process := load_program_image(execve, dir, prog_node, prog_mount, path, argv, envp, stdin_path,
+	mut image := unsafe { &ExecImage(C.vinix_stack_alloc(sizeof(ExecImage))) }
+	unsafe { *image = ExecImage{target: held} }
+	defer { image.release() }
+	process := load_program_image(execve, dir, mut image, prog_mount, path, argv, envp, stdin_path,
 		stdout_path, stderr_path, handed_on, description) or {
 		if execve && !unsafe { *handed_on } {
 			free_exec_arguments(path, argv, envp)
@@ -810,7 +863,7 @@ fn load_program_node(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_m
 	return process
 }
 
-fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, handed_on &bool, description bool) ?&proc.Process {
+fn load_program_image(execve bool, dir &fs.VFSNode, mut image ExecImage, prog_mount &lib.MountContext, path string, argv []string, envp []string, stdin_path string, stdout_path string, stderr_path string, handed_on &bool, description bool) ?&proc.Process {
  mut loading_thread := proc.current_thread()
  if loading_thread.exec_depth >= 8 { errno.set(errno.eloop); return none }
  loading_thread.exec_depth++
@@ -825,18 +878,15 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 	trace_gpu := execve && path == gpu_desktop_executable
 	gpu_exec_trace(trace_gpu, 'resolved executable path')
 	gpu_exec_trace(trace_gpu, 'opened executable node')
-	// A program's interpreter is found from the root of the process that runs
-	// it -- a container's, after pivot_root.
-	caller := proc.current_thread().process
-	root := fs.process_root(caller)
-	if !stat.isreg(prog_node.resource.stat.mode)
+	mut prog := image.target.res
+	if !stat.isreg(prog.stat.mode)
 		|| (if description_mount { fs.raw_mount_flags(prog_mount) } else { fs.mount_flags(prog_mount) }) & fs.ms_noexec != 0 {
 		errno.set(errno.eacces)
 		return none
 	}
-	fs.check_access(prog_node, fs.access_exec, true)?
+	fs.check_exec_access(image.target)?
 	gpu_exec_trace(trace_gpu, 'validated executable permissions')
-	mut prog := prog_node.resource
+	image.access.acquire(prog, true)?
 	allow_wx := envp.contains('VINIX_ALLOW_WX=1')
 	if allow_wx && !fs.wx_exec_allowed(prog_mount, description_mount) {
 		errno.set(errno.eperm)
@@ -844,10 +894,11 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 	}
 
 	// Check for shebang before proceeding as if it was an ELF.
-	mut shebang := [2]char{}
-	prog.read(0, &shebang[0], 0, 2)?
+	mut shebang := unsafe { &char(C.vinix_stack_alloc(2)) }
+	unsafe { shebang[0] = 0; shebang[1] = 0 }
+	prog.read(0, shebang, 0, 2)?
 	gpu_exec_trace(trace_gpu, 'read executable signature')
-	if shebang[0] == char(`#`) && shebang[1] == char(`!`) {
+	if unsafe { shebang[0] } == char(`#`) && unsafe { shebang[1] } == char(`!`) {
 		relative_name := !description && loading_thread.exec_depth == 1
 			&& loading_thread.exec_descriptor != unsafe { nil }
 		name_budget := if relative_name { u64(path.len) * 2 + 64 } else { u64(0) }
@@ -855,31 +906,32 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
   real_path, arg := parse_shebang(mut prog)?
 		if loading_thread.exec_depth == 1 && exec_descriptor_cloexec() {
 			// A valid script cannot outlive the descriptor naming it.
-			unsafe { real_path.free(); arg.free() }
+			free_exec_text(real_path)
+			free_exec_text(arg)
 			errno.set(errno.enoent)
 			return none
 		}
-		// Room for the interpreter, its argument and the script. `<<` copies
-		// a string, so the list owns all of its strings.
+		// Room for the interpreter, its argument and the script. Clone each
+		// borrowed string because this list outlives the original arguments.
 		mut final_argv := []string{cap: argv.len + 2} @[freed]
-		final_argv << real_path
+		final_argv.flags |= .noslices
+		final_argv << real_path.clone()
 		if arg != '' {
-			final_argv << arg
+			final_argv << arg.clone()
 		}
 		if relative_name {
 			script_path := exec_relative_script_name(path) @[freed]
-			final_argv << script_path
-			unsafe { script_path.free() }
+			final_argv << script_path.clone()
+			free_exec_text(script_path)
 		} else {
-			final_argv << path
+			final_argv << path.clone()
 		}
 		for i := 1; i < argv.len; i++ {
-			final_argv << argv[i]
+			final_argv << argv[i].clone()
 		}
-		unsafe {
-			real_path.free()
-			arg.free()
-		}
+		free_exec_text(real_path)
+		free_exec_text(arg)
+		image.release()
 
 		if execve {
 			// The interpreter's exec frees final_argv and envp; the rest of
@@ -890,7 +942,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 			path_in_argv := argv.any(it.str == path.str)
 			unsafe {
 				if !path_in_argv {
-					path.free()
+					free_exec_text(path)
 				}
 				argv.free()
 			}
@@ -907,205 +959,42 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		return process
 	}
 
-	// ARM64 cannot enter an x86 ELF directly. Re-exec it through the native
-	// QEMU user-mode translator of its word size and a private x86 root. Doing
-	// this in the kernel exec path also catches the helper programs Wine and
-	// Steam start themselves, rather than only binaries launched through a
-	// shell wrapper.
+	// ARM64 cannot execute either x86 ELF class directly.
 	architecture := elf.architecture(prog) or { return exec_format_error(err) }
 	gpu_exec_trace(trace_gpu, 'validated ELF architecture')
 	if architecture == elf.arch_x86_64 || architecture == elf.arch_i386 {
-		mut translator := '/usr/bin/qemu-x86_64'
-		mut guest_root := '/usr/libexec/vinix-x86_64/root'
-		mut root_variable := 'VINIX_X86_64_ROOT='
-		if architecture == elf.arch_i386 {
-			translator = '/usr/bin/qemu-i386'
-			guest_root = '/usr/libexec/vinix-i386/root'
-			root_variable = 'VINIX_I386_ROOT='
-		}
-		// Looked up first: past it nothing can fail, and what this exec was
-		// handed is handed on or freed below.
-		translator_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
-		translator_node := fs.get_node_and_mount(root, translator, true, translator_mount)?
-		// The environment can name another root, the way the shell launchers
-		// let it: Steam runs in a glibc tree whose loader knows where its
-		// libraries are. The default musl roots are told through
-		// LD_LIBRARY_PATH. The values are views into envp's strings.
-		mut own_root := false
-		mut has_library_path := false
-		mut library_path := ''
-		mut i386_preload := ''
-		mut x86_64_preload := ''
-		for environment_entry in envp {
-			if environment_entry.starts_with(root_variable)
-				&& environment_entry.len > root_variable.len {
-				guest_root = env_value(environment_entry, root_variable.len)
-				own_root = true
-			} else if environment_entry.starts_with('LD_LIBRARY_PATH=') {
-				has_library_path = true
-				library_path = env_value(environment_entry, 'LD_LIBRARY_PATH='.len)
-			} else if environment_entry.starts_with('VINIX_I386_PRELOAD=') {
-				i386_preload = env_value(environment_entry, 'VINIX_I386_PRELOAD='.len)
-			} else if environment_entry.starts_with('VINIX_X86_64_PRELOAD=') {
-				x86_64_preload = env_value(environment_entry, 'VINIX_X86_64_PRELOAD='.len)
-			}
-		}
-		multiarch_root := own_root && envp.contains('VINIX_X86_MULTIARCH=1')
-		guest_preload := if architecture == elf.arch_i386 { i386_preload } else { x86_64_preload }
-
-		// Room for every option below, then the program's arguments. `<<`
-		// copies a string, and the rest are literals or made here, so both
-		// lists own all of their strings.
-		if !grow_exec_scratch((exec_strings_size(argv) + exec_strings_size(envp)) * 8 + u64(argv.len + envp.len) * 256 + 16384) { return none }
-  mut translated_argv := []string{cap: argv.len + 24} @[freed]
- translated_argv.flags |= .noslices
-		translated_argv << translator
-		if architecture == elf.arch_x86_64 {
-			translated_argv << '-B'
-			translated_argv << '0x100000000'
-		}
-		translated_argv << '-L'
-		translated_argv << guest_root
-		if multiarch_root {
-			// QEMU's -E edits the emulated process's environment without
-			// making the native AArch64 translator load x86 libraries. A
-			// multiarch root has both word sizes, so choose the right one
-			// before the application or glibc can find native Vinix libs.
-			mut multiarch := 'x86_64-linux-gnu'
-			if architecture == elf.arch_i386 {
-				multiarch = 'i386-linux-gnu'
-			}
-			mut library_text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
- unsafe { *library_text = lib.new_text(256) }
-			library_text.add('LD_LIBRARY_PATH=')
-			library_text.add(guest_root)
-			library_text.add('/usr/lib/')
-			library_text.add(multiarch)
-			library_text.add_byte(`:`)
-			library_text.add(guest_root)
-			library_text.add('/lib/')
-			library_text.add(multiarch)
-			if library_path != '' {
-				library_text.add_byte(`:`)
-				library_text.add(library_path)
-			}
-			translated_argv << '-E'
-			library_text_result := lib.finish_text(*library_text)
- translated_argv << library_text_result
- unsafe { library_text_result.free() }
-			// Mesa opens DRI drivers itself rather than through the ELF loader.
-			// Give the guest the driver directory of its own word size, or an
-			// inherited native path can make it dlopen an AArch64 driver.
-			mut drivers_text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
- unsafe { *drivers_text = lib.new_text(128) }
-			drivers_text.add('LIBGL_DRIVERS_PATH=')
-			drivers_text.add(guest_root)
-			drivers_text.add('/usr/lib/')
-			drivers_text.add(multiarch)
-			drivers_text.add('/dri')
-			translated_argv << '-E'
-			drivers_text_result := lib.finish_text(*drivers_text)
- translated_argv << drivers_text_result
- unsafe { drivers_text_result.free() }
-			if guest_preload != '' {
-				// Each guest preload must match its word size and must never
-				// reach the native translator.
-				mut preload_text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
- unsafe { *preload_text = lib.new_text(guest_preload.len + 16) }
-				preload_text.add('LD_PRELOAD=')
-				preload_text.add(guest_preload)
-				translated_argv << '-E'
-				preload_text_result := lib.finish_text(*preload_text)
- translated_argv << preload_text_result
- unsafe { preload_text_result.free() }
-			}
-		}
-		// argv[0] is the caller's to choose, as it is for a native program:
-		// a multicall binary or a script's `env bash` picks its behaviour by it.
-		if argv.len > 0 && argv[0] != path {
-			translated_argv << '-0'
-			translated_argv << argv[0]
-		}
-		translated_argv << path
-		for i := 1; i < argv.len; i++ {
-			translated_argv << argv[i]
-		}
-
-		mut translated_envp := []string{cap: envp.len + 1} @[freed]
-		for environment_entry in envp {
-			if multiarch_root && (environment_entry.starts_with('LD_LIBRARY_PATH=')
-				|| (guest_preload != '' && environment_entry.starts_with('LD_PRELOAD='))) {
-				continue
-			}
-			translated_envp << environment_entry
-		}
-		if !own_root && !has_library_path {
-			mut library_text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
- unsafe { *library_text = lib.new_text(2 * guest_root.len + 32) }
-			library_text.add('LD_LIBRARY_PATH=')
-			library_text.add(guest_root)
-			library_text.add('/lib:')
-			library_text.add(guest_root)
-			library_text.add('/usr/lib')
-			library_text_result := lib.finish_text(*library_text)
- translated_envp << library_text_result
- unsafe { library_text_result.free() }
-		}
-
-		if execve {
-			// The translator's exec frees both lists. What this exec was
-			// handed goes now, and with envp the views into it.
-			unsafe {
-				*handed_on = true
-			}
-			free_exec_arguments(path, argv, envp)
-			return load_program_node(true, root, translator_node, translator_mount, translator, translated_argv,
-				translated_envp, stdin_path, stdout_path, stderr_path, false)
-		}
-		// Starting init, which keeps what it gave.
-		process := load_program_node(false, root, translator_node, translator_mount, translator, translated_argv,
-			translated_envp, stdin_path, stdout_path, stderr_path, false) or {
-			unsafe {
-				translated_argv.free()
-				translated_envp.free()
-			}
-			return none
-		}
-		unsafe {
-			translated_argv.free()
-			translated_envp.free()
-		}
-		return process
+		return start_x86_translator(architecture, execve, mut image, path, argv, envp,
+			stdin_path, stdout_path, stderr_path, handed_on)
 	}
+	return load_native_program_image(execve, mut image, prog_mount, path, argv, envp,
+		stdin_path, stdout_path, stderr_path, allow_wx)
+}
+
+// Interpreter recursion must not retain the native loader's large frame.
+@[noinline]
+fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.MountContext,
+	path string, argv []string, envp []string, stdin_path string, stdout_path string,
+	stderr_path string, allow_wx bool) ?&proc.Process {
+	trace_gpu := execve && path == gpu_desktop_executable
+	// personality(ADDR_NO_RANDOMIZE) in the exec'ing thread fixes the new layout.
+	randomize := proc.exec_randomizes()
+	root := fs.process_root(proc.current_thread().process)
+	prog_node := image.target.node
+	prog := image.target.res
 	// QEMU's -E preload belongs to the emulated x86 process. Its children may
 	// exec a native helper (for example Steam's /bin/sh uname wrapper), passing
 	// that LD_PRELOAD along. Do not make the AArch64 loader open an x86 library.
 	// A later x86 exec will receive the matching preload from the handoff above.
 	mut program_envp := envp
-	mut foreign_preload := ''
-	for entry in envp {
-		if entry.starts_with('LD_PRELOAD=') {
-			foreign_preload = env_value(entry, 'LD_PRELOAD='.len)
-			break
-		}
-	}
-	mut omit_foreign_preload := false
-	if foreign_preload != '' {
-		for entry in envp {
-			if env_entry_is(entry, 'VINIX_I386_PRELOAD=', foreign_preload)
-				|| env_entry_is(entry, 'VINIX_X86_64_PRELOAD=', foreign_preload) {
-				omit_foreign_preload = true
-				break
-			}
-		}
-	}
+	omit_foreign_preload := inherits_x86_preload(envp)
 	if omit_foreign_preload {
   if !grow_exec_scratch(exec_strings_size(envp) * 4 + u64(envp.len) * 128 + 4096) { return none }
-		// `<<` copies the strings; this frees them with the list.
+		// The filtered list owns clones; the original environment is freed
+		// separately whether loading succeeds or fails.
 		program_envp = []string{cap: envp.len} @[freed]
 		for entry in envp {
 			if !entry.starts_with('LD_PRELOAD=') {
-				program_envp << entry
+				program_envp << entry.clone()
 			}
 		}
 	}
@@ -1125,18 +1014,22 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
    errno.set(saved_error)
   }
  }
+	mmap.retain_executable(mut new_pagemap, prog, voidptr(prog_node))?
+	image.access.release()
 	gpu_exec_trace(trace_gpu, 'allocated replacement page map')
 	gpu_exec_trace(trace_gpu, 'loading program ELF segments')
-	mut auxval := elf.Auxval{}
+	mut loaded_auxval := elf.Auxval{}
 	mut ld_path := ''
- defer { unsafe { ld_path.free() } }
+ defer { free_exec_text(ld_path) }
 	if trace_gpu {
-		auxval, ld_path = elf.load_traced(new_pagemap, prog, 0, 'program') or {
+		loaded_auxval, ld_path = elf.load_traced(new_pagemap, prog, 0, 'program', randomize) or {
 			return exec_format_error(err)
 		}
 	} else {
-		auxval, ld_path = elf.load(new_pagemap, prog, 0) or { return exec_format_error(err) }
+		loaded_auxval, ld_path = elf.load_layout(new_pagemap, prog, 0, randomize) or { return exec_format_error(err) }
 	}
+	mut auxval := unsafe { &elf.Auxval(C.vinix_stack_alloc(sizeof(elf.Auxval))) }
+	unsafe { *auxval = loaded_auxval }
 	gpu_exec_trace(trace_gpu, 'program ELF segments loaded')
 
 	mut entry_point := unsafe { nil }
@@ -1147,34 +1040,38 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 	} else {
 		gpu_exec_trace(trace_gpu, 'opening ELF interpreter')
 		ld_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
-		ld_node := fs.get_node_and_mount(root, ld_path, true, ld_mount) or {
+		ld_target := fs.retain_path_target_and_mount(root, ld_path, ld_mount) or {
 			failure := errno.get()
 
 			errno.set(failure)
 			return none
 		}
-		if !stat.isreg(ld_node.resource.stat.mode)
+		mut interpreter := unsafe { &ExecImage(C.vinix_stack_alloc(sizeof(ExecImage))) }
+		unsafe { *interpreter = ExecImage{target: ld_target} }
+		defer { interpreter.release() }
+		ld := ld_target.res
+		if !stat.isreg(ld.stat.mode)
 			|| fs.mount_flags(ld_mount) & fs.ms_noexec != 0 {
 
 			errno.set(errno.eacces)
 			return none
 		}
-		fs.check_access(ld_node, fs.access_exec, true) or {
+		fs.check_exec_access(ld_target) or {
 			failure := errno.get()
 
 			errno.set(failure)
 			return none
 		}
-		ld := ld_node.resource
+		interpreter.access.acquire(ld, true)?
 
 		gpu_exec_trace(trace_gpu, 'choosing ELF interpreter load base')
-		interpreter_base := elf.interpreter_load_base()
+		interpreter_base := elf.interpreter_load_base(randomize)
 		gpu_exec_trace(trace_gpu, 'loading ELF interpreter segments')
 		mut ld_auxval := elf.Auxval{}
 		mut interp := ''
 		if trace_gpu {
 			ld_auxval, interp = elf.load_traced(new_pagemap, ld, interpreter_base,
-				'interpreter') or {
+				'interpreter', randomize) or {
 				return exec_format_error(err)
 			}
 		} else {
@@ -1185,11 +1082,12 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		gpu_exec_trace(trace_gpu, 'ELF interpreter segments loaded')
 
 		if interp != '' {
-			unsafe { interp.free() }
+			free_exec_text(interp)
 		}
 
 		entry_point = voidptr(ld_auxval.at_entry)
 		auxval.at_base = ld_auxval.at_base
+		interpreter.release()
 		if trace_gpu {
 			C.kprintf(c'exec[gpu]: interpreter entry=0x%llx program entry=0x%llx\n', u64(entry_point),
 				u64(auxval.at_entry))
@@ -1197,11 +1095,11 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 
 
 	}
-	sigreturn_page := install_sigreturn_page(mut new_pagemap) or { return none }
+	sigreturn_page := install_sigreturn_page(mut new_pagemap, randomize) or { return none }
 
 	// Successful exec never returns through its defers. The interpreter
 	// pathname is no longer needed once both images have loaded.
-	unsafe { ld_path.free() }
+	free_exec_text(ld_path)
 	ld_path = ''
 
 	if execve == false {
@@ -1221,6 +1119,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		new_process.name = proc.process_name(path, new_process.pid)
 		new_process.executable_path = fs.program_path(prog_node, path)
 		proc.set_executable_fs(mut new_process, voidptr(prog_node), prog_mount)
+		image.release()
 		new_process.allow_wx = allow_wx
 		new_process.sigreturn_page = sigreturn_page
 		new_process.sigcookie = proc.new_sigcookie()
@@ -1286,7 +1185,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		// descriptor it was called on.
 		gpu_exec_trace(trace_gpu, 'stopping sibling threads')
 		kill_sibling_threads(mut curr_process, t)
-		begin_exec_signals(mut curr_process, t)
+		former_tid := begin_exec_signals(mut curr_process, t)
 		gpu_exec_trace(trace_gpu, 'sibling threads stopped')
 
 		// Close O_CLOEXEC file descriptors before exec.
@@ -1341,6 +1240,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		proc.install_command_line(mut curr_process, command)
   command_transferred = true
 		proc.set_executable_fs(mut curr_process, voidptr(prog_node), prog_mount)
+		image.release()
 		// The replacement mappings now own their inode references, and the
 		// executable node is recorded before its final descriptor goes.
 		release_exec_descriptor(mut t)
@@ -1363,9 +1263,11 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		// Exec retains the calling task's accounting even though Vinix builds
 		// a replacement Thread. Finish its old-process CPU turn before detach.
 		proc.charge_cpu_time(mut t, proc.cpu_time_now_ns())
+		proc.pause_task_perf_clock_for_exec(mut t)
 		inherited_usage := t.usage
 		inherited_user_ns := t.cpu_user_ns
 		inherited_system_ns := t.cpu_system_ns
+		inherited_nice := proc.nice_value(t)
 		t.process = kernel_process
 		gpu_exec_trace(trace_gpu, 'detached execve thread from old process')
 
@@ -1385,8 +1287,9 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		}
 		gpu_exec_trace(trace_gpu, 'old process page map deleted')
 
-		curr_process.thread_stack_top = elf.initial_stack_top()
-		curr_process.mmap_anon_non_fixed_base = elf.initial_mmap_base()
+		curr_process.thread_stack_top = elf.initial_stack_top(randomize)
+		curr_process.mmap_anon_non_fixed_base = elf.initial_mmap_base(randomize)
+		curr_process.layout_fixed = !randomize
 		// The new program has no break yet; its first brk() reserves the arena
 		// in the address space it now has.
 		complete_vfork(mut curr_process)
@@ -1423,8 +1326,15 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 		new_thread.cpu_user_ns = inherited_user_ns
 		new_thread.cpu_system_ns = inherited_system_ns
 		new_thread.cpu_time_ns = inherited_user_ns + inherited_system_ns
+		proc.transfer_task_perf_clock(mut t, mut new_thread)
+		new_thread.sched_nice_override = inherited_nice
+		new_thread.sched_has_nice_override = true
 		proc.set_thread_sched_params_with_util(new_thread.tid, inherited_sched, true)
 		new_thread.timer_slack_ns = katomic.load(&t.timer_slack_ns)
+		proc.carry_io_context(mut new_thread, t)
+		new_thread.personality = proc.exec_personality(t)
+		new_thread.numa_policy = t.numa_policy
+		new_thread.numa_interleave = t.numa_interleave
 		gpu_exec_trace(trace_gpu, 'inherited scheduler parameters')
 		// exec keeps blocked and ignored signals, as the x86 handoff does.
 		new_thread.masked_signals = t.masked_signals
@@ -1438,7 +1348,7 @@ fn load_program_image(execve bool, dir &fs.VFSNode, prog_node &fs.VFSNode, prog_
 			cpu.interrupt_toggle(false)
 			gpu_exec_trace(trace_gpu, 'handoff interrupts disabled')
 		}
-		enqueued := finish_exec_signals(mut curr_process, mut new_thread, t, trace_gpu)
+		enqueued := finish_exec_signals(mut curr_process, mut new_thread, t, former_tid, trace_gpu)
 		if enqueued {
 			gpu_exec_trace(trace_gpu, 'replacement thread enqueued')
 		} else {
@@ -1490,7 +1400,9 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 	mut directory := &fs.VFSNode(unsafe { nil })
 	mut target := path
 
-	mut direct_node := &fs.VFSNode(unsafe { nil })
+	mut direct_target := fs.PathTarget{}
+	mut target_transferred := false
+	defer { if !target_transferred { fs.release_path_target(direct_target) } }
 	direct_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
 	lib.copy_mount_context(direct_mount, unsafe { nil })
 	if path.len == 0 {
@@ -1506,7 +1418,7 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 		if node == unsafe { nil } {
 			return errno.err, errno.eacces
 		}
-		direct_node = node
+		direct_target = fs.pin_path_target(node, fd.handle.resource)
 		directory = if node.parent != unsafe { nil } {
 			node.parent
 		} else {
@@ -1538,14 +1450,14 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 				return errno.err, errno.get()
 			}
 		}
-		direct_node = fs.get_node_on_mount(directory, path, call_flags & fs.at_symlink_nofollow == 0, direct_mount) or {
+		direct_target = fs.retain_path_target_on_mount(directory, path, call_flags & fs.at_symlink_nofollow == 0, direct_mount) or {
 			unsafe { path.free() }
 			return errno.err, errno.get()
 		}
 	}
 
 	// A final link left by NOFOLLOW (or an O_PATH link description) is ELOOP.
-	if direct_node != unsafe { nil } && stat.islnk(direct_node.resource.stat.mode) {
+	if direct_target.node != unsafe { nil } && stat.islnk(direct_target.res.stat.mode) {
 		unsafe { target.free() }
 		return errno.err, errno.eloop
 	}
@@ -1564,8 +1476,9 @@ pub fn syscall_execveat(_ voidptr, dirfd int, _path charptr, _argv &charptr, _en
 
 	// The path and both vectors are the exec's now, freed whether it works or
 	// not.
-	if direct_node != unsafe { nil } {
-		start_program_node(true, directory, direct_node, direct_mount, target, argv, envp, '', '', '', description) or {
+	if direct_target.node != unsafe { nil } {
+		target_transferred = true
+		start_program_node(true, directory, direct_target, direct_mount, target, argv, envp, '', '', '', description) or {
 			return errno.err, errno.get()
 		}
 		return errno.err, errno.get()

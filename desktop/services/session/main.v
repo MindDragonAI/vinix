@@ -1,12 +1,120 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
+import desktop.diagnosticlog
 import desktop.sessiondaemon
 import desktop.sessioncore
 import desktop.sessionipc
+import json2
 import os
 
+fn desktop_health_receipt(challenge string) !sessionipc.DesktopHealth {
+	if !diagnosticlog.valid_health_challenge(challenge) {
+		return error('expected a 64-digit lowercase hexadecimal desktop health challenge')
+	}
+	boot_id := diagnosticlog.current_boot_id()!
+	health := sessionipc.desktop_health()
+	println(json2.encode(diagnosticlog.DesktopHealthReceipt{1, challenge, boot_id, health.str()}))
+	return health
+}
+
 fn main() {
+	if os.args.len >= 2 && os.args[1] in ['--service-status-json', '--service-status-detail-json',
+		'--service-export-status']! {
+		if os.args.len != 2 {
+			eprintln('usage: vinix-session ${os.args[1]}')
+			exit(2)
+		}
+		print_service_status(detailed: os.args[1] == '--service-status-detail-json',
+			counts_only: os.args[1] == '--service-export-status') or {
+			eprintln('vinix-session: ${err}')
+			exit(1)
+		}
+		return
+	}
+	if os.args.len >= 2 && os.args[1] == '--service-wait-json' {
+		if os.args.len != 5 {
+			eprintln('usage: vinix-session --service-wait-json NAME STATE SECONDS')
+			exit(2)
+		}
+		seconds := sessioncore.number(os.args[4], 1, service_wait_seconds) or {
+			eprintln('vinix-session: expected 1 to ${service_wait_seconds} seconds')
+			exit(2)
+		}
+		matched := print_service_wait(os.args[2], os.args[3], seconds) or {
+			eprintln('vinix-session: ${err}')
+			exit(1)
+		}
+		if !matched {
+			exit(service_wait_timeout_status)
+		}
+		return
+	}
+	if os.args.len >= 2 && os.args[1] == '--service-dependencies-json' {
+		if os.args.len != 3 {
+			eprintln('usage: vinix-session --service-dependencies-json NAME')
+			exit(2)
+		}
+		print_service_dependencies(os.args[2]) or {
+			eprintln('vinix-session: ${err}')
+			exit(1)
+		}
+		return
+	}
+	if os.args.len >= 2 && os.args[1] in ['--service-logs', '--service-logs-json', '--service-export-log-counts']! {
+		if os.args.len != 4 {
+			eprintln('usage: vinix-session ${os.args[1]} NAME LINES')
+			exit(2)
+		}
+		lines := sessioncore.number(os.args[3], 1, sessioncore.service_log_lines) or {
+			eprintln('vinix-session: expected 1 to 200 log lines')
+			exit(2)
+		}
+		print_service_logs(os.args[2], int(lines), os.args[1]) or {
+			eprintln('vinix-session: ${err}')
+			exit(1)
+		}
+		return
+	}
+	if os.args.len >= 2 && os.args[1] == '--desktop-health' {
+		if os.args.len != 2 {
+			eprintln('usage: vinix-session --desktop-health')
+			exit(2)
+		}
+		health := sessionipc.desktop_health()
+		println('{"version":1,"state":"${health}"}')
+		if health != .responsive { exit(1) }
+		return
+	}
+	if os.args.len >= 2 && os.args[1] == '--desktop-health-receipt' {
+		if os.args.len != 3 {
+			eprintln('usage: vinix-session --desktop-health-receipt CHALLENGE')
+			exit(2)
+		}
+		health := desktop_health_receipt(os.args[2]) or {
+			eprintln('vinix-session: ${err}')
+			exit(2)
+		}
+		if health != .responsive { exit(1) }
+		return
+	}
+	if os.args.len >= 2 && os.args[1] == '--authorized-service-control' {
+		if os.args.len != 4 {
+			eprintln('vinix-session: expected a service operation and name')
+			exit(2)
+		}
+		uid := sessioncore.number(os.getenv('VINIX_AUTH_UID'), 1, 4294967294) or {
+			eprintln('vinix-session: expected an authenticated ordinary account')
+			exit(1)
+		}
+		sessionipc.session_authorized_service(u32(uid), os.args[2], os.args[3]) or {
+			eprintln('vinix-session: ${err}')
+			exit(1)
+		}
+		println('ok')
+		return
+	}
 	if os.args.len >= 3 && os.args[1] == '--session-control' {
 		reply := sessionipc.session_call(os.args[2], os.args[3..]) or {
 			eprintln(err)

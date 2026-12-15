@@ -13,6 +13,7 @@ import drm.gem
 import drm.ioctl
 import drm.syncobj
 import gpu.agx.bo as agxbo
+import gpu.agx.params as agxparams
 import gpu.agx.command as agxcommand
 import gpu.agx.compute as agxcompute
 import gpu.agx.render as agxrender
@@ -26,7 +27,7 @@ import usercopy
 import aarch64.timer
 
 const max_submission_syncs = agxsubmission.max_syncs
-const max_submission_commands = agxsubmission.max_commands
+const max_submission_commands = agxsubmission.max_legacy_commands
 const max_command_attachments = u32(16)
 const fake_completion_delay_ns = i64(100_000_000)
 // Power-column count the fake device reports to the encoder. Hardware takes it
@@ -124,10 +125,15 @@ fn (mut file FakeG17File) finish_close_locked() {
 	if file.closed {
 		return
 	}
+	assert file.inflight_jobs == 0
 	for mut queue in file.queues {
 		queue.destroy()
 	}
-	file.queues.clear()
+	for index := file.queues.len - 1; index >= 0; index-- {
+		queue := file.queues[index]
+		file.queues.delete(index)
+		workqueue.free_workqueue(queue)
+	}
 	for mut vm in file.vms {
 		vm.destroy()
 	}
@@ -333,23 +339,12 @@ fn fake_global_params() ioctl.DrmAsahiParamsGlobal {
 
 fn (file &FakeG17File) ioctl_get_params(data &ioctl.DrmAsahiGetParams) int {
 	_ = file
-	mut request := unsafe { data }
+	request := unsafe { data }
 	if request.extensions != 0 || request.param_group != 0 || request.pad != 0 {
 		return -22
 	}
 	params := fake_global_params()
-	supported_size := u64(sizeof(ioctl.DrmAsahiParamsGlobal))
-	copy_size := if request.size < supported_size { request.size } else { supported_size }
-	if request.pointer == 0 || copy_size == 0 {
-		request.size = supported_size
-		return -14
-	}
-	if !usercopy.copy_to_user(request.pointer, voidptr(&params), copy_size) {
-		request.size = supported_size
-		return -14
-	}
-	request.size = supported_size
-	return 0
+	return agxparams.copy_global(request, unsafe { &params })
 }
 
 fn (mut file FakeG17File) ioctl_vm_create(data &ioctl.DrmAsahiVmCreate) int {
@@ -410,17 +405,19 @@ fn (mut file FakeG17File) ioctl_gem_create(data &ioctl.DrmAsahiGemCreate) int {
 	if request.extensions != 0 || request.pad != 0 || request.flags & ~valid_flags != 0 {
 		return -22
 	}
+	file.lock.acquire()
+	defer { file.lock.release() }
 	if request.flags & ioctl.asahi_gem_vm_private != 0 {
 		file.find_vm(request.vm_id) or { return -22 }
 	} else if request.vm_id != 0 {
 		return -22
 	}
+	size_error := agxbo.create_size_error(request.size)
+	if size_error != 0 { return size_error }
+	if !file.objects.reserve_handle_entry() { return -12 }
 	object := gem.create_aligned(request.size, vm_page_size) or { return -12 }
-	file.lock.acquire()
-	file.objects.add_created(object)
-	file.lock.release()
+	request.handle = file.objects.add_created(object)
 	request.size = object.size
-	request.handle = object.handle
 	return 0
 }
 
@@ -443,6 +440,11 @@ fn (mut file FakeG17File) ioctl_gem_bind(data &ioctl.DrmAsahiGemBind) int {
 	if !agxvm.valid_bind_request(request, vm.kernel_start, vm.kernel_end) {
 		file.lock.release()
 		return -22
+	}
+	// Software resolutions currently require contiguous CPU backing.
+	if request.flags & ioctl.asahi_bind_single_page != 0 {
+		file.lock.release()
+		return -95
 	}
 	file.cleanup_closed_objects_locked()
 	match request.op {
@@ -521,7 +523,9 @@ fn (mut file FakeG17File) ioctl_queue_destroy(data &ioctl.DrmAsahiQueueDestroy) 
 				return -16
 			}
 			queue.destroy()
+			record := unsafe { queue }
 			file.queues.delete(index)
+			workqueue.free_workqueue(record)
 			file.lock.release()
 			return 0
 		}
@@ -535,7 +539,7 @@ fn wait_staged_syncs(staged &agxsubmission.SyncArray) int {
 		fence := staged.fences[index]
 		for !syncobj.is_signaled(fence) {
 			syncobj.wait(fence, 1_000_000)
-			sched.yield(false)
+			sched.reschedule()
 		}
 		if syncobj.get_error(fence) != 0 {
 			return -5
@@ -758,6 +762,7 @@ fn (mut file FakeG17File) ioctl_submit(data &ioctl.DrmAsahiSubmit) int {
 		C.printf(c'fake-g17: submit rejected while staging output syncs error=%d count=%u\n', output_result, request.out_sync_count)
 		return output_result
 	}
+	defer { agxsubmission.release_sync_array(output_syncs) }
 	dependency_result := wait_staged_syncs(&input_syncs)
 	if dependency_result != 0 {
 		C.printf(c'fake-g17: submit input dependency failed error=%d\n', dependency_result)
@@ -853,13 +858,22 @@ fn (mut file FakeG17File) ioctl_submit(data &ioctl.DrmAsahiSubmit) int {
 		file.inflight_jobs++
 		vm_pinned = true
 	}
-	fence := syncobj.new_fence(file.owner_key, timer.get_ns())
+	fence := new_submission_fence() or {
+		if vm_pinned {
+			vm.finish_job()
+			file.inflight_jobs--
+		}
+		file.lock.release()
+		return -12
+	}
 	if !agxsubmission.install_output_syncs(&output_syncs, fence) {
 		if vm_pinned {
 			vm.finish_job()
 			file.inflight_jobs--
 		}
 		file.lock.release()
+		// An earlier output can already expose this fence to a waiter.
+		syncobj.signal_error(fence, -22)
 		return -22
 	}
 	started := timer.get_count()
@@ -1053,21 +1067,19 @@ pub fn gem_import_handler(dev &drm.DrmDevice, handle voidptr,
 	return file.import_object(object)
 }
 
-fn drm_ioctls() []drm.DrmIoctl {
-	return [
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_get_params, size: u32(sizeof(ioctl.DrmAsahiGetParams)), direction: drm.ioctl_write | drm.ioctl_read, handler: get_params_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_vm_create, size: u32(sizeof(ioctl.DrmAsahiVmCreate)), direction: drm.ioctl_write | drm.ioctl_read, handler: vm_create_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_vm_destroy, size: u32(sizeof(ioctl.DrmAsahiVmDestroy)), direction: drm.ioctl_write, handler: vm_destroy_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_create, size: u32(sizeof(ioctl.DrmAsahiGemCreate)), direction: drm.ioctl_write | drm.ioctl_read, handler: gem_create_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_mmap_offset, size: u32(sizeof(ioctl.DrmAsahiGemMmapOffset)), direction: drm.ioctl_write | drm.ioctl_read, handler: gem_mmap_offset_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_bind, size: u32(sizeof(ioctl.DrmAsahiGemBind)), direction: drm.ioctl_write, handler: gem_bind_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_queue_create, size: u32(sizeof(ioctl.DrmAsahiQueueCreate)), direction: drm.ioctl_write | drm.ioctl_read, handler: queue_create_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_queue_destroy, size: u32(sizeof(ioctl.DrmAsahiQueueDestroy)), direction: drm.ioctl_write, handler: queue_destroy_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_submit, size: u32(sizeof(ioctl.DrmAsahiSubmit)), direction: drm.ioctl_write, handler: submit_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_get_time, size: u32(sizeof(ioctl.DrmAsahiGetTime)), direction: drm.ioctl_write | drm.ioctl_read, handler: get_time_handler },
-		drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_bind_object, size: u32(sizeof(ioctl.DrmAsahiGemBindObject)), direction: drm.ioctl_write | drm.ioctl_read, handler: unsupported_bind_object },
-	]
-}
+const drm_ioctl_table = [
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_get_params, size: u32(sizeof(ioctl.DrmAsahiGetParams)), direction: drm.ioctl_write | drm.ioctl_read, handler: get_params_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_vm_create, size: u32(sizeof(ioctl.DrmAsahiVmCreate)), direction: drm.ioctl_write | drm.ioctl_read, handler: vm_create_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_vm_destroy, size: u32(sizeof(ioctl.DrmAsahiVmDestroy)), direction: drm.ioctl_write, handler: vm_destroy_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_create, size: u32(sizeof(ioctl.DrmAsahiGemCreate)), direction: drm.ioctl_write | drm.ioctl_read, handler: gem_create_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_mmap_offset, size: u32(sizeof(ioctl.DrmAsahiGemMmapOffset)), direction: drm.ioctl_write | drm.ioctl_read, handler: gem_mmap_offset_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_bind, size: u32(sizeof(ioctl.DrmAsahiGemBind)), direction: drm.ioctl_write, handler: gem_bind_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_queue_create, size: u32(sizeof(ioctl.DrmAsahiQueueCreate)), direction: drm.ioctl_write | drm.ioctl_read, handler: queue_create_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_queue_destroy, size: u32(sizeof(ioctl.DrmAsahiQueueDestroy)), direction: drm.ioctl_write, handler: queue_destroy_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_submit, size: u32(sizeof(ioctl.DrmAsahiSubmit)), direction: drm.ioctl_write, handler: submit_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_get_time, size: u32(sizeof(ioctl.DrmAsahiGetTime)), direction: drm.ioctl_write | drm.ioctl_read, handler: get_time_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_asahi_gem_bind_object, size: u32(sizeof(ioctl.DrmAsahiGemBindObject)), direction: drm.ioctl_write | drm.ioctl_read, handler: unsupported_bind_object },
+]!
 
 // Register a distinct render node. This function performs no hardware probe
 // and is safe to call only when explicitly selected for VM testing.
@@ -1079,21 +1091,21 @@ pub fn initialise() bool {
 		println('fake-g17: Asahi UAPI layout validation failed')
 		return false
 	}
-	mut driver := &drm.DrmDriver{
+	driver := drm.DrmDriver{
 		name: 'asahi'
 		desc: 'Vinix software-only fake G17 verifier'
 		major: 1
 		minor: 0
 		patchlevel: 0
 		features: drm.driver_gem | drm.driver_render | drm.driver_compute
-		ioctls: drm_ioctls()
+		ioctls: unsafe { drm.static_ioctl_table(&drm_ioctl_table[0], drm_ioctl_table.len) }
 		file_close: release_handle
 		gem_close: close_gem_handle
 		gem_export: gem_export_handler
 		gem_import: gem_import_handler
 		mmap: mmap_handle
 	}
-	device := drm.register_driver(driver) or {
+	device := drm.register_driver_definition(driver, unsafe { nil }) or {
 		println('fake-g17: DRM registration failed')
 		return false
 	}

@@ -6,17 +6,17 @@
 module main
 
 import os
-import ui2
+import ui
 
 // Functions whose first argument is a translation key.
 const i18n_test_lookups = ['tr', 'tr_fill', 'tr_fill2', 'tr_fill3', 'tr_count', 'tr_count_fill',
 	'tr_plural_form', 'set_status', 'set_file_status']
 
-fn ui2_rect_for_i18n_test() ui2.Rect {
-	return ui2.rect(0, 0, 620, 376)
+fn ui2_rect_for_i18n_test() ui.Rect {
+	return ui.rect(0, 0, 620, 376)
 }
 
-fn i18n_collect_text(el ui2.Element, mut out []string) {
+fn i18n_collect_text(el ui.Element, mut out []string) {
 	if el.text.len > 0 {
 		out << el.text
 	}
@@ -68,24 +68,24 @@ fn i18n_source_keys() map[string]string {
 }
 
 fn test_every_language_defines_exactly_the_english_keys() {
-	english := desktop_translations['en']
+	english := desktop_catalog(.en)
 	assert english.len > 0
 	for language in desktop_languages {
-		table := desktop_translations[language.code()]
-		for key, _ in english {
-			assert key in table, '${language.code()} lacks ${key}'
+		for entry in english {
+			assert desktop_translation(language, entry.key).len > 0, '${language.code()} lacks ${entry.key}'
 		}
-		for key, text in table {
-			assert key in english, '${language.code()} defines ${key}, which English does not'
-			assert text.trim_space().len > 0, '${language.code()} ${key} is empty'
+		for entry in desktop_catalog(language) {
+			assert desktop_translation(.en, entry.key).len > 0, '${language.code()} defines ${entry.key}, which English does not'
+			assert entry.text.trim_space().len > 0, '${language.code()} ${entry.key} is empty'
 		}
 	}
 }
 
 fn test_translations_keep_placeholders_and_plural_forms() {
-	for key, english in desktop_translations['en'] {
+	for entry in desktop_catalog(.en) {
+		key, english := entry.key, entry.text
 		for language in desktop_languages {
-			text := desktop_translations[language.code()][key]
+			text := desktop_translation(language, key)
 			assert i18n_placeholders(text) == i18n_placeholders(english), '${language.code()} ${key} changes its placeholders'
 			if english.contains('|') {
 				forms := text.split('|')
@@ -109,7 +109,7 @@ fn test_every_key_the_sources_use_is_defined() {
 	keys := i18n_source_keys()
 	assert keys.len > 0
 	for key, file in keys {
-		assert key in desktop_translations['en'], '${file} uses undefined key ${key}'
+		assert desktop_translation(.en, key).len > 0, '${file} uses undefined key ${key}'
 	}
 }
 
@@ -117,8 +117,9 @@ fn test_every_key_the_sources_use_is_defined() {
 // second argument is, after an element id.
 const i18n_text_first = ['settings_heading', 'settings_note', 'heading', 'body_line', 'owned_body_line',
 	'muted_line', 'tray_flyout_heading']
-const i18n_text_second = ['ui2.label', 'ui2.button', 'ui2.button_with_image', 'settings_choice',
-	'settings_toggle', 'editor_toolbar_button']
+const i18n_text_second = ['ui.label', 'ui.button', 'ui.button_with_image', 'settings_choice',
+	'settings_toggle', 'editor_toolbar_button', 'control_button', 'control_segment',
+	'control_sidebar_row']
 // Names that read the same in every language.
 const i18n_untranslated_names = ['Vinix', 'Disk Usage', 'Mozilla Firefox']
 
@@ -232,8 +233,8 @@ fn test_fonts_draw_every_translated_rune() {
 				assert glyph.width > 0 && glyph.height > 0, '${language.code()}: no glyph for ${r}'
 			}
 		}
-		for key, text in desktop_translations[language.code()] {
-			for r in text.runes() {
+		for entry in desktop_catalog(language) {
+			for r in entry.text.runes() {
 				// Compact Grapher help renders catalog line breaks as separate labels.
 				if r == `\n` { continue }
 				if r == ` ` || r == ` ` {
@@ -241,7 +242,7 @@ fn test_fonts_draw_every_translated_rune() {
 				}
 				for face in fonts {
 					glyph := face.glyph_for(u32(r))
-					assert glyph.width > 0 && glyph.height > 0, '${language.code()} ${key}: no glyph for ${r}'
+					assert glyph.width > 0 && glyph.height > 0, '${language.code()} ${entry.key}: no glyph for ${r}'
 				}
 			}
 		}
@@ -467,6 +468,8 @@ fn test_keyboard_pane_names_layouts_in_the_language() {
 	mut app := SettingsApp{
 		desktop:  &desktop
 		category: .keyboard
+		// Further down the list than a window shows at first.
+		category_reveal: true
 	}
 	set_desktop_language(.ru)
 	mut labels := []string{}

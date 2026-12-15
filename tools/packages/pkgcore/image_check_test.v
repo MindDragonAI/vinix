@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import json2
 import os
 import time
 
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) int
+} $else {
+	fn C.mkfifo(&char, u32) int
+}
 
 fn image_check_work() !string {
 	work := os.real_path(os.temp_dir()) + '/vinix-image-check-' + os.getpid().str() + '-' + time.now().unix_micro().str()
@@ -112,7 +117,10 @@ fn test_image_input_check_revalidates_captured_inputs_and_refuses_mismatched_pla
 	source := image_check_source(work, 'aarch64', key, false)!
 	mut configuration := prepare_image_configuration(root, 'aarch64', source)!
 	defer { configuration.close() }
-	mut repositories := unsafe { &configuration }.prepare_repositories(work + '/bundle')!
+	mut receipt := check_release_export(work + '/bundle/native', 'native', key)!
+	defer { receipt.close() }
+	mut repositories := unsafe { &configuration }.prepare_repositories_for_indexes(work + '/bundle',
+		[ImageRepositoryIndex{ id: receipt.repository, index_sha256: receipt.index_sha256 }])!
 	defer { repositories.close() }
 	text := unsafe { &configuration }.check_repositories(unsafe { &repositories })!
 	os.rmdir_all(work + '/bundle')!; os.rm(source)!
@@ -182,6 +190,192 @@ fn test_image_input_check_cli_uses_preflight_before_any_compiler_lookup() {
 	child.set_redirect_stdio_merged(); child.run(); diagnostic := child.stdout_slurp(); child.wait(); code := child.code; child.close()
 	assert code != 0 && diagnostic.contains('another architecture') && os.ls(root)!.len == 0
 	println('IMAGE INPUT CHECK CLI flag placement, literal paths, environment/explicit selection and reproducible compiler-free reports; normal staging and invalid-input refusals PASS')
+}
+
+struct ImageIndexRefusal {
+	arguments []string
+	diagnostic string
+}
+
+fn run_image_index_stage(arguments []string) os.Result {
+	mut child := os.new_process(arguments[0])
+	defer { child.close() }
+	child.set_args(arguments[1..])
+	child.set_redirect_stdio_merged()
+	child.run()
+	output := child.stdout_slurp()
+	child.wait()
+	return os.Result{ exit_code: child.code, output: output }
+}
+
+fn check_image_index_environment(stage []string, architecture string, work string, pins []string,
+	text string, expected string) ! {
+	generic := work + '/indexes.txt'
+	target := work + '/indexes-' + architecture + '.txt'
+	variable := 'VINIX_PACKAGE_IMAGE_INDEXES_' + architecture.to_upper()
+	os.setenv('VINIX_PACKAGE_IMAGE_INDEXES', generic, true)
+	defer {
+		os.unsetenv('VINIX_PACKAGE_IMAGE_INDEXES')
+		os.unsetenv(variable)
+	}
+	os.write_file(generic, text)!
+	fallback := run_image_index_stage([...stage, '--check'])
+	assert fallback.exit_code == 0 && fallback.output == expected, fallback.output
+	os.setenv(variable, target, true)
+	os.write_file(target, text.replace('\n', '\r\n') + '\r\n')!
+	os.write_file(generic, 'invalid fallback')!
+	selected := run_image_index_stage([...stage, '--check'])
+	assert selected.exit_code == 0 && selected.output == expected, selected.output
+	os.write_file(generic, text)!
+	for invalid in ['', 'invalid line without a digest', text + '\n\n', text + '\n' + text] {
+		os.write_file(target, invalid)!
+		refused := run_image_index_stage([...stage, '--check'])
+		assert refused.exit_code == 1 && refused.output.contains('repository index'), refused.output
+	}
+	os.rm(target)!
+	os.symlink(generic, target)!
+	alias := run_image_index_stage([...stage, '--check'])
+	assert alias.exit_code == 1 && alias.output.contains('bounded regular file'), alias.output
+	explicit := run_image_index_stage([...stage, ...pins, '--check'])
+	assert explicit.exit_code == 0 && explicit.output == expected, explicit.output
+}
+
+fn test_image_input_cli_pins_reviewed_repository_indexes_before_staging() {
+	binary := os.getenv('VINIX_PACKAGE_STAGE_CHECK_CLI')
+	if binary == '' { return }
+	work, key := image_check_fixture(false)!
+	defer { os.rmdir_all(work) or {} }
+	bundle := work + '/bundle'
+	native := bundle + '/native'
+	next := work + '/next'
+	publish_release(work + '/workspace', 'native', work + '/seed', 8, time.now().unix() + 3600, next)!
+	mut inspected := check_release_export(native, 'native', key)!
+	defer { inspected.close() }
+	organization := hash_file(bundle + '/organization/index.json')!
+	pins := ['--require-index', inspected.repository, inspected.index_sha256,
+		'--require-index', 'organization', organization]
+
+	for architecture in ['aarch64', 'x86_64']! {
+		root := work + '/' + architecture
+		os.mkdir(root)!
+		source := image_check_source(work, architecture, key, false)!
+		base := [binary, '--arch', architecture, '--staging', root, '--config', source,
+			'--cc', work + '/nonexistent-compiler']
+		stage := [...base, '--repositories', bundle]
+		plain := run_image_index_stage([...stage, '--check'])
+		assert plain.exit_code == 0, plain.output
+		pinned := run_image_index_stage([...stage, ...pins, '--check'])
+		assert pinned.exit_code == 0 && pinned.output == plain.output, pinned.output
+		check_image_index_environment(stage, architecture, work, pins,
+			'${inspected.repository} ${inspected.index_sha256}\norganization ${organization}', pinned.output)!
+		normal := run_image_index_stage([...stage, ...pins])
+		assert normal.exit_code != 0 && normal.output.contains('target compiler is missing'), normal.output
+
+		for control in [
+			ImageIndexRefusal{ arguments: [...base, ...pins], diagnostic: 'need a signed bundle' },
+			ImageIndexRefusal{ arguments: [...stage, '--require-index', 'remote', inspected.index_sha256], diagnostic: 'not bundled: remote' },
+			ImageIndexRefusal{ arguments: [...stage, '--require-index', 'native', 'invalid'], diagnostic: 'lowercase SHA-256 digest' },
+			ImageIndexRefusal{ arguments: [...stage, '--require-index', 'native'], diagnostic: 'requires a repository ID' },
+			ImageIndexRefusal{ arguments: [...stage, ...pins, '--require-index', 'native', organization], diagnostic: 'duplicate required image repository index: native' },
+		] {
+			refused := run_image_index_stage(control.arguments)
+			assert refused.exit_code != 0 && refused.output.contains(control.diagnostic), refused.output
+		}
+
+		os.rename(native, work + '/reviewed')!
+		os.rename(next, native)!
+		unpinned := run_image_index_stage([...stage, '--check'])
+		assert unpinned.exit_code == 0 && unpinned.output != plain.output, unpinned.output
+		for command in [[...stage, ...pins], [...stage, ...pins, '--check']] {
+			refused := run_image_index_stage(command)
+			assert refused.exit_code != 0 && refused.output.contains('differs from the reviewed digest: native'), refused.output
+		}
+		os.rename(native, next)!
+		os.rename(work + '/reviewed', native)!
+		retry := run_image_index_stage([...stage, ...pins, '--check'])
+		assert retry.exit_code == 0 && retry.output == pinned.output && os.ls(root)!.len == 0, retry.output
+	}
+	println('IMAGE INPUT CHECK both-host exact reviewed index pins, signed replacement refusal and unchanged target retry PASS')
+	println('IMAGE INPUT CHECK generic and per-target index files, strict admission and explicit precedence PASS')
+}
+
+fn test_image_input_cli_requires_the_exact_reviewed_https_origin() {
+	binary := os.getenv('VINIX_PACKAGE_STAGE_CHECK_CLI')
+	if binary == '' { return }
+	work, key := image_check_fixture(false)!
+	defer { os.rmdir_all(work) or {} }
+	bundle := work + '/bundle'
+	original_url := 'file://' + image_repositories_path + '/native'
+	origin := 'https://packages.example.invalid/vinix/'
+	digest := hash_file(bundle + '/native/index.json')!
+	local_row := 'organization ' + hash_file(bundle + '/organization/index.json')!
+	pins := work + '/hosted-pins.txt'
+	row := 'native ${digest} ${origin}'
+
+	for architecture in ['aarch64', 'x86_64']! {
+		root := work + '/' + architecture
+		os.mkdir(root)!
+		source := image_check_source(work, architecture, key, false)!
+		file_config := os.read_file(source)!
+		https_config := file_config.replace(original_url, origin)
+		os.write_file(source, https_config)!
+		variable := 'VINIX_PACKAGE_IMAGE_INDEXES_' + architecture.to_upper()
+		os.setenv(variable, pins, true)
+		defer { os.unsetenv(variable) }
+		stage := [binary, '--arch', architecture, '--staging', root, '--config', source,
+			'--repositories', bundle, '--cc', work + '/missing-compiler']
+		os.write_file(pins, 'native ${digest}\n${local_row}\n')!
+		digest_only := run_image_index_stage([...stage, '--check'])
+		assert digest_only.exit_code == 0, digest_only.output
+		os.write_file(pins, row + '\r\n' + local_row)!
+		hosted := run_image_index_stage([...stage, '--check'])
+		hosted_field := ',"reviewed_origin":"${origin}"'
+		assert hosted.exit_code == 0 && hosted.output.contains(hosted_field), hosted.output
+		assert hosted.output.replace(hosted_field, '') == digest_only.output, hosted.output
+		normal := run_image_index_stage(stage)
+		assert normal.exit_code != 0 && normal.output.contains('target compiler is missing'), normal.output
+
+		for different in ['https://another.example.invalid/vinix/', 'https://packages.example.invalid/vinix', original_url] {
+			os.write_file(source, https_config.replace(origin, different))!
+			for command in [stage, [...stage, '--check']] {
+				refused := run_image_index_stage(command)
+				assert refused.exit_code == 1 && refused.output.contains('differs from the reviewed HTTPS origin: native'), refused.output
+				assert os.ls(root)!.len == 0
+			}
+		}
+		os.write_file(source, https_config)!
+		for suffix in ['', 'http://packages.example.invalid/vinix/', origin + ' extra', origin + '?extra=1'] {
+			os.write_file(pins, 'native ${digest} ${suffix}\n')!
+			refused := run_image_index_stage([...stage, '--check'])
+			assert refused.exit_code == 1 && refused.output.contains('valid HTTPS origin'), refused.output
+		}
+		os.write_file(pins, row + '\n' + local_row + '\n')!
+		retry := run_image_index_stage([...stage, '--check'])
+		assert retry.exit_code == 0 && retry.output == hosted.output && os.ls(root)!.len == 0, retry.output
+
+		// The check uses the configuration the stager would actually preserve.
+		dir := root + '/etc/vinix-packages'
+		os.mkdir_all(dir)!
+		os.write_file(dir + '/config.json', file_config)!
+		retained := run_image_index_stage([...stage, '--check'])
+		assert retained.exit_code == 1 && retained.output.contains('differs from the reviewed HTTPS origin: native'), retained.output
+		assert os.read_file(dir + '/config.json')! == file_config && os.ls(root)! == ['etc']
+	}
+	println('IMAGE INPUT CHECK hosted pins bind the exact configured HTTPS origin on both targets; legacy rows and restored retry PASS')
+}
+
+fn test_release_index_writer_refuses_pins_exceeding_the_image_metadata_limit() {
+	work := image_check_work()!
+	defer { os.rmdir_all(work) or {} }
+	prefix := 'https://packages.example.invalid/'
+	origin := prefix + 'x'.repeat(4096 - prefix.len)
+	mut sources := []ReleaseIndexSource{cap: 2048}
+	for i in 0 .. 2048 { sources << ReleaseIndexSource{ id: 'repo-${i}', origin: origin } }
+	mut diagnostic := ''
+	write_release_index_pins(work + '/indexes.txt', sources) or { diagnostic = err.msg() }
+	assert diagnostic.contains('exceed the image metadata limit'), diagnostic
+	assert os.ls(work)!.len == 0
+	println('IMAGE INPUT CHECK oversized hosted pin output refuses before accessing signed exports or HTTPS origins PASS')
 }
 
 fn test_image_input_check_distinguishes_preserved_bundles_and_refuses_unsafe_or_changed_destinations() {

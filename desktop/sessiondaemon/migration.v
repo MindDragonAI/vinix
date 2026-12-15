@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sessiondaemon
 
 import desktop.sessioncore
@@ -15,7 +16,7 @@ fn (mut daemon SessionDaemon) migrate_clock_service() {
 			continue
 		}
 		name := os.file_name(service.executable.str())
-		legacy := name in ['vinix-desktop', 'vinix-desktop-gpu', 'vinix-desktop-system']
+		legacy := name in ['vinix-desktop', 'vinix-desktop-gpu', 'vinix-desktop-mesa', 'vinix-desktop-system']
 		unsafe { name.free() }
 		if !legacy { continue }
 		path := sessionipc.helper_path('vinix-timesync')

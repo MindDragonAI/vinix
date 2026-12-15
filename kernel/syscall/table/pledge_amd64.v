@@ -93,7 +93,7 @@ fn pledge_needs(nr u64, a [6]u64) u64 {
 		251 { p_proc } // ioprio_set
 		252, 253, 255 { pledge_stdio } // ioprio_get, inotify_init, inotify_rm_watch
 		254 { p_rpath } // inotify_add_watch
-		256, 279, 424, 434, 440, 448 { p_proc } // migrate_pages, move_pages, pidfd_*, process_madvise, process_mrelease
+		256, 279, 298, 424, 434, 440, 448 { p_proc } // migrate_pages, move_pages, perf_event_open, pidfd_*, process_madvise, process_mrelease
 		// pselect6, ppoll, set_robust_list, get_robust_list, splice, tee,
 		// sync_file_range, vmsplice.
 		270, 271, 273...278 { pledge_stdio }
@@ -113,6 +113,7 @@ fn pledge_needs(nr u64, a [6]u64) u64 {
 		// pkey_free.
 		324...328, 330, 331 { pledge_stdio }
 		334 { pledge_stdio } // rseq
+		428 { if a[2] & 1 == 0 { pledge_stdio } else { pledge_never } } // open_tree with path policy
 		435 { pledge_unsupported } // clone3
 		436, 441 { pledge_stdio } // close_range, epoll_pwait2
 		444, 445, 446 { pledge_stdio } // landlock: only narrows
@@ -132,6 +133,7 @@ fn pledge_needs(nr u64, a [6]u64) u64 {
 // the call was refused with.
 fn pledge_entry(mut t proc.Thread, frame &cpulocal.GPRState, nr u64) u64 {
 	t.pledge_syscall = i64(nr)
+	t.pledge_argument = frame.rsi
 	code := pledge_verdict(pledge_needs(nr, [frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8,
 		frame.r9]!))
 	if code == 0 {

@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+module networkdns
+
+import os
+import rand
+
+const leased = '${dhcp_header}nameserver 192.0.2.7\n${resolver_options}'
+
+fn test_resolver_profiles_bind_inodes_and_effective_bytes() ! {
+	old := ResolverFile{10, 20, leased}
+	source := ResolverFile{10, 19, leased}
+	first := plan_resolver(old, source, '192.0.2.15,2001:0DB8:0:0::4')!
+	assert first.after.servers == ['192.0.2.15', '2001:db8::4']
+	assert first.fingerprint == plan_resolver(old, source, '192.0.2.15,2001:db8::4')!.fingerprint
+	assert first.fingerprint != plan_resolver(old, source, '2001:db8::4,192.0.2.15')!.fingerprint
+	assert first.fingerprint != plan_resolver(ResolverFile{10, 21, leased}, source, '192.0.2.15,2001:db8::4')!.fingerprint
+	assert plan_resolver(old, source, none)!.fingerprint != plan_resolver(old, ResolverFile{10, 21, leased}, none)!.fingerprint
+	assert parse_resolver(first.after.content())!.manual
+}
+
+fn test_resolver_json_reports_ordered_profiles_and_the_existing_review_fingerprint() ! {
+	current := ResolverFile{10, 20, leased}
+	automatic := ResolverFile{10, 19, dhcp_header + resolver_options}
+	before := '{"mode":"dhcp","nameservers":["192.0.2.7"]}'
+	assert parse_resolver(current.content)!.json() == '{"version":1,"profile":${before}}'
+	static_review := plan_resolver(current, automatic, '192.0.2.15,2001:0DB8:0:0::4')!
+	after := '{"mode":"static","nameservers":["192.0.2.15","2001:db8::4"]}'
+	assert static_review.json() == '{"version":1,"before":${before},"after":${after},"fingerprint":"${static_review.fingerprint}"}'
+	assert static_review.text().ends_with('fingerprint\t${static_review.fingerprint}\n')
+	dhcp_review := plan_resolver(current, automatic, none)!
+	assert dhcp_review.json() == '{"version":1,"before":${before},"after":{"mode":"dhcp","nameservers":[]},"fingerprint":"${dhcp_review.fingerprint}"}'
+	assert parse_resolver(automatic.content)!.json() == '{"version":1,"profile":{"mode":"dhcp","nameservers":[]}}'
+}
+
+fn test_resolver_export_counts_verified_active_and_published_servers() ! {
+	directory := os.join_path(os.temp_dir(), 'vinix-dns-export-${rand.uuid_v4()}')
+	os.mkdir(directory)!
+	defer { os.rmdir_all(directory) or {} }
+	store := Store{directory, u32(os.geteuid())}
+	active := os.join_path(directory, active_file)
+	source := os.join_path(directory, dhcp_file)
+	os.write_file(active, '${static_header}nameserver 192.0.2.15\nnameserver 2001:db8::4\n${resolver_options}')!
+	os.chmod(active, 0o644)!
+	static_only := '{"version":1,"profile":{"mode":"static","nameserver_count":2}}'
+	assert store.status_export()!.json() == static_only
+	os.write_file(source, leased)!
+	os.chmod(source, 0o644)!
+	assert store.status_export()!.json() == '{"version":1,"profile":{"mode":"static","nameserver_count":2},"dhcp_source":{"nameserver_count":1,"shares_active_file":false}}'
+	os.chmod(source, 0o600)!
+	assert store.status_export()!.json() == static_only
+	os.chmod(source, 0o644)!
+	os.write_file(active, dhcp_header + resolver_options)!
+	assert store.status_export()!.json() == '{"version":1,"profile":{"mode":"dhcp","nameserver_count":0},"dhcp_source":{"nameserver_count":1,"shares_active_file":false}}'
+	os.rm(active)!
+	os.link(source, active)!
+	os.write_file(source, dhcp_header + resolver_options)!
+	assert store.status_export()!.json() == '{"version":1,"profile":{"mode":"dhcp","nameserver_count":0},"dhcp_source":{"nameserver_count":0,"shares_active_file":true}}'
+	os.write_file(active, '# unmanaged resolver\nnameserver 192.0.2.7\n')!
+	if _ := store.status_export() {
+		assert false, 'export described an unmanaged active resolver'
+	}
+}
+
+fn test_bad_resolver_inputs_are_refused() ! {
+	old := ResolverFile{10, 20, leased}
+	for invalid in ['', 'localhost', '127.0.0.1\nsearch site', '127.0.0.1\x00', '192.0.2.2,',
+		'192.0.2.2,192.0.2.2', '2001:DB8::1,2001:db8::1', '1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4',
+		'fe80::1%en0'] {
+		if _ := plan_resolver(old, old, invalid) {
+			assert false, invalid
+		}
+	}
+	for bad in ['nameserver 1.1.1.1\n', '${dhcp_header}nameserver 1.1.1.1${resolver_options}',
+		'${static_header}${resolver_options}',
+		'${dhcp_header}nameserver 1.1.1.1\r\n${resolver_options}'] {
+		if _ := parse_resolver(bad) {
+			assert false, bad
+		}
+	}
+}
+
+fn test_switching_links_live_dhcp_and_refuses_stale_review() ! {
+	directory := os.join_path(os.temp_dir(), 'vinix-dns-${rand.uuid_v4()}')
+	os.mkdir(directory)!
+	defer { os.rmdir_all(directory) or {} }
+	store := Store{directory, u32(os.geteuid())}
+	for name in [active_file, dhcp_file] {
+		path := os.join_path(directory, name)
+		os.write_file(path, leased)!
+		os.chmod(path, 0o644)!
+	}
+	fd := store.open()!
+	defer { C.close(fd) }
+	auto := store.read(fd, dhcp_file)!
+	current := store.read(fd, active_file)!
+	static_review := plan_resolver(current, auto, '127.0.0.1,::1')!
+	store.apply(static_review.fingerprint, '127.0.0.1,::1')!
+	manual := store.read(fd, active_file)!
+	assert manual.content == static_review.after.content()
+	assert !manual.same_node(auto)
+	if _ := store.apply(static_review.fingerprint, '127.0.0.1,::1') {
+		assert false
+	}
+	restore := plan_resolver(manual, auto, none)!
+	updated := '${dhcp_header}nameserver 192.0.2.8\n${resolver_options}'
+	os.write_file(os.join_path(directory, dhcp_file), updated)!
+	store.apply(restore.fingerprint, none)!
+	assert store.read(fd, active_file)!.same_node(auto)
+	assert store.read(fd, active_file)!.content == updated
+	os.write_file(os.join_path(directory, dhcp_file), leased)!
+	assert store.read(fd, active_file)!.content == leased
+	assert store.current_profile()!.json() == '{"version":1,"profile":{"mode":"dhcp","nameservers":["192.0.2.7"]}}'
+}
+
+fn test_store_refuses_resolver_symlinks_and_loose_modes() ! {
+	directory := os.join_path(os.temp_dir(), 'vinix-dns-${rand.uuid_v4()}')
+	os.mkdir(directory)!
+	defer { os.rmdir_all(directory) or {} }
+	store := Store{directory, u32(os.geteuid())}
+	path := os.join_path(directory, dhcp_file)
+	os.write_file(path, leased)!
+	os.chmod(path, 0o666)!
+	os.symlink(path, os.join_path(directory, active_file))!
+	fd := store.open()!
+	defer { C.close(fd) }
+	if _ := store.read(fd, active_file) {
+		assert false
+	}
+	if _ := store.read(fd, dhcp_file) {
+		assert false
+	}
+	if _ := store.current_profile() {
+		assert false, 'status followed an active resolver symlink'
+	}
+	os.rm(os.join_path(directory, active_file))!
+	os.write_file(os.join_path(directory, active_file), '# unmanaged resolver\nnameserver 192.0.2.7\n')!
+	os.chmod(os.join_path(directory, active_file), 0o644)!
+	if _ := store.current_profile() {
+		assert false, 'status described an unmanaged resolver as a Vinix profile'
+	}
+	if _ := store.review_profile(none) {
+		assert false, 'review accepted an unsafe resolver source'
+	}
+}

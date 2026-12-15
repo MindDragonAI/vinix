@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import crypto.sha256
@@ -6,6 +7,8 @@ import hwhost
 import json2
 import os
 import time
+
+const image_export_timeout = 240
 
 struct ImageExportArtifact { role string bytes u64 sha256 string }
 struct ImageExportGuestReceipt { format int = 1 architecture string completed_at i64 scenario string = 'packages-image-export' seconds f64 artifacts []ImageExportArtifact }
@@ -28,21 +31,44 @@ fn image_export_suite() hwhost.Suite {
 			hwhost.Program{ source: 'tools/packages/pkgcore/deployment_test.v', path: 'usr/share/package-fixtures/deployment' },
 			hwhost.Program{ source: 'tools/packages/pkgcore/resolve_search_test.v', path: 'usr/share/package-fixtures/resolve' },
 			hwhost.Program{ source: 'tools/packages/pkgcore/atomic_new_test.v', path: 'usr/share/package-fixtures/atomic-new' },
+			hwhost.Program{ source: 'tests/packages/deployment-snapshot-check.v', path: 'usr/share/package-fixtures/deployment-snapshot-check', flags: ['-manualfree'] },
+			hwhost.Program{ source: 'tools/packages/main.v', path: 'usr/share/package-fixtures/vinix-package', flags: ['-prod', '-manualfree'] },
 		], scenarios: [hwhost.Scenario{ name: 'packages-image-export', arches: ['aarch64', 'x86_64'],
 			about: 'explicit canonical image deployment export: namespace/new-file protection, failure cleanup and ordinary reviewed offline installation',
 			required: ['HWTEST START packages-image-export',
+				'ISO OFFLINE MEDIA complete signed bundle, concurrent destination and parent replacement, cleanup and retry PASS',
+				'ISO OFFLINE MEDIA verification checks both signed publishers and rejects duplicate receipt pins PASS',
+				'ISO OFFLINE MEDIA archived verification checks signed bytes and exact expiry while current verification refuses PASS',
+				'ISO OFFLINE MEDIA current and archived verification match deployment pins to bundled signed indexes PASS',
+				'ISO OFFLINE MEDIA exact dependency closure rejects missing, incompatible and unused pins across publishers PASS',
+				'DEPLOYMENT MEDIA SAVE preserves exact bytes, refuses digest and policy drift, and supports reviewed installation after disconnect PASS',
+				'DEPLOYMENT MEDIA CLI ordinary UID 1000 saves the exact lock from root-owned media PASS',
+				'DEPLOYMENT MEDIA CLI verified lock saves under policy refusal and reviews offline after policy recovery PASS',
+				'DEPLOYMENT PIN CLI ordinary UID 1000 reviews and checks coverage without the source media PASS',
+				'DEPLOYMENT PIN CLI exact bytes across coverage, review and apply, digest substitution and omission refusal, and restored retry PASS',
+				'DEPLOYMENT MEDIA CLI receipt lock pins must match the bundled signed indexes before acquisition PASS',
+				'DEPLOYMENT MEDIA CLI incomplete dependency closure refuses before acquisition PASS',
+				'DEPLOYMENT MEDIA CLI exact receipt, deployment lock and signed index gate import before acquisition PASS',
+				'DEPLOYMENT MEDIA CLI imports a signed bundle, saves its lock and installs from cache after disconnect PASS',
+				'REPOSITORY MEDIA keeps HTTPS identity, checks replay and objects, caches policy-allowed payloads and installs after disconnect PASS',
+				'REPOSITORY MEDIA batch authenticates both publishers before acquisition, retains verified objects after refusal and installs from the repaired offline cache PASS',
+				'REPOSITORY MEDIA bundle discovers enrolled publishers and rejects undeclared entries, aliases and late namespace changes PASS',
 				'IMAGE CATALOG captured both-host exact locks, stable source removal, publish ordering, canonical bytes/digest/mode, no consumer state and identical-file preservation PASS',
 				'IMAGE CATALOG occupied and late file/link/dangling/FIFO/directory/hardlink/shared-write destinations refuse unchanged before publication; removal and retry PASS',
 				'IMAGE CATALOG changed trust/payloads, write/space/flush/checkpoint failures and concurrent destinations refuse safely; saved diagnostics, cleanup and retry PASS',
+				'IMAGE CATALOG replaced output parent and published bundle refuse before writing; restoration permits exact publication and preservation PASS',
 				'IMAGE DEPLOYMENT EXPORT both-host exact canonical format-2 locks, inline/file parity, independent source/result digests, exclusive atomic publication and independent receipts PASS',
 				'IMAGE DEPLOYMENT EXPORT existing file/link/FIFO/directory/hardlink outputs, direct/aliased image namespaces, unsafe parents, invalid paths and invalid app sets refuse unchanged PASS',
 				'IMAGE DEPLOYMENT EXPORT write/space/checkpoint/flush failures and destination races retire temporary files, report saved outputs accurately and permit safe retry without image writes PASS',
+				'IMAGE DEPLOYMENT EXPORT replaced parent and image roots refuse before writing and exact directory restoration permits retry PASS',
 				'IMAGE DEPLOYMENT EXPORT real CLI both-host inline/file exports, option placement, compiler bypass, existing-file protection and required context preserve target images PASS',
 				'NEW METADATA existing file/alias/dangling/FIFO/directory/hardlink destinations refuse without replacement or blocking PASS',
 				'NEW METADATA checkpoint/write/space/flush failures, destination races, mode/parent/final substitutions, cleanup and saved-file retry refusal PASS',
 				'NEW METADATA concurrent publishers admit exactly one complete file with canonical final mode and no temporary leftovers PASS',
+				'NEW METADATA preparation refusal, captured-parent replacement and exclusive retry PASS',
 				'IMAGE REQUIREMENTS FILE exact-byte digests, canonical both-host joint locks, inline parity, whitespace/order provenance and independent reports without publication PASS',
-				'IMAGE REQUIREMENTS FILE format-2 pin downgrades, schema/host/empty/invalid/oversized/conflicting sets and missing/aliased/special/oversized files refuse unchanged; restore/retry PASS',
+				'IMAGE REQUIREMENTS FILE schema/host/empty/invalid/oversized/conflicting sets and missing/aliased/special/oversized files refuse unchanged; restore/retry PASS',
+				'IMAGE REQUIREMENTS LOCK both targets retain an older reviewed version and sequence floor, refuse changed pins or closure, and publish through the matching capture PASS',
 				'IMAGE REQUIREMENTS FILE CLI both-host inherited/explicit selection, inline override, mutual exclusion and normal/check compiler gates preserve unchanged images PASS',
 				'IMAGE APPLICATIONS reproducible both-host joint locks, signed provenance, runtime/shared closure, app-kind selection and independent reports PASS',
 				'IMAGE APPLICATIONS individually valid conflicting runtimes, missing/wrong-host/nonapp roots, duplicate/invalid/oversized sets and absent bundles refuse without publication; retry PASS',
@@ -56,7 +82,8 @@ fn image_export_suite() hwhost.Suite {
 				'IMAGE INPUT CHECK publish/preserve/none decisions, occupied configuration, aliased/special/shared-write/damaged bundles refuse without overwriting destinations PASS',
 				'IMAGE EXPORT PROCESS atomic-new PASS', 'IMAGE EXPORT PROCESS image-export PASS', 'IMAGE EXPORT PROCESS deployment PASS', 'IMAGE EXPORT PROCESS resolve PASS', 'IMAGE EXPORT PROCESS image-check PASS', 'IMAGE EXPORT PROCESS image-repositories PASS',
 				'IMAGE EXPORT PROCESS image-configuration PASS', 'IMAGE EXPORT PROCESS release PASS', 'IMAGE EXPORT PROCESS catalog PASS',
-				'HWTEST PASS packages-image-export'], forbidden: ['V panic:', 'HWTEST FAIL'], ending: .poweroff, timeout: 180 }]
+				'IMAGE EXPORT PROCESS deployment-snapshot-check PASS',
+			'HWTEST PASS packages-image-export'], forbidden: ['V panic:', 'HWTEST FAIL'], ending: .poweroff, timeout: image_export_timeout }]
 	}
 }
 
@@ -79,9 +106,11 @@ fn image_export_guest() !int {
 	guest := hwhost.build_program(host, repository + '/' + definition.guest, work + '/guest', 'init', definition.module_paths)!
 	root := hwhost.build_extras(host, definition, work + '/guest')!
 	mut artifacts := [image_export_artifact('kernel', work + '/kernel')!, image_export_artifact('guest-init', guest)!]
-	for name in ['stage-check', 'image-export', 'image-check', 'image-repositories', 'image-configuration', 'release', 'catalog', 'deployment', 'resolve', 'atomic-new']! { artifacts << image_export_artifact(name, root + '/usr/share/package-fixtures/' + name)! }
+	for program in definition.programs {
+		artifacts << image_export_artifact(os.file_name(program.path), root + '/' + program.path)!
+	}
 	outcome := hwhost.run_scenario(host, selection.run[0], hwhost.Run{ kernel: work + '/kernel', guest: guest, extras: root,
-		state: work + '/packages-image-export', timeout: if options.timeout > 180 { options.timeout } else { 180 }, keep: true })
+		state: work + '/packages-image-export', timeout: if options.timeout > image_export_timeout { options.timeout } else { image_export_timeout }, keep: true })
 	println(hwhost.report(options.arch, outcome))
 	if outcome.interrupted { return 130 }
 	if !outcome.passed { return 1 }

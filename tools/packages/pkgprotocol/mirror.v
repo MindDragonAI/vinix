@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgprotocol
 
 pub struct MirrorReview {
@@ -47,8 +48,12 @@ fn mirror_destination_valid(path string) bool {
 }
 
 
-pub fn (mut mirror MirrorReview) close() {
+fn close_mirror_review(mirror MirrorReview) {
 	unsafe { mirror.input_destination.free(); mirror.destination.free() }
-	mirror.review.close()
+	close_review(mirror.review)
+}
+
+pub fn (mut mirror MirrorReview) close() {
+	close_mirror_review(mirror)
 	mirror = MirrorReview{}
 }

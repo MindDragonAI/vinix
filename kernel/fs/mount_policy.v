@@ -302,6 +302,12 @@ fn starting_mount(node &VFSNode, identity &lib.MountContext) bool {
 // Absolute paths use a single root/node snapshot, including when cwd names
 // the same inode through another alias after chroot.
 fn root_with_context(identity &lib.MountContext) ?&VFSNode {
+	// openat2(RESOLVE_IN_ROOT): the descriptor's directory is the root.
+	task := proc.current_thread()
+	if task != unsafe { nil } && task.resolve_root != unsafe { nil } {
+		lib.copy_mount_context(identity, unsafe { &lib.MountContext(task.resolve_root_mount) })
+		return unsafe { &VFSNode(task.resolve_root) }
+	}
 	root := proc.snapshot_root_directory(calling_process(), identity)
 	namespace_directory_context(identity)
 	node := if root == unsafe { nil } { vfs_root } else { unsafe { &VFSNode(root) } }
@@ -377,7 +383,7 @@ fn get_node_resolved(parent &VFSNode, path string, follow_links bool,
 	identity &lib.MountContext, resolve u64) ?&VFSNode {
 	_, node, _ := walk_path_resolved(parent, path, 0, true, identity, resolve)
 	if node == unsafe { nil } { return none }
-	result := reduce_node_resolved(node, follow_links, 0, true, identity, resolve)
+	result := reduce_node_resolved(node, follow_links, 0, true, identity, resolve, unsafe { nil })
 	if result == unsafe { nil } { return none }
 	return result
 }
@@ -421,4 +427,20 @@ fn magic_link_mount(node &VFSNode, identity &lib.MountContext) &VFSNode {
 	}
 	if !starting_mount(node.magic_target, identity) { return unsafe { nil } }
 	return node.magic_target
+}
+
+// What a descriptor names, of any type, with its mount: AT_EMPTY_PATH.
+// AT_FDCWD is the working directory.
+fn empty_path_node(dirfd int, identity &lib.MountContext) ?&VFSNode {
+	if is_fdcwd(dirfd) {
+		return parent_and_mount_for(dirfd, '', identity)
+	}
+	mut fd := file.fd_from_fdnum(unsafe { nil }, int(i32(dirfd))) or { return none }
+	defer { fd.unref() }
+	if fd.handle.node == unsafe { nil } {
+		errno.set(errno.einval)
+		return none
+	}
+	lib.copy_mount_context(identity, &fd.handle.mount)
+	return unsafe { &VFSNode(fd.handle.node) }
 }

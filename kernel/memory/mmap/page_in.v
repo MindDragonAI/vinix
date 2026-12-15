@@ -3,21 +3,36 @@ module mmap
 import memory
 import proc
 
+pub enum PageFault {
+	resolved
+	beyond_eof
+	protection
+}
+
 // Page in the page holding `addr` from the mapping it belongs to. With
 // `present_is_done`, a page that is mapped by the time the lock is held is left
 // as it is.
-fn page_in(mut pagemap memory.Pagemap, addr u64, present_is_done bool) ? {
+fn page_in(mut pagemap memory.Pagemap, addr u64, present_is_done bool,
+	require_readable bool, fault_access int) ?PageFault {
 	pagemap.l.acquire()
 
 	mut range_local, memory_page, file_page := addr2range(pagemap, addr) or {
 		pagemap.l.release()
 		return none
 	}
+	if require_readable && (range_local.prot & prot_read == 0 || !page_mapping_has_node(range_local)) {
+		pagemap.l.release()
+		return none
+	}
+	if fault_access != 0 && range_local.prot & fault_access == 0 {
+		pagemap.l.release()
+		return .protection
+	}
 
 	if present_is_done {
 		if _ := pagemap.virt2phys(memory_page * page_size) {
 			pagemap.l.release()
-			return
+			return .resolved
 		}
 	}
 	source := range_page_source(range_local, memory_page * page_size)
@@ -25,9 +40,11 @@ fn page_in(mut pagemap memory.Pagemap, addr u64, present_is_done bool) ? {
 	pagemap.l.release()
 	virt := memory_page * page_size
 	read_before := proc.current_disk_read_bytes()
-	fill_range_page(mut pagemap, source, virt, file_page)?
+	result := fill_range_page(mut pagemap, source, virt, file_page)?
+	if result != .resolved { return result }
 	proc.account_page_fault(pagemap, proc.current_disk_read_bytes() != read_before)
 	note_anonymous_fault(pagemap, source.flags)
+	return .resolved
 }
 
 // Anonymous memory that is filled in on demand -- a large mapping, or any
@@ -58,21 +75,25 @@ fn note_anonymous_fault(pagemap &memory.Pagemap, flags int) {
 // buffer, a signal set in a binary's read-only data -- has to do the same, or
 // the syscall fails with EFAULT on a perfectly good pointer.
 fn resolve_missing_page(_pagemap &memory.Pagemap, address u64) bool {
+	return resolve_missing_with_access(_pagemap, address, false)
+}
+
+fn resolve_missing_with_access(_pagemap &memory.Pagemap, address u64, require_readable bool) bool {
 	if address >= higher_half {
 		return false
 	}
 	mut pagemap := unsafe { _pagemap }
 	for {
 		exhausted := memory.exhaustions()
-		page_in(mut pagemap, address, true) or {
+		result := page_in(mut pagemap, address, true, require_readable, 0) or {
 			if out_of_memory_since(exhausted, false) {
 				continue
 			}
 			return false
 		}
-		break
+		return result == .resolved
 	}
-	return true
+	return false
 }
 
 // Whether what just failed did so for lack of memory -- memory.exhaustions()
@@ -91,7 +112,7 @@ fn out_of_memory_since(exhausted u64, sleepable bool) bool {
 fn resolve_cow_waiting(pagemap &memory.Pagemap, address u64) bool {
 	for {
 		exhausted := memory.exhaustions()
-		if resolve_cow_fault(pagemap, address) {
+		if resolve_cow_fault(pagemap, address, false) {
 			return true
 		}
 		if !out_of_memory_since(exhausted, false) {

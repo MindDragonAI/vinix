@@ -1,5 +1,10 @@
 # Linux compatibility qualification
 
+Test source stays in Git; raw execution bundles are archived outside it. See
+[test artifact storage](../../docs/test-artifacts.md). Historical evidence links
+below require restoring the original bundle before running its checker. Pass
+an external fresh directory to `--state-dir` for new runs.
+
 The maintained V controller snapshots a matching, already built ELF64 kernel
 and each V fixture before compiling or booting. Both architectures use the
 existing native guest supervisor and disposable images. Every requested marker
@@ -7,11 +12,185 @@ must pass; bad pointers, errno, compiler failure, panic, timeout and late failur
 remain failures. Sources, init/ISO/kernel hashes, receipts and raw serial logs
 stay in the required fresh artifact directory, including on failure.
 
+`--cases sigqueue` checks signal senders through sigtimedwait, signalfd and
+handlers, rt_sigqueueinfo, rt_tgsigqueueinfo and pidfd_send_signal payloads
+and errors, and that a second real-time signal is never silently lost; the same
+ELF runs on Linux through `syscall-reference.v --case sigqueue`. See
+[semantics and receipts](../../docs/linux-signal-senders.md).
+
+`--cases fsuid` checks setfsuid/setfsgid results, permitted ids, capability
+fixups, file access and new-file owners by filesystem ids, status columns and
+the ids following the setuid family; the same ELF runs on Linux through
+`syscall-reference.v --case fsuid`. See [semantics and receipts](../../docs/linux-fsuid.md).
+
+`--cases mqueue` checks POSIX message queue names, limits, accounting, order,
+errors, timeouts, blocking hand-offs, restarts, status text, poll,
+mq_getsetattr, all mq_notify kinds and when they are dropped, permissions and
+IPC namespaces; the same ELF runs on Linux through `syscall-reference.v --case
+mqueue`. See [semantics and receipts](../../docs/linux-mqueue.md).
+
+`--cases syslog` checks syslog(2) records, sizes, READ/READ_ALL/CLEAR positions,
+console levels, dmesg_restrict refusals and restart_syscall's EINTR; the same
+ELF runs on Linux through `syscall-reference.v --case syslog`. See
+[semantics and receipts](../../docs/linux-syslog.md).
+
+`--cases fchmodat2` and `--cases readahead` check fchmodat2 flags, symlink
+EOPNOTSUPP, AT_EMPTY_PATH targets, words and error order, and readahead
+readability, file kinds, counts and words; the same ELFs run on Linux through
+`syscall-reference.v`. See [semantics and receipts](../../docs/linux-fchmodat2-readahead.md).
+
+`--cases pidfdgetfd` checks pidfd_getfd copies, close-on-exec, shared
+descriptions, every error and its order, EMFILE, a child's pipe, exited
+children and unprivileged access; the same ELF runs on Linux through
+`syscall-reference.v --case pidfdgetfd`. See
+[semantics and receipts](../../docs/linux-pidfd-getfd.md).
+
+`--cases personality` checks personality(2) values, the 32-bit domain, UNAME26,
+per-thread, fork and exec inheritance, fixed and randomized layouts after exec
+and READ_IMPLIES_EXEC protections; the same ELF runs on Linux through
+`syscall-reference.v --case personality`. See
+[semantics and receipts](../../docs/linux-personality.md).
+
+`--cases ioprio` checks ioprio_get/ioprio_set validation, storage, error order,
+inheritance, process-group and user aggregation and unprivileged limits; the
+same ELF runs on Linux through `syscall-reference.v --case ioprio`. See
+[semantics and receipts](../../docs/linux-ioprio.md).
+
+`--cases kcmp` checks kcmp(2) for every type across the calling process, a
+thread, fork children and UID 1000 children, with argument words and error
+order. `syscall-reference.v --case kcmp` boots the same probe ELF on a supplied
+Linux kernel; it serves any probe that prints `LINUX <CASE> REFERENCE: PASS`
+under `--reference`. See [semantics and receipts](../../docs/linux-kcmp.md).
+
+`--cases maskwait` checks the live mask inside handlers interrupting
+rt_sigsuspend, ppoll, pselect6, epoll_pwait and epoll_pwait2. It checks saved
+frame/return masks, recursive SA_NODEFER delivery, action masks, SA_RESTART,
+ordinary unmasking and timeout restoration as root and UID1000. The pselect6
+control uses a finite deadline. See [qualification and retained evidence](../../docs/linux-masked-wait-handlers.md).
+
+`--cases selectempty` checks empty select/pselect descriptor sets with an
+absent timeout, including raw and musl calls, pending signals and a sibling
+that observes sleep before and after an ignored signal. It verifies handled
+EINTR, masks, bitmap guards, timeout controls and flat repeated cleanup as
+root and UID1000. See [qualification and evidence](../../docs/linux-empty-select-waits.md).
+
+`--cases selectready` compares ready bits across read/write/exception sets for
+regular files and UNIX stream/datagram/seqpacket sockets, including high-word
+aliases, multiple descriptors, raw/musl APIs, guards and repeated cleanup.
+The socket count fix is qualified separately; the retained regular-file
+readiness failure remains a failing result. See [results and limits](../../docs/linux-select-ready-counts.md).
+
+`--cases selectfds,selectbad` checks closed-descriptor EBADF before output,
+read-only error bitmaps, open O_PATH readiness across all requested sets,
+regular-file controls and flat repeated cleanup. The registered fixtures pass
+on both native architectures. `selectfds-reference.v` boots the unchanged
+probe ELF on Linux, and `selectfds-evidence.v` audits the complete retained
+bundle and generated-C scope. See [results and limits](../../docs/linux-select-descriptors.md).
+
+`--cases selectword` checks signed32 nfds decoding with nonzero upper register
+words, guarded empty/ready/closed/O_PATH bitmaps, read-only empty output faults,
+restored masks and flat cleanup. `selectword-reference.v` runs the unchanged
+ELF on Linux; `selectword-evidence.v` audits the complete external bundle.
+See [results, reproduction and limits](../../docs/linux-select-nfds.md).
+
+The empty and masked-wait fixtures use child-entry State storage and direct
+C-width atomic flags so they compile from current sources without implicit
+heap-copy helpers. `waitfixture-evidence.v` audits their reproduced build
+failures, fresh native/Linux ELFs, unchanged checks and measured cleanup.
+See [fresh-build qualification](../../docs/linux-wait-fixture-builds.md).
+
+`--cases selectorder` compares argument-pack, timeout, mask, count and bitmap
+error order across raw pselect6 and x86-64 select. It checks exact errno,
+untouched buffers/headers/queues, restored masks and flat repeated cleanup.
+`selectorder-reference.v` runs the same ELF on Linux; `selectorder-evidence.v`
+audits the complete bundle. See [receipts and limits](../../docs/linux-select-argument-order.md).
+
+`--cases selecttimeout` checks raw select/pselect6 remaining time, libc pselect
+input preservation, read-only timeouts, handled/pending signals and core errors.
+It measures repeated cleanup and checks timeout visibility inside the handler.
+`selecttimeout-reference.v` runs the same ELF on Linux; `selecttimeout-evidence.v`
+audits its complete bundle. See [receipts and limits](../../docs/linux-select-timeout.md).
+The current three-source fixture permits coincident kernel clock samples and
+uses noncanonical raw-select inputs to make fast-path writeback observable.
+`selecttimeout-bounds-check.v` checks its exact pure bounds helper;
+`selecttimeout-bounds-evidence.v` audits the fresh bundle together with the
+complete historical ppoll bundle, preserving the earlier strict refusals.
+See [clock-bound qualification](../../docs/linux-select-time-bounds.md).
+
+`--cases selecttimeval` compares raw x86-64 select timeval carries, signed limits,
+zero/nonzero writeback and argument-error precedence, with strict pselect6
+controls on both architectures and repeated cleanup. `selecttimeval-reference.v`
+runs the same ELF on Linux; `selecttimeval-evidence.v` audits the complete bundle.
+See [receipts and limits](../../docs/linux-select-timeval.md).
+
+`--cases ppollargs` checks native raw ppoll unsigned32 counts, full-width mask
+sizes and timeout/mask/count/buffer error order, guarded outputs and flat cleanup.
+`ppollargs-reference.v` runs the same ELF on Linux; `ppollargs-evidence.v` audits
+the complete bundle. See [receipts and limits](../../docs/linux-ppoll-arguments.md).
+
+`--arch x86_64 --cases pollcount` explicitly selects raw poll unsigned32 count
+register tests, guarded arrays and repeated cleanup. Both fixture sources are
+frozen. `pollcount-reference.v` and `pollcount-evidence.v` retain Linux comparisons
+and original failures. See [receipts and limits](../../docs/linux-poll-count.md).
+
+`--cases ppolltime` checks raw ppoll remaining time, libc input preservation,
+read-only timeouts, core errors and mask-error precedence on both architectures.
+It freezes three fixture sources and measures repeated cleanup.
+`ppolltime-reference.v` and `ppolltime-evidence.v` retain same-ELF Linux comparisons,
+original failures and complete artifact checks. See [receipts and limits](../../docs/linux-ppoll-timeout.md).
+
+`--cases ppollsignal` checks EINTR poll output, handler-visible ppoll timeouts,
+temporary masks, pending/observed signals and SA_RESTART with raw/libc calls.
+All three inputs are frozen and its budget is 600 seconds. `ppollsignal-host.v`,
+`ppollsignal-reference.v` and `ppollsignal-evidence.v` retain original failures,
+same-ELF comparisons and earlier refusals. See [receipts and limits](../../docs/linux-poll-signal-output.md).
+
+The signal fixture explicitly warms the futex table before measurement.
+`ppollsignal-alloc-trace.v`, `ppollsignal-slab-trace.v` and
+`ppollsignal-alloc-delta.v` provide separate diagnostic experiments;
+`ppollsignal-alloc-check.v` and `ppollsignal-warm-evidence.v` enforce controls
+and both complete evidence bundles. See [the warmup attribution](../../docs/linux-poll-signal-warmup.md).
+
 Receipt audit sources use V assertions. Build them without `-prod`, which
 removes assertions in the current V3 compiler. `-nocache -cflags -O2` retains
 the checks while optimizing hashing. Confirm a deliberate failing assertion
 exits nonzero before using a compiler for an audit. Application catalog
 validation uses explicit errors and retains its checks in production builds.
+
+`--cases pollcopy` qualifies result-only poll/ppoll copyout with read-only
+headers, first/later refused outputs, inaccessible imports and surrounding
+byte guards. Both fixture sources are frozen. `pollcopy-reference.v` runs the
+same ELF on Linux; `pollcopy-evidence.v` checks baseline failures, generated C,
+native/Linux outcomes, storage and selected regressions. See
+[receipts and limits](../../docs/linux-poll-copyout.md).
+
+`--cases selectwake` checks exception-only select waits on pipe HUP/ERR,
+observed sleep before handled signals, finite/absent timeouts, relevant-set
+controls and unchanged raw ppoll readiness. Both sources are frozen and its
+default budget is 600 seconds. `selectwake-reference.v` runs the same ELF on
+Linux; `selectwake-evidence.v` audits results, cleanup, generated C and review.
+See [receipts and limits](../../docs/linux-select-wakeups.md).
+
+`--cases pipeready` checks anonymous pipe endpoint direction with poll/select/
+epoll, normal readiness masks, original/high/paired aliases, queue/flag guards
+and flat repeated cleanup. Both fixture sources are frozen and its default
+budget is 600 seconds. `pipeready-reference.v` runs the same ELF on Linux;
+`pipeready-evidence.v` audits the complete bundle, matching original failures,
+generated C and lifetime review. See [receipts and limits](../../docs/linux-pipe-readiness.md).
+
+`--cases epollkey` checks epoll's descriptor-number/open-description key across
+close/reuse, aliases and separately reopened pipes, with guarded event sets and
+flat stable-description registration cleanup. Both fixture sources are frozen;
+the default budget is 600 seconds. `epollkey-reference.v` runs the same ELF on
+Linux, and `epollkey-evidence.v` audits the complete evidence bundle. See
+[receipts and the historical full-churn growth](../../docs/linux-epoll-registration-key.md).
+
+`--cases epollchurn` repeats the epoll identity checks with fresh endpoints,
+procfs reopens and epoll sets throughout its strict 200-cycle cleanup guard.
+It qualifies the procfs Text-header leak fix; optional root-only allocation
+tracking names surviving allocations without changing storage assertions.
+Both sources are frozen, with a 600-second default budget. See
+[attribution, receipts and broader harness limits](../../docs/linux-procfd-builder-lifetime.md).
 
 ```sh
 tests/linux-compat/run --arch aarch64 --kernel-dir /path/to/arm/kernel --state-dir /path/to/fresh-arm
@@ -462,8 +641,10 @@ their own `futexqueue` case.
 The `futexkeys` case maps one memfd at two shared addresses and one private
 address. Twenty timed pthread waits check that private queues ignore another
 virtual alias, shared queues wake through an alias, and private/shared flags
-identify separate queues on both mapping kinds. Priority-inheritance futex
-keys and cross-process shared-file page eviction remain separate checks.
+identify separate queues on both mapping kinds. Two additional waits are
+requeued within a shared page before shrinking a memfd or tmpfs file. The
+probe checks `EFAULT` past EOF, inode and word isolation, and futex2 wake
+through an offset alias after regrowth.
 
 The `futexbits` case checks twelve waiters with three distinct masks, including
 overflow listener storage, across three selective-wake rounds. Requests must
@@ -2126,3 +2307,613 @@ Use `--cases cloneipc --timeout 1200` with fresh state;
 audits receipts without `-prod`. NEWUSER, full SEM_UNDO/isolation and repeated
 IPC namespace construction remain unqualified. Initial proc identity-loop
 retention failures are retained. See the [qualification report](../../docs/linux-posix-qualification.md#native-clone-ipc-namespace-and-semaphore-undo-conflicts).
+
+The `procns` case measures four independent 200-cycle cohorts after equal
+warmup: repeated namespace-link reads, plain fork/reap, children reading their
+namespace links, and the same children with four concurrent readers during
+exit. It parks readers and prunes the final cached child before both snapshots,
+then waits 26 seconds for deferred releases. Every slab class and big-heap
+page count must stay exactly flat, with no writes after free or unexpected
+lookup errors. Each reader must perform work. Separate held O_PATH-link and
+inherited-cwd checks cross three 13-second grace intervals.
+Concurrent reads of exiting children allow the Linux-observed ENOENT, ESRCH
+and EACCES outcomes; stable identity reads still require success.
+Run `--cases procns` with a fresh state directory; this case defaults to 1,200
+seconds because its intentional waits exceed the ordinary 180-second timeout.
+An explicit `--timeout` still overrides it. `procns-reference.v` runs the same
+ELF on Linux for held-reference and exit-race semantics, without comparing
+Linux's allocation counters. Compile `procns-check.v` without `-prod` to audit
+the published receipts and its deliberately failing controls. See the
+[reclamation qualification](../../docs/linux-posix-qualification.md#procfs-process-subtree-reclamation).
+
+The `semwait` case checks System V semaphore wait counts, atomic queued vectors,
+blocker migration, repeated indices and completion before later removal, signal
+or timeout. It queues 80 simultaneous waiters and exercises exit_group/SIGKILL
+cleanup. Four storage cohorts separately measure release, timeout, interruption
+and removal after equal 200-cycle warmups. Every slab class and big-heap page
+count must stay flat; errors and writes after free must be zero.
+Run `--cases semwait` with a fresh state directory; its default deadline is
+7,200 seconds, overridden by explicit `--timeout`. The controller freezes and
+hashes all five fixture sources before compilation. Their historical draft
+header is retained to preserve the exact qualified source bytes.
+
+`semwait-reference.v` boots the same native probe on Linux using `--arch`,
+`--kernel`, `--init` and `--state-dir`; `--launcher` optionally supplies the
+separate reference init ELF. `--self-test` checks the reference result parser.
+Compile `semwait-evidence.v` without `-prod` and run `check` on the
+[published evidence directory](results/2026-10-23/semwait-evidence) to verify
+its content hashes, native/reference results, builds, independent reviews and
+performance gates. The historical `publish-partial` command also enforces all
+final gates for records marked `QUALIFIED`. Large boot media and toolchain
+dependencies have explicit hash ledgers rather than copied payloads.
+SEM_UNDO, semaphore permissions/namespaces, per-index GETPID, arbitrary fairness,
+GNU libc and foreign/32-bit semaphore paths remain unqualified. See the
+[qualification and limits](../../docs/linux-posix-qualification.md#native-semaphore-wait-queues).
+
+The `semabi` case checks the native ELF64 semaphore argument ABI with 175
+checks: unsigned 32-bit operation counts, signed 32-bit SETVAL values, ignored
+upper register bits and unknown operation flags, invalid or removed IDs,
+guard-page vector import, atomic refusal and timeout error precedence.
+Run `--cases semabi` with a fresh state directory. Both the exact passing
+summary and PASS marker are required.
+
+`semabi-reference.v` runs the unchanged probe ELF on Linux with `--arch`,
+`--kernel`, `--init`, `--state-dir` and optional `--launcher` arguments.
+Its `--self-test` exercises positive and negative parser controls.
+Compile `semabi-evidence.v` and run `--self-test`, then `check` on the
+[published evidence](results/2026-10-23/semabi-evidence) to verify retained
+hashes, build identity, baseline failures, Linux reference and native runs,
+plus the existing wait regression on the same candidate kernels. Omitted
+toolchains and boot media have explicit content pins.
+Vinix still limits each vector to 32 operations; larger vectors return E2BIG.
+These tests do not qualify SEM_UNDO, permissions/namespaces, per-index GETPID,
+GNU libc or foreign/32-bit application paths.
+
+The `semword` case adds 276 native ELF64 checks for signed 32-bit semaphore
+IDs, semget counts/flags and semctl indices/commands. It varies upper register
+bits independently, checks negative and excessive counts before key lookup,
+and verifies real value changes and removal. Run `--cases semword,semabi` with
+a fresh state directory. Exact passing summaries and PASS markers are required.
+
+`semword-reference.v` accepts the same Linux-reference arguments as
+`semabi-reference.v`; its `--self-test` exercises the result parser. Compile
+`semword-evidence.v` without `-prod`, run `--self-test`, then `check` on the
+[retained evidence](results/2026-10-23/semword-evidence). Both native kernels
+and identical Linux probe ELFs pass; original kernels fail 89 checks each.
+The existing 175-check ABI case also passes on both candidate kernels.
+Set size remains limited to 32 semaphores. The broader IPC and application
+limits listed above remain unqualified.
+
+The `sempid` case adds 261 native ELF64 checks for per-index GETPID metadata.
+It covers SETVAL, untouched indices, zero/duplicate/net-zero vectors, queued
+grants using the original caller's PID, refusal/timeout/interruption canaries,
+thread-group PID versus TID, and the final supported index. Run
+`--cases sempid,semword,semabi` with a fresh state directory. Exact passing
+summaries and PASS markers are required.
+
+`sempid-reference.v` accepts the same Linux-reference arguments as
+`semabi-reference.v`; `--self-test` runs two positive and nine negative parser
+controls. Compile `sempid-evidence.v` without `-prod`, run `--self-test`, then
+`check` on the [retained evidence](results/2026-10-23/sempid-evidence).
+Both native kernels and identical Linux probe ELFs pass all 261 checks;
+original kernels fail 79 each. The maintained 276/175-check ABI suites also
+pass on both corrected kernels. Generated-C reviews confirm inline PID storage
+with the existing set lifetime. External toolchains and boot media have
+explicit content pins. This leaves the broader IPC/libc, installation and
+foreign/32-bit application qualifications open.
+
+The `semarray` case adds 457 native ELF64 checks for GETALL/SETALL: exact
+unsigned-short copy lengths, sets of 1/4/32, ignored semnum, range and pointer
+errors with Linux precedence, protected/page-crossing buffers, atomic
+whole-array values/PID updates and queued decrement/zero waits. Run
+`--cases semarray,sempid,semword,semabi` with a fresh state directory. Exact
+passing summaries and PASS markers are required.
+
+`semarray-reference.v` accepts the same Linux-reference arguments as
+`semabi-reference.v`; `--self-test` runs two positive and nine negative parser
+controls. Compile `semarray-evidence.v` without `-prod`, run `--self-test`, then
+`check` on the [retained evidence](results/2026-10-23/semarray-evidence).
+Both native kernels and identical Linux probe ELFs pass all 457 checks;
+original kernels fail 304 each. The maintained 261/276/175-check suites also
+pass on both corrected kernels. Generated-C reviews confirm stack buffers and
+set lookup after unlocked usercopy. The existing IPC ceilings, SEM_UNDO,
+permissions/namespaces, remaining commands, GNU libc and foreign/32-bit
+application paths remain separate.
+
+The `semrange` case adds 4,200 checks for SETVAL's validation order. Negative
+IDs take EINVAL precedence; for nonnegative IDs, out-of-range signed low-32
+values return ERANGE before ID/index validation. The cross-product covers
+upper register bits, stale/missing IDs, signed boundaries and valid limits;
+every call also checks values/PIDs. Run
+`--cases semrange,semarray,sempid,semword,semabi` with a fresh state directory.
+
+`semrange-reference.v` accepts the same Linux-reference arguments as
+`semabi-reference.v`; `--self-test` exercises two positive and nine negative
+parser controls. Compile `semrange-evidence.v` without `-prod`, run
+`--self-test`, then `check` on the
+[retained evidence](results/2026-10-23/semrange-evidence). Identical probe ELFs
+pass on both native candidates and Linux; original kernels fail 240 checks
+each. The maintained 457/261/276/175-check suites pass on both candidates.
+Generated C confirms only scalar validation moves before the lock, with no
+allocation or lifetime changes. The broader IPC/libc and foreign application
+limits remain unqualified.
+
+The `semperm` case adds 256,552 checks for semaphore creation modes,
+effective/supplementary credentials and capability overrides. All 512 modes
+are crossed with ten credential/capability scenarios; read/alter controls,
+vectors, removal ownership and error precedence are checked. Run
+`--cases semperm,semrange,semarray,sempid,semword,semabi` with a fresh state
+directory. `semperm-reference.v` accepts the same Linux-reference arguments
+as `semabi-reference.v`; its `--self-test` has two positive and nine negative
+parser controls.
+
+Compile `semperm-evidence.v` without `-prod`, run `--self-test`, then `check`
+on the [retained permission evidence](results/2026-10-23/semperm-evidence).
+Identical probe ELFs pass on both native candidates and Linux 6.12.51;
+original kernels fail 95,772 checks each. The maintained
+4200/457/261/276/175-check semaphore regressions also pass. The earlier
+Linux fixture's filesystem-ID expectation failure is retained. Independent
+filesystem IDs, IPC_SET/STAT, namespace isolation, SEM_UNDO and GNU/foreign/
+32-bit application paths remain outside this qualification.
+
+The `semmeta` case adds 28,713 native ELF64 checks for IPC_STAT/IPC_SET,
+creator/owner permissions, timestamp transitions and full native structure
+copies/error precedence. Both architectures and identical Linux 6.12.51 probe
+ELFs pass; originals fail 19,480 checks each. Run
+`--cases semmeta,semperm,semrange,semarray,sempid,semword,semabi` with a fresh
+state directory. All seven maintained cases pass on both candidate kernels.
+
+`semmeta-reference.v` accepts the same arguments as `semabi-reference.v`;
+`--self-test` checks two positive and nine negative parser controls. Compile
+`semmeta-evidence.v` without `-prod`, run `--self-test`, then `check` on the
+[metadata evidence](results/2026-10-23/semmeta-evidence). Generated C confirms
+stack snapshots and no new object lifetime. Namespace/mapping, independent
+filesystem IDs, SEM_UNDO, inventory and GNU/foreign/32-bit qualifications
+remain open; see the retained report for failed attempts and limits.
+
+
+The `prioquery` case adds 6,199 native ELF64 checks for PRIO_PGRP/PRIO_USER
+getpriority, per-thread minima, real UID selection, signed32 argument words,
+actual musl errno and empty selections. Both native candidates and identical
+Linux 6.12.51 ELFs pass; originals fail 403 checks per architecture. Run
+`--cases prioquery,threadnice,niceabi,niceadmit,attrnice,groupabi,grouptid`
+with a fresh state directory. All seven maintained suites pass on both kernels.
+
+`prioquery-reference.v` takes the same arguments as `semabi-reference.v`;
+`--self-test` runs two positive and nine negative parser controls. Compile
+`prioquery-evidence.v` without `-prod`, run `--self-test`, then `check` on
+the [retained priority evidence](results/2026-10-23/prioquery-evidence).
+The checker validates source/build identities and all native/reference and
+maintained results. The following priochange case qualifies group/user setters.
+Zombies, mapped namespaces, restricted MAC policy and GNU/foreign/32-bit paths
+remain unqualified.
+
+The `priochange` case adds 23,508 native ELF64 checks for group/user
+setpriority, nonleader threads, real UID selection, signed32 argument words,
+nice clamping, actual musl errors and permitted partial updates. Both native
+kernels and identical Linux 6.12.51 ELFs pass; originals fail 5,077 checks
+each. Run `--cases priochange,prioquery,threadnice,niceabi,niceadmit,attrnice,groupabi,grouptid`
+with a fresh state directory. All eight maintained suites pass on both kernels.
+
+`priochange-reference.v` takes the same arguments as `semabi-reference.v`;
+`--self-test` runs two positive and nine negative parser controls. Compile
+`priochange-evidence.v` without `-prod`, run `--self-test`, then `check` on
+the [retained update evidence](results/2026-10-23/priochange-evidence).
+The audit checks source/build identities, same-ELF results, eight maintained
+suites and eleven negative controls. Namespace, race, zombie, mixed-error,
+restricted MAC and GNU/foreign/ELF32 qualifications remain open.
+
+The `semundo` case checks explicit EOPNOTSUPP for value-changing SEM_UNDO
+vectors, earlier validation errors, unchanged metadata/wait counts and ordinary
+zero waits. Both production architectures pass 1,643 checks. The same probe
+ELFs run with `--reference` on Linux 6.12.51 and pass 71 checks including real
+exit-time restoration; original Vinix kernels fail 12 checks each. Run
+`--cases semundo,semns,cloneipc,procns,semwait,seminfo,semmeta,semperm,semrange,semarray,sempid,semword,semabi`
+with a fresh state directory.
+
+`semundo-reference.v` accepts the same Linux-reference arguments as
+`semabi-reference.v`, with optional `--launcher` for a prebuilt reference init.
+Its `--self-test` has two positive and nine negative controls. Compile
+`semundo-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the external bundle documented in the
+[refusal qualification](../../docs/linux-semaphore-undo.md). Full SEM_UNDO
+remains unsupported; the explicit refusal does not qualify Linux undo semantics.
+
+The `shmremap` case checks EINVAL for null and SHM_RND-rounded-null SHM_REMAP
+requests, earlier address validation, unchanged metadata and existing contents,
+and ordinary automatic/fixed RW/RO/RX attachments as root and UID 1000. The
+probe uses the actual page size (16 KiB on native AArch64). Identical musl
+ELFs pass 1,101 checks on both production kernels and Linux 6.12.51; original
+kernels fail 876 checks each. Run
+`--cases shmremap,sharedmem,runtime,mmap,namespace,jit` with a fresh state directory.
+
+`shmremap-reference.v` accepts the same arguments as `semundo-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`shmremap-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the external bundle documented in the
+[remap qualification](../../docs/linux-shared-memory-remap.md). Full IPC,
+namespace isolation and GNU/foreign/32-bit paths remain separate qualifications.
+
+The `shmflags` case checks ignored shmat flag bits, retained protection flags,
+shared contents/counts and address/access errors as root and UID 1000/GID 2000.
+Identical musl ELFs pass 1,763 checks on both production kernels and Linux
+6.12.51; original kernels fail 1,085 checks each. Run
+`--cases shmflags,shmremap,sharedmem,runtime,mmap,namespace,jit` with a fresh
+state directory.
+
+`shmflags-reference.v` accepts the same arguments as `shmremap-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`shmflags-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [flag qualification](../../docs/linux-shared-memory-flags.md).
+
+The `shmabi` case checks native 32-bit shared-memory IDs, commands, keys and
+flags with decorated upper register words as root and UID 1000/GID 2000.
+It checks metadata, contents, attachment counts, updates/removal and real
+argument/access errors, including retained 64-bit buffer and size handling.
+Identical musl ELFs pass 243 checks on both production kernels and Linux
+6.12.51; original kernels fail 104 checks each. Run
+`--cases shmabi,shmflags,shmremap,sharedmem,runtime,mmap,namespace,jit`
+with a fresh state directory.
+
+`shmabi-reference.v` accepts the same arguments as `shmflags-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`shmabi-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [ABI qualification](../../docs/linux-shared-memory-abi.md). This
+qualifies native ELF64 argument widths; full IPC, namespace isolation and
+GNU/foreign/32-bit paths remain separate qualifications.
+
+The `shmset` case checks native IPC_SET invalid owner IDs, unchanged metadata,
+contents/counts, valid large IDs and retained EFAULT/EINVAL/EPERM errors as root
+and UID 1000/GID 2000. Identical musl ELFs pass 398 checks on both production
+kernels and Linux 6.12.51; original kernels fail 180 checks each. Run
+`--cases shmset,shmabi,shmflags,shmremap,sharedmem,runtime,mmap,namespace,jit`
+with a fresh state directory. All nine maintained suites pass per architecture.
+
+`shmset-reference.v` accepts the same arguments as `shmabi-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`shmset-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [ownership qualification](../../docs/linux-shared-memory-ownership.md).
+Mapped namespaces, concurrent changes, successful timestamps and full IPC or
+GNU/foreign/32-bit paths remain separate qualifications.
+
+The `shmtime` case checks native creation/control, attachment and detach/exit
+timestamps and caller PIDs as root and UID 1000/GID 2000. It checks no-op
+IPC_SET, immutable fields, failed-update preservation, IPC_RMID preservation,
+read/write and read-only attachments and child cleanup after fork-before-attach.
+Identical musl ELFs pass 175 checks on both production kernels and Linux
+6.12.51; original kernels fail 46 checks each. Run
+`--cases shmtime,shmset,shmabi,shmflags,shmremap,sharedmem,runtime,mmap,namespace,jit`
+with a fresh state directory. All ten maintained suites pass per architecture.
+
+`shmtime-reference.v` accepts the same arguments as `shmset-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`shmtime-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [timestamp qualification](../../docs/linux-shared-memory-timestamps.md).
+Inherited/split mappings, mremap metadata, races, IPC namespaces and
+GNU/foreign/32-bit paths remain separate qualifications.
+
+The `shmremove` case checks native IPC_RMID key clearing and SHM_DEST, exact
+metadata preservation, continued contents/ID access, key reuse with independent
+storage, repeated removal, IPC_SET preservation, read-only reattachment and
+final-detach stale-ID errors as root and UID 1000/GID 2000. Identical musl ELFs
+pass 301 checks on both production kernels and Linux 6.12.51; original kernels
+fail 60 checks each. Run
+`--cases shmremove,shmtime,shmset,shmabi,shmflags,shmremap,sharedmem,runtime,mmap,namespace,jit`
+with a fresh state directory. All eleven suites pass per architecture.
+
+`shmremove-reference.v` accepts the same arguments as `shmtime-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`shmremove-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [removal qualification](../../docs/linux-shared-memory-removal.md).
+Inherited/split mappings, races, IPC namespaces and GNU/foreign/32-bit paths
+remain separate qualifications.
+
+The `shmimport` case checks complete native IPC_SET input import before ID
+lookup and ownership checks, including unreadable ignored tails, negative
+arguments, nonowners, preserved metadata and exact read-only record bounds.
+Identical musl ELFs pass 218 checks on both production kernels and Linux
+6.12.51; original kernels fail 33 checks each. Run
+`--cases shmimport,shmremove,shmtime,shmset,shmabi,shmflags,shmremap,sharedmem,runtime,mmap,namespace,jit`
+with a fresh state directory. All twelve suites pass per architecture.
+
+`shmimport-reference.v` accepts the same arguments as `shmremove-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`shmimport-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [input-import qualification](../../docs/linux-shared-memory-import.md).
+Inherited/split mappings, races, IPC namespaces and GNU/foreign/32-bit paths
+remain separate qualifications.
+
+The `sigpending` case checks native rt_sigpending output prefixes, zero-length
+pointer bypass, high-bit lengths, exact page bounds, guard faults, surrounding
+byte preservation, blocked thread/process pending sets and libc sigpending as
+root and UID 1000/GID 2000. Other signal syscall size requirements stay intact.
+Identical musl ELFs pass 428 checks on both production kernels and Linux
+6.12.51; original kernels fail 256 checks each. Run
+`--cases sigpending,randomsignal,clonesignal,cloneclear,seccomp,runtime,futex,jit`
+with a fresh state directory. All eight suites pass per architecture.
+
+`sigpending-reference.v` accepts the same arguments as `shmimport-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`sigpending-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [output-prefix qualification](../../docs/linux-pending-signal-output.md).
+Signal delivery races, queued payloads, timed waits and GNU/foreign/32-bit
+paths remain separate qualifications.
+
+The `sigwaitcopy` case checks native rt_sigtimedwait output EFAULT consumption,
+blocked bystanders and masks, empty-wait pointer bypass, successful output
+controls and periodic POSIX timer acknowledgement without rearming. Root and
+UID 1000/GID 2000 cohorts use identical musl ELFs on both production kernels
+and Linux 6.12.51: 1,488 checks pass; original kernels fail 244 checks each. Run
+`--cases sigwaitcopy,sigpending,randomsignal,clonesignal,cloneclear,seccomp,runtime,futex,jit`
+with a fresh state directory. All nine suites pass per architecture.
+
+`sigwaitcopy-reference.v` accepts the same arguments as `sigpending-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`sigwaitcopy-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [signal-copy qualification](../../docs/linux-signal-wait-copy.md).
+Selection priority, concurrent delivery/copy races, queued payloads and
+GNU/foreign/32-bit paths remain separate qualifications.
+
+The `sigwaitorder` case checks native rt_sigtimedwait thread-before-shared
+pending selection, synchronous-number priority within each pool and numeric
+fallback. Root and UID 1000/GID 2000 cohorts cover 240 ordered pairs from 16
+signals in four pool combinations, filtered wanted sets, independently pending
+same-number signals, bystanders, preserved masks and unaligned/null siginfo
+output. Identical musl ELFs pass 27,968 checks on both production kernels and
+Linux 6.12.51; original kernels fail 4,160 checks each. Run
+`--cases sigwaitorder,sigwaitcopy,sigpending,randomsignal,clonesignal,cloneclear,seccomp,runtime,futex,jit`
+with a fresh state directory. All ten suites pass per architecture. The first
+x86-64 cloneclear timeout and complete passing retry are both retained.
+
+`sigwaitorder-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`sigwaitorder-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in the [selection qualification](../../docs/linux-signal-wait-order.md).
+Synthetic kill/tgkill signals do not qualify real fault delivery. Concurrent
+delivery/dequeue races, queued payload provenance and GNU/foreign/32-bit paths
+remain separate qualifications.
+
+The `altstackcopy` case checks native sigaltstack output-copy ordering. A valid
+update remains installed after output EFAULT; input faults and validation
+errors preserve state and old-output bytes. Root and UID 1000/GID 2000 cohorts
+cover enabled/disabled transitions, six bad output pointer classes, unaligned
+and aliased records, exact page boundaries, guard bytes and null output.
+Identical musl ELFs pass 560 checks on both production kernels and Linux
+6.12.51; originals fail 36 each. All eleven maintained suites pass on each
+architecture. The first x86-64 randomsignal failure and unchanged passing
+retry remain in the external bundle.
+
+`altstackcopy-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`altstackcopy-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in [the qualification](../../docs/linux-signal-stack-copy.md). Remaining asynchronous,
+GNU/foreign/32-bit and installation limits are recorded there.
+
+The `sigmaskcopy` case checks native rt_sigprocmask output-copy ordering. A
+valid update remains installed after output EFAULT; input errors, invalid
+operations and invalid sizes preserve state and output. Root and UID
+1000/GID 2000 cohorts cover four starting/incoming masks, three operations,
+six bad output pointer classes, unaligned/aliased/null records, exact page
+boundaries, guard bytes, query-only ignored operations and SIGKILL/SIGSTOP
+stripping. Identical musl ELFs pass 3,984 checks on both production kernels
+and Linux 6.12.51; originals fail 324 each. All twelve maintained suites pass
+per architecture.
+
+`sigmaskcopy-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`.
+Its `--self-test` has two positive and nine negative controls. Compile
+`sigmaskcopy-evidence.v` without `-prod`, run `self-test` (five positive and 23
+negative controls), then `check` on the complete external bundle documented
+in [the qualification](../../docs/linux-signal-mask-copy.md). Remaining asynchronous,
+GNU/foreign/32-bit and installation limits are recorded there.
+
+The `sigactioncopy` case checks native rt_sigaction output-copy ordering. A
+valid process-wide update survives output EFAULT; input faults and invalid
+sizes preserve state/output. Root and UID 1000/GID 2000 cohorts exercise
+three signals, four starting/incoming records, six bad output pointer classes,
+aligned/unaligned/aliased/null records, page boundaries, guards and stripping
+SIGKILL/SIGSTOP. Identical musl ELFs pass 4,440 checks on each production
+architecture and Linux 6.12.51; originals fail 432 each. All thirteen maintained
+suites pass per architecture. Handler delivery and other limits remain open.
+
+`sigactioncopy-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`sigactioncopy-evidence.v` without `-prod`, run `self-test` (five positive and
+23 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-signal-action-copy.md).
+
+The `sigactionabi` case checks native rt_sigaction SIGKILL/SIGSTOP queries
+and validation precedence: size, new-action import, signal/update validity,
+then old-action output. Root and UID 1000/GID 2000 cohorts exercise ten signal
+numbers, seven sizes, eight input classes and ten output classes, checking
+return values, errno, disposition state, output and guards. Identical musl
+ELFs pass 56,000 checks on each production architecture and Linux 6.12.51;
+originals fail 908 each. All fourteen maintained suites pass per architecture.
+Handler delivery and other limits remain open.
+
+`sigactionabi-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`sigactionabi-evidence.v` without `-prod`, run `self-test` (five positive and
+23 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-signal-action-abi.md).
+
+The `altstackabi` case checks native sigaltstack modes and architecture ABI
+minimum sizes. Root and UID 1000/GID 2000 cohorts cover disabled/enabled state,
+eight flag words, nine sizes and three input/nine output placements, checking
+return values, errno, state, complete writable output and guards. SS_ONSTACK
+input is accepted off-stack; combined/unknown modes return EINVAL. The enabled
+minimum is 5120 bytes on AArch64 and 2048 on x86-64. Identical musl ELFs pass
+38,880 checks per production architecture and Linux reference; originals fail
+2,628 on AArch64 and 2,268 on x86-64. All fifteen maintained suites pass per
+architecture. Handler delivery and other limits remain open.
+
+`altstackabi-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`altstackabi-evidence.v` without `-prod`, run `self-test` (six positive and
+25 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-abi.md).
+
+The `altstackhandler` case delivers SIGUSR1 on a guarded alternate stack
+and checks native sigaltstack input-copy precedence. Root and UID 1000/GID
+2000 cohorts cover eight flag words, three sizes, nine input and nine output
+placements. Unreadable input returns EFAULT before the active-handler EPERM
+check; readable input returns EPERM before mode/size/output validation. Null
+input queries still report SS_ONSTACK. Return values, errno, state, complete
+output and guards are checked. Identical musl ELFs pass 19,444 checks on both
+production architectures and Linux references; originals fail 2,160 each.
+Sixteen maintained suites pass on AArch64, fifteen on x86-64. The x86-64
+randomsignal case and identical replay fail and remain unresolved.
+
+`altstackhandler-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`altstackhandler-evidence.v` without `-prod`, run `self-test` (seven positive and
+28 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-handler.md).
+
+The `altstacksp` case uses assembly wrappers to pivot the live user SP around
+a guarded alternate stack, in ordinary execution and a real SA_ONSTACK handler.
+Root and UID 1000/GID 2000 cohorts check Linux base-exclusive/end-inclusive
+bounds, query flags, EPERM, mode/size errors, updates, old records and guards.
+Identical musl ELFs pass 388 checks on both production architectures and Linux
+references; originals fail 60 on AArch64 and 40 on x86-64. Seventeen maintained
+suites pass on each architecture; earlier intermittent failures remain open.
+
+`altstacksp-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`altstacksp-evidence.v` without `-prod`, run `self-test` (eight positive and
+33 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-pointer.md).
+
+The `altstackframe` case inspects uc_stack in outer and nested SA_SIGINFO
+handlers across enabled/disabled stacks and both SA_ONSTACK flags. Root and
+UID 1000/GID 2000 cohorts check configured base/flags/size, stack placement,
+live queries, post-return state and guards. Identical musl ELFs pass 272 checks
+on both production architectures and Linux references; originals fail 48 on
+AArch64 and four on x86-64. Maintained suites pass 18/18 on AArch64 and 17/18
+on x86-64; randomsignal fails there, then passes with the same ELF and kernel.
+Both results are retained. Repeated nesting and handler-modified uc_stack
+restoration have follow-up qualifications below; intermittent failures remain open.
+
+`altstackframe-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`altstackframe-evidence.v` without `-prod`, run `self-test` (11 positive and
+46 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-frame.md).
+
+The `altstacknest` case raises three sequential nested signals in each outer
+handler across enabled/disabled alternate stacks and both SA_ONSTACK flags.
+Root and UID 1000/GID 2000 cohorts check saved uc_stack, actual placement,
+guarded live queries, a 512-byte outer-stack canary and return state. Identical
+musl ELFs pass 592 checks on both production architectures and Linux references.
+Original x86-64 also passes; original AArch64 reports 520 checks and two failures
+when both outer+inner SA_ONSTACK children die before reporting their checks.
+
+`altstacknest-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`altstacknest-evidence.v` without `-prod`, run `self-test` (eight positive and
+40 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-nesting.md).
+
+The `altstackrestore` case mutates uc_stack in a native SA_SIGINFO handler,
+then observes the configuration, saved flags and stack placement after
+sigreturn. Root and UID 1000/GID 2000 each run 28 configurations with two
+guarded 64 KiB stacks. The seven variants keep, replace, disable, set invalid
+flags, use an undersized stack, use SS_ONSTACK, or change the live stack
+before returning the original record. Identical musl ELFs pass 952 checks
+on each production architecture and Linux reference; originals fail 130
+on AArch64 and 100 on x86-64. All twenty maintained cases pass per architecture.
+
+`altstackrestore-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`altstackrestore-evidence.v` without `-prod`, run `self-test` (ten positive and
+51 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-restoration.md).
+
+The `altstackclone` case checks native alternate-stack inheritance through
+fork, five clone/pthread variants and two clone3 variants. Three initial
+configurations run as root and UID 1000/GID 2000. Guarded stacks check child
+configuration, real SA_ONSTACK placement, saved uc_stack, live queries,
+replacement/disabling and unchanged parent behavior. CLONE_VM clears the
+child's stack unless CLONE_VFORK is also set. Identical musl ELFs pass 1,440
+checks on both production architectures and Linux references; originals fail
+120 each. Active-handler creation and other limits remain unqualified.
+
+`altstackclone-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`altstackclone-evidence.v` without `-prod`, run `self-test` (eleven positive and
+57 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-inheritance.md).
+
+The `autodisarm` case qualifies native SS_AUTODISARM registration, queries,
+handler-entry disarming and sigreturn restoration, including nested delivery,
+replacement stacks and handler-modified uc_stack. Three initial modes, both
+SA_ONSTACK choices and five handler operations run as root and UID 1000/GID
+2000. Identical musl ELFs pass 1,560 checks on both production architectures
+and Linux references; originals fail 640 each. All 22 selected maintained
+cases pass per architecture. Context-switch integration and other limits
+remain unqualified.
+
+`autodisarm-reference.v` accepts the same arguments as `sigwaitcopy-reference.v`;
+`--self-test` has two positive and nine negative controls. Compile
+`autodisarm-evidence.v` without `-prod`, run `self-test` (ten positive and
+51 negative controls), then `check` on the complete bundle in
+[the qualification](../../docs/linux-alternate-stack-autodisarm.md).
+
+The `sigactionflags` case tests all 64 individual action-flag bits and eight
+combined values for three signals as root and UID 1000/GID 2000. Guarded
+queries, aliasing and copy faults check Linux UAPI flag normalization,
+including clearing SA_UNSUPPORTED, internal flags and unknown bits.
+Identical musl ELFs pass 6,480 checks on both production architectures and
+Linux references; original kernels fail 870 each. This qualifies flag
+storage and probing; individual flag delivery needs separate tests.
+
+`sigactionflags-reference.v` accepts the same arguments as
+`sigwaitcopy-reference.v`; `--self-test` has two positive and 17 negative
+controls. Compile `sigactionflags-evidence.v` without `-prod`, run `self-test`
+(eleven positive and 190 negative controls), then `check` on the complete
+bundle in [the qualification](../../docs/linux-signal-action-flags.md).
+
+The `resethand` case checks process-wide SA_RESETHAND consumption before
+handler entry. Persistent/one-shot actions, SA_NODEFER/SA_RESTART, sibling
+queries and replacement, new threads, fork inheritance, fatal/ignored defaults
+and SIG_IGN run for three signals as root and UID 1000/GID 2000. Identical
+musl ELFs pass 420 checks on both production architectures and Linux references;
+original kernels fail 84 on AArch64 and 30 on x86-64.
+
+`resethand-reference.v` accepts the same arguments as
+`sigwaitcopy-reference.v`; `--self-test` has two positive and 35 negative
+controls. Compile `resethand-evidence.v` without `-prod`, run `self-test`
+(eleven positive and 429 negative controls), then `check` on the complete
+bundle in [the qualification](../../docs/linux-signal-one-shot.md).
+
+The `execown` case checks native ELF/script argument and environment ownership,
+interpreter recursion, exec refusals and 200-cycle root/UID1000 cleanup cohorts.
+It freezes both `execownfixture/core.v` and `storage.v`; its default timeout is
+300 seconds. Run it through `run.v --cases execown` with the usual architecture,
+kernel and fresh state arguments. Optional `ALLOC_TRACK=1` kernels print retained
+allocation call chains when cleanup fails.
+
+`execown-reference.v` accepts `--arch`, `--kernel`, `--init`, `--launcher` and
+`--state-dir` like the other Linux reference controllers. It runs the identical
+probe ELF and explicitly skips Vinix heap inspection. Compile
+`execown-evidence.v` without `-prod` (use `-cflags -O2` for inventory hashing),
+run `self-test`, then `check` on the complete bundle described in
+[the exec ownership qualification](../../docs/linux-exec-ownership.md). The
+separate `retained ARCH LOG` mode requires the exact original two-object leak;
+candidate `serial ARCH native LOG` requires every storage class to stay flat.
+
+The companion macOS `execown-perf-evidence.v` audits the dated operation,
+churn and desktop guard workspace, including retained failed preparations.
+Compile with `-cc cc -cflags '-O2 -include stdlib.h'` and module path
+`tests/desktop-perf|@vlib`. `record WORKSPACE` validates observations and writes
+fresh typed inventories; `check WORKSPACE` verifies the complete retained
+inventories, kernel identities, measurement contracts and live ARM client names.

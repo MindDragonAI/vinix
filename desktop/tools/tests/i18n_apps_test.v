@@ -8,16 +8,16 @@
 module main
 
 import os
-import ui2
+import ui
 
-fn i18n_apps_has_text(root ui2.Element, text string) bool {
+fn i18n_apps_has_text(root ui.Element, text string) bool {
 	if root.text == text || root.placeholder == text {
 		return true
 	}
 	return root.children.any(i18n_apps_has_text(it, text))
 }
 
-fn i18n_apps_element(root ui2.Element, name string) ?ui2.Element {
+fn i18n_apps_element(root ui.Element, name string) ?ui.Element {
 	if root.id == name || root.action_id == name {
 		return root
 	}
@@ -46,7 +46,7 @@ fn test_capture_speaks_the_desktop_language() {
 	mut app := CaptureApp{}
 	set_desktop_language(.ru)
 	begin_frame_elements()
-	tree := app.build(ui2.rect(0, 0, 560, 396))!
+	tree := app.build(ui.rect(0, 0, 560, 396))!
 	assert i18n_apps_has_text(tree, 'ЗАХВАТ ЭКРАНА')
 	assert i18n_apps_has_text(tree, 'Снимок экрана')
 	assert i18n_apps_has_text(tree, '3 секунды')
@@ -58,7 +58,7 @@ fn test_capture_speaks_the_desktop_language() {
 	set_desktop_language(.es)
 	app.page = .video
 	begin_frame_elements()
-	video := app.build(ui2.rect(0, 0, 560, 396))!
+	video := app.build(ui.rect(0, 0, 560, 396))!
 	assert i18n_apps_has_text(video, 'Grabar el escritorio')
 	assert i18n_apps_has_text(video, 'Fluido  10 fps')
 	assert i18n_apps_has_text(video, 'Vídeo AVI  |  hasta 640 x 480  |  con puntero  |  sin audio')
@@ -68,13 +68,13 @@ fn test_capture_speaks_the_desktop_language() {
 	// The lists keep their English separators and words exactly.
 	set_desktop_language(.en)
 	begin_frame_elements()
-	english := app.build(ui2.rect(0, 0, 560, 396))!
+	english := app.build(ui.rect(0, 0, 560, 396))!
 	assert i18n_apps_has_text(english, 'AVI video  |  up to 640 x 480  |  pointer included  |  no audio')
 	assert i18n_apps_has_text(english, 'Start recording')
 	free_tree(english)
 	app.page = .screenshot
 	begin_frame_elements()
-	screenshot := app.build(ui2.rect(0, 0, 560, 396))!
+	screenshot := app.build(ui.rect(0, 0, 560, 396))!
 	assert i18n_apps_has_text(screenshot, 'PNG  |  full desktop  |  includes the pointer')
 	free_tree(screenshot)
 }
@@ -149,23 +149,23 @@ fn test_hosted_windows_follow_the_language() {
 
 	set_desktop_language(.ru)
 	begin_frame_elements()
-	tree := chromium.build(ui2.rect(0, 0, 640, 480))!
+	tree := chromium.build(ui.rect(0, 0, 640, 480))!
 	assert i18n_apps_has_text(tree, 'Chromium не установлен. Выполните pkg install chromium в Терминале.')
 	free_tree(tree)
 	begin_frame_elements()
-	starting := blender.build(ui2.rect(0, 0, 640, 480))!
+	starting := blender.build(ui.rect(0, 0, 640, 480))!
 	assert i18n_apps_has_text(starting, 'Запуск нативного Blender…')
 	free_tree(starting)
 
 	set_desktop_language(.es)
 	begin_frame_elements()
-	spanish := chromium.build(ui2.rect(0, 0, 640, 480))!
+	spanish := chromium.build(ui.rect(0, 0, 640, 480))!
 	assert i18n_apps_has_text(spanish, 'Chromium no está instalado. Ejecuta pkg install chromium en Terminal.')
 	free_tree(spanish)
 
 	set_desktop_language(.en)
 	begin_frame_elements()
-	english := chromium.build(ui2.rect(0, 0, 640, 480))!
+	english := chromium.build(ui.rect(0, 0, 640, 480))!
 	assert i18n_apps_has_text(english, 'Chromium is not installed. Run pkg install chromium in Terminal.')
 	free_tree(english)
 	assert HostedText.windows_exited.text() == 'The Windows application exited.'
@@ -218,7 +218,7 @@ fn test_first_run_install_messages_are_safe_inside_shell_quotes() {
 	for language in desktop_languages {
 		for key in ['app_selection.install.started', 'app_selection.install.failed',
 			'app_selection.install.done'] {
-			text := desktop_translations[language.code()][key]
+			text := desktop_translation(language, key)
 			assert text.len > 0, '${language.code()} lacks ${key}'
 			for ch in ["'", '"', '$', '`', '\\'] {
 				assert !text.contains(ch), '${language.code()} ${key} contains ${ch}'
@@ -237,17 +237,22 @@ fn test_first_run_install_reports_in_russian() {
 	fake_pkg := os.join_path(work, 'bin', 'pkg')
 	os.write_file(fake_pkg, '#!/bin/sh\n[ "\$2" != chromium ]\n') or { panic(err) }
 	os.chmod(fake_pkg, 0o755) or { panic(err) }
+	// The installer also verifies an executable was installed. Keep this host
+	// fixture private instead of depending on the catalogue path on the host.
+	firefox := os.join_path(work, 'bin', 'firefox')
+	os.write_file(firefox, '#!/bin/sh\nexit 0\n') or { panic(err) }
+	os.chmod(firefox, 0o755) or { panic(err) }
 
 	set_desktop_language(.ru)
 	command := first_run_install_command('firefox chromium')
-	script := command.replace('exec /bin/zsh -i', 'exit 0')
+	script := command.replace('exec /bin/zsh -i', 'exit 0').replace('/usr/lib/firefox-esr/firefox-esr', firefox)
 	result := os.execute('PATH="${work}/bin:\$PATH" sh -c ${os.quoted_path(script)}')
 	assert result.exit_code == 0
 	assert result.output.contains('Установка приложений, выбранных при настройке: firefox chromium')
 	assert result.output.contains('Не установлены: chromium. Чтобы повторить попытку, выполните vinix-desktop --install-setup-app chromium.')
 
 	set_desktop_language(.es)
-	success := first_run_install_command('firefox').replace('exec /bin/zsh -i', 'exit 0')
+	success := first_run_install_command('firefox').replace('exec /bin/zsh -i', 'exit 0').replace('/usr/lib/firefox-esr/firefox-esr', firefox)
 	ok := os.execute('PATH="${work}/bin:\$PATH" sh -c ${os.quoted_path(success)}')
 	assert ok.exit_code == 0
 	assert ok.output.contains('Las aplicaciones seleccionadas están instaladas.')
@@ -270,12 +275,12 @@ fn test_registration_in_russian() {
 	assert state.error == 'Пароли не совпадают.'
 	begin_frame_elements()
 	root := state.element(&desktop)
-	defer { free_tree(root) }
 	assert i18n_apps_has_text(root, 'Создайте пользователя')
 	assert i18n_apps_has_text(root, 'Подтверждение пароля')
 	assert i18n_apps_has_text(root, 'Пароли не совпадают.')
 	button := i18n_apps_element(root, action_registration_create) or { panic('missing button') }
 	assert button.text == 'Создать пользователя'
+	free_tree(root)
 	state.key_input('\x7f\x7f\x7f', home)
 	assert state.error == ''
 	begin_frame_elements()
@@ -302,7 +307,7 @@ fn test_switcher_shows_titles_in_the_desktop_language() {
 	desktop.switcher.started -= switcher_reveal_ms
 	desktop.update_switcher()
 	assert desktop.switcher.shown
-	assert desktop.switcher_title() == 'Files'
+	assert desktop.switcher_title() == 'Файлы'
 	begin_frame_elements()
 	panel := desktop.switcher_element()
 	title := i18n_apps_element(panel, 'switcher.title') or { panic('missing title') }

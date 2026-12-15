@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Host clipboard requests are bounded, asynchronous and made only on paste.
 module main
 
@@ -186,7 +187,7 @@ fn (mut d Desktop) poll_host_paste() {
 		}
 	}
 	if !d.clipboard.finished {
-		mut status := 0
+		mut status := i32(0)
 		if C.waitpid(d.clipboard.pid, &status, C.WNOHANG) == d.clipboard.pid {
 			d.clipboard.finished = true
 			d.clipboard.success = status == 0

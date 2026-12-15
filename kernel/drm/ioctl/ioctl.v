@@ -19,10 +19,20 @@ pub const drm_ioctl_syncobj_destroy = u32(0xc0)
 pub const drm_ioctl_syncobj_handle_to_fd = u32(0xc1)
 pub const drm_ioctl_syncobj_fd_to_handle = u32(0xc2)
 pub const drm_ioctl_syncobj_wait = u32(0xc3)
+pub const drm_ioctl_syncobj_reset = u32(0xc4)
+pub const drm_ioctl_syncobj_signal = u32(0xc5)
 pub const drm_ioctl_syncobj_timeline_wait = u32(0xca)
+pub const drm_ioctl_syncobj_transfer = u32(0xcc)
+pub const drm_ioctl_syncobj_query = u32(0xcb)
+pub const drm_ioctl_syncobj_timeline_signal = u32(0xcd)
+pub const drm_ioctl_syncobj_eventfd = u32(0xcf)
+pub const drm_ioctl_set_client_name = u32(0xd1)
 pub const drm_ioctl_mode_create_dumb = u32(0xb2)
 pub const drm_ioctl_mode_map_dumb = u32(0xb3)
 pub const drm_ioctl_mode_destroy_dumb = u32(0xb4)
+
+pub const drm_command_base = u32(0x40)
+pub const drm_command_end = u32(0xa0)
 
 // ---- VirtIO-GPU driver ioctls (DRM_COMMAND_BASE + command) ----
 pub const drm_virtgpu_base = u32(0x40)
@@ -41,6 +51,7 @@ pub const drm_virtgpu_context_init = drm_virtgpu_base + u32(0x0b)
 pub const drm_cap_dumb_buffer = u64(0x1)
 pub const drm_cap_dumb_preferred_depth = u64(0x3)
 pub const drm_cap_dumb_prefer_shadow = u64(0x4)
+pub const drm_cap_timestamp_monotonic = u64(0x6)
 pub const drm_cap_syncobj = u64(0x13)
 pub const drm_cap_syncobj_timeline = u64(0x14)
 pub const drm_cap_prime = u64(0x5)
@@ -48,11 +59,74 @@ pub const drm_prime_cap_import = u64(1) << 0
 pub const drm_prime_cap_export = u64(1) << 1
 pub const drm_syncobj_create_signaled = u32(1) << 0
 pub const drm_syncobj_fd_to_handle_import_sync_file = u32(1) << 0
+pub const drm_syncobj_fd_to_handle_timeline = u32(1) << 1
 pub const drm_syncobj_handle_to_fd_export_sync_file = u32(1) << 0
+pub const drm_syncobj_handle_to_fd_timeline = u32(1) << 1
 pub const drm_syncobj_wait_all = u32(1) << 0
 pub const drm_syncobj_wait_for_submit = u32(1) << 1
 pub const drm_syncobj_wait_available = u32(1) << 2
 pub const drm_syncobj_wait_deadline = u32(1) << 3
+pub const drm_syncobj_query_last_submitted = u32(1) << 0
+pub const dma_buf_ioctl_sync = u32(0x40086200)
+pub const dma_buf_set_name_a = u32(0x40046201)
+pub const dma_buf_set_name_b = u32(0x40086201)
+pub const dma_buf_ioctl_export_sync_file = u32(0xc0086202)
+pub const dma_buf_ioctl_import_sync_file = u32(0x40086203)
+pub const dma_buf_sync_read = u64(1)
+pub const dma_buf_sync_write = u64(2)
+pub const dma_buf_sync_end = u64(4)
+
+pub struct DmaBufExportSyncFile {
+pub mut:
+	flags u32
+	fd i32
+}
+
+pub struct DmaBufImportSyncFile {
+pub mut:
+	flags u32
+	fd i32
+}
+
+pub const sync_ioc_merge = u32(0xc0303e03)
+pub const sync_ioc_file_info = u32(0xc0383e04)
+pub const sync_ioc_set_deadline = u32(0x40103e05)
+
+pub struct SyncSetDeadline {
+pub mut:
+	deadline_ns u64
+	pad u64
+}
+
+pub struct SyncMergeData {
+pub mut:
+	name [32]u8
+	fd2 i32
+	fence i32
+	flags u32
+	pad u32
+}
+
+// include/uapi/linux/sync_file.h. These fixed-width layouts are shared by
+// native and compat callers; sync_fence_info is a userspace array address.
+pub struct SyncFileInfo {
+pub mut:
+	name [32]u8
+	status i32
+	flags u32
+	num_fences u32
+	pad u32
+	sync_fence_info u64
+}
+
+pub struct SyncFenceInfo {
+pub mut:
+	obj_name [32]u8
+	driver_name [32]u8
+	status i32
+	flags u32
+	timestamp_ns u64
+}
 // These UAPI flags intentionally reuse fcntl's O_CLOEXEC/O_RDWR values.
 pub const drm_cloexec = u32(0o2000000)
 pub const drm_rdwr = u32(0o2)
@@ -78,6 +152,12 @@ pub mut:
 	date               u64
 	desc_len           u64
 	desc               u64
+}
+
+pub struct DrmSetClientName {
+pub:
+	name_len u64
+	name     u64
 }
 
 pub struct DrmGetCap {
@@ -110,6 +190,16 @@ pub mut:
 	flags  u32
 	fd     i32
 	pad    u32
+	point  u64
+}
+
+pub struct DrmSyncobjEventfd {
+pub mut:
+	handle u32
+	flags u32
+	point u64
+	fd i32
+	pad u32
 }
 
 pub struct DrmSyncobjWait {
@@ -123,8 +213,45 @@ pub mut:
 	deadline_nsec  u64
 }
 
-// include/uapi/drm/drm_mode.h. Keep the field order exact: libdrm builds the
-// ioctl number with sizeof() and the DRM core validates that encoded size.
+pub struct DrmSyncobjTimelineWait {
+pub mut:
+	handles        u64
+	points         u64
+	timeout_nsec   i64
+	count_handles  u32
+	flags          u32
+	first_signaled u32
+	pad            u32
+	deadline_nsec  u64
+}
+
+pub struct DrmSyncobjArray {
+pub mut:
+	handles       u64
+	count_handles u32
+	pad           u32
+}
+
+pub struct DrmSyncobjTimelineArray {
+pub mut:
+	handles       u64
+	points        u64
+	count_handles u32
+	flags         u32
+}
+
+pub struct DrmSyncobjTransfer {
+pub mut:
+	src_handle u32
+	dst_handle u32
+	src_point u64
+	dst_point u64
+	flags u32
+	pad u32
+}
+
+// Layouts from include/uapi/drm/drm_mode.h. libdrm encodes sizeof() in the
+// ioctl request number.
 pub struct DrmModeCreateDumb {
 pub mut:
 	height u32
@@ -307,6 +434,7 @@ pub const asahi_bind_op_unbind = u32(1)
 pub const asahi_bind_op_unbind_all = u32(2)
 pub const asahi_bind_read = u32(1) << 0
 pub const asahi_bind_write = u32(1) << 1
+pub const asahi_bind_single_page = u32(1) << 3
 pub const asahi_bind_object_op_bind = u32(0)
 pub const asahi_bind_object_op_unbind = u32(1)
 pub const asahi_bind_object_usage_timestamps = u32(1) << 0
@@ -326,6 +454,10 @@ pub const asahi_compute_no_preemption = u64(1) << 0
 pub const asahi_queue_cap_render = u32(1) << asahi_cmd_render
 pub const asahi_queue_cap_blit = u32(1) << asahi_cmd_blit
 pub const asahi_queue_cap_compute = u32(1) << asahi_cmd_compute
+pub const asahi_priority_low = u32(0)
+pub const asahi_priority_medium = u32(1)
+pub const asahi_priority_high = u32(2)
+pub const asahi_priority_realtime = u32(3)
 pub const asahi_barrier_none = u32(0xffffffff)
 
 pub const asahi_sync_syncobj = u32(0)
@@ -661,8 +793,11 @@ pub mut:
 pub fn validate_asahi_25_layouts() bool {
 	return sizeof(DrmVersion) == 64 && sizeof(DrmGetCap) == 16 && sizeof(DrmGemClose) == 8
 		&& sizeof(DrmPrimeHandle) == 12 && sizeof(DrmSyncobjCreate) == 8
-		&& sizeof(DrmSyncobjDestroy) == 8 && sizeof(DrmSyncobjHandle) == 16
-		&& sizeof(DrmSyncobjWait) == 40 && sizeof(DrmAsahiParamsGlobal) == 432
+		&& sizeof(DrmSyncobjDestroy) == 8 && sizeof(DrmSyncobjHandle) == 24
+		&& sizeof(DrmSyncobjWait) == 40 && sizeof(DrmSyncobjArray) == 16
+		&& sizeof(SyncFileInfo) == 56 && sizeof(SyncFenceInfo) == 80
+		&& sizeof(SyncSetDeadline) == 16 && sizeof(SyncMergeData) == 48
+		&& sizeof(DrmAsahiParamsGlobal) == 432
 		&& sizeof(DrmAsahiGetParams) == 32 && sizeof(DrmAsahiVmCreate) == 32
 		&& sizeof(DrmAsahiVmDestroy) == 16 && sizeof(DrmAsahiGemCreate) == 32
 		&& sizeof(DrmAsahiGemMmapOffset) == 24 && sizeof(DrmAsahiGemBind) == 48

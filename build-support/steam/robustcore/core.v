@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Debian Bookworm glibc 2.36 thread layouts, translated Steam processes only.
 @[has_globals]
 module robustcore
@@ -15,6 +16,27 @@ __global C.stderr voidptr
 
 @[c_extern]
 fn C.vinix_steam_forward_syscall(voidptr, isize, isize, isize, isize, isize, isize, isize) isize
+
+$if steam_i386 ? {
+	@[c_extern]
+	fn C.__errno_location() &i32
+
+	type Pipe2 = fn (&i32, i32) i32
+
+	@[export: 'pipe2']
+	pub fn pipe2(descriptors &i32, flags i32) i32 {
+		unsafe {
+			next := Pipe2(C.dlsym(voidptr(-1), c'pipe2'))
+			result := next(descriptors, flags)
+			// Steam Input writes and reads single-byte wakeups. It requests
+			// O_DIRECT | O_CLOEXEC, but a byte pipe carries the same wakeups.
+			if result < 0 && flags == 0x84000 && *C.__errno_location() == 95 {
+				return next(descriptors, 0x80000)
+			}
+			return result
+		}
+	}
+}
 
 // The instruction-only syscall entry forwards the native integer varargs ABI.
 @[export: 'vinix_steam_syscall']

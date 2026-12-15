@@ -6,7 +6,7 @@
 // Applications using Vinix's native shared-surface window-system boundary.
 module main
 
-import ui2
+import ui
 
 const blender_surface_width = 1280
 const blender_surface_height = 900
@@ -59,6 +59,9 @@ enum SurfaceText {
 	blender_not_staged
 	blender_data_missing
 	blender_client_failed
+	android_starting
+	android_missing
+	android_exited
 }
 
 fn (t SurfaceText) text() string {
@@ -69,6 +72,9 @@ fn (t SurfaceText) text() string {
 		.blender_not_staged { tr('surface.blender.not_staged') }
 		.blender_data_missing { tr('surface.blender.data_missing') }
 		.blender_client_failed { tr('surface.blender.client_failed') }
+		.android_starting { tr('android.starting') }
+		.android_missing { tr('android.missing') }
+		.android_exited { tr('android.exited') }
 	}
 }
 
@@ -102,22 +108,22 @@ fn open_blender(mut _ Desktop) !NativeApp {
 	return app
 }
 
-fn (mut app NativeSurfaceApp) build(size ui2.Rect) !ui2.Element {
+fn (mut app NativeSurfaceApp) build(size ui.Rect) !ui.Element {
 	width := int(size.width)
 	height := int(size.height)
 	mut children := frame_elements(2)
 	if app.ready {
-		children << ui2.image('', '${vinix_surface_image_prefix}${app.surface_path}', ui2.rect(0, 0, f64(width), f64(height)))
+		children << ui.image('', '${vinix_surface_image_prefix}${app.surface_path}', ui.rect(0, 0, f64(width), f64(height)))
 	} else {
 		message := if app.failed { app.failure.text() } else { app.starting.text() }
-		children << ui2.button_with_image('', '', app.icon, ui2.rect(f64((width - 48) / 2), f64((height - 82) / 2), 48, 48), ui2.BoxStyle{ transparent: true }, ui2.TextStyle{ color: app_accent })
-		children << ui2.label('', message, ui2.rect(16, f64((height - 82) / 2 + 58), f64(width - 32), 20), ui2.TextStyle{
+		children << ui.button_with_image('', '', app.icon, ui.rect(f64((width - 48) / 2), f64((height - 82) / 2), 48, 48), ui.BoxStyle{ transparent: true }, ui.TextStyle{ color: app_accent })
+		children << ui.label('', message, ui.rect(16, f64((height - 82) / 2 + 58), f64(width - 32), 20), ui.TextStyle{
 			color: if app.failed { u32(0xb42318) } else { body_muted }
 			size: 12
 			align: .center
 		})
 	}
-	return ui2.screen(0xf3f4f6, children)
+	return ui.screen(0xf3f4f6, children)
 }
 
 fn (mut app NativeSurfaceApp) handle(_ string) ! {}

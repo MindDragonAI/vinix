@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Standalone V build, staging and VM orchestration for native ABI checks.
 module main
 
@@ -95,6 +96,8 @@ fn compile_c(root string, generated string, output string, gles bool) {
 
 fn native_fixture_source(item string) string {
 	return match item {
+		'objc-constant-integer-checks' { 'objc_constant_integer_test.v' }
+		'objc-constant-array-checks' { 'objc_constant_array_test.v' }
 		'objc-constant-dictionary-checks' { 'objc_constant_dictionary_test.v' }
 		'layout-constraint-checks' { 'layout_constraints_test.v' }
 		'json-serialization-checks' { 'json_serialization_test.v' }
@@ -103,6 +106,74 @@ fn native_fixture_source(item string) string {
 		'home-directory-checks' { 'ns_home_directory_test.v' }
 		'temp-directory-checks' { 'ns_temp_directory_test.v' }
 		'url-error-checks' { 'ns_url_error_test.v' }
+		'mutable-string-checks' { 'ns_mutable_string_test.v' }
+		'regular-expression-checks' { 'ns_regular_expression_test.v' }
+		'sort-descriptor-checks' { 'ns_sort_descriptor_test.v' }
+		'url-query-item-checks' { 'url_query_item_test.v' }
+		'character-set-checks' { 'character_set_test.v' }
+		'scanner-checks' { 'scanner_test.v' }
+		'user-activity-checks' { 'user_activity_test.v' }
+		'notification-queue-checks' { 'notification_queue_test.v' }
+		'calendar-checks' { 'ns_calendar_test.v' }
+		'calendar-trigger-checks' { 'un_calendar_trigger_test.v' }
+		'notification-center-checks' { 'un_notification_center_test.v' }
+		'notification-content-checks' { 'un_notification_content_test.v' }
+		'cache-checks' { 'ns_cache_test.v' }
+		'lock-checks' { 'ns_lock_test.v' }
+		'map-table-checks' { 'ns_map_table_test.v' }
+		'credential-checks' { 'ns_url_credential_test.v' }
+		'telephony-checks' { 'coretelephony_test.v' }
+		'notification-attachment-checks' { 'un_notification_attachment_test.v' }
+		'notification-sound-checks' { 'un_notification_sound_test.v' }
+		'notification-request-checks' { 'un_notification_request_test.v' }
+		'index-set-checks' { 'index_set_test.v' }
+		'predicate-checks' { 'predicate_test.v' }
+		'date-formatter-checks' { 'date_formatter_test.v' }
+		'adsupport-checks' { 'adsupport_test.v' }
+		'feedback-checks' { 'ui_feedback_test.v' }
+		'bundle-resource-checks' { 'ns_bundle_resource_test.v' }
+		'number-formatter-checks' { 'ns_number_formatter_test.v' }
+		'invocation-checks' { 'invocation_test.v' }
+		'keyed-unarchiver-checks' { 'keyed_unarchiver_test.v' }
+		'keyed-archiver-checks' { 'keyed_archiver_test.v' }
+		'invocation-operation-checks' { 'ns_invocation_operation_test.v' }
+		'recursive-lock-checks' { 'ns_recursive_lock_test.v' }
+		'session-configuration-checks' { 'ns_url_session_configuration_test.v' }
+		'url-session-checks' { 'ns_url_session_test.v' }
+		'native-value-checks' { 'swift_native_value_test.v' }
+		'gk-match-request-checks' { 'gk_match_request_test.v' }
+		'gk-achievement-checks' { 'gk_achievement_test.v' }
+		'gk-player-checks' { 'gk_player_test.v' }
+		'gk-turn-based-participant-checks' { 'gk_turn_based_participant_test.v' }
+		'gk-turn-based-match-checks' { 'gk_turn_based_match_test.v' }
+		'gk-local-player-checks' { 'gk_local_player_test.v' }
+		'gk-leaderboard-checks' { 'gk_leaderboard_test.v' }
+		'gk-achievement-description-checks' { 'gk_achievement_description_test.v' }
+		'capture-audio-output-checks' { 'capture_audio_output_test.v' }
+		'capture-discovery-checks' { 'capture_discovery_test.v' }
+		'app-attest-checks' { 'app_attest_test.v' }
+		'gc-event-view-controller-checks' { 'gc_event_view_controller_test.v' }
+		'snapshot-configuration-checks' { 'wk_snapshot_configuration_test.v' }
+		'text-field-checks' { 'ui_text_field_test.v' }
+		'haptic-dynamic-parameter-checks' { 'ch_haptic_dynamic_parameter_test.v' }
+		'haptic-pattern-checks' { 'ch_haptic_pattern_test.v' }
+		'haptic-event-checks' { 'ch_haptic_event_test.v' }
+		'haptic-event-parameter-checks' { 'ch_haptic_event_parameter_test.v' }
+		'long-press-gesture-checks' { 'ui_long_press_gesture_test.v' }
+		'tap-gesture-checks' { 'ui_tap_gesture_test.v' }
+		'rotation-gesture-checks' { 'ui_rotation_gesture_test.v' }
+		'pinch-gesture-checks' { 'ui_pinch_gesture_test.v' }
+		'pan-gesture-checks' { 'ui_pan_gesture_test.v' }
+		'text-input-checks' { 'ui_text_input_test.v' }
+		'game-center-checks' { 'game_center_test.v' }
+		'av-player-checks' { 'av_player_test.v' }
+		'ns-proxy-checks' { 'ns_proxy_test.v' }
+		'swift-object-checks' { 'swift_object_test.v' }
+		'storekit-purchase-checks' { 'storekit_purchase_test.v' }
+		'storyboard-checks' { 'ui_storyboard_test.v' }
+		'audio-application-checks' { 'audio_application_test.v' }
+		'game-controller-checks' { 'game_controller_test.v' }
+		'session-task-checks' { 'ns_url_session_task_test.v' }
 		'session-constants-checks' { 'ns_url_session_constants_test.v' }
 		'foundation-keys-checks' { 'ns_foundation_keys_test.v' }
 		'audio-services-checks' { 'audio_services_test.v' }
@@ -279,6 +350,87 @@ fn native_fixture_source(item string) string {
 		'string-hashable-checks' { 'swift_string_hashable_test.v' }
 		'string-protocol-checks' { 'swift_string_protocol_conformance_test.v' }
 		'sequence-contents-checks' { 'swift_sequence_contents_test.v' }
+		'sequence-storage-checks' { 'swift_sequence_storage_test.v' }
+		'raw-integer-encoding-checks' { 'swift_raw_integer_encoding_test.v' }
+		'raw-integer-decoding-checks' { 'swift_raw_integer_decoding_test.v' }
+		'array-encoding-checks' { 'swift_array_encoding_test.v' }
+		'array-decoding-checks' { 'swift_array_decoding_test.v' }
+		'bool-metadata-checks' { 'swift_bool_metadata_test.v' }
+		'integer-description-checks' { 'swift_integer_description_test.v' }
+		'optional-metadata-checks' { 'swift_optional_metadata_test.v' }
+		'object-any-checks' { 'swift_object_any_test.v' }
+		'hash-previous-hole-checks' { 'swift_hash_table_test.v' }
+		'merge-error-metadata-checks' { 'swift_merge_error_metadata_test.v' }
+		'merge-error-conformance-checks' { 'swift_merge_error_conformance_test.v' }
+		'string-grow-checks' { 'swift_string_grow_test.v' }
+		'static-string-metadata-checks' { 'swift_static_string_metadata_test.v' }
+		'print-unlocked-checks' { 'swift_print_unlocked_test.v' }
+		'indexing-iterator-metadata-checks' { 'swift_indexing_iterator_metadata_test.v' }
+		'dictionary-storage-copy-checks' { 'swift_dictionary_storage_copy_test.v' }
+		'dictionary-storage-resize-checks' { 'swift_dictionary_storage_resize_test.v' }
+		'dictionary-storage-allocate-checks' { 'swift_dictionary_storage_allocate_test.v' }
+		'dictionary-storage-class-checks' { 'swift_dictionary_storage_class_test.v' }
+		'string-switch-checks' { 'swift_string_switch_test.v' }
+		'keyed-string-decoding-checks' { 'swift_keyed_string_decoding_test.v' }
+		'keyed-integer-decoding-checks' { 'swift_keyed_integer_decoding_test.v' }
+		'keyed-generic-decoding-checks' { 'swift_keyed_generic_decoding_test.v' }
+		'keyed-container-metadata-checks' { 'swift_keyed_container_metadata_test.v' }
+		'keyed-container-nominal-checks' { 'swift_keyed_container_nominal_test.v' }
+		'keyed-string-encoding-checks' { 'swift_keyed_string_encoding_test.v' }
+		'keyed-integer-encoding-checks' { 'swift_keyed_integer_encoding_test.v' }
+		'keyed-generic-encoding-checks' { 'swift_keyed_generic_encoding_test.v' }
+		'keyed-encoding-metadata-checks' { 'swift_keyed_encoding_metadata_test.v' }
+		'keyed-encoding-nominal-checks' { 'swift_keyed_encoding_nominal_test.v' }
+		'minimum-merge-run-checks' { 'swift_minimum_merge_run_test.v' }
+		'generic-interpolation-checks' { 'swift_generic_interpolation_test.v' }
+		'string-compare-checks' { 'swift_string_compare_test.v' }
+		'sequence-array-checks' { 'swift_sequence_array_test.v' }
+		'dictionary-hashable-checks' { 'swift_dictionary_hashable_test.v' }
+		'error-embedded-checks' { 'swift_error_embedded_test.v' }
+		'error-code-checks' { 'swift_error_code_test.v' }
+		'error-domain-checks' { 'swift_error_domain_test.v' }
+		'error-user-info-checks' { 'swift_error_user_info_test.v' }
+		'error-self-checks' { 'swift_error_self_test.v' }
+		'never-nominal-checks' { 'swift_never_nominal_test.v' }
+		'print-console-checks' { 'swift_print_console_test.v' }
+		'result-nominal-checks' { 'swift_result_nominal_test.v' }
+		'uint64-metadata-checks' { 'swift_uint64_metadata_test.v' }
+		'decoder-keyed-dispatch-checks' { 'swift_decoder_keyed_dispatch_test.v' }
+		'encoder-keyed-dispatch-checks' { 'swift_encoder_keyed_dispatch_test.v' }
+		'coding-key-description-checks' { 'swift_coding_key_description_test.v' }
+		'coding-key-debug-description-checks' { 'swift_coding_key_debug_description_test.v' }
+		'optional-encoding-checks' { 'swift_optional_encoding_test.v' }
+		'optional-decoding-checks' { 'swift_optional_decoding_test.v' }
+		'error-allocation-checks' { 'swift_error_allocation_test.v' }
+		'generic-value-metadata-checks' { 'swift_generic_value_metadata_test.v' }
+		'array-init-copy-checks' { 'swift_array_init_copy_test.v' }
+		'array-take-back-checks' { 'swift_array_take_back_test.v' }
+		'array-take-front-checks' { 'swift_array_take_front_test.v' }
+		'swift-access-checks' { 'swift_access_test.v' }
+		'metadata-state-checks' { 'swift_metadata_state_test.v' }
+		'partial-class-checks' { 'swift_partial_class_test.v' }
+		'enum-case-multi-checks' { 'swift_enum_case_multi_test.v' }
+		'enum-tag-single-checks' { 'swift_enum_tag_single_test.v' }
+		'generic-metadata-checks' { 'swift_generic_metadata_test.v' }
+		'initialized-objc-class-checks' { 'swift_initialized_objc_class_test.v' }
+		'objc-class-from-metadata-checks' { 'swift_objc_class_from_metadata_test.v' }
+		'opaque-conformance-checks' { 'swift_opaque_conformance_test.v' }
+		'singleton-metadata-checks' { 'swift_singleton_metadata_test.v' }
+		'tuple-metadata-checks' { 'swift_tuple_metadata_test.v' }
+		'context2-checks' { 'swift_context2_test.v' }
+		'mangled-state2-checks' { 'swift_mangled_state2_test.v' }
+		'static-object-checks' { 'swift_static_object_test.v' }
+		'struct-metadata-checks' { 'swift_struct_metadata_test.v' }
+		'escaping-closure-checks' { 'swift_escaping_closure_test.v' }
+		'isa-mask-checks' { 'swift_isa_mask_test.v' }
+		'class-method-checks' { 'swift_class_method_test.v' }
+		'box-unique-checks' { 'swift_box_unique_test.v' }
+		'set-deallocating-checks' { 'swift_set_deallocating_test.v' }
+		'enum-store-multi-checks' { 'swift_enum_store_multi_test.v' }
+		'enum-store-single-checks' { 'swift_enum_store_single_test.v' }
+		'unexpected-error-checks' { 'swift_unexpected_error_test.v' }
+		'swift-unknown-weak-checks' { 'swift_unknown_weak_test.v' }
+		'class-update-checks' { 'swift_class_update_test.v' }
 		'nslogv-checks' { 'ns_logv_test.v' }
 		'protocol-lookup-checks' { 'objc_protocols_test.v' }
 		'uncaught-handler-checks' { 'ns_uncaught_handler_test.v' }
@@ -337,6 +489,13 @@ fn native_fixture_source(item string) string {
 		'swift-set-checks' { 'swift_set_test.v' }
 		'swift-metadata-checks' { 'swift_metadata_test.v' }
 		'swift-protocol-checks' { 'swift_protocol_test.v' }
+		'swift-case-iterable-checks' { 'swift_case_iterable_test.v' }
+		'swift-custom-debug-checks' { 'swift_custom_debug_test.v' }
+		'swift-coding-key-protocol-checks' { 'swift_coding_key_protocol_test.v' }
+		'swift-sequence-requirement-checks' { 'swift_sequence_requirement_test.v' }
+		'swift-localized-error-protocol-checks' { 'swift_localized_error_protocol_test.v' }
+		'swiftui-view-protocol-checks' { 'swiftui_view_protocol_test.v' }
+		'swiftui-uiview-representable-checks' { 'swiftui_uiview_representable_test.v' }
 		'swift-hash-checks' { 'swift_hash_test.v' }
 		'swift-hasher-checks' { 'swift_hasher_test.v' }
 		'swift-raw-representable-checks' { 'swift_raw_representable_test.v' }
@@ -344,6 +503,7 @@ fn native_fixture_source(item string) string {
 		'swift-integer-checks' { 'swift_integer_test.v' }
 		'swift-integer-hash-checks' { 'swift_integer_hash_test.v' }
 		'swift-fatal-checks' { 'swift_fatal_test.v' }
+		'swift-deleted-method-checks' { 'swift_deleted_method_test.v' }
 		'swift-interpolation-checks' { 'swift_interpolation_test.v' }
 		'swift-array-storage-checks' { 'swift_array_storage_test.v' }
 		'swift-vararg-checks' { 'swift_vararg_test.v' }
@@ -363,6 +523,8 @@ fn native_fixture_source(item string) string {
 		'swift-pointer-alloc-checks' { 'swift_pointer_alloc_test.v' }
 		'swift-pointer-deinit-checks' { 'swift_pointer_deinit_test.v' }
 		'swift-raw-alloc-checks' { 'swift_raw_alloc_test.v' }
+		'swift-dispatch-initializer-checks' { 'swift_dispatch_initializer_test.v' }
+		'swift-dispatch-sync-checks' { 'swift_dispatch_sync_test.v' }
 		'swift-dispatch-async-checks' { 'swift_dispatch_async_test.v' }
 		'swift-dispatch-main-checks' { 'swift_dispatch_main_test.v' }
 		'swift-dispatch-scheduler-checks' { 'dispatch_test.v' }
@@ -431,8 +593,8 @@ fn build(root string, out string, only string) {
 	if only == 'video-decode-checks' || only == '' {
 		assert video_enabled(root), 'build-video SDK required: set VINIX_IOS_VIDEO_SDK (see docs/ios.md)'
 	}
-	for item in ['run-ios', 'run-ios-gles', 'objc-constant-dictionary-checks', 'layout-constraint-checks', 'json-serialization-checks', 'condition-checks', 'cookie-checks', 'webkit-configuration-checks', 'user-script-checks', 'webview-checks', 'request-checks', 'value-checks', 'response-checks', 'alert-checks', 'set-checks', 'thread-checks', 'auth-session-checks', 'image-view-checks', 'keyboard-checks', 'nsuuid-checks', 'filemanager-checks', 'home-directory-checks', 'temp-directory-checks', 'url-error-checks', 'session-constants-checks', 'foundation-keys-checks', 'audio-services-checks', 'avfoundation-constants-checks', 'corevideo-checks', 'pixel-allocation-checks', 'metal-cache-checks', 'media-format-checks', 'block-buffer-checks', 'sample-buffer-checks', 'cm-time-checks', 'h264-format-checks', 'hevc-format-checks', 'cg-font-checks', 'reachability-checks', 'devicecheck-checks', 'network-path-checks', 'corehaptics-constants-checks', 'media-time-checks', 'video-decode-checks', 'storefront-checks', 'storefront-current-checks', 'storefront-metadata-checks', 'refund-checks', 'storekit-constants-checks', 'zlib-checksum-checks', 'zlib-compress-checks', 'zlib-bound-checks', 'resolver-query-checks', 'pbkdf-checks', 'ndr-record-checks', 'immediate-exit-checks', 'crt-environ-checks', 'executable-path-checks', 'dispatch-timer-type-checks', 'dyld-images-checks', 'dyld-callbacks-checks', 'tlv-atexit-checks', 'inverse-hyperbolic-checks', 'arc4random-checks', 'asl-checks', 'backtrace-checks', 'dispatch-data-checks', 'dispatch-specific-checks', 'dispatch-group-checks', 'dispatch-source-checks', 'dispatch-semaphore-checks', 'division-checks', 'mach-exception-checks', 'flock-checks', 'progname-checks', 'host-page-size-checks', 'host-statistics-checks', 'logb-checks', 'memory-entry-checks', 'mach-message-checks', 'mach-port-set-checks', 'mach-notification-checks', 'madvise-checks', 'malloc-zone-checks', 'mkstemp-checks', 'nextafter-checks', 'unfair-lock-checks', 'pause-checks', 'proc-rusage-checks', 'raise-checks', 'setrlimit-checks', 'sigaltstack-checks', 'swscanf-checks', 'task-exception-ports-checks', 'task-info-checks', 'task-swap-exception-ports-checks', 'task-threads-checks', 'thread-exception-ports-checks', 'thread-state-checks', 'thread-resume-checks', 'thread-suspend-checks', 'thread-swap-exception-ports-checks', 'uname-checks', 'vm-read-overwrite-checks', 'vm-region-64-checks', 'cf-locale-current-checks', 'cf-preferred-languages-checks', 'cf-locale-value-checks', 'cf-preferences-sync-checks', 'cf-preferences-value-checks', 'cf-preferences-set-checks', 'cf-run-loop-main-checks', 'cf-string-compare-checks', 'cf-uuid-create-checks', 'cf-uuid-string-checks', 'cf-uuid-bytes-checks', 'cf-uuid-text-checks', 'cf-uuid-read-checks', 'ns-calendar-iso8601-checks', 'ns-internal-exception-checks', 'ns-invalid-argument-checks', 'ns-locale-country-checks', 'ns-locale-currency-checks', 'ns-locale-currency-symbol-checks', 'ns-url-creation-date-checks', 'ns-url-file-size-checks', 'ns-url-backup-exclusion-checks', 'ns-url-regular-file-checks', 'ns-url-important-capacity-checks', 'ns-url-available-capacity-checks', 'ns-url-total-capacity-checks', 'ns-exception-type-checks', 'ns-empty-array-checks', 'swiftui-vstack-checks', 'swiftui-tree-checks', 'swiftui-zstack-checks', 'swiftui-opacity-checks', 'swiftui-modified-checks', 'swiftui-modified-view-checks', 'swiftui-localized-key-checks', 'swiftui-alignment-checks', 'swiftui-dismantle-checks', 'swiftui-sizing-checks', 'swiftui-view-list-checks', 'swiftui-layout-options-checks', 'swiftui-identified-tree-checks', 'swiftui-layout-traits-checks', 'swiftui-size-override-checks', 'swiftui-bridged-inputs-checks', 'swiftui-body-checks', 'swiftui-view-factory-checks', 'swiftui-coordinator-checks', 'swiftui-environment-transform-checks', 'swiftui-environment-conformance-checks', 'swiftui-font-title-checks', 'swiftui-text-bold-checks', 'swiftui-text-font-checks', 'swiftui-text-view-checks', 'swiftui-text-nominal-checks', 'swiftui-text-metadata-checks', 'swiftui-text-localized-checks', 'swiftui-view-defaults-checks', 'swiftui-view-opacity-checks', 'swiftui-view-disabled-checks', 'swiftui-state-value-checks', 'swiftui-state-set-checks', 'swiftui-state-projected-checks', 'swiftui-state-nominal-checks', 'swiftui-button-checks', 'swiftui-button-nominal-checks', 'swiftui-button-view-checks', 'swiftui-vstack-init-checks', 'swiftui-vstack-nominal-checks', 'swiftui-vstack-view-checks', 'swiftui-zstack-init-checks', 'swiftui-zstack-nominal-checks', 'swiftui-zstack-view-checks', 'swiftui-tuple-nominal-checks', 'swiftui-tuple-init-checks', 'swiftui-tuple-view-checks', 'swiftui-never-view-checks', 'objc-personality-checks', 'objc-block-imp-checks', 'objc-catch-checks', 'objc-cpp-copy-checks', 'objc-struct-copy-checks', 'objc-rethrow-checks', 'objc-throw-checks', 'objc-terminate-checks', 'protocol-method-checks', 'sqlite-checks', 'bridge-value-checks', 'dictionary-metadata-checks', 'dictionary-encoding-checks', 'dictionary-decoding-checks', 'string-hash-checks', 'string-count-checks', 'string-hashable-checks', 'string-protocol-checks', 'sequence-contents-checks', 'nslogv-checks', 'protocol-lookup-checks', 'uncaught-handler-checks', 'protocol-name-checks', 'autopool-checks', 'processinfo-checks', 'date-checks', 'inputstream-checks', 'connection-checks', 'type-encoding-checks', 'dispatch-queue-class-checks', 'oslog-checks', 'secure-memory-checks', 'select-checks', 'semaphore-checks', 'signal-checks',
-		'error-checks', 'sysctl-checks', 'terminal-checks', 'thread-policy-checks', 'file-time-checks', 'uuid-checks', 'audio-session-checks', 'cf-dictionary-checks', 'objc-storage-checks', 'objc-associated-checks', 'objc-property-checks', 'objc-sync-checks', 'swift-unknown-value-checks', 'swift-string-checks', 'swift-empty-string-checks', 'swift-describing-checks', 'swift-cstring-checks', 'swift-foreign-count-checks', 'swift-foreign-index-checks', 'swift-foreign-offset-checks', 'swift-foreign-subscript-checks', 'swift-utf16-offset-checks', 'swift-sequence-checks', 'swift-array-sequence-checks', 'swift-collection-checks', 'swift-set-checks', 'swift-metadata-checks', 'swift-protocol-checks', 'swift-hash-checks', 'swift-hasher-checks', 'swift-raw-representable-checks', 'swift-array-checks', 'swift-integer-checks', 'swift-integer-hash-checks', 'swift-fatal-checks', 'swift-interpolation-checks', 'swift-array-storage-checks', 'swift-vararg-checks', 'swift-void-checks', 'swift-version-checks', 'swift-initializer-checks', 'swift-empty-array-checks', 'swift-any-checks', 'swift-byte-metadata-checks', 'swift-raw-equality-checks', 'swift-array-class-checks', 'swift-shared-utf8-checks', 'swift-string-guts-checks', 'swift-foreign-copy-checks', 'swift-set-algebra-checks', 'swift-raw-copy-checks', 'swift-pointer-alloc-checks', 'swift-pointer-deinit-checks', 'swift-raw-alloc-checks', 'swift-dispatch-async-checks', 'swift-dispatch-main-checks', 'swift-dispatch-scheduler-checks', 'swift-dispatch-qos-checks', 'swift-dispatch-algebra-checks', 'swift-dispatch-flags-checks', 'swift-stack-checks', 'swift-heap-checks', 'swift-string-replace-checks', 'swift-array-unbridge-checks', 'swift-dictionary-bridge-checks','swift-calendar-case-checks', 'swift-locale-checks', 'swift-date-checks', 'swift-data-write-checks', 'swift-data-unbridge-checks', 'swift-data-base64-checks', 'swift-data-bridge-checks', 'swift-data-checks', 'swift-url-metadata-checks', 'swift-url-path-checks', 'swift-url-bridge-checks', 'swift-error-bridge-checks', 'swift-error-checks', 'swift-error-value-checks', 'swift-dynamic-cast-checks', 'swift-objc-cast-checks', 'swift-foreign-metadata-checks', 'swift-object-type-checks', 'swift-mangled-state-checks', 'swift-mangled-checks', 'swift-witness-checks', 'swift-once-checks', 'swift-set-bridge-checks', 'swift-logger-checks', 'swift-main-actor-witness-checks', 'swift-main-actor-checks', 'swift-nsobject-hashable-checks', 'swift-objc-bool-metadata-checks', 'swift-objc-bool-checks', 'swift-actor-executor-checks', 'swift-task-priority-checks', 'swift-task-alloc-checks', 'swift-task-create-checks', 'swift-task-switch-checks', 'swift-json-encoder-initializer-checks', 'swift-json-encoder-dispatch-checks', 'swift-json-encoder-date-dispatch-checks', 'swift-json-date-strategy-checks', 'swift-json-encoder-date-case-checks', 'swift-json-decoder-initializer-checks', 'swift-json-decoder-dispatch-checks', 'swift-cocoa-error-protocol-checks', 'swift-cocoa-error-code-checks', 'swift-nslog-checks', 'swift-string-unbridge-checks', 'swift-cocoa-match-checks', 'swift-localized-error-checks', 'swift-error-description-checks', 'module-lookup-checks', 'native-init'] {
+	for item in ['feedback-checks', 'adsupport-checks', 'bundle-resource-checks', 'map-table-checks', 'credential-checks', 'telephony-checks', 'cache-checks', 'notification-attachment-checks', 'notification-sound-checks', 'notification-content-checks', 'run-ios', 'run-ios-gles', 'objc-constant-integer-checks', 'objc-constant-array-checks', 'objc-constant-dictionary-checks', 'layout-constraint-checks', 'json-serialization-checks', 'condition-checks', 'cookie-checks', 'webkit-configuration-checks', 'user-script-checks', 'webview-checks', 'request-checks', 'value-checks', 'response-checks', 'alert-checks', 'set-checks', 'thread-checks', 'auth-session-checks', 'image-view-checks', 'keyboard-checks', 'nsuuid-checks', 'filemanager-checks', 'home-directory-checks', 'temp-directory-checks', 'url-error-checks', 'mutable-string-checks', 'regular-expression-checks', 'sort-descriptor-checks', 'url-query-item-checks', 'character-set-checks', 'scanner-checks', 'user-activity-checks', 'notification-queue-checks', 'calendar-checks', 'calendar-trigger-checks', 'notification-center-checks', 'notification-request-checks', 'index-set-checks', 'predicate-checks', 'date-formatter-checks', 'number-formatter-checks', 'invocation-checks', 'keyed-unarchiver-checks', 'keyed-archiver-checks', 'invocation-operation-checks', 'lock-checks', 'recursive-lock-checks', 'session-configuration-checks', 'url-session-checks', 'native-value-checks', 'capture-audio-output-checks', 'gk-match-request-checks', 'gk-achievement-checks', 'gk-achievement-description-checks', 'gk-player-checks', 'gk-turn-based-participant-checks', 'gk-turn-based-match-checks', 'gk-local-player-checks', 'gk-leaderboard-checks', 'capture-discovery-checks', 'app-attest-checks', 'gc-event-view-controller-checks', 'snapshot-configuration-checks', 'text-field-checks', 'haptic-dynamic-parameter-checks', 'haptic-pattern-checks', 'haptic-event-checks', 'haptic-event-parameter-checks', 'long-press-gesture-checks', 'tap-gesture-checks', 'rotation-gesture-checks', 'pinch-gesture-checks', 'pan-gesture-checks', 'text-input-checks', 'game-center-checks', 'av-player-checks', 'ns-proxy-checks', 'swift-object-checks', 'storekit-purchase-checks', 'storyboard-checks', 'audio-application-checks', 'game-controller-checks', 'session-task-checks', 'session-constants-checks', 'foundation-keys-checks', 'audio-services-checks', 'avfoundation-constants-checks', 'corevideo-checks', 'pixel-allocation-checks', 'metal-cache-checks', 'media-format-checks', 'block-buffer-checks', 'sample-buffer-checks', 'cm-time-checks', 'h264-format-checks', 'hevc-format-checks', 'cg-font-checks', 'reachability-checks', 'devicecheck-checks', 'network-path-checks', 'corehaptics-constants-checks', 'media-time-checks', 'video-decode-checks', 'storefront-checks', 'storefront-current-checks', 'storefront-metadata-checks', 'refund-checks', 'storekit-constants-checks', 'zlib-checksum-checks', 'zlib-compress-checks', 'zlib-bound-checks', 'resolver-query-checks', 'pbkdf-checks', 'ndr-record-checks', 'immediate-exit-checks', 'crt-environ-checks', 'executable-path-checks', 'dispatch-timer-type-checks', 'dyld-images-checks', 'dyld-callbacks-checks', 'tlv-atexit-checks', 'inverse-hyperbolic-checks', 'arc4random-checks', 'asl-checks', 'backtrace-checks', 'dispatch-data-checks', 'dispatch-specific-checks', 'dispatch-group-checks', 'dispatch-source-checks', 'dispatch-semaphore-checks', 'division-checks', 'mach-exception-checks', 'flock-checks', 'progname-checks', 'host-page-size-checks', 'host-statistics-checks', 'logb-checks', 'memory-entry-checks', 'mach-message-checks', 'mach-port-set-checks', 'mach-notification-checks', 'madvise-checks', 'malloc-zone-checks', 'mkstemp-checks', 'nextafter-checks', 'unfair-lock-checks', 'pause-checks', 'proc-rusage-checks', 'raise-checks', 'setrlimit-checks', 'sigaltstack-checks', 'swscanf-checks', 'task-exception-ports-checks', 'task-info-checks', 'task-swap-exception-ports-checks', 'task-threads-checks', 'thread-exception-ports-checks', 'thread-state-checks', 'thread-resume-checks', 'thread-suspend-checks', 'thread-swap-exception-ports-checks', 'uname-checks', 'vm-read-overwrite-checks', 'vm-region-64-checks', 'cf-locale-current-checks', 'cf-preferred-languages-checks', 'cf-locale-value-checks', 'cf-preferences-sync-checks', 'cf-preferences-value-checks', 'cf-preferences-set-checks', 'cf-run-loop-main-checks', 'cf-string-compare-checks', 'cf-uuid-create-checks', 'cf-uuid-string-checks', 'cf-uuid-bytes-checks', 'cf-uuid-text-checks', 'cf-uuid-read-checks', 'ns-calendar-iso8601-checks', 'ns-internal-exception-checks', 'ns-invalid-argument-checks', 'ns-locale-country-checks', 'ns-locale-currency-checks', 'ns-locale-currency-symbol-checks', 'ns-url-creation-date-checks', 'ns-url-file-size-checks', 'ns-url-backup-exclusion-checks', 'ns-url-regular-file-checks', 'ns-url-important-capacity-checks', 'ns-url-available-capacity-checks', 'ns-url-total-capacity-checks', 'ns-exception-type-checks', 'ns-empty-array-checks', 'swiftui-vstack-checks', 'swiftui-tree-checks', 'swiftui-zstack-checks', 'swiftui-opacity-checks', 'swiftui-modified-checks', 'swiftui-modified-view-checks', 'swiftui-localized-key-checks', 'swiftui-alignment-checks', 'swiftui-dismantle-checks', 'swiftui-sizing-checks', 'swiftui-view-list-checks', 'swiftui-layout-options-checks', 'swiftui-identified-tree-checks', 'swiftui-layout-traits-checks', 'swiftui-size-override-checks', 'swiftui-bridged-inputs-checks', 'swiftui-body-checks', 'swiftui-view-factory-checks', 'swiftui-coordinator-checks', 'swiftui-environment-transform-checks', 'swiftui-environment-conformance-checks', 'swiftui-font-title-checks', 'swiftui-text-bold-checks', 'swiftui-text-font-checks', 'swiftui-text-view-checks', 'swiftui-text-nominal-checks', 'swiftui-text-metadata-checks', 'swiftui-text-localized-checks', 'swiftui-view-defaults-checks', 'swiftui-view-opacity-checks', 'swiftui-view-disabled-checks', 'swiftui-state-value-checks', 'swiftui-state-set-checks', 'swiftui-state-projected-checks', 'swiftui-state-nominal-checks', 'swiftui-button-checks', 'swiftui-button-nominal-checks', 'swiftui-button-view-checks', 'swiftui-vstack-init-checks', 'swiftui-vstack-nominal-checks', 'swiftui-vstack-view-checks', 'swiftui-zstack-init-checks', 'swiftui-zstack-nominal-checks', 'swiftui-zstack-view-checks', 'swiftui-tuple-nominal-checks', 'swiftui-tuple-init-checks', 'swiftui-tuple-view-checks', 'swiftui-never-view-checks', 'objc-personality-checks', 'objc-block-imp-checks', 'objc-catch-checks', 'objc-cpp-copy-checks', 'objc-struct-copy-checks', 'objc-rethrow-checks', 'objc-throw-checks', 'objc-terminate-checks', 'protocol-method-checks', 'sqlite-checks', 'bridge-value-checks', 'dictionary-metadata-checks', 'dictionary-encoding-checks', 'dictionary-decoding-checks', 'string-hash-checks', 'string-count-checks', 'string-hashable-checks', 'string-protocol-checks', 'sequence-contents-checks', 'sequence-storage-checks', 'raw-integer-encoding-checks', 'raw-integer-decoding-checks', 'array-encoding-checks', 'array-decoding-checks', 'bool-metadata-checks', 'integer-description-checks', 'optional-metadata-checks', 'object-any-checks', 'hash-previous-hole-checks', 'merge-error-metadata-checks', 'merge-error-conformance-checks', 'string-grow-checks', 'static-string-metadata-checks', 'print-unlocked-checks', 'indexing-iterator-metadata-checks', 'dictionary-storage-copy-checks', 'dictionary-storage-resize-checks', 'dictionary-storage-allocate-checks', 'dictionary-storage-class-checks', 'string-switch-checks', 'keyed-string-decoding-checks', 'keyed-integer-decoding-checks', 'keyed-generic-decoding-checks', 'keyed-container-metadata-checks', 'keyed-container-nominal-checks', 'keyed-string-encoding-checks', 'keyed-integer-encoding-checks', 'keyed-generic-encoding-checks', 'keyed-encoding-metadata-checks', 'keyed-encoding-nominal-checks', 'minimum-merge-run-checks', 'generic-interpolation-checks', 'string-compare-checks', 'sequence-array-checks', 'dictionary-hashable-checks', 'error-embedded-checks', 'error-code-checks', 'error-domain-checks', 'error-user-info-checks', 'error-self-checks', 'never-nominal-checks', 'print-console-checks', 'result-nominal-checks', 'uint64-metadata-checks', 'decoder-keyed-dispatch-checks', 'encoder-keyed-dispatch-checks', 'coding-key-description-checks', 'coding-key-debug-description-checks', 'optional-encoding-checks', 'optional-decoding-checks', 'error-allocation-checks', 'generic-value-metadata-checks', 'array-init-copy-checks', 'array-take-back-checks', 'array-take-front-checks', 'swift-access-checks', 'metadata-state-checks', 'partial-class-checks', 'enum-case-multi-checks', 'enum-tag-single-checks', 'generic-metadata-checks', 'initialized-objc-class-checks', 'objc-class-from-metadata-checks', 'opaque-conformance-checks', 'singleton-metadata-checks', 'tuple-metadata-checks', 'context2-checks', 'mangled-state2-checks', 'static-object-checks', 'struct-metadata-checks', 'escaping-closure-checks', 'isa-mask-checks', 'class-method-checks', 'box-unique-checks', 'set-deallocating-checks', 'enum-store-multi-checks', 'enum-store-single-checks', 'unexpected-error-checks', 'swift-unknown-weak-checks', 'class-update-checks', 'nslogv-checks', 'protocol-lookup-checks', 'uncaught-handler-checks', 'protocol-name-checks', 'autopool-checks', 'processinfo-checks', 'date-checks', 'inputstream-checks', 'connection-checks', 'type-encoding-checks', 'dispatch-queue-class-checks', 'oslog-checks', 'secure-memory-checks', 'select-checks', 'semaphore-checks', 'signal-checks',
+		'error-checks', 'sysctl-checks', 'terminal-checks', 'thread-policy-checks', 'file-time-checks', 'uuid-checks', 'audio-session-checks', 'cf-dictionary-checks', 'objc-storage-checks', 'objc-associated-checks', 'objc-property-checks', 'objc-sync-checks', 'swift-unknown-value-checks', 'swift-string-checks', 'swift-empty-string-checks', 'swift-describing-checks', 'swift-cstring-checks', 'swift-foreign-count-checks', 'swift-foreign-index-checks', 'swift-foreign-offset-checks', 'swift-foreign-subscript-checks', 'swift-utf16-offset-checks', 'swift-sequence-checks', 'swift-array-sequence-checks', 'swift-collection-checks', 'swift-set-checks', 'swift-metadata-checks', 'swift-protocol-checks', 'swift-case-iterable-checks', 'swift-custom-debug-checks', 'swift-coding-key-protocol-checks', 'swift-sequence-requirement-checks', 'swift-localized-error-protocol-checks', 'swiftui-view-protocol-checks', 'swiftui-uiview-representable-checks', 'swift-hash-checks', 'swift-hasher-checks', 'swift-raw-representable-checks', 'swift-array-checks', 'swift-integer-checks', 'swift-integer-hash-checks', 'swift-fatal-checks', 'swift-deleted-method-checks', 'swift-interpolation-checks', 'swift-array-storage-checks', 'swift-vararg-checks', 'swift-void-checks', 'swift-version-checks', 'swift-initializer-checks', 'swift-empty-array-checks', 'swift-any-checks', 'swift-byte-metadata-checks', 'swift-raw-equality-checks', 'swift-array-class-checks', 'swift-shared-utf8-checks', 'swift-string-guts-checks', 'swift-foreign-copy-checks', 'swift-set-algebra-checks', 'swift-raw-copy-checks', 'swift-pointer-alloc-checks', 'swift-pointer-deinit-checks', 'swift-raw-alloc-checks', 'swift-dispatch-initializer-checks', 'swift-dispatch-sync-checks', 'swift-dispatch-async-checks', 'swift-dispatch-main-checks', 'swift-dispatch-scheduler-checks', 'swift-dispatch-qos-checks', 'swift-dispatch-algebra-checks', 'swift-dispatch-flags-checks', 'swift-stack-checks', 'swift-heap-checks', 'swift-string-replace-checks', 'swift-array-unbridge-checks', 'swift-dictionary-bridge-checks','swift-calendar-case-checks', 'swift-locale-checks', 'swift-date-checks', 'swift-data-write-checks', 'swift-data-unbridge-checks', 'swift-data-base64-checks', 'swift-data-bridge-checks', 'swift-data-checks', 'swift-url-metadata-checks', 'swift-url-path-checks', 'swift-url-bridge-checks', 'swift-error-bridge-checks', 'swift-error-checks', 'swift-error-value-checks', 'swift-dynamic-cast-checks', 'swift-objc-cast-checks', 'swift-foreign-metadata-checks', 'swift-object-type-checks', 'swift-mangled-state-checks', 'swift-mangled-checks', 'swift-witness-checks', 'swift-once-checks', 'swift-set-bridge-checks', 'swift-logger-checks', 'swift-main-actor-witness-checks', 'swift-main-actor-checks', 'swift-nsobject-hashable-checks', 'swift-objc-bool-metadata-checks', 'swift-objc-bool-checks', 'swift-actor-executor-checks', 'swift-task-priority-checks', 'swift-task-alloc-checks', 'swift-task-create-checks', 'swift-task-switch-checks', 'swift-json-encoder-initializer-checks', 'swift-json-encoder-dispatch-checks', 'swift-json-encoder-date-dispatch-checks', 'swift-json-date-strategy-checks', 'swift-json-encoder-date-case-checks', 'swift-json-decoder-initializer-checks', 'swift-json-decoder-dispatch-checks', 'swift-cocoa-error-protocol-checks', 'swift-cocoa-error-code-checks', 'swift-nslog-checks', 'swift-string-unbridge-checks', 'swift-cocoa-match-checks', 'swift-localized-error-checks', 'swift-error-description-checks', 'module-lookup-checks', 'native-init'] {
 		if only != '' && item != only { continue }
 		generated := out + '/' + item + '.c'
 		if item == 'native-init' {
@@ -565,6 +727,8 @@ fn regression_root(root string, out string, fs string) {
 	copy_file(out + '/uuid-checks', fs + '/opt/ios/uuid-checks')
 	copy_file(out + '/audio-session-checks', fs + '/opt/ios/audio-session-checks')
 	copy_file(out + '/cf-dictionary-checks', fs + '/opt/ios/cf-dictionary-checks')
+	copy_file(out + '/objc-constant-integer-checks', fs + '/opt/ios/objc-constant-integer-checks')
+	copy_file(out + '/objc-constant-array-checks', fs + '/opt/ios/objc-constant-array-checks')
 	copy_file(out + '/objc-constant-dictionary-checks', fs + '/opt/ios/objc-constant-dictionary-checks')
 	copy_file(out + '/layout-constraint-checks', fs + '/opt/ios/layout-constraint-checks')
 	copy_file(out + '/json-serialization-checks', fs + '/opt/ios/json-serialization-checks')
@@ -587,6 +751,72 @@ fn regression_root(root string, out string, fs string) {
 	copy_file(out + '/home-directory-checks', fs + '/opt/ios/home-directory-checks')
 	copy_file(out + '/temp-directory-checks', fs + '/opt/ios/temp-directory-checks')
 	copy_file(out + '/url-error-checks', fs + '/opt/ios/url-error-checks')
+	copy_file(out + '/mutable-string-checks', fs + '/opt/ios/mutable-string-checks')
+	copy_file(out + '/regular-expression-checks', fs + '/opt/ios/regular-expression-checks')
+	copy_file(out + '/sort-descriptor-checks', fs + '/opt/ios/sort-descriptor-checks')
+	copy_file(out + '/url-query-item-checks', fs + '/opt/ios/url-query-item-checks')
+	copy_file(out + '/character-set-checks', fs + '/opt/ios/character-set-checks')
+	copy_file(out + '/scanner-checks', fs + '/opt/ios/scanner-checks')
+	copy_file(out + '/user-activity-checks', fs + '/opt/ios/user-activity-checks')
+	copy_file(out + '/notification-queue-checks', fs + '/opt/ios/notification-queue-checks')
+	copy_file(out + '/calendar-checks', fs + '/opt/ios/calendar-checks')
+	copy_file(out + '/calendar-trigger-checks', fs + '/opt/ios/calendar-trigger-checks')
+	copy_file(out + '/notification-center-checks', fs + '/opt/ios/notification-center-checks')
+	copy_file(out + '/notification-content-checks', fs + '/opt/ios/notification-content-checks')
+	copy_file(out + '/notification-sound-checks', fs + '/opt/ios/notification-sound-checks')
+		copy_file(out + '/cache-checks', fs + '/opt/ios/cache-checks')
+		copy_file(out + '/map-table-checks', fs + '/opt/ios/map-table-checks')
+		copy_file(out + '/credential-checks', fs + '/opt/ios/credential-checks')
+		copy_file(out + '/adsupport-checks', fs + '/opt/ios/adsupport-checks')
+		copy_file(out + '/feedback-checks', fs + '/opt/ios/feedback-checks')
+		copy_file(out + '/telephony-checks', fs + '/opt/ios/telephony-checks')
+		copy_file(out + '/notification-attachment-checks', fs + '/opt/ios/notification-attachment-checks')
+	copy_file(out + '/notification-request-checks', fs + '/opt/ios/notification-request-checks')
+	copy_file(out + '/index-set-checks', fs + '/opt/ios/index-set-checks')
+	copy_file(out + '/predicate-checks', fs + '/opt/ios/predicate-checks')
+	copy_file(out + '/date-formatter-checks', fs + '/opt/ios/date-formatter-checks')
+	copy_file(out + '/invocation-checks', fs + '/opt/ios/invocation-checks')
+	copy_file(out + '/keyed-unarchiver-checks', fs + '/opt/ios/keyed-unarchiver-checks')
+	copy_file(out + '/keyed-archiver-checks', fs + '/opt/ios/keyed-archiver-checks')
+	copy_file(out + '/invocation-operation-checks', fs + '/opt/ios/invocation-operation-checks')
+	copy_file(out + '/lock-checks', fs + '/opt/ios/lock-checks')
+	copy_file(out + '/recursive-lock-checks', fs + '/opt/ios/recursive-lock-checks')
+	copy_file(out + '/session-configuration-checks', fs + '/opt/ios/session-configuration-checks')
+	copy_file(out + '/url-session-checks', fs + '/opt/ios/url-session-checks')
+	copy_file(out + '/game-controller-checks', fs + '/opt/ios/game-controller-checks')
+	copy_file(out + '/text-field-checks', fs + '/opt/ios/text-field-checks')
+	copy_file(out + '/native-value-checks', fs + '/opt/ios/native-value-checks')
+	copy_file(out + '/gk-match-request-checks', fs + '/opt/ios/gk-match-request-checks')
+	copy_file(out + '/gk-achievement-checks', fs + '/opt/ios/gk-achievement-checks')
+	copy_file(out + '/gk-player-checks', fs + '/opt/ios/gk-player-checks')
+	copy_file(out + '/gk-turn-based-participant-checks', fs + '/opt/ios/gk-turn-based-participant-checks')
+	copy_file(out + '/gk-turn-based-match-checks', fs + '/opt/ios/gk-turn-based-match-checks')
+	copy_file(out + '/gk-local-player-checks', fs + '/opt/ios/gk-local-player-checks')
+	copy_file(out + '/gk-leaderboard-checks', fs + '/opt/ios/gk-leaderboard-checks')
+	copy_file(out + '/gk-achievement-description-checks', fs + '/opt/ios/gk-achievement-description-checks')
+	copy_file(out + '/capture-audio-output-checks', fs + '/opt/ios/capture-audio-output-checks')
+	copy_file(out + '/capture-discovery-checks', fs + '/opt/ios/capture-discovery-checks')
+	copy_file(out + '/app-attest-checks', fs + '/opt/ios/app-attest-checks')
+	copy_file(out + '/gc-event-view-controller-checks', fs + '/opt/ios/gc-event-view-controller-checks')
+	copy_file(out + '/snapshot-configuration-checks', fs + '/opt/ios/snapshot-configuration-checks')
+	copy_file(out + '/haptic-dynamic-parameter-checks', fs + '/opt/ios/haptic-dynamic-parameter-checks')
+	copy_file(out + '/haptic-pattern-checks', fs + '/opt/ios/haptic-pattern-checks')
+	copy_file(out + '/haptic-event-checks', fs + '/opt/ios/haptic-event-checks')
+	copy_file(out + '/haptic-event-parameter-checks', fs + '/opt/ios/haptic-event-parameter-checks')
+	copy_file(out + '/long-press-gesture-checks', fs + '/opt/ios/long-press-gesture-checks')
+	copy_file(out + '/tap-gesture-checks', fs + '/opt/ios/tap-gesture-checks')
+	copy_file(out + '/rotation-gesture-checks', fs + '/opt/ios/rotation-gesture-checks')
+	copy_file(out + '/pinch-gesture-checks', fs + '/opt/ios/pinch-gesture-checks')
+	copy_file(out + '/pan-gesture-checks', fs + '/opt/ios/pan-gesture-checks')
+	copy_file(out + '/text-input-checks', fs + '/opt/ios/text-input-checks')
+	copy_file(out + '/game-center-checks', fs + '/opt/ios/game-center-checks')
+	copy_file(out + '/av-player-checks', fs + '/opt/ios/av-player-checks')
+	copy_file(out + '/ns-proxy-checks', fs + '/opt/ios/ns-proxy-checks')
+	copy_file(out + '/swift-object-checks', fs + '/opt/ios/swift-object-checks')
+	copy_file(out + '/storekit-purchase-checks', fs + '/opt/ios/storekit-purchase-checks')
+	copy_file(out + '/storyboard-checks', fs + '/opt/ios/storyboard-checks')
+	copy_file(out + '/audio-application-checks', fs + '/opt/ios/audio-application-checks')
+	copy_file(out + '/session-task-checks', fs + '/opt/ios/session-task-checks')
 	copy_file(out + '/session-constants-checks', fs + '/opt/ios/session-constants-checks')
 	copy_file(out + '/foundation-keys-checks', fs + '/opt/ios/foundation-keys-checks')
 	copy_file(out + '/audio-services-checks', fs + '/opt/ios/audio-services-checks')
@@ -763,6 +993,79 @@ fn regression_root(root string, out string, fs string) {
 	copy_file(out + '/string-hashable-checks', fs + '/opt/ios/string-hashable-checks')
 	copy_file(out + '/string-protocol-checks', fs + '/opt/ios/string-protocol-checks')
 	copy_file(out + '/sequence-contents-checks', fs + '/opt/ios/sequence-contents-checks')
+	copy_file(out + '/sequence-storage-checks', fs + '/opt/ios/sequence-storage-checks')
+	copy_file(out + '/raw-integer-encoding-checks', fs + '/opt/ios/raw-integer-encoding-checks')
+	copy_file(out + '/raw-integer-decoding-checks', fs + '/opt/ios/raw-integer-decoding-checks')
+	copy_file(out + '/array-encoding-checks', fs + '/opt/ios/array-encoding-checks')
+	copy_file(out + '/array-decoding-checks', fs + '/opt/ios/array-decoding-checks')
+	copy_file(out + '/bool-metadata-checks', fs + '/opt/ios/bool-metadata-checks')
+	copy_file(out + '/integer-description-checks', fs + '/opt/ios/integer-description-checks')
+	copy_file(out + '/optional-metadata-checks', fs + '/opt/ios/optional-metadata-checks')
+	copy_file(out + '/object-any-checks', fs + '/opt/ios/object-any-checks')
+	copy_file(out + '/hash-previous-hole-checks', fs + '/opt/ios/hash-previous-hole-checks')
+	copy_file(out + '/merge-error-metadata-checks', fs + '/opt/ios/merge-error-metadata-checks')
+	copy_file(out + '/merge-error-conformance-checks', fs + '/opt/ios/merge-error-conformance-checks')
+	copy_file(out + '/string-grow-checks', fs + '/opt/ios/string-grow-checks')
+	copy_file(out + '/static-string-metadata-checks', fs + '/opt/ios/static-string-metadata-checks')
+	copy_file(out + '/print-unlocked-checks', fs + '/opt/ios/print-unlocked-checks')
+	copy_file(out + '/indexing-iterator-metadata-checks', fs + '/opt/ios/indexing-iterator-metadata-checks')
+	copy_file(out + '/dictionary-storage-copy-checks', fs + '/opt/ios/dictionary-storage-copy-checks')
+	copy_file(out + '/dictionary-storage-resize-checks', fs + '/opt/ios/dictionary-storage-resize-checks')
+	copy_file(out + '/dictionary-storage-allocate-checks', fs + '/opt/ios/dictionary-storage-allocate-checks')
+	copy_file(out + '/dictionary-storage-class-checks', fs + '/opt/ios/dictionary-storage-class-checks')
+	copy_file(out + '/string-switch-checks', fs + '/opt/ios/string-switch-checks')
+	copy_file(out + '/keyed-string-decoding-checks', fs + '/opt/ios/keyed-string-decoding-checks')
+	copy_file(out + '/keyed-integer-decoding-checks', fs + '/opt/ios/keyed-integer-decoding-checks')
+	copy_file(out + '/keyed-generic-decoding-checks', fs + '/opt/ios/keyed-generic-decoding-checks')
+	copy_file(out + '/keyed-container-metadata-checks', fs + '/opt/ios/keyed-container-metadata-checks')
+	copy_file(out + '/keyed-container-nominal-checks', fs + '/opt/ios/keyed-container-nominal-checks')
+	copy_file(out + '/keyed-string-encoding-checks', fs + '/opt/ios/keyed-string-encoding-checks')
+	copy_file(out + '/keyed-integer-encoding-checks', fs + '/opt/ios/keyed-integer-encoding-checks')
+	copy_file(out + '/keyed-generic-encoding-checks', fs + '/opt/ios/keyed-generic-encoding-checks')
+	copy_file(out + '/keyed-encoding-metadata-checks', fs + '/opt/ios/keyed-encoding-metadata-checks')
+	copy_file(out + '/keyed-encoding-nominal-checks', fs + '/opt/ios/keyed-encoding-nominal-checks')
+	copy_file(out + '/minimum-merge-run-checks', fs + '/opt/ios/minimum-merge-run-checks')
+	copy_file(out + '/generic-interpolation-checks', fs + '/opt/ios/generic-interpolation-checks')
+	copy_file(out + '/string-compare-checks', fs + '/opt/ios/string-compare-checks')
+	copy_file(out + '/sequence-array-checks', fs + '/opt/ios/sequence-array-checks')
+	copy_file(out + '/dictionary-hashable-checks', fs + '/opt/ios/dictionary-hashable-checks')
+	copy_file(out + '/error-embedded-checks', fs + '/opt/ios/error-embedded-checks')
+	copy_file(out + '/error-code-checks', fs + '/opt/ios/error-code-checks')
+	copy_file(out + '/error-domain-checks', fs + '/opt/ios/error-domain-checks')
+	copy_file(out + '/error-user-info-checks', fs + '/opt/ios/error-user-info-checks')
+	copy_file(out + '/error-self-checks', fs + '/opt/ios/error-self-checks')
+	copy_file(out + '/never-nominal-checks', fs + '/opt/ios/never-nominal-checks')
+	copy_file(out + '/print-console-checks', fs + '/opt/ios/print-console-checks')
+	copy_file(out + '/result-nominal-checks', fs + '/opt/ios/result-nominal-checks')
+	copy_file(out + '/uint64-metadata-checks', fs + '/opt/ios/uint64-metadata-checks')
+	copy_file(out + '/decoder-keyed-dispatch-checks', fs + '/opt/ios/decoder-keyed-dispatch-checks')
+	copy_file(out + '/encoder-keyed-dispatch-checks', fs + '/opt/ios/encoder-keyed-dispatch-checks')
+	copy_file(out + '/coding-key-description-checks', fs + '/opt/ios/coding-key-description-checks')
+	copy_file(out + '/coding-key-debug-description-checks', fs + '/opt/ios/coding-key-debug-description-checks')
+	copy_file(out + '/optional-encoding-checks', fs + '/opt/ios/optional-encoding-checks')
+	copy_file(out + '/optional-decoding-checks', fs + '/opt/ios/optional-decoding-checks')
+	copy_file(out + '/error-allocation-checks', fs + '/opt/ios/error-allocation-checks')
+	copy_file(out + '/generic-value-metadata-checks', fs + '/opt/ios/generic-value-metadata-checks')
+	copy_file(out + '/array-init-copy-checks', fs + '/opt/ios/array-init-copy-checks')
+	copy_file(out + '/array-take-back-checks', fs + '/opt/ios/array-take-back-checks')
+	copy_file(out + '/array-take-front-checks', fs + '/opt/ios/array-take-front-checks')
+	copy_file(out + '/swift-access-checks', fs + '/opt/ios/swift-access-checks')
+	copy_file(out + '/metadata-state-checks', fs + '/opt/ios/metadata-state-checks')
+	copy_file(out + '/partial-class-checks', fs + '/opt/ios/partial-class-checks')
+	copy_file(out + '/enum-case-multi-checks', fs + '/opt/ios/enum-case-multi-checks')
+	copy_file(out + '/enum-tag-single-checks', fs + '/opt/ios/enum-tag-single-checks')
+	copy_file(out + '/generic-metadata-checks', fs + '/opt/ios/generic-metadata-checks')
+	copy_file(out + '/initialized-objc-class-checks', fs + '/opt/ios/initialized-objc-class-checks')
+	copy_file(out + '/objc-class-from-metadata-checks', fs + '/opt/ios/objc-class-from-metadata-checks')
+	copy_file(out + '/opaque-conformance-checks', fs + '/opt/ios/opaque-conformance-checks')
+	copy_file(out + '/singleton-metadata-checks', fs + '/opt/ios/singleton-metadata-checks')
+	copy_file(out + '/tuple-metadata-checks', fs + '/opt/ios/tuple-metadata-checks')
+	copy_file(out + '/context2-checks', fs + '/opt/ios/context2-checks')
+	copy_file(out + '/mangled-state2-checks', fs + '/opt/ios/mangled-state2-checks')
+	copy_file(out + '/static-object-checks', fs + '/opt/ios/static-object-checks')
+	copy_file(out + '/struct-metadata-checks', fs + '/opt/ios/struct-metadata-checks')
+	copy_file(out + '/escaping-closure-checks', fs + '/opt/ios/escaping-closure-checks')
+	copy_file(out + '/isa-mask-checks', fs + '/opt/ios/isa-mask-checks')
 	copy_file(root + '/tests/ios/string-protocol-schema.json', fs + '/opt/ios/string-protocol-schema.json')
 	copy_file(root + '/build/ios/unicode-grapheme/GraphemeBreakTest.txt', fs + '/opt/ios/GraphemeBreakTest.txt')
 	copy_file(root + '/build/ios/unicode-nfc/NormalizationTest.txt', fs + '/opt/ios/NormalizationTest.txt')
@@ -799,6 +1102,13 @@ fn regression_root(root string, out string, fs string) {
 	copy_file(out + '/swift-set-checks', fs + '/opt/ios/swift-set-checks')
 	copy_file(out + '/swift-metadata-checks', fs + '/opt/ios/swift-metadata-checks')
 	copy_file(out + '/swift-protocol-checks', fs + '/opt/ios/swift-protocol-checks')
+	copy_file(out + '/swift-case-iterable-checks', fs + '/opt/ios/swift-case-iterable-checks')
+	copy_file(out + '/swift-custom-debug-checks', fs + '/opt/ios/swift-custom-debug-checks')
+	copy_file(out + '/swift-coding-key-protocol-checks', fs + '/opt/ios/swift-coding-key-protocol-checks')
+	copy_file(out + '/swift-sequence-requirement-checks', fs + '/opt/ios/swift-sequence-requirement-checks')
+	copy_file(out + '/swift-localized-error-protocol-checks', fs + '/opt/ios/swift-localized-error-protocol-checks')
+	copy_file(out + '/swiftui-view-protocol-checks', fs + '/opt/ios/swiftui-view-protocol-checks')
+	copy_file(out + '/swiftui-uiview-representable-checks', fs + '/opt/ios/swiftui-uiview-representable-checks')
 	copy_file(out + '/swift-hash-checks', fs + '/opt/ios/swift-hash-checks')
 	copy_file(out + '/swift-hasher-checks', fs + '/opt/ios/swift-hasher-checks')
 	copy_file(out + '/swift-raw-representable-checks', fs + '/opt/ios/swift-raw-representable-checks')
@@ -806,6 +1116,7 @@ fn regression_root(root string, out string, fs string) {
 	copy_file(out + '/swift-integer-checks', fs + '/opt/ios/swift-integer-checks')
 	copy_file(out + '/swift-integer-hash-checks', fs + '/opt/ios/swift-integer-hash-checks')
 	copy_file(out + '/swift-fatal-checks', fs + '/opt/ios/swift-fatal-checks')
+	copy_file(out + '/swift-deleted-method-checks', fs + '/opt/ios/swift-deleted-method-checks')
 	copy_file(out + '/swift-interpolation-checks', fs + '/opt/ios/swift-interpolation-checks')
 	copy_file(out + '/swift-array-storage-checks', fs + '/opt/ios/swift-array-storage-checks')
 	copy_file(out + '/swift-vararg-checks', fs + '/opt/ios/swift-vararg-checks')
@@ -825,6 +1136,8 @@ fn regression_root(root string, out string, fs string) {
 	copy_file(out + '/swift-pointer-alloc-checks', fs + '/opt/ios/swift-pointer-alloc-checks')
 	copy_file(out + '/swift-pointer-deinit-checks', fs + '/opt/ios/swift-pointer-deinit-checks')
 	copy_file(out + '/swift-raw-alloc-checks', fs + '/opt/ios/swift-raw-alloc-checks')
+	copy_file(out + '/swift-dispatch-initializer-checks', fs + '/opt/ios/swift-dispatch-initializer-checks')
+	copy_file(out + '/swift-dispatch-sync-checks', fs + '/opt/ios/swift-dispatch-sync-checks')
 	copy_file(out + '/swift-dispatch-async-checks', fs + '/opt/ios/swift-dispatch-async-checks')
 	copy_file(out + '/swift-dispatch-main-checks', fs + '/opt/ios/swift-dispatch-main-checks')
 	copy_file(out + '/swift-dispatch-scheduler-checks', fs + '/opt/ios/swift-dispatch-scheduler-checks')
@@ -952,7 +1265,7 @@ fn vm(root string, out string, mode string) {
 	} else if mode == 'objc' {
 		for directory in ['sbin', 'proc', 'sys', 'dev', 'tmp', 'opt/ios'] { os.mkdir_all(fs + '/' + directory) or { panic(err) } }
 		copy_file(root + '/build/ios/fortnite/local/Payload/FortniteClient-IOS-Shipping.app/Frameworks/EOSSDK.framework/EOSSDK', fs + '/opt/ios/constant-dictionary-image')
-		for name in ['objc-constant-dictionary', 'layout-constraint', 'json-serialization', 'condition', 'cookie', 'webkit-configuration', 'user-script', 'webview', 'request', 'value', 'response', 'alert', 'set', 'thread', 'auth-session', 'image-view', 'keyboard', 'nsuuid', 'filemanager', 'home-directory', 'temp-directory', 'url-error', 'session-constants', 'foundation-keys', 'audio-services', 'avfoundation-constants', 'corevideo', 'pixel-allocation', 'metal-cache', 'media-format', 'block-buffer', 'sample-buffer', 'cm-time', 'h264-format', 'hevc-format', 'cg-font', 'reachability', 'devicecheck', 'network-path', 'corehaptics-constants', 'media-time', 'video-decode', 'storefront', 'storefront-current', 'storefront-metadata', 'refund', 'storekit-constants', 'zlib-checksum', 'zlib-compress', 'zlib-bound', 'resolver-query', 'pbkdf', 'ndr-record', 'immediate-exit', 'crt-environ', 'executable-path', 'dispatch-timer-type', 'dyld-images', 'dyld-callbacks', 'tlv-atexit', 'inverse-hyperbolic', 'arc4random', 'asl', 'backtrace', 'dispatch-data', 'dispatch-specific', 'dispatch-group', 'dispatch-source', 'dispatch-semaphore', 'division', 'mach-exception', 'flock', 'progname', 'host-page-size', 'host-statistics', 'logb', 'memory-entry', 'mach-message', 'mach-port-set', 'mach-notification', 'madvise', 'malloc-zone', 'mkstemp', 'nextafter', 'unfair-lock', 'pause', 'proc-rusage', 'raise', 'setrlimit', 'sigaltstack', 'swscanf', 'task-exception-ports', 'task-info', 'task-swap-exception-ports', 'task-threads', 'thread-exception-ports', 'thread-state', 'thread-resume', 'thread-suspend', 'thread-swap-exception-ports', 'uname', 'vm-read-overwrite', 'vm-region-64', 'cf-locale-current', 'cf-preferred-languages', 'cf-locale-value', 'cf-preferences-sync', 'cf-preferences-value', 'cf-preferences-set', 'cf-run-loop-main', 'cf-string-compare', 'cf-uuid-create', 'cf-uuid-string', 'cf-uuid-bytes', 'cf-uuid-text', 'cf-uuid-read', 'ns-calendar-iso8601', 'ns-internal-exception', 'ns-invalid-argument', 'ns-locale-country', 'ns-locale-currency', 'ns-locale-currency-symbol', 'ns-url-creation-date', 'ns-url-file-size', 'ns-url-backup-exclusion', 'ns-url-regular-file', 'ns-url-important-capacity', 'ns-url-available-capacity', 'ns-url-total-capacity', 'ns-exception-type', 'ns-empty-array', 'swiftui-vstack', 'swiftui-tree', 'swiftui-zstack', 'swiftui-opacity', 'swiftui-modified', 'swiftui-modified-view', 'swiftui-localized-key', 'swiftui-alignment', 'swiftui-dismantle', 'swiftui-sizing', 'swiftui-view-list', 'swiftui-layout-options', 'swiftui-identified-tree', 'swiftui-layout-traits', 'swiftui-size-override', 'swiftui-bridged-inputs', 'swiftui-body', 'swiftui-view-factory', 'swiftui-coordinator', 'swiftui-environment-transform', 'swiftui-environment-conformance', 'swiftui-font-title', 'swiftui-text-bold', 'swiftui-text-font', 'swiftui-text-view', 'swiftui-text-nominal', 'swiftui-text-metadata', 'swiftui-text-localized', 'swiftui-view-defaults', 'swiftui-view-opacity', 'swiftui-view-disabled', 'swiftui-state-value', 'swiftui-state-set', 'swiftui-state-projected', 'swiftui-state-nominal', 'swiftui-button', 'swiftui-button-nominal', 'swiftui-button-view', 'swiftui-vstack-init', 'swiftui-vstack-nominal', 'swiftui-vstack-view', 'swiftui-zstack-init', 'swiftui-zstack-nominal', 'swiftui-zstack-view', 'swiftui-tuple-nominal', 'swiftui-tuple-init', 'swiftui-tuple-view', 'swiftui-never-view', 'objc-personality', 'objc-block-imp', 'objc-catch', 'objc-cpp-copy', 'objc-struct-copy', 'objc-rethrow', 'objc-throw', 'objc-terminate', 'protocol-method', 'sqlite', 'bridge-value', 'dictionary-metadata', 'dictionary-encoding', 'dictionary-decoding', 'string-hash', 'string-count', 'string-hashable', 'string-protocol', 'sequence-contents', 'nslogv', 'protocol-lookup', 'uncaught-handler', 'protocol-name', 'autopool', 'processinfo', 'date', 'inputstream', 'connection', 'type-encoding', 'oslog', 'secure-memory', 'cf-dictionary', 'objc-storage', 'objc-associated', 'objc-property', 'objc-sync'] {
+		for name in ['objc-constant-integer', 'objc-constant-array', 'objc-constant-dictionary', 'layout-constraint', 'json-serialization', 'condition', 'cookie', 'webkit-configuration', 'user-script', 'webview', 'request', 'value', 'response', 'alert', 'set', 'thread', 'auth-session', 'image-view', 'keyboard', 'nsuuid', 'filemanager', 'home-directory', 'temp-directory', 'url-error', 'mutable-string', 'regular-expression', 'sort-descriptor', 'url-query-item', 'character-set', 'scanner', 'user-activity', 'notification-queue', 'calendar', 'index-set', 'predicate', 'date-formatter', 'invocation', 'keyed-unarchiver', 'keyed-archiver', 'invocation-operation', 'lock', 'recursive-lock', 'session-configuration', 'url-session', 'session-constants', 'foundation-keys', 'audio-services', 'avfoundation-constants', 'corevideo', 'pixel-allocation', 'metal-cache', 'media-format', 'block-buffer', 'sample-buffer', 'cm-time', 'h264-format', 'hevc-format', 'cg-font', 'reachability', 'devicecheck', 'network-path', 'corehaptics-constants', 'media-time', 'video-decode', 'storefront', 'storefront-current', 'storefront-metadata', 'refund', 'storekit-constants', 'zlib-checksum', 'zlib-compress', 'zlib-bound', 'resolver-query', 'pbkdf', 'ndr-record', 'immediate-exit', 'crt-environ', 'executable-path', 'dispatch-timer-type', 'dyld-images', 'dyld-callbacks', 'tlv-atexit', 'inverse-hyperbolic', 'arc4random', 'asl', 'backtrace', 'dispatch-data', 'dispatch-specific', 'dispatch-group', 'dispatch-source', 'dispatch-semaphore', 'division', 'mach-exception', 'flock', 'progname', 'host-page-size', 'host-statistics', 'logb', 'memory-entry', 'mach-message', 'mach-port-set', 'mach-notification', 'madvise', 'malloc-zone', 'mkstemp', 'nextafter', 'unfair-lock', 'pause', 'proc-rusage', 'raise', 'setrlimit', 'sigaltstack', 'swscanf', 'task-exception-ports', 'task-info', 'task-swap-exception-ports', 'task-threads', 'thread-exception-ports', 'thread-state', 'thread-resume', 'thread-suspend', 'thread-swap-exception-ports', 'uname', 'vm-read-overwrite', 'vm-region-64', 'cf-locale-current', 'cf-preferred-languages', 'cf-locale-value', 'cf-preferences-sync', 'cf-preferences-value', 'cf-preferences-set', 'cf-run-loop-main', 'cf-string-compare', 'cf-uuid-create', 'cf-uuid-string', 'cf-uuid-bytes', 'cf-uuid-text', 'cf-uuid-read', 'ns-calendar-iso8601', 'ns-internal-exception', 'ns-invalid-argument', 'ns-locale-country', 'ns-locale-currency', 'ns-locale-currency-symbol', 'ns-url-creation-date', 'ns-url-file-size', 'ns-url-backup-exclusion', 'ns-url-regular-file', 'ns-url-important-capacity', 'ns-url-available-capacity', 'ns-url-total-capacity', 'ns-exception-type', 'ns-empty-array', 'swiftui-vstack', 'swiftui-tree', 'swiftui-zstack', 'swiftui-opacity', 'swiftui-modified', 'swiftui-modified-view', 'swiftui-localized-key', 'swiftui-alignment', 'swiftui-dismantle', 'swiftui-sizing', 'swiftui-view-list', 'swiftui-layout-options', 'swiftui-identified-tree', 'swiftui-layout-traits', 'swiftui-size-override', 'swiftui-bridged-inputs', 'swiftui-body', 'swiftui-view-factory', 'swiftui-coordinator', 'swiftui-environment-transform', 'swiftui-environment-conformance', 'swiftui-font-title', 'swiftui-text-bold', 'swiftui-text-font', 'swiftui-text-view', 'swiftui-text-nominal', 'swiftui-text-metadata', 'swiftui-text-localized', 'swiftui-view-defaults', 'swiftui-view-opacity', 'swiftui-view-disabled', 'swiftui-state-value', 'swiftui-state-set', 'swiftui-state-projected', 'swiftui-state-nominal', 'swiftui-button', 'swiftui-button-nominal', 'swiftui-button-view', 'swiftui-vstack-init', 'swiftui-vstack-nominal', 'swiftui-vstack-view', 'swiftui-zstack-init', 'swiftui-zstack-nominal', 'swiftui-zstack-view', 'swiftui-tuple-nominal', 'swiftui-tuple-init', 'swiftui-tuple-view', 'swiftui-never-view', 'objc-personality', 'objc-block-imp', 'objc-catch', 'objc-cpp-copy', 'objc-struct-copy', 'objc-rethrow', 'objc-throw', 'objc-terminate', 'protocol-method', 'sqlite', 'bridge-value', 'dictionary-metadata', 'dictionary-encoding', 'dictionary-decoding', 'string-hash', 'string-count', 'string-hashable', 'string-protocol', 'sequence-contents', 'sequence-storage', 'raw-integer-encoding', 'raw-integer-decoding', 'array-encoding', 'array-decoding', 'bool-metadata', 'integer-description', 'optional-metadata', 'object-any', 'hash-previous-hole', 'merge-error-metadata', 'merge-error-conformance', 'string-grow', 'static-string-metadata', 'print-unlocked', 'indexing-iterator-metadata', 'dictionary-storage-copy', 'dictionary-storage-resize', 'dictionary-storage-allocate', 'dictionary-storage-class', 'string-switch', 'keyed-string-decoding', 'keyed-integer-decoding', 'keyed-generic-decoding', 'keyed-container-metadata', 'keyed-container-nominal', 'keyed-string-encoding', 'keyed-integer-encoding', 'keyed-generic-encoding', 'keyed-encoding-metadata', 'keyed-encoding-nominal', 'minimum-merge-run', 'generic-interpolation', 'string-compare', 'sequence-array', 'dictionary-hashable', 'error-embedded', 'error-code', 'error-domain', 'error-user-info', 'error-self', 'never-nominal', 'print-console', 'result-nominal', 'uint64-metadata', 'decoder-keyed-dispatch', 'encoder-keyed-dispatch', 'coding-key-description', 'coding-key-debug-description', 'optional-encoding', 'optional-decoding', 'error-allocation', 'generic-value-metadata', 'array-init-copy', 'array-take-back', 'array-take-front', 'swift-access', 'metadata-state', 'partial-class', 'enum-case-multi', 'enum-tag-single', 'generic-metadata', 'initialized-objc-class', 'objc-class-from-metadata', 'opaque-conformance', 'singleton-metadata', 'tuple-metadata', 'context2', 'mangled-state2', 'static-object', 'struct-metadata', 'escaping-closure', 'isa-mask', 'nslogv', 'protocol-lookup', 'uncaught-handler', 'protocol-name', 'autopool', 'processinfo', 'date', 'inputstream', 'connection', 'type-encoding', 'oslog', 'secure-memory', 'cf-dictionary', 'objc-storage', 'objc-associated', 'objc-property', 'objc-sync'] {
 			copy_file(out + '/' + name + '-checks', fs + '/opt/ios/' + name + '-checks')
 		}
 		tree(root + '/build/ios/fortnite/staging/usr/lib/vinix/ios-gles', fs + '/usr/lib/vinix/ios-gles')
@@ -962,11 +1275,13 @@ fn vm(root string, out string, mode string) {
 		for directory in ['sbin', 'proc', 'sys', 'dev', 'tmp', 'opt/ios'] {
 			os.mkdir_all(fs + '/' + directory) or { panic(err) }
 		}
-		for name in ['unknown-value', 'string', 'empty-string', 'describing', 'cstring', 'empty-array', 'any', 'byte-metadata', 'raw-equality', 'array-class', 'shared-utf8', 'string-guts', 'foreign-copy', 'foreign-count', 'foreign-index', 'foreign-offset', 'foreign-subscript', 'utf16-offset', 'sequence', 'array-sequence', 'collection', 'set', 'metadata', 'protocol', 'hash', 'hasher', 'raw-representable',
-			'array', 'integer', 'integer-hash', 'fatal', 'interpolation', 'array-storage', 'vararg', 'void', 'version', 'initializer', 'set-algebra', 'raw-copy', 'pointer-alloc', 'pointer-deinit', 'raw-alloc', 'dispatch-async', 'dispatch-main', 'dispatch-scheduler', 'dispatch-qos', 'dispatch-algebra', 'dispatch-flags', 'stack', 'heap', 'calendar-case', 'locale', 'date', 'data-write', 'data-unbridge', 'data-base64', 'data-bridge', 'data', 'url-metadata', 'url-path', 'url-bridge', 'error-bridge', 'error', 'error-value', 'dynamic-cast', 'objc-cast', 'foreign-metadata', 'object-type', 'mangled-state', 'mangled', 'witness', 'once', 'set-bridge', 'logger', 'main-actor-witness', 'main-actor', 'nsobject-hashable', 'objc-bool-metadata', 'objc-bool', 'actor-executor', 'task-priority', 'task-alloc', 'task-create', 'task-switch', 'nslog', 'string-unbridge', 'error-description', 'cocoa-error-code', 'cocoa-error-protocol', 'json-decoder-dispatch', 'json-decoder-initializer', 'json-encoder-date-case', 'json-date-strategy', 'json-encoder-date-dispatch', 'json-encoder-dispatch', 'json-encoder-initializer', 'localized-error'] {
+		for name in ['unknown-value', 'string', 'empty-string', 'describing', 'cstring', 'empty-array', 'any', 'byte-metadata', 'raw-equality', 'array-class', 'shared-utf8', 'string-guts', 'foreign-copy', 'foreign-count', 'foreign-index', 'foreign-offset', 'foreign-subscript', 'utf16-offset', 'sequence', 'array-sequence', 'collection', 'set', 'metadata', 'protocol', 'case-iterable', 'custom-debug', 'coding-key-protocol', 'sequence-requirement', 'localized-error-protocol', 'hash', 'hasher', 'raw-representable',
+			'array', 'integer', 'integer-hash', 'fatal', 'deleted-method', 'interpolation', 'array-storage', 'vararg', 'void', 'version', 'initializer', 'set-algebra', 'raw-copy', 'pointer-alloc', 'pointer-deinit', 'raw-alloc', 'dispatch-initializer', 'dispatch-sync', 'dispatch-async', 'dispatch-main', 'dispatch-scheduler', 'dispatch-qos', 'dispatch-algebra', 'dispatch-flags', 'stack', 'heap', 'calendar-case', 'locale', 'date', 'data-write', 'data-unbridge', 'data-base64', 'data-bridge', 'data', 'url-metadata', 'url-path', 'url-bridge', 'error-bridge', 'error', 'error-value', 'dynamic-cast', 'objc-cast', 'foreign-metadata', 'object-type', 'mangled-state', 'mangled', 'witness', 'once', 'set-bridge', 'logger', 'main-actor-witness', 'main-actor', 'nsobject-hashable', 'objc-bool-metadata', 'objc-bool', 'actor-executor', 'task-priority', 'task-alloc', 'task-create', 'task-switch', 'nslog', 'string-unbridge', 'error-description', 'cocoa-error-code', 'cocoa-error-protocol', 'json-decoder-dispatch', 'json-decoder-initializer', 'json-encoder-date-case', 'json-date-strategy', 'json-encoder-date-dispatch', 'json-encoder-dispatch', 'json-encoder-initializer', 'localized-error'] {
 			copy_file(out + '/swift-' + name + '-checks', fs + '/opt/ios/swift-' + name + '-checks')
 		}
 		copy_file(out + '/dispatch-queue-class-checks', fs + '/opt/ios/dispatch-queue-class-checks')
+		copy_file(out + '/swiftui-view-protocol-checks', fs + '/opt/ios/swiftui-view-protocol-checks')
+		copy_file(out + '/swiftui-uiview-representable-checks', fs + '/opt/ios/swiftui-uiview-representable-checks')
 	} else {
 		os.mkdir_all(fs + '/opt/ios') or { panic(err) }
 		tree(root + '/build/ios/fortnite/local/Payload/FortniteClient-IOS-Shipping.app/Frameworks', fs + '/opt/ios/Frameworks')
@@ -1044,7 +1359,7 @@ fn vm(root string, out string, mode string) {
 
 fn main() {
 	if os.args.len < 2 {
-		panic('usage: native-checks build|build-init|build-select|build-semaphore|build-signal|build-error|build-sysctl|build-terminal|build-thread-policy|build-file-time|build-uuid|build-audio-session|build-cf-dictionary|build-objc-storage|build-objc-associated|build-objc-property|build-objc-sync|build-objc-constant-dictionary|build-layout-constraint|build-json-serialization|build-condition|build-cookie|build-webkit-configuration|build-user-script|build-webview|build-request|build-value|build-response|build-alert|build-set|build-thread|build-auth-session|build-image-view|build-keyboard|build-nsuuid|build-filemanager|build-temp-directory|build-url-error|build-session-constants|build-foundation-keys|build-audio-services|build-avfoundation-constants|build-corevideo|build-pixel-allocation|build-metal-cache|build-media-format|build-block-buffer|build-sample-buffer|build-cm-time|build-h264-format|build-hevc-format|build-cg-font|build-reachability|build-devicecheck|build-network-path|build-corehaptics-constants|build-media-time|build-video-decode|build-storefront|build-storefront-current|build-storefront-metadata|build-refund|build-storekit-constants|build-zlib-checksum|build-zlib-compress|build-zlib-bound|build-resolver-query|build-pbkdf|build-ndr-record|build-immediate-exit|build-crt-environ|build-executable-path|build-dispatch-timer-type|build-dyld-images|build-dyld-callbacks|build-tlv-atexit|build-inverse-hyperbolic|build-arc4random|build-asl|build-backtrace|build-dispatch-data|build-dispatch-specific|build-dispatch-group|build-dispatch-source|build-dispatch-semaphore|build-division|build-mach-exception|build-flock|build-progname|build-host-page-size|build-host-statistics|build-logb|build-memory-entry|build-mach-message|build-mach-port-set|build-mach-notification|build-madvise|build-malloc-zone|build-mkstemp|build-nextafter|build-unfair-lock|build-pause|build-proc-rusage|build-raise|build-setrlimit|build-sigaltstack|build-swscanf|build-task-exception-ports|build-task-info|build-task-swap-exception-ports|build-task-threads|build-thread-exception-ports|build-thread-state|build-thread-resume|build-thread-suspend|build-thread-swap-exception-ports|build-uname|build-vm-read-overwrite|build-vm-region-64|build-cf-locale-current|build-cf-preferred-languages|build-cf-locale-value|build-cf-preferences-sync|build-cf-preferences-value|build-cf-preferences-set|build-cf-run-loop-main|build-cf-string-compare|build-cf-uuid-create|build-cf-uuid-string|build-cf-uuid-bytes|build-cf-uuid-text|build-cf-uuid-read|build-ns-calendar-iso8601|build-ns-internal-exception|build-ns-invalid-argument|build-ns-locale-country|build-ns-locale-currency|build-ns-locale-currency-symbol|build-ns-url-creation-date|build-ns-url-file-size|build-ns-url-backup-exclusion|build-ns-url-regular-file|build-ns-url-important-capacity|build-ns-url-available-capacity|build-ns-url-total-capacity|build-ns-exception-type|build-ns-empty-array|build-swiftui-vstack|build-swiftui-tree|build-swiftui-zstack|build-swiftui-opacity|build-swiftui-modified|build-swiftui-modified-view|build-swiftui-localized-key|build-swiftui-alignment|build-swiftui-dismantle|build-swiftui-sizing|build-swiftui-view-list|build-swiftui-layout-options|build-swiftui-identified-tree|build-swiftui-layout-traits|build-swiftui-size-override|build-swiftui-bridged-inputs|build-swiftui-body|build-swiftui-view-factory|build-swiftui-coordinator|build-swiftui-environment-transform|build-swiftui-environment-conformance|build-swiftui-font-title|build-swiftui-text-bold|build-swiftui-text-font|build-swiftui-text-view|build-swiftui-text-nominal|build-swiftui-text-metadata|build-swiftui-text-localized|build-swiftui-view-defaults|build-swiftui-view-opacity|build-swiftui-view-disabled|build-swiftui-state-value|build-swiftui-state-set|build-swiftui-state-projected|build-swiftui-state-nominal|build-swiftui-button|build-swiftui-button-nominal|build-swiftui-button-view|build-swiftui-vstack-init|build-swiftui-vstack-nominal|build-swiftui-vstack-view|build-swiftui-zstack-init|build-swiftui-zstack-nominal|build-swiftui-zstack-view|build-swiftui-tuple-nominal|build-swiftui-tuple-init|build-swiftui-tuple-view|build-swiftui-never-view|build-objc-personality|build-objc-block-imp|build-objc-catch|build-objc-cpp-copy|build-objc-struct-copy|build-objc-rethrow|build-objc-throw|build-objc-terminate|build-protocol-method|build-sqlite|build-bridge-value|build-dictionary-metadata|build-dictionary-encoding|build-dictionary-decoding|build-string-hash|build-string-count|build-string-hashable|build-string-protocol|build-sequence-contents|build-nslogv|build-protocol-lookup|build-uncaught-handler|build-protocol-name|build-autopool|build-processinfo|build-date|build-inputstream|build-connection|build-type-encoding|build-dispatch-queue-class|build-oslog|build-secure-memory|build-swift-unknown-value|build-swift-string|build-swift-empty-string|build-swift-describing|build-swift-cstring|build-swift-foreign-count|build-swift-foreign-index|build-swift-foreign-offset|build-swift-foreign-subscript|build-swift-utf16-offset|build-swift-sequence|build-swift-array-sequence|build-swift-collection|build-swift-set|build-swift-metadata|build-swift-protocol|build-swift-hash|build-swift-hasher|build-swift-raw-representable|build-swift-array|build-swift-integer|build-swift-integer-hash|build-swift-fatal|build-swift-interpolation|build-swift-array-storage|build-swift-vararg|build-swift-void|build-swift-version|build-swift-initializer|build-swift-empty-array|build-swift-any|build-swift-byte-metadata|build-swift-raw-equality|build-swift-array-class|build-swift-shared-utf8|build-swift-string-guts|build-swift-foreign-copy|build-swift-set-algebra|build-swift-raw-copy|build-swift-pointer-alloc|build-swift-pointer-deinit|build-swift-raw-alloc|build-swift-dispatch-async|build-swift-dispatch-main|build-swift-dispatch-scheduler|build-swift-dispatch-qos|build-swift-dispatch-algebra|build-swift-dispatch-flags|build-swift-stack|build-swift-heap|build-swift-calendar-case|build-swift-locale|build-swift-date|build-swift-data-write|build-swift-data-unbridge|build-swift-data-base64|build-swift-data-bridge|build-swift-data|build-swift-url-metadata|build-swift-url-path|build-swift-url-bridge|build-swift-error-bridge|build-swift-error|build-swift-error-value|build-swift-dynamic-cast|build-swift-objc-cast|build-swift-foreign-metadata|build-swift-object-type|build-swift-mangled-state|build-swift-mangled|build-swift-witness|build-swift-once|build-swift-set-bridge|build-swift-logger|build-swift-main-actor-witness|build-swift-main-actor|build-swift-nsobject-hashable|build-swift-objc-bool-metadata|build-swift-objc-bool|build-swift-actor-executor|build-swift-task-priority|build-swift-task-alloc|build-swift-task-create|build-swift-task-switch|build-swift-json-encoder-initializer|build-swift-json-encoder-dispatch|build-swift-json-encoder-date-dispatch|build-swift-json-date-strategy|build-swift-json-encoder-date-case|build-swift-json-decoder-initializer|build-swift-json-decoder-dispatch|build-swift-cocoa-error-protocol|build-swift-cocoa-error-code|build-swift-nslog|build-swift-string-unbridge|build-swift-localized-error|build-swift-error-description|build-module-lookup|verify-monitor|regression|swift|objc|probe|audit|static-audit|hash FILE')
+		panic('usage: native-checks build|build-init|build-select|build-semaphore|build-signal|build-error|build-sysctl|build-terminal|build-thread-policy|build-file-time|build-uuid|build-audio-session|build-cf-dictionary|build-objc-storage|build-objc-associated|build-objc-property|build-objc-sync|build-objc-constant-integer|build-objc-constant-array|build-objc-constant-dictionary|build-layout-constraint|build-json-serialization|build-condition|build-cookie|build-webkit-configuration|build-user-script|build-webview|build-request|build-value|build-response|build-alert|build-set|build-thread|build-auth-session|build-image-view|build-keyboard|build-nsuuid|build-filemanager|build-temp-directory|build-url-error|build-mutable-string|build-regular-expression|build-sort-descriptor|build-url-query-item|build-character-set|build-scanner|build-user-activity|build-notification-queue|build-calendar|build-calendar-trigger|build-notification-request|build-notification-center|build-notification-content|build-cache|build-map-table|build-credential|build-telephony|build-feedback|build-adsupport|build-notification-attachment|build-notification-sound|build-index-set|build-predicate|build-date-formatter|build-number-formatter|build-invocation|build-keyed-unarchiver|build-keyed-archiver|build-invocation-operation|build-lock|build-recursive-lock|build-session-configuration|build-url-session|build-game-controller|build-session-task|build-session-constants|build-foundation-keys|build-audio-services|build-avfoundation-constants|build-corevideo|build-pixel-allocation|build-metal-cache|build-media-format|build-block-buffer|build-sample-buffer|build-cm-time|build-h264-format|build-hevc-format|build-cg-font|build-reachability|build-devicecheck|build-network-path|build-corehaptics-constants|build-media-time|build-video-decode|build-storefront|build-storefront-current|build-storefront-metadata|build-refund|build-storekit-constants|build-zlib-checksum|build-zlib-compress|build-zlib-bound|build-resolver-query|build-pbkdf|build-ndr-record|build-immediate-exit|build-crt-environ|build-executable-path|build-dispatch-timer-type|build-dyld-images|build-dyld-callbacks|build-tlv-atexit|build-inverse-hyperbolic|build-arc4random|build-asl|build-backtrace|build-dispatch-data|build-dispatch-specific|build-dispatch-group|build-dispatch-source|build-dispatch-semaphore|build-division|build-mach-exception|build-flock|build-progname|build-host-page-size|build-host-statistics|build-logb|build-memory-entry|build-mach-message|build-mach-port-set|build-mach-notification|build-madvise|build-malloc-zone|build-mkstemp|build-nextafter|build-unfair-lock|build-pause|build-proc-rusage|build-raise|build-setrlimit|build-sigaltstack|build-swscanf|build-task-exception-ports|build-task-info|build-task-swap-exception-ports|build-task-threads|build-thread-exception-ports|build-thread-state|build-thread-resume|build-thread-suspend|build-thread-swap-exception-ports|build-uname|build-vm-read-overwrite|build-vm-region-64|build-cf-locale-current|build-cf-preferred-languages|build-cf-locale-value|build-cf-preferences-sync|build-cf-preferences-value|build-cf-preferences-set|build-cf-run-loop-main|build-cf-string-compare|build-cf-uuid-create|build-cf-uuid-string|build-cf-uuid-bytes|build-cf-uuid-text|build-cf-uuid-read|build-ns-calendar-iso8601|build-ns-internal-exception|build-ns-invalid-argument|build-ns-locale-country|build-ns-locale-currency|build-ns-locale-currency-symbol|build-ns-url-creation-date|build-ns-url-file-size|build-ns-url-backup-exclusion|build-ns-url-regular-file|build-ns-url-important-capacity|build-ns-url-available-capacity|build-ns-url-total-capacity|build-ns-exception-type|build-ns-empty-array|build-swiftui-vstack|build-swiftui-tree|build-swiftui-zstack|build-swiftui-opacity|build-swiftui-modified|build-swiftui-modified-view|build-swiftui-localized-key|build-swiftui-alignment|build-swiftui-dismantle|build-swiftui-sizing|build-swiftui-view-list|build-swiftui-layout-options|build-swiftui-identified-tree|build-swiftui-layout-traits|build-swiftui-size-override|build-swiftui-bridged-inputs|build-swiftui-body|build-swiftui-view-factory|build-swiftui-coordinator|build-swiftui-environment-transform|build-swiftui-environment-conformance|build-swiftui-font-title|build-swiftui-text-bold|build-swiftui-text-font|build-swiftui-text-view|build-swiftui-text-nominal|build-swiftui-text-metadata|build-swiftui-text-localized|build-swiftui-view-defaults|build-swiftui-view-opacity|build-swiftui-view-disabled|build-swiftui-state-value|build-swiftui-state-set|build-swiftui-state-projected|build-swiftui-state-nominal|build-swiftui-button|build-swiftui-button-nominal|build-swiftui-button-view|build-swiftui-vstack-init|build-swiftui-vstack-nominal|build-swiftui-vstack-view|build-swiftui-zstack-init|build-swiftui-zstack-nominal|build-swiftui-zstack-view|build-swiftui-tuple-nominal|build-swiftui-tuple-init|build-swiftui-tuple-view|build-swiftui-never-view|build-objc-personality|build-objc-block-imp|build-objc-catch|build-objc-cpp-copy|build-objc-struct-copy|build-objc-rethrow|build-objc-throw|build-objc-terminate|build-protocol-method|build-sqlite|build-bridge-value|build-dictionary-metadata|build-dictionary-encoding|build-dictionary-decoding|build-string-hash|build-string-count|build-string-hashable|build-string-protocol|build-sequence-contents|build-sequence-storage|build-raw-integer-encoding|build-raw-integer-decoding|build-array-encoding|build-array-decoding|build-bool-metadata|build-integer-description|build-optional-metadata|build-object-any|build-hash-previous-hole|build-merge-error-metadata|build-merge-error-conformance|build-string-grow|build-static-string-metadata|build-print-unlocked|build-indexing-iterator-metadata|build-dictionary-storage-copy|build-dictionary-storage-resize|build-dictionary-storage-allocate|build-dictionary-storage-class|build-string-switch|build-keyed-string-decoding|build-keyed-integer-decoding|build-keyed-generic-decoding|build-keyed-container-metadata|build-keyed-container-nominal|build-keyed-string-encoding|build-keyed-integer-encoding|build-keyed-generic-encoding|build-keyed-encoding-metadata|build-keyed-encoding-nominal|build-minimum-merge-run|build-generic-interpolation|build-string-compare|build-sequence-array|build-dictionary-hashable|build-error-embedded|build-error-code|build-error-domain|build-error-user-info|build-error-self|build-never-nominal|build-print-console|build-result-nominal|build-uint64-metadata|build-decoder-keyed-dispatch|build-encoder-keyed-dispatch|build-coding-key-description|build-coding-key-debug-description|build-optional-encoding|build-optional-decoding|build-error-allocation|build-generic-value-metadata|build-array-init-copy|build-array-take-back|build-array-take-front|build-swift-access|build-metadata-state|build-partial-class|build-enum-case-multi|build-enum-tag-single|build-generic-metadata|build-initialized-objc-class|build-objc-class-from-metadata|build-opaque-conformance|build-singleton-metadata|build-tuple-metadata|build-context2|build-mangled-state2|build-static-object|build-struct-metadata|build-escaping-closure|build-isa-mask|build-class-method|build-box-unique|build-set-deallocating|build-enum-store-multi|build-enum-store-single|build-unexpected-error|build-swift-unknown-weak|build-class-update|build-nslogv|build-protocol-lookup|build-uncaught-handler|build-protocol-name|build-autopool|build-processinfo|build-date|build-inputstream|build-connection|build-type-encoding|build-dispatch-queue-class|build-oslog|build-secure-memory|build-swift-unknown-value|build-swift-string|build-swift-empty-string|build-swift-describing|build-swift-cstring|build-swift-foreign-count|build-swift-foreign-index|build-swift-foreign-offset|build-swift-foreign-subscript|build-swift-utf16-offset|build-swift-sequence|build-swift-array-sequence|build-swift-collection|build-swift-set|build-swift-metadata|build-swift-protocol|build-swift-case-iterable|build-swift-custom-debug|build-swift-coding-key-protocol|build-swift-sequence-requirement|build-swift-localized-error-protocol|build-swiftui-view-protocol|build-swiftui-uiview-representable|build-swift-hash|build-swift-hasher|build-swift-raw-representable|build-swift-array|build-swift-integer|build-swift-integer-hash|build-swift-fatal|build-swift-deleted-method|build-swift-interpolation|build-swift-array-storage|build-swift-vararg|build-swift-void|build-swift-version|build-swift-initializer|build-swift-empty-array|build-swift-any|build-swift-byte-metadata|build-swift-raw-equality|build-swift-array-class|build-swift-shared-utf8|build-swift-string-guts|build-swift-foreign-copy|build-swift-set-algebra|build-swift-raw-copy|build-swift-pointer-alloc|build-swift-pointer-deinit|build-swift-raw-alloc|build-swift-dispatch-initializer|build-swift-dispatch-sync|build-swift-dispatch-async|build-swift-dispatch-main|build-swift-dispatch-scheduler|build-swift-dispatch-qos|build-swift-dispatch-algebra|build-swift-dispatch-flags|build-swift-stack|build-swift-heap|build-swift-calendar-case|build-swift-locale|build-swift-date|build-swift-data-write|build-swift-data-unbridge|build-swift-data-base64|build-swift-data-bridge|build-swift-data|build-swift-url-metadata|build-swift-url-path|build-swift-url-bridge|build-swift-error-bridge|build-swift-error|build-swift-error-value|build-swift-dynamic-cast|build-swift-objc-cast|build-swift-foreign-metadata|build-swift-object-type|build-swift-mangled-state|build-swift-mangled|build-swift-witness|build-swift-once|build-swift-set-bridge|build-swift-logger|build-swift-main-actor-witness|build-swift-main-actor|build-swift-nsobject-hashable|build-swift-objc-bool-metadata|build-swift-objc-bool|build-swift-actor-executor|build-swift-task-priority|build-swift-task-alloc|build-swift-task-create|build-swift-task-switch|build-swift-json-encoder-initializer|build-swift-json-encoder-dispatch|build-swift-json-encoder-date-dispatch|build-swift-json-date-strategy|build-swift-json-encoder-date-case|build-swift-json-decoder-initializer|build-swift-json-decoder-dispatch|build-swift-cocoa-error-protocol|build-swift-cocoa-error-code|build-swift-nslog|build-swift-string-unbridge|build-swift-localized-error|build-swift-error-description|build-module-lookup|verify-monitor|regression|swift|objc|probe|audit|static-audit|hash FILE')
 	}
 	root := os.real_path(os.getwd())
 	requested := os.getenv('VINIX_IOS_CHECK_NAME')
@@ -1094,6 +1409,10 @@ fn main() {
 		build(root, out, 'objc-property-checks')
 	} else if mode == 'build-objc-sync' {
 		build(root, out, 'objc-sync-checks')
+	} else if mode == 'build-objc-constant-integer' {
+		build(root, out, 'objc-constant-integer-checks')
+	} else if mode == 'build-objc-constant-array' {
+		build(root, out, 'objc-constant-array-checks')
 	} else if mode == 'build-objc-constant-dictionary' {
 		build(root, out, 'objc-constant-dictionary-checks')
 	} else if mode == 'build-layout-constraint' {
@@ -1216,6 +1535,142 @@ fn main() {
 		build(root, out, 'audio-services-checks')
 	} else if mode == 'build-foundation-keys' {
 		build(root, out, 'foundation-keys-checks')
+	} else if mode == 'build-mutable-string' {
+		build(root, out, 'mutable-string-checks')
+	} else if mode == 'build-regular-expression' {
+		build(root, out, 'regular-expression-checks')
+	} else if mode == 'build-sort-descriptor' {
+		build(root, out, 'sort-descriptor-checks')
+	} else if mode == 'build-url-query-item' {
+		build(root, out, 'url-query-item-checks')
+	} else if mode == 'build-character-set' {
+		build(root, out, 'character-set-checks')
+	} else if mode == 'build-scanner' {
+		build(root, out, 'scanner-checks')
+	} else if mode == 'build-user-activity' {
+		build(root, out, 'user-activity-checks')
+	} else if mode == 'build-notification-queue' {
+		build(root, out, 'notification-queue-checks')
+	} else if mode == 'build-calendar-trigger' {
+		build(root, out, 'calendar-trigger-checks')
+	} else if mode == 'build-notification-center' {
+		build(root, out, 'notification-center-checks')
+	} else if mode == 'build-notification-content' {
+		build(root, out, 'notification-content-checks')
+	} else if mode == 'build-cache' {
+		build(root, out, 'cache-checks')
+	} else if mode == 'build-map-table' {
+		build(root, out, 'map-table-checks')
+	} else if mode == 'build-credential' {
+		build(root, out, 'credential-checks')
+	} else if mode == 'build-telephony' {
+		build(root, out, 'telephony-checks')
+	} else if mode == 'build-notification-attachment' {
+		build(root, out, 'notification-attachment-checks')
+	} else if mode == 'build-notification-sound' {
+		build(root, out, 'notification-sound-checks')
+	} else if mode == 'build-notification-request' {
+		build(root, out, 'notification-request-checks')
+	} else if mode == 'build-calendar' {
+		build(root, out, 'calendar-checks')
+	} else if mode == 'build-index-set' {
+		build(root, out, 'index-set-checks')
+	} else if mode == 'build-predicate' {
+		build(root, out, 'predicate-checks')
+	} else if mode == 'build-adsupport' {
+		build(root, out, 'adsupport-checks')
+	} else if mode == 'build-feedback' {
+		build(root, out, 'feedback-checks')
+	} else if mode == 'build-bundle-resource' {
+		build(root, out, 'bundle-resource-checks')
+	} else if mode == 'build-number-formatter' {
+		build(root, out, 'number-formatter-checks')
+	} else if mode == 'build-date-formatter' {
+		build(root, out, 'date-formatter-checks')
+	} else if mode == 'build-invocation' {
+		build(root, out, 'invocation-checks')
+	} else if mode == 'build-keyed-unarchiver' {
+		build(root, out, 'keyed-unarchiver-checks')
+	} else if mode == 'build-keyed-archiver' {
+		build(root, out, 'keyed-archiver-checks')
+	} else if mode == 'build-invocation-operation' {
+		build(root, out, 'invocation-operation-checks')
+	} else if mode == 'build-lock' {
+		build(root, out, 'lock-checks')
+	} else if mode == 'build-recursive-lock' {
+		build(root, out, 'recursive-lock-checks')
+	} else if mode == 'build-session-configuration' {
+		build(root, out, 'session-configuration-checks')
+	} else if mode == 'build-native-value' {
+		build(root, out, 'native-value-checks')
+	} else if mode == 'build-gk-match-request' {
+		build(root, out, 'gk-match-request-checks')
+	} else if mode == 'build-gk-achievement' {
+		build(root, out, 'gk-achievement-checks')
+	} else if mode == 'build-gk-turn-based-match' {
+		build(root, out, 'gk-turn-based-match-checks')
+	} else if mode == 'build-gk-local-player' {
+		build(root, out, 'gk-local-player-checks')
+	} else if mode == 'build-gk-leaderboard' {
+		build(root, out, 'gk-leaderboard-checks')
+	} else if mode == 'build-gk-turn-based-participant' {
+		build(root, out, 'gk-turn-based-participant-checks')
+	} else if mode == 'build-gk-player' {
+		build(root, out, 'gk-player-checks')
+	} else if mode == 'build-gk-achievement-description' {
+		build(root, out, 'gk-achievement-description-checks')
+	} else if mode == 'build-capture-audio-output' {
+		build(root, out, 'capture-audio-output-checks')
+	} else if mode == 'build-capture-discovery' {
+		build(root, out, 'capture-discovery-checks')
+	} else if mode == 'build-app-attest' {
+		build(root, out, 'app-attest-checks')
+	} else if mode == 'build-gc-event-view-controller' {
+		build(root, out, 'gc-event-view-controller-checks')
+	} else if mode == 'build-snapshot-configuration' {
+		build(root, out, 'snapshot-configuration-checks')
+	} else if mode == 'build-text-field' {
+		build(root, out, 'text-field-checks')
+	} else if mode == 'build-haptic-dynamic-parameter' {
+		build(root, out, 'haptic-dynamic-parameter-checks')
+	} else if mode == 'build-haptic-pattern' {
+		build(root, out, 'haptic-pattern-checks')
+	} else if mode == 'build-haptic-event' {
+		build(root, out, 'haptic-event-checks')
+	} else if mode == 'build-haptic-event-parameter' {
+		build(root, out, 'haptic-event-parameter-checks')
+	} else if mode == 'build-long-press-gesture' {
+		build(root, out, 'long-press-gesture-checks')
+	} else if mode == 'build-tap-gesture' {
+		build(root, out, 'tap-gesture-checks')
+	} else if mode == 'build-rotation-gesture' {
+		build(root, out, 'rotation-gesture-checks')
+	} else if mode == 'build-pinch-gesture' {
+		build(root, out, 'pinch-gesture-checks')
+	} else if mode == 'build-pan-gesture' {
+		build(root, out, 'pan-gesture-checks')
+	} else if mode == 'build-text-input' {
+		build(root, out, 'text-input-checks')
+	} else if mode == 'build-game-center' {
+		build(root, out, 'game-center-checks')
+	} else if mode == 'build-av-player' {
+		build(root, out, 'av-player-checks')
+	} else if mode == 'build-ns-proxy' {
+		build(root, out, 'ns-proxy-checks')
+	} else if mode == 'build-swift-object' {
+		build(root, out, 'swift-object-checks')
+	} else if mode == 'build-storekit-purchase' {
+		build(root, out, 'storekit-purchase-checks')
+	} else if mode == 'build-storyboard' {
+		build(root, out, 'storyboard-checks')
+	} else if mode == 'build-audio-application' {
+		build(root, out, 'audio-application-checks')
+	} else if mode == 'build-game-controller' {
+		build(root, out, 'game-controller-checks')
+	} else if mode == 'build-session-task' {
+		build(root, out, 'session-task-checks')
+	} else if mode == 'build-url-session' {
+		build(root, out, 'url-session-checks')
 	} else if mode == 'build-session-constants' {
 		build(root, out, 'session-constants-checks')
 	} else if mode == 'build-url-error' {
@@ -1292,6 +1747,20 @@ fn main() {
 		build(root, out, 'swift-metadata-checks')
 	} else if mode == 'build-swift-protocol' {
 		build(root, out, 'swift-protocol-checks')
+	} else if mode == 'build-swift-case-iterable' {
+		build(root, out, 'swift-case-iterable-checks')
+	} else if mode == 'build-swift-custom-debug' {
+		build(root, out, 'swift-custom-debug-checks')
+	} else if mode == 'build-swift-coding-key-protocol' {
+		build(root, out, 'swift-coding-key-protocol-checks')
+	} else if mode == 'build-swift-sequence-requirement' {
+		build(root, out, 'swift-sequence-requirement-checks')
+	} else if mode == 'build-swift-localized-error-protocol' {
+		build(root, out, 'swift-localized-error-protocol-checks')
+	} else if mode == 'build-swiftui-view-protocol' {
+		build(root, out, 'swiftui-view-protocol-checks')
+	} else if mode == 'build-swiftui-uiview-representable' {
+		build(root, out, 'swiftui-uiview-representable-checks')
 	} else if mode == 'build-swift-hash' {
 		build(root, out, 'swift-hash-checks')
 	} else if mode == 'build-swift-hasher' {
@@ -1306,6 +1775,8 @@ fn main() {
 		build(root, out, 'swift-integer-hash-checks')
 	} else if mode == 'build-swift-fatal' {
 		build(root, out, 'swift-fatal-checks')
+	} else if mode == 'build-swift-deleted-method' {
+		build(root, out, 'swift-deleted-method-checks')
 	} else if mode == 'build-swift-interpolation' {
 		build(root, out, 'swift-interpolation-checks')
 	} else if mode == 'build-swift-array-storage' {
@@ -1344,6 +1815,10 @@ fn main() {
 		build(root, out, 'swift-pointer-deinit-checks')
 	} else if mode == 'build-swift-raw-alloc' {
 		build(root, out, 'swift-raw-alloc-checks')
+	} else if mode == 'build-swift-dispatch-initializer' {
+		build(root, out, 'swift-dispatch-initializer-checks')
+	} else if mode == 'build-swift-dispatch-sync' {
+		build(root, out, 'swift-dispatch-sync-checks')
 	} else if mode == 'build-swift-dispatch-async' {
 		build(root,out,'swift-dispatch-async-checks')
 	} else if mode == 'build-swift-dispatch-main' {

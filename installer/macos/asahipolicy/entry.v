@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module asahipolicy
 
 import cpythonapi as py
 import encoding.utf8
 import os
+import time
 
 fn logging_setup(mut a py.Arena, logger py.Ref) ! {
 	a.method(logger, 'basicConfig', [], {
@@ -95,10 +97,23 @@ fn install(mut a py.Arena, context &Context) ! {
 pub fn execute(arguments []string) !int {
 	if arguments == ['--help'] {
 		println('Usage: vinix-auto\nRun the V installer policy with the verified prepared Asahi SDK. VINIX_TARGET_DISK and VINIX_SPACE_BYTES come from the confirmed GUI selection. Authentication stays in the upstream terminal UI.')
+		println('       vinix-auto --prepare-branding STAGE1 STAGE2 NEW_OUTPUT_DIRECTORY')
+		return 0
+	}
+	if arguments.len == 4 && arguments[0] == '--prepare-branding' {
+		prepare_branding(arguments[1], arguments[2], arguments[3])!
+		return 0
+	}
+	if arguments.len == 4 && arguments[0] == '--prepare-boot' {
+		prepare_boot(arguments[1], arguments[2], persistent_mode(arguments[3])!)!
 		return 0
 	}
 	if arguments.len != 0 { return error_with_code('unknown installer policy argument', 2) }
-	selected := config(os.getenv('VINIX_TARGET_DISK'), os.getenv('VINIX_SPACE_BYTES'))!
+	allocation := config(os.getenv('VINIX_TARGET_DISK'), os.getenv('VINIX_SPACE_BYTES'))!
+	selected := Config{
+		...allocation
+		ssd: persistent_mode(os.getenv_opt('VINIX_INSTALL_MODE') or { 'initramfs' })!
+	}
 	work := os.getwd()
 	framework := work + '/Frameworks/Python.framework/Versions/3.13'
 	if !os.is_file(framework + '/Python') {
@@ -166,5 +181,7 @@ fn setup_context(mut a py.Arena, selected Config, work string) !&Context {
 		value_error: a.attr(builtins, 'ValueError')!
 		type_error:  a.attr(builtins, 'TypeError')!
 		methods:     methods()
+		shutdown:    os.system_args
+		delay:       time.sleep
 	}
 }

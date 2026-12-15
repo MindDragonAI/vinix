@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Typed facade: original allocation and deferred-free macros own all actions.
 @[translated]
 module rcufreefixture
@@ -17,12 +18,13 @@ struct C.vkrf_boundary {
 mut:
 	magic u64
 }
-fn C.kzalloc(usize, u32) voidptr
+fn C.kzalloc(uint, u32) voidptr
 fn C.kvfree(voidptr)
 fn C.kvfree_rcu_mightsleep(voidptr)
 fn C.vkrf_kfree_zero(&C.vkrf_zero)
 fn C.vkrf_kvfree_middle(&C.vkrf_middle)
 fn C.vkrf_kvfree_boundary(&C.vkrf_boundary)
+fn C.BUG()
 
 const magic = u64(0x7263752d66726565)
 
@@ -70,7 +72,7 @@ pub fn object_enqueue(kind u32, storage voidptr) {
 			0 { C.vkrf_kfree_zero(&C.vkrf_zero(storage)) }
 			1 { C.vkrf_kvfree_middle(&C.vkrf_middle(storage)) }
 			2 { C.vkrf_kvfree_boundary(&C.vkrf_boundary(storage)) }
-			else { assert false }
+			else { C.BUG() }
 		}
 	}
 }

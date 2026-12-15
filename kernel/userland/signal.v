@@ -36,6 +36,12 @@ const sa_mask_offset = u64(24)
 
 const k_sigaction_size = u64(32)
 
+// Native Linux UAPI flags. Unknown bits and SA_UNSUPPORTED are never retained;
+// applications use that property to probe newly introduced signal flags.
+const linux_uapi_sa_flags = u64(0xdc000807)
+
+const linux_sa_resethand = int(u32(0x80000000))
+
 // stack_t: void *ss_sp; int ss_flags; size_t ss_size.
 const stack_t_size = u64(24)
 
@@ -43,9 +49,7 @@ const ss_onstack = 1
 
 const ss_disable = 2
 
-// Small enough to accept whatever a libc hands us, large enough that a handler
-// has somewhere to stand.
-const min_sigstack_size = u64(2048)
+const ss_autodisarm = u32(0x80000000)
 
 // Signals that can never be blocked, caught or ignored.
 fn unblockable_mask() u64 {
@@ -62,11 +66,25 @@ fn valid_signal(signum int) bool {
 
 // ── disposition and masking ──────────────────────────────────────────────────
 
+// Select the action and consume a native Linux one-shot handler atomically
+// with rt_sigaction and thread attachment. Dispositions are stored per thread,
+// but Linux shares them across the process. Retain the flags, mask and restorer
+// when resetting the handler, as Linux does before entering userspace.
+fn take_signal_action(mut t proc.Thread, signum int, native bool) proc.SigAction {
+	mut process := t.process
+	process.threads_lock.acquire()
+	action := t.sigactions[signum]
+	if native && u64(action.sa_sigaction) > 1 && action.sa_flags & linux_sa_resethand != 0 {
+		for mut target in process.threads {
+			target.sigactions[signum].sa_sigaction = voidptr(0)
+		}
+	}
+	process.threads_lock.release()
+	return action
+}
+
 // rt_sigaction(signum, act, oldact, sigsetsize).
 pub fn syscall_rt_sigaction(_ voidptr, signum int, act_ptr u64, oldact_ptr u64, sigsetsize u64) (u64, u64) {
-	if !valid_signal(signum) || signum == sigkill || signum == sigstop {
-		return errno.err, errno.einval
-	}
 	if sigsetsize != sigset_size {
 		return errno.err, errno.einval
 	}
@@ -83,37 +101,46 @@ pub fn syscall_rt_sigaction(_ voidptr, signum int, act_ptr u64, oldact_ptr u64, 
 		}
 		incoming = proc.SigAction{
 			sa_sigaction: voidptr(raw[0])
-			sa_flags:     int(raw[1])
+			sa_flags:     int(raw[1] & linux_uapi_sa_flags)
 			sa_restorer:  voidptr(raw[2])
 			sa_mask:      raw[3] & ~unblockable_mask()
 		}
 	}
 
+	// Linux imports the new record before validating the signal number.
+	// SIGKILL and SIGSTOP permit queries, but never disposition changes.
+	if !valid_signal(signum) || (act_ptr != 0 && (signum == sigkill || signum == sigstop)) {
+		return errno.err, errno.einval
+	}
+
+	// Snapshot before updating: act and oldact may alias.
+	mut raw := [4]u64{}
+	mut process := current_thread.process
+	process.threads_lock.acquire()
 	if oldact_ptr != 0 {
 		previous := current_thread.sigactions[signum]
-		mut raw := [4]u64{}
 		raw[0] = u64(previous.sa_sigaction)
-		raw[1] = u64(u32(previous.sa_flags))
+		raw[1] = u64(u32(previous.sa_flags)) & linux_uapi_sa_flags
 		// The restorer has to survive a save/restore round trip: it is the only
 		// way back out of a Linux-style handler, so dropping it here would
 		// wedge the next signal the caller re-installs this action for.
 		raw[2] = u64(previous.sa_restorer)
 		raw[3] = previous.sa_mask
-		if !usercopy.copy_to_user(oldact_ptr, voidptr(&raw[0]), k_sigaction_size) {
-			return errno.err, errno.efault
-		}
 	}
 
 	if act_ptr != 0 {
 		// Linux shares signal dispositions across every thread in a process.
 		// Musl installs its dynamic-TLS barrier handler after worker threads may
 		// already exist, so updating only the caller deadlocks GTK applications.
-		mut process := current_thread.process
-		process.threads_lock.acquire()
 		for mut target_thread in process.threads {
 			target_thread.sigactions[signum] = incoming
 		}
-		process.threads_lock.release()
+	}
+	process.threads_lock.release()
+
+	// Linux retains a valid disposition update if old-action output faults.
+	if oldact_ptr != 0 && !usercopy.copy_to_user(oldact_ptr, voidptr(&raw[0]), k_sigaction_size) {
+		return errno.err, errno.efault
 	}
 
 	return 0, 0
@@ -126,6 +153,8 @@ pub fn syscall_rt_sigprocmask(_ voidptr, how int, set_ptr u64, oldset_ptr u64, s
 	}
 
 	mut current_thread := proc.current_thread()
+	// Snapshot before updating: set and oldset may alias.
+	previous := current_thread.masked_signals
 
 	mut incoming := u64(0)
 	if set_ptr != 0 {
@@ -134,13 +163,6 @@ pub fn syscall_rt_sigprocmask(_ voidptr, how int, set_ptr u64, oldset_ptr u64, s
 		}
 		if how != sig_block && how != sig_unblock && how != sig_setmask {
 			return errno.err, errno.einval
-		}
-	}
-
-	if oldset_ptr != 0 {
-		previous := current_thread.masked_signals
-		if !usercopy.copy_to_user(oldset_ptr, voidptr(&previous), sigset_size) {
-			return errno.err, errno.efault
 		}
 	}
 
@@ -153,6 +175,11 @@ pub fn syscall_rt_sigprocmask(_ voidptr, how int, set_ptr u64, oldset_ptr u64, s
 		}
 		// SIGKILL and SIGSTOP are never blockable, whatever was asked for.
 		current_thread.masked_signals = mask & ~unblockable_mask()
+	}
+
+	// Linux retains a valid mask update even if copying the old mask faults.
+	if oldset_ptr != 0 && !usercopy.copy_to_user(oldset_ptr, voidptr(&previous), sigset_size) {
+		return errno.err, errno.efault
 	}
 
 	return 0, 0
@@ -310,13 +337,11 @@ pub fn syscall_rt_sigtimedwait(_ voidptr, set_ptr u64, info_ptr u64, timeout_ptr
 	for {
 		which, shared := take_wait_signal(mut current_thread, wanted)
 		if which != -1 {
-			if info_ptr != 0 && !write_signal_info(info_ptr, current_thread, which, shared) {
-				// Hand the signal back rather than losing it.
-				if shared { requeue_shared_signal(mut current_thread.process, which) }
-				else { katomic.bts(mut &current_thread.pending_signals, u8(which - 1)) }
-				return errno.err, errno.efault
-			}
-			if !shared { posixtimer.acknowledge_signal(mut current_thread, which) }
+			// Linux consumes the selected signal even when copying siginfo_t
+			// faults. Read timer metadata before acknowledging that consumption.
+			info := posixtimer.take_signal_info(mut current_thread, which, shared)
+			copied := info_ptr == 0 || write_signal_info(info_ptr, which, info)
+			if !copied { return errno.err, errno.efault }
 			return u64(which), 0
 		}
 
@@ -351,27 +376,48 @@ pub fn syscall_rt_sigtimedwait(_ voidptr, set_ptr u64, info_ptr u64, timeout_ptr
 	return errno.err, errno.eagain
 }
 
-// Claim the lowest-numbered pending signal that is in `wanted`.
+// Linux checks thread-directed signals before process-wide signals. Within
+// each pending set, synchronous signal numbers precede other signal numbers.
 fn take_wait_signal(mut t proc.Thread, wanted u64) (int, bool) {
-	for signum := 1; signum <= max_signal; signum++ {
-		if wanted & signal_bit(signum) == 0 {
-			continue
-		}
-		if katomic.btr(mut &t.pending_signals, u8(signum - 1)) == true {
-			return signum, false
-		}
-		if katomic.btr(mut &t.process.shared_pending_signals, u8(signum - 1)) {
-			return signum, true
-		}
+	// The claim and its information are taken under one lock; see
+	// posixtimer.take_signal_info.
+	posixtimer.lock_signal_info()
+	defer { posixtimer.unlock_signal_info() }
+	mut which := take_pending_wait_signal(&t.pending_signals, wanted)
+	mut shared := false
+	if which == -1 {
+		which = take_pending_wait_signal(&t.process.shared_pending_signals, wanted)
+		shared = true
 	}
-	return -1, false
+	if which > 0 { posixtimer.claim_signal_info_locked(mut t, which, shared) }
+	return which, shared
 }
 
-// The 128-byte siginfo_t for a synchronously accepted signal. Ordinary signals
-// use SI_USER; POSIX timers retain SI_TIMER, their value, and overrun count.
-fn write_signal_info(info_ptr u64, thrd &proc.Thread, signum int, shared bool) bool {
+fn take_pending_wait_signal(pending &u64, wanted u64) int {
+	synchronous := signal_bit(4) | signal_bit(5) | signal_bit(7) | signal_bit(8) |
+		signal_bit(11) | signal_bit(31)
+	for {
+		available := katomic.load(pending) & wanted
+		if available == 0 { return -1 }
+		priority := available & synchronous
+		candidates := if priority != 0 { priority } else { available }
+		for signum := 1; signum <= max_signal; signum++ {
+			if candidates & signal_bit(signum) != 0 &&
+				katomic.btr(mut unsafe { pending }, u8(signum - 1)) {
+				return signum
+			}
+		}
+		// Another waiter may have consumed the shared candidates. Recheck
+		// the pending set before selecting from the remaining signal class.
+	}
+	return -1
+}
+
+// The 128-byte siginfo_t for a synchronously accepted signal: SI_TIMER with its
+// value and overrun count for a POSIX timer, the sender's code, pid, uid and
+// value for a sent signal, and SI_USER otherwise.
+fn write_signal_info(info_ptr u64, signum int, timer_info posixtimer.SignalInfo) bool {
 	mut raw := [16]u64{}
-	timer_info := if shared { posixtimer.SignalInfo{} } else { posixtimer.signal_info(thrd, signum) }
 	unsafe {
 		mut words := &u32(&raw[0])
 		words[0] = u32(signum) // si_signo
@@ -381,39 +427,75 @@ fn write_signal_info(info_ptr u64, thrd &proc.Thread, signum int, shared bool) b
 			words[5] = u32(timer_info.overrun) // si_overrun
 			*&u64(u64(&raw[0]) + 24) = timer_info.value // si_value
 		}
+		if timer_info.sent {
+			words[4] = u32(timer_info.pid) // si_pid
+			words[5] = timer_info.uid // si_uid
+			*&u64(u64(&raw[0]) + 24) = timer_info.value // si_value
+		}
 	}
 	return usercopy.copy_to_user(info_ptr, voidptr(&raw[0]), 128)
 }
 
 // ── alternate signal stack ───────────────────────────────────────────────────
 
+// Linux sigreturn imports uc_stack but ignores invalid modes, undersized stacks
+// and changes made while the selected user SP is on the current alternate stack.
+// The architectures select that SP at different stages of register restoration.
+fn restore_sigaltstack(context voidptr, sp u64, flags u32, size u64) {
+	mut t := proc.current_thread()
+	mode := flags & ~ss_autodisarm
+	if thread_on_sigaltstack(t, context)
+		|| (mode != 0 && mode != u32(ss_onstack) && mode != u32(ss_disable)) {
+		return
+	}
+	if mode == u32(ss_disable) {
+		t.sigaltstack_sp = 0
+		t.sigaltstack_size = 0
+		t.sigaltstack_flags = flags
+		return
+	}
+	minimum := $if arm64 { u64(5120) } $else { u64(2048) }
+	if size < minimum {
+		return
+	}
+	t.sigaltstack_sp = sp
+	t.sigaltstack_size = size
+	t.sigaltstack_flags = flags
+}
+
 // sigaltstack(ss, old_ss).
-pub fn syscall_sigaltstack(_ voidptr, ss_ptr u64, old_ss_ptr u64) (u64, u64) {
+pub fn syscall_sigaltstack(context voidptr, ss_ptr u64, old_ss_ptr u64) (u64, u64) {
 	mut current_thread := proc.current_thread()
 
 	// Read the new stack first: a faulting `ss` must leave the old one in place.
 	mut incoming_sp := u64(0)
 	mut incoming_size := u64(0)
+	mut incoming_flags := u32(0)
 	mut disabling := false
 	if ss_ptr != 0 {
-		// Changing the alternate stack while running on it would pull the rug
-		// out from under the handler.
-		if thread_on_sigaltstack(current_thread) {
-			return errno.err, errno.eperm
-		}
-
 		mut raw := [3]u64{}
 		if !usercopy.copy_from_user(voidptr(&raw[0]), ss_ptr, stack_t_size) {
 			return errno.err, errno.efault
 		}
-		flags := int(u32(raw[1]))
-		if flags & ~ss_disable != 0 {
+		// Linux imports ss before checking whether the handler is on this stack.
+		// Changing the alternate stack while running on it would pull the rug
+		// out from under the handler.
+		if thread_on_sigaltstack(current_thread, context) {
+			return errno.err, errno.eperm
+		}
+
+		incoming_flags = u32(raw[1])
+		mode := incoming_flags & ~ss_autodisarm
+		// Linux accepts SS_ONSTACK as an input mode even off the stack.
+		if mode != 0 && mode != u32(ss_onstack) && mode != u32(ss_disable) {
 			return errno.err, errno.einval
 		}
 
-		disabling = flags & ss_disable != 0
+		disabling = mode == u32(ss_disable)
 		if !disabling {
-			if raw[2] < min_sigstack_size {
+			// Linux UAPI minima differ independently of the native page size.
+			minimum := $if arm64 { u64(5120) } $else { u64(2048) }
+			if raw[2] < minimum {
 				return errno.err, errno.enomem
 			}
 			incoming_sp = raw[0]
@@ -421,23 +503,21 @@ pub fn syscall_sigaltstack(_ voidptr, ss_ptr u64, old_ss_ptr u64) (u64, u64) {
 		}
 	}
 
-	if old_ss_ptr != 0 {
-		mut raw := [3]u64{}
-		raw[0] = current_thread.sigaltstack_sp
-		raw[1] = if thread_on_sigaltstack(current_thread) {
-			u64(ss_onstack)
-		} else if current_thread.sigaltstack_size == 0 {
-			u64(ss_disable)
-		} else {
-			u64(0)
-		}
-		raw[2] = current_thread.sigaltstack_size
-		if !usercopy.copy_to_user(old_ss_ptr, voidptr(&raw[0]), stack_t_size) {
-			return errno.err, errno.efault
-		}
+	// Snapshot before committing: ss and old_ss may refer to the same record.
+	mut old := [3]u64{}
+	old[0] = current_thread.sigaltstack_sp
+	old[1] = if thread_on_sigaltstack(current_thread, context) {
+		u64(ss_onstack)
+	} else if current_thread.sigaltstack_size == 0 {
+		u64(ss_disable)
+	} else {
+		u64(0)
 	}
+	old[1] |= u64(current_thread.sigaltstack_flags & ss_autodisarm)
+	old[2] = current_thread.sigaltstack_size
 
 	if ss_ptr != 0 {
+		current_thread.sigaltstack_flags = incoming_flags
 		if disabling {
 			current_thread.sigaltstack_sp = 0
 			current_thread.sigaltstack_size = 0
@@ -445,6 +525,11 @@ pub fn syscall_sigaltstack(_ voidptr, ss_ptr u64, old_ss_ptr u64) (u64, u64) {
 			current_thread.sigaltstack_sp = incoming_sp
 			current_thread.sigaltstack_size = incoming_size
 		}
+	}
+
+	// Linux retains a valid update even when copying the old record faults.
+	if old_ss_ptr != 0 && !usercopy.copy_to_user(old_ss_ptr, voidptr(&old[0]), stack_t_size) {
+		return errno.err, errno.efault
 	}
 
 	return 0, 0

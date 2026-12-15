@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+
 module kbudget
 
 import cgcontrol
@@ -89,6 +92,54 @@ fn test_parallel_charges_and_account_bound() {
 	assert denied
 	for entry in owners { close_owner(entry) }
 	assert snapshot().accounts == initial.accounts
+}
+
+fn test_closed_creators_do_not_use_open_account_slots() {
+	configure(64 * 1024 * 1024)
+	initial := snapshot()
+	mut group := cgcontrol.Group{}
+	mut charges := []Charge{cap: max_accounts + 512}
+	for _ in 0 .. max_accounts + 512 {
+		owner := open_owner() or { panic('file creator') }
+		assert bind_group(owner, unsafe { &group }, 0)
+		charges << reserve(owner, .file, 128) or { panic('retained file') }
+		close_owner(owner)
+	}
+	assert snapshot().accounts == initial.accounts + u64(charges.len)
+	assert snapshot().account_pages > initial.account_pages
+	assert cgcontrol.snapshot(unsafe { &group }).kernel == u64(charges.len) * 128
+
+	mut active := []Owner{cap: max_accounts}
+	for _ in 0 .. max_accounts { active << open_owner() or { panic('open account limit') } }
+	before := snapshot()
+	open_owner() or { assert_denial(before, .accounts, Owner{}, .process, 0) }
+	assert snapshot().accounts == before.accounts
+	for owner in active { close_owner(owner) }
+	for charge in charges { release(charge) }
+	assert snapshot().accounts == initial.accounts
+	assert snapshot().account_pages == initial.account_pages
+	assert snapshot().bytes == initial.bytes && snapshot().objects == initial.objects
+	assert cgcontrol.snapshot(unsafe { &group }).kernel == 0
+}
+
+fn test_empty_account_page_is_released_while_other_owners_live() {
+	configure(64 * 1024 * 1024)
+	initial := snapshot()
+	mut owners := []Owner{cap: accounts_per_page}
+	for _ in 0 .. accounts_per_page { owners << open_owner() or { panic('first page') } }
+	extra := open_owner() or { panic('second page') }
+	assert snapshot().account_pages == initial.account_pages + 3
+	charge := reserve(extra, .file, 128) or { panic('retained file') }
+	close_owner(extra)
+	assert snapshot().account_pages == initial.account_pages + 3
+	release(charge)
+	assert snapshot().account_pages == initial.account_pages + 2
+	new_owner := open_owner() or { panic('new second page') }
+	assert new_owner.slot == extra.slot && new_owner.generation != extra.generation
+	reject_reservation(extra, .ipc, 1, .invalid)
+	close_owner(new_owner)
+	for owner in owners { close_owner(owner) }
+	assert snapshot().accounts == initial.accounts && snapshot().account_pages == initial.account_pages
 }
 
 fn assert_denial(before Snapshot, reason DenialReason, owner Owner, kind Kind, requested u64) {

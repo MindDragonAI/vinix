@@ -6,7 +6,7 @@
 @[has_globals]
 module main
 
-import ui2
+import ui
 
 // Runs alongside settings_test.v against the real Settings/Battery UI code.
 // Battery is a category of the desktop's one Settings application now, so the
@@ -44,12 +44,12 @@ fn battery_fixture_app() &SettingsApp {
 
 fn test_battery_category_refresh_and_display_preserved() {
 	mut app := battery_fixture_app()
-	initial := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	initial := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	element_named(initial, battery_category_action) or { panic('missing Battery category') }
 	assert SettingsCategory.battery.title() == 'Battery'
 	app.handle(battery_category_action) or { panic(err) }
 	assert battery_fixture_forces == 1
-	root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	value := element_named(root, 'settings.battery.percent') or { panic('missing percentage') }
 	assert value.text == '73%'
 	if _ := element_named(root, 'settings.brightness.50') {
@@ -60,11 +60,11 @@ fn test_battery_category_refresh_and_display_preserved() {
 	battery_fixture_value = 42
 	app.handle('settings.refresh') or { panic(err) }
 	assert battery_fixture_forces == 2
-	updated := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	updated := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	updated_value := element_named(updated, 'settings.battery.percent') or { panic('missing percentage') }
 	assert updated_value.text == '42%'
 	app.handle(display_category_action) or { panic(err) }
-	display := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	display := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	control := element_named(display, 'settings.brightness.50') or { panic('missing brightness') }
 	assert control.enabled && fixture_writes == 0
 }
@@ -75,7 +75,7 @@ fn test_battery_zero_full_and_unavailable_states() {
 	for sample in [0, 100, battery_unavailable, battery_permission, battery_invalid, battery_io,
 		101] {
 		battery_fixture_value = sample
-		root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+		root := app.build(ui.rect(0, 0, 696, 376)) or { panic(err) }
 		value := element_named(root, 'settings.battery.percent') or { panic('missing percentage') }
 		if sample >= 0 && sample <= 100 {
 			assert value.text == battery_percentage_text(sample)
@@ -98,13 +98,13 @@ fn test_battery_percentage_and_narrow_settings() {
 	assert battery_percentage_text(101) == '--%'
 	mut app := battery_fixture_app()
 	app.handle(battery_category_action) or { panic(err) }
-	root := app.build(ui2.rect(0, 0, 320, 200)) or { panic(err) }
+	root := app.build(ui.rect(0, 0, 320, 200)) or { panic(err) }
 	if _ := element_named(root, 'settings.battery.percent') {
 		assert false, 'offscreen battery elements must not be built'
 	}
 	mut wide := battery_fixture_app()
 	wide.handle(battery_category_action) or { panic(err) }
-	short := wide.build(ui2.rect(0, 0, 620, 359)) or { panic(err) }
+	short := wide.build(ui.rect(0, 0, 620, 359)) or { panic(err) }
 	if _ := element_named(short, 'settings.battery.graph') {
 		assert false, 'offscreen battery graph must not be built'
 	}
@@ -119,7 +119,7 @@ fn test_battery_history_graph_and_estimate_are_rendered() {
 	history.observe(300_000, 80)
 	history.observe(600_000, 79)
 	history.observe(3_900_000, 70)
-	root := ui2.screen(app_surface, battery_settings_elements(70, &history, 16, 455))
+	root := ui.screen(app_surface, battery_settings_elements(70, &history, 16, 455))
 	estimate := element_named(root, 'settings.battery.estimate') or {
 		panic('missing remaining-time estimate')
 	}
@@ -130,6 +130,55 @@ fn test_battery_history_graph_and_estimate_are_rendered() {
 		panic('missing current battery marker')
 	}
 	assert marker.frame.x == 450
+}
+
+fn test_battery_snapshot_keeps_wrapped_samples_gaps_and_newer_refresh() {
+	mut desktop_cache := BatteryCache{}
+	for index in 0 .. battery_history_capacity + 1 {
+		desktop_cache.store(u64(index) * 1000, BatteryReading{
+			percent: 70 + index % 2
+			source: .device
+		})
+	}
+	desktop_cache.store(65_000, BatteryReading{ percent: battery_io, source: .supply })
+	failed_wire := encode_battery_snapshot(&desktop_cache)
+	failed := decode_battery_snapshot(failed_wire) or { panic(err) }
+	assert failed.reading == desktop_cache.reading
+	assert failed.history.count == battery_history_capacity && !failed.history.contiguous
+	assert failed.history.observed_ms == 65_000 && failed.history.last_valid_ms == 64_000
+	for index in 0 .. failed.history.count {
+		assert failed.history.sample(index) == desktop_cache.history.sample(index)
+	}
+	unsafe { failed_wire.free() }
+
+	desktop_cache.store(66_000, BatteryReading{
+		percent: 60
+		source: .supply
+		status: .charging
+		mains: true
+		mains_online: true
+		to_full_s: 7200
+	})
+	wire := encode_battery_snapshot(&desktop_cache)
+	defer { unsafe { wire.free() } }
+	snapshot := decode_battery_snapshot(wire) or { panic(err) }
+	assert snapshot.reading == desktop_cache.reading
+	assert snapshot.history.contiguous
+	assert !snapshot.history.sample(snapshot.history.count - 1).connected
+	if _ := decode_battery_snapshot(wire[..wire.len - 1]) {
+		assert false, 'accepted a truncated battery snapshot'
+	}
+	mut settings_cache := BatteryCache{}
+	settings_cache.use_snapshot(snapshot)
+	assert settings_cache.reading == snapshot.reading && settings_cache.history.count == snapshot.history.count
+	settings_cache.store(67_000, BatteryReading{ percent: 61, source: .device })
+	settings_cache.use_snapshot(snapshot)
+	assert settings_cache.value == 61 && settings_cache.polled_ms == 67_000
+	assert settings_cache.history.sample(settings_cache.history.count - 1) == BatterySample{
+		at_ms: 67_000
+		percent: 61
+		connected: true
+	}
 }
 
 __global (
@@ -149,8 +198,21 @@ fn battery_supply_fixture(percent int, status BatteryStatus) {
 	}
 }
 
+fn test_settings_poll_extends_a_flat_battery_graph() {
+	mut app := battery_fixture_app()
+	app.battery_reading = battery_fixture_reading_read
+	battery_supply_fixture(73, .full)
+	app.handle(battery_category_action) or { panic(err) }
+	assert !app.poll()
+	battery_fixture_now_ms = 3_600_000
+	assert app.poll()
+	root := app.build(ui.rect(0, 0, 696, 376)) or { panic(err) }
+	graph := element_named(root, 'settings.battery.graph') or { panic('missing battery graph') }
+	assert graph.children.any(it.box.bg == battery_level && it.frame.width >= 19)
+}
+
 fn battery_pane_text(mut app SettingsApp, id string) string {
-	root := app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+	root := app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	element := element_named(root, id) or { panic('missing ${id}') }
 	return element.text
 }
@@ -229,7 +291,7 @@ fn test_battery_pane_keeps_the_inferred_trend_for_the_device() {
 			percent: percent
 			source:  .device
 		}
-		app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+		app.build(ui.rect(0, 0, 620, 376)) or { panic(err) }
 	}
 	battery_fixture_now_ms = 3_900_000
 	battery_fixture_value = 70

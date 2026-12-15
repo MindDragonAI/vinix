@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Kitty keyboard protocol, all five progressive enhancements (flags 31).
 // Physical input stays distinct from the legacy stream used by ui2 and the
 // desktop's shortcuts. Buffers and decimal/UTF-8 encoding allocate nothing.
@@ -47,6 +48,17 @@ fn (mut out KeyEncoding) decimal(number int) {
 }
 
 fn (out &KeyEncoding) text() string { return unsafe { tos(&out.bytes[0], out.length) } }
+
+fn csi_u_chord(number int, modifiers int) KeyEncoding {
+	mut out := KeyEncoding{}
+	out.byte(27)
+	out.byte(`[`)
+	out.decimal(number)
+	out.byte(`;`)
+	out.decimal(modifiers + 1)
+	out.byte(`u`)
+	return out
+}
 
 struct PhysicalIdentity {
 mut:
@@ -338,6 +350,10 @@ fn legacy_physical_key(key int, modifiers int, value int) KeyEncoding {
 		return out
 	}
 	if info.modifier { return out }
+	// The desktop switcher reads the same CSI-u chords as the legacy console.
+	if key == 15 && mods in [2, 3, 8, 9] {
+		return csi_u_chord(info.number, mods)
+	}
 	if mods & 8 != 0 || (key == 15 && mods & 2 != 0) || info.code > 255 && info.base == 0 && info.final == `u` {
 		return kitty_key(key, mods, 1, .us, '')
 	}

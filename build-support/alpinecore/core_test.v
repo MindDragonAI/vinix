@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module alpinecore
 
 import hosttest
@@ -8,8 +9,8 @@ fn test_fields_unicode_whitespace_and_universal_newlines() {
 	text := 'P:obsolete\rP:root\rV:1-r0\rD: a>=1\t b\u0085c\u00a0d\u2003e\u2028f\u2029g\u3000h\x1fi\rp: virtual=1 cmd:root\r\rP:missing-version\r\rV:missing-name\r\rP:\rV:\r'
 	packages := parse_text(text, 'main')!
 	assert packages == [
-		Package{'root', '1-r0', ['a>=1', 'b'], ['virtual=1', 'cmd:root'], 'main'},
-		Package{'', '', []string{}, []string{}, 'main'},
+		Package{'root', '1-r0', ['a>=1', 'b'], ['virtual=1', 'cmd:root'], 'main', ''},
+		Package{'', '', []string{}, []string{}, 'main', ''},
 	]
 	assert parse_text(text.replace('\r', '\r\n'), 'main')! == packages
 	assert words('a\u0085b\u00a0c\u2003d\u2028e\u2029f\u3000g\x1fh') == ['a', 'b', 'c', 'd', 'e',
@@ -18,7 +19,7 @@ fn test_fields_unicode_whitespace_and_universal_newlines() {
 	// A Unicode line separator separates fields, but only an empty LF line
 	// separates records, so the last value of a repeated field wins.
 	assert parse_text('P:first\u2028V:1\u2029P:last\u0085V:2', 'r')! == [
-		Package{'last', '2', []string{}, []string{}, 'r'},
+		Package{'last', '2', []string{}, []string{}, 'r', ''},
 	]
 	assert parse_text('', 'r')! == []Package{}
 }
@@ -32,7 +33,12 @@ fn test_utf8_decoding_is_strict_and_bom_is_retained() {
 		assert false, 'accepted invalid UTF-8'
 	}
 	assert parse_text('\ufeffP:x\nV:1', 'r')! == []Package{}
-	assert parse_text('P:猫\nV:é', 'r')! == [Package{'猫', 'é', []string{}, []string{}, 'r'}]
+	assert parse_text('P:猫\nV:é', 'r')! == [Package{'猫', 'é', []string{}, []string{}, 'r', ''}]
+}
+
+fn test_archive_identity_must_come_from_one_index_field() ! {
+	assert parse_text('P:sample\nV:1\nC:test\n', 'main')![0].archive_identity == 'test'
+	assert parse_text('P:sample\nV:1\nC:one\nC:two\n', 'main')![0].archive_identity == ''
 }
 
 fn test_dependency_keys_do_not_strip_or_evaluate_versions() {
@@ -48,12 +54,12 @@ fn test_dependency_keys_do_not_strip_or_evaluate_versions() {
 fn test_name_precedence_first_provider_fifo_cycles_and_ignored_dependencies() {
 	packages := [
 		Package{'root', '1', ['virtual>=99', 'name', 'cycle', 'cmd:sh', '!absent', '/bin/sh=9',
-			'', 'cmd:busybox'], []string{}, 'main'},
-		Package{'first', '1', []string{}, ['virtual=1', 'name=1'], 'main'},
-		Package{'second', '9', []string{}, ['virtual=9'], 'community'},
-		Package{'name', '1', []string{}, []string{}, 'main'},
-		Package{'name', '9', ['absent'], []string{}, 'community'},
-		Package{'cycle', '1', ['root', 'cycle'], []string{}, 'community'},
+			'', 'cmd:busybox'], []string{}, 'main', ''},
+		Package{'first', '1', []string{}, ['virtual=1', 'name=1'], 'main', ''},
+		Package{'second', '9', []string{}, ['virtual=9'], 'community', ''},
+		Package{'name', '1', []string{}, []string{}, 'main', ''},
+		Package{'name', '9', ['absent'], []string{}, 'community', ''},
+		Package{'cycle', '1', ['root', 'cycle'], []string{}, 'community', ''},
 	]
 	assert resolve(packages, ['root', 'root', 'first'])! == [packages[5], packages[1], packages[3],
 		packages[0]]
@@ -66,8 +72,8 @@ fn test_name_precedence_first_provider_fifo_cycles_and_ignored_dependencies() {
 
 fn test_repeated_names_are_deduplicated_even_across_virtual_providers() {
 	packages := [
-		Package{'same', '1', []string{}, ['old'], 'main'},
-		Package{'same', '2', ['missing'], ['new'], 'community'},
+		Package{'same', '1', []string{}, ['old'], 'main', ''},
+		Package{'same', '2', ['missing'], ['new'], 'community', ''},
 	]
 	assert resolve(packages, ['old', 'new'])! == [packages[0]]
 	resolve(packages, ['new', 'old']) or {
@@ -75,6 +81,19 @@ fn test_repeated_names_are_deduplicated_even_across_virtual_providers() {
 		return
 	}
 	assert false, 'FIFO selection changed'
+}
+
+fn test_exact_selection_preserves_request_and_repository_order() ! {
+	packages := [
+		Package{'tool', '1', ['missing'], ['virtual'], 'main', 'signed-main'},
+		Package{'tool', '9', [], [], 'community', 'signed-community'},
+		Package{'helper', '3', [], [], 'community', 'signed-helper'},
+	]
+	assert select_exact(packages, ['helper', 'tool'])! == [packages[2], packages[0]]
+	for missing in ['virtual', 'tool=1', ''] {
+		if _ := select_exact(packages, [missing]) { assert false, 'accepted ${missing}' }
+	}
+	if _ := select_exact(packages, ['tool', 'tool']) { assert false, 'accepted duplicate package' }
 }
 
 fn test_large_closure_unicode_sort_and_empty_package_name() {
@@ -88,9 +107,9 @@ fn test_large_closure_unicode_sort_and_empty_package_name() {
 		}
 	}
 	assert resolve(packages, ['p0000'])! == packages
-	unicode := [Package{'猫', '', []string{}, []string{}, ''},
-		Package{'é', '', []string{}, []string{}, ''}, Package{'z', '', []string{}, []string{}, ''},
-		Package{'', '', []string{}, ['empty'], ''}]
+	unicode := [Package{'猫', '', []string{}, []string{}, '', ''},
+		Package{'é', '', []string{}, []string{}, '', ''}, Package{'z', '', []string{}, []string{}, '', ''},
+		Package{'', '', []string{}, ['empty'], '', ''}]
 	assert resolve(unicode, ['猫', 'é', 'z', 'empty'])! == [unicode[3], unicode[2], unicode[1],
 		unicode[0]]
 }
@@ -115,15 +134,21 @@ fn test_native_cli_manifest_arguments_and_errors() {
 		assert result.code == 0 && result.stderr == ''
 		assert result.stdout == 'main\ta-2.apk\ncommunity\tother-3.apk\nmain\troot-1.apk\n'
 	}
+	exact := hosttest.capture([tool, '--exact-packages', '--index', 'main', first, '--index',
+		'community', second, 'root', 'a'], '', 30, os.environ())!
+	assert exact.code == 0 && exact.stderr == '' && exact.stdout == 'main\troot-1.apk\nmain\ta-2.apk\n'
 	for argv in [[]string{}, ['--index'], ['--index', 'main'], ['--index', 'main', first], ['root'],
-		['--unknown'], ['--index', 'main', '--help', 'root']] {
+		['--unknown'], ['--index', 'main', '--help', 'root'],
+		['--with-apk-identities', '--index', 'main', first, 'root'],
+		['--exact-packages', '--exact-packages', '--index', 'main', first, 'root']] {
 		mut command := [tool]
 		command << argv
 		result := hosttest.capture(command, '', 30, os.environ())!
 		assert result.code == 2 && result.stdout == '' && result.stderr != ''
 	}
 	for argv in [['--index', 'main', first, 'root', 'missing=4'],
-		['--index', 'main', work + '/absent', 'root']] {
+		['--index', 'main', work + '/absent', 'root'],
+		['--exact-packages', '--index', 'main', first, 'root', 'virtual']] {
 		mut command := [tool]
 		command << argv
 		result := hosttest.capture(command, '', 30, os.environ())!

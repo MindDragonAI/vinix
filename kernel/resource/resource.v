@@ -36,6 +36,10 @@ pub const file_status_flags_mask = ~(file_creation_flags_mask | file_descriptor_
 // and O_DSYNC from the original open; F_SETFL cannot change durability.
 pub const file_settable_flags_mask = o_append | o_nonblock
 
+// mmap callbacks can refuse a whole page past EOF separately from an
+// allocation failure. No physical frame can have this value.
+pub const mapping_eof = voidptr(-1)
+
 pub interface Resource {
 mut:
 	stat     stat.Stat
@@ -62,17 +66,48 @@ mut:
 	open(flags int) ?&Resource
 }
 
+// Some virtual descriptors answer seeks without changing the file position.
+pub interface SeekableResource {
+	seek_offset(offset i64, whence int) ?u64
+}
+
+// Callback-backed attributes may wait for device work while serving byte I/O.
+// This immutable capability selects a sleepable per-description I/O gate;
+// ordinary files and streams keep their existing handle-lock contract.
+pub interface SleepableIOResource {
+	sleepable_io() bool
+}
+
+struct SleepableIOScratch {
+mut:
+	backend SleepableIOResource
+}
+
+pub fn sleepable_io(mut res Resource) bool {
+	if mut res is SleepableIOResource {
+		mut scratch := unsafe { &SleepableIOScratch(C.__builtin_alloca(sizeof(SleepableIOScratch))) }
+		unsafe { scratch.backend = SleepableIOResource(res) }
+		return scratch.backend.sleepable_io()
+	}
+	return false
+}
+
+// A descriptor can support mapping, ioctls or size queries without byte I/O.
+pub interface NoByteIOResource {
+	no_byte_io()
+}
+
 // An immutable backend stays read-only through every mount alias. Mode bits
 // and per-mount flags alone cannot describe that guarantee to a filesystem.
 pub interface ReadOnlyResource {
 	read_only_backend() bool
 }
 
-// Some readiness (signalfd's private signals) belongs to the calling thread.
-// A descriptor retains the backend for this synchronous, borrowed callback.
+// Readiness can depend on the calling thread or the description's immutable
+// access mode. The caller retains the backend for this borrowed callback.
 pub interface PollableResource {
 mut:
-	poll_status() int
+	poll_status(access int) int
 }
 
 struct PollScratch {
@@ -80,13 +115,50 @@ mut:
 	backend PollableResource
 }
 
-pub fn poll_status(mut res Resource) int {
+pub fn poll_status(mut res Resource, access int) int {
 	if mut res is PollableResource {
 		mut scratch := unsafe { &PollScratch(C.__builtin_alloca(sizeof(PollScratch))) }
 		unsafe { scratch.backend = PollableResource(res) }
-		return scratch.backend.poll_status()
+		return scratch.backend.poll_status(access)
+	}
+	// Ordinary files and directories have no asynchronous readiness source.
+	// Like Linux's DEFAULT_POLLMASK, report normal reads and writes ready even
+	// at EOF or on a read-only description. Access checks belong to I/O.
+	// Keep explicit callbacks first: virtual files may supply real wait state.
+	if stat.isreg(res.stat.mode) || stat.isdir(res.stat.mode) {
+		return 0x001 | 0x004 | 0x040 | 0x100 // IN, OUT, RDNORM, WRNORM
 	}
 	return res.status
+}
+
+pub struct PollState {
+pub:
+	status int
+	generation u64
+	write_generation u64
+	directional bool
+}
+
+// Backends with independent read/write waiters can arm only the requested
+// events and report separate edge generations to epoll.
+pub interface PollInterestResource {
+mut:
+	poll_requested(requested int) PollState
+}
+
+struct PollInterestScratch {
+mut:
+	backend PollInterestResource
+}
+
+pub fn poll_state(mut res Resource, access int, requested int) PollState {
+	if mut res is PollInterestResource {
+		mut scratch := unsafe { &PollInterestScratch(C.__builtin_alloca(sizeof(PollInterestScratch))) }
+		unsafe { scratch.backend = PollInterestResource(res) }
+		return scratch.backend.poll_requested(requested)
+	}
+	status := poll_status(mut res, access)
+	return PollState{status: status, generation: res.event.generation}
 }
 
 struct ReadOnlyScratch {
@@ -99,6 +171,46 @@ pub fn backend_is_read_only(mut res Resource) bool {
 		mut scratch := unsafe { &ReadOnlyScratch(C.__builtin_alloca(sizeof(ReadOnlyScratch))) }
 		unsafe { scratch.backend = ReadOnlyResource(res) }
 		return scratch.backend.read_only_backend()
+	}
+	return false
+}
+
+// Some attributes consume one bounded request. The caller may copy only this
+// prefix and must submit it in one operation, including for vector writes.
+pub interface BoundedWriteResource {
+	write_request_limit() u64
+}
+
+struct BoundedWriteScratch {
+mut:
+	backend BoundedWriteResource
+}
+
+pub fn write_request_limit(mut res Resource) u64 {
+	if mut res is BoundedWriteResource {
+		mut scratch := unsafe { &BoundedWriteScratch(C.__builtin_alloca(sizeof(BoundedWriteScratch))) }
+		unsafe { scratch.backend = BoundedWriteResource(res) }
+		return scratch.backend.write_request_limit()
+	}
+	return 0
+}
+
+// Dropping the last reference to a removed file is what frees its inode and
+// blocks on a filesystem that keeps no journal; sync(2) waits for that.
+pub interface DiskReleaseResource {
+	release_changes_disk() bool
+}
+
+struct DiskReleaseScratch {
+mut:
+	backend DiskReleaseResource
+}
+
+pub fn release_changes_disk(mut res Resource) bool {
+	if mut res is DiskReleaseResource {
+		mut scratch := unsafe { &DiskReleaseScratch(C.__builtin_alloca(sizeof(DiskReleaseScratch))) }
+		unsafe { scratch.backend = DiskReleaseResource(res) }
+		return scratch.backend.release_changes_disk()
 	}
 	return false
 }
@@ -142,8 +254,25 @@ __global (
 	dev_id_counter = u64(1)
 )
 
+// Fixed Linux numbers for devices commonly admitted by OCI policy.
+pub const linux_dev_null = u64(0x103)
+pub const linux_dev_zero = u64(0x105)
+pub const linux_dev_full = u64(0x107)
+pub const linux_dev_random = u64(0x108)
+pub const linux_dev_urandom = u64(0x109)
+pub const linux_dev_tty = u64(0x500)
+pub const linux_dev_console = u64(0x501)
+pub const linux_dev_ptmx = u64(0x502)
+pub const linux_dev_pts_first = u64(0x8800)
+pub const linux_dev_pts_end = linux_dev_pts_first + 256
+
 pub fn create_dev_id() u64 {
-	return katomic.inc(mut &dev_id_counter)
+	mut id := katomic.inc(mut &dev_id_counter)
+	for (id in [linux_dev_null, linux_dev_zero, linux_dev_full, linux_dev_random, linux_dev_urandom,
+		linux_dev_tty, linux_dev_console, linux_dev_ptmx]! || (id >= linux_dev_pts_first && id < linux_dev_pts_end)) {
+		id = katomic.inc(mut &dev_id_counter)
+	}
+	return id
 }
 
 pub fn default_ioctl(handle voidptr, request u64, _ voidptr) ?int {

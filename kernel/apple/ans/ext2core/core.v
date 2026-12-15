@@ -4,9 +4,14 @@
 module ext2core
 
 #include "apple_ans_ext2.h"
+#include "stack_slots.h"
 
-pub type Vinix_ext2_reader = fn (voidptr, voidptr, u64, usize) i32
-pub type Vinix_ext2_writer = fn (voidptr, voidptr, u64, usize) i32
+// Scratch on the caller's stack: a local whose address is taken, or whose
+// fixed array is passed on, is otherwise moved to the heap and never freed.
+fn C.vinix_stack_alloc(size u64) voidptr
+
+pub type Vinix_ext2_reader = fn (voidptr, voidptr, u64, uint) i32
+pub type Vinix_ext2_writer = fn (voidptr, voidptr, u64, uint) i32
 
 // Native-endian u64 fields: size, mode, uid, gid, nlink, blocks(512-byte),
 // *atime, mtime, ctime, filesystem block size.
@@ -96,26 +101,26 @@ pub fn e2_p32(p &u8, v u32) {
 }
 
 @[export: 'e2_zero']
-pub fn e2_zero(p voidptr, n usize) {
+pub fn e2_zero(p voidptr, n uint) {
 	unsafe {
 		b := &u8(p)
-		for i := usize(0); i < n; i++ { b[i] = 0 }
+		for i := uint(0); i < n; i++ { b[i] = 0 }
 	}
 }
 
 @[export: 'e2_copy']
-pub fn e2_copy(d voidptr, s voidptr, n usize) {
+pub fn e2_copy(d voidptr, s voidptr, n uint) {
 	unsafe {
 		a := &u8(d)
 		b := &u8(s)
-		for i := usize(0); i < n; i++ { a[i] = b[i] }
+		for i := uint(0); i < n; i++ { a[i] = b[i] }
 	}
 }
 
 @[export: 'e2_disk']
-pub fn e2_disk(fs &E2_fs, p voidptr, off u64, n usize) i32 {
+pub fn e2_disk(fs &E2_fs, p voidptr, off u64, n uint) i32 {
 	unsafe {
-		if (usize(fs) == 0) || !fs.opened || (usize(fs.read_) == 0) || ((usize(p) == 0) && n) || off > fs.bytes || u64(n) > fs.bytes - off {
+		if (uint(fs) == 0) || !fs.opened || (uint(fs.read_) == 0) || ((uint(p) == 0) && n) || off > fs.bytes || u64(n) > fs.bytes - off {
 			return -22
 		}
 		return if fs.read_(voidptr(fs.cookie), voidptr(p), off, n) { (-5) } else { 0 }
@@ -123,9 +128,9 @@ pub fn e2_disk(fs &E2_fs, p voidptr, off u64, n usize) i32 {
 }
 
 @[export: 'e2_store']
-pub fn e2_store(fs &E2_fs, p voidptr, off u64, n usize) i32 {
+pub fn e2_store(fs &E2_fs, p voidptr, off u64, n uint) i32 {
 	unsafe {
-		if (usize(fs) == 0) || !fs.opened || !fs.writable || !fs.active || (usize(fs.write_) == 0) || ((usize(p) == 0) && n) || off > fs.bytes || u64(n) > fs.bytes - off {
+		if (uint(fs) == 0) || !fs.opened || !fs.writable || !fs.active || (uint(fs.write_) == 0) || ((uint(p) == 0) && n) || off > fs.bytes || u64(n) > fs.bytes - off {
 			return -30
 		}
 		if fs.write_(voidptr(fs.cookie), voidptr(p), off, n) {
@@ -153,7 +158,7 @@ pub fn e2_inode_get(fs &E2_fs, ino u32, out &E2_inode) i32 {
 		desc := [32]u8{}
 		raw := [128]u8{}
 
-		if (usize(fs) == 0) || !fs.opened || (usize(out) == 0) || !ino || ino > fs.inodes {
+		if (uint(fs) == 0) || !fs.opened || (uint(out) == 0) || !ino || ino > fs.inodes {
 			return -22
 		}
 		group := (ino - u32(1)) / fs.ipg
@@ -179,7 +184,8 @@ pub fn e2_inode_get(fs &E2_fs, ino u32, out &E2_inode) i32 {
 		if e2_disk(fs, voidptr(&raw[0]), u64(table) * u64(fs.block_size) + u64(slot) * u64(fs.inode_size), sizeof([128]u8)) {
 			return -5
 		}
-		v := E2_inode{}
+		v := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*v = E2_inode{}
 
 		v.mode = u32(e2_u16(&raw[0]))
 		v.links = u32(e2_u16(&raw[0] + 26))
@@ -214,7 +220,7 @@ pub fn e2_inode_get(fs &E2_fs, ino u32, out &E2_inode) i32 {
 		for i := u32(0); i < u32(15); i++ {
 			v.ptr[i] = e2_u32(&raw[0] + 40 + (i * u32(4)))
 		}
-		e2_copy(v.data, voidptr(&raw[0] + 40), usize(60))
+		e2_copy(v.data, voidptr(&raw[0] + 40), uint(60))
 		acl := e2_u32(&raw[0] + 104)
 		if acl && !e2_block_valid(fs, acl) {
 			return -22
@@ -224,79 +230,82 @@ pub fn e2_inode_get(fs &E2_fs, ino u32, out &E2_inode) i32 {
 		} else {
 			u32(0)
 		})
-		*out = v
+		*out = *v
 		return 0
 	}
+}
+
+struct BlockPath {
+mut:
+	root    int
+	depth   int
+	indices [3]u32
+}
+
+fn e2_block_path(fs &E2_fs, logical u64) BlockPath {
+	if logical < 12 { return BlockPath{root: int(logical)} }
+	per := u64(fs.block_size / 4)
+	mut relative := logical - 12
+	mut span := per
+	for depth in 1 .. 4 {
+		if relative < span {
+			mut path := BlockPath{root: 11 + depth, depth: depth}
+			for level in 0 .. depth {
+				span /= per
+				unsafe { path.indices[level] = u32(relative / span) }
+				relative %= span
+			}
+			return path
+		}
+		relative -= span
+		span *= per
+	}
+	return BlockPath{root: -1}
 }
 
 @[export: 'e2_map']
 pub fn e2_map(fs &E2_fs, in_ &E2_inode, logical u64, out &u32) i32 {
+	path := e2_block_path(fs, logical)
+	if path.root < 0 { return -22 }
 	unsafe {
-		if logical < u64(12) {
-			*out = in_.ptr[logical]
-			return if !(*out) || e2_block_valid(fs, (*out)) { 0 } else { (-22) }
+		mut block := in_.ptr[path.root]
+		raw := &u8(C.vinix_stack_alloc(4))
+		for level in 0 .. path.depth {
+			if block == 0 { break }
+			if !e2_block_valid(fs, block) { return -22 }
+			offset := u64(block) * u64(fs.block_size) + u64(path.indices[level]) * 4
+			rc := e2_disk(fs, raw, offset, 4)
+			if rc != 0 { return rc }
+			block = e2_u32(raw)
 		}
-		per := u64(fs.block_size / u32(4))
-		span := per
-
-		logical -= u64(12)
-		level := u32(1)
-		for level < u32(3) && logical >= span {
-			logical -= span
-			span *= per
-			level++
-		}
-		if logical >= span {
-			return -22
-		}
-		block := in_.ptr[u32(11) + level]
-		for ; level; level-- {
-			if !block {
-				*out = u32(0)
-				return 0
-			}
-			if !e2_block_valid(fs, block) {
-				return -22
-			}
-			span /= per
-			index := logical / span
-			logical %= span
-			raw := [4]u8{}
-			if e2_disk(fs, voidptr(&raw[0]), u64(block) * u64(fs.block_size) + index * u64(4), usize(4)) {
-				return -5
-			}
-			block = e2_u32(&raw[0])
-		}
-		if block && !e2_block_valid(fs, block) {
-			return -22
-		}
+		if block != 0 && !e2_block_valid(fs, block) { return -22 }
 		*out = block
-		return 0
 	}
+	return 0
 }
 
 @[export: 'e2_read_inode']
-pub fn e2_read_inode(fs &E2_fs, in_ &E2_inode, buffer voidptr, offset u64, count usize) i64 {
+pub fn e2_read_inode(fs &E2_fs, in_ &E2_inode, buffer voidptr, offset u64, count uint) i64 {
 	unsafe {
-		if ((usize(buffer) == 0) && count) || offset > in_.size {
+		if ((uint(buffer) == 0) && count) || offset > in_.size {
 			return i64((-22))
 		}
 		if u64(count) > in_.size - offset {
-			count = usize((in_.size - offset))
+			count = uint((in_.size - offset))
 		}
-		if count > usize(1048576) {
-			count = usize(1048576)
+		if count > uint(1048576) {
+			count = uint(1048576)
 		}
 		p := &u8(buffer)
 		if in_.fast_link {
 			e2_copy(voidptr(p), voidptr(&in_.data[0] + offset), count)
 			return i64(count)
 		}
-		done := usize(0)
+		done := uint(0)
 		for done < count {
 			pos := offset + u64(done)
 			within := u32((pos % u64(fs.block_size)))
-			n := usize(fs.block_size - within)
+			n := uint(fs.block_size - within)
 			if n > count - done {
 				n = count - done
 			}
@@ -317,16 +326,16 @@ pub fn e2_read_inode(fs &E2_fs, in_ &E2_inode, buffer voidptr, offset u64, count
 }
 
 @[export: 'vinix_ext2_context_size']
-pub fn vinix_ext2_context_size() usize {
+pub fn vinix_ext2_context_size() uint {
 	unsafe {
-		return usize(sizeof(E2_fs))
+		return uint(sizeof(E2_fs))
 	}
 }
 
 @[export: 'e2_open']
-pub fn e2_open(context voidptr, size usize, read Vinix_ext2_reader, write Vinix_ext2_writer, cookie voidptr, bytes u64) i32 {
+pub fn e2_open(context voidptr, size uint, read Vinix_ext2_reader, write Vinix_ext2_writer, cookie voidptr, bytes u64) i32 {
 	unsafe {
-		if (usize(context) == 0) || size < sizeof(E2_fs) || (usize(read) == 0) || bytes < u64(4096) {
+		if (uint(context) == 0) || size < sizeof(E2_fs) || (uint(read) == 0) || bytes < u64(4096) {
 			return -22
 		}
 		e2_zero(voidptr(context), sizeof(E2_fs))
@@ -346,7 +355,7 @@ pub fn e2_open(context voidptr, size usize, read Vinix_ext2_reader, write Vinix_
 		// Classic ext2 only: ext_attr, resize_inode, dir_index, FILETYPE,
 		//     *sparse_super and large_file. No journal/recovery, extents or checksums.
 
-		if (compat & ~56) || (incompat & ~2) || (rocompat & ~3) || (!(usize(write) == 0) && ((compat & ~8) || !(incompat & 2))) {
+		if (compat & ~56) || (incompat & ~2) || (rocompat & ~3) || (!(uint(write) == 0) && ((compat & ~8) || !(incompat & 2))) {
 			return -95
 		}
 		fs := E2_fs{}
@@ -363,7 +372,7 @@ pub fn e2_open(context voidptr, size usize, read Vinix_ext2_reader, write Vinix_
 		//     *sometimes leave s_first_ino zero. Never accept that ambiguity for a
 		//     *writable mount, but retain the established read-only compatibility.
 
-		if (usize(write) == 0) && !fs.first_inode {
+		if (uint(write) == 0) && !fs.first_inode {
 			fs.first_inode = u32(11)
 		}
 		if (fs.first != (if shift { 0 } else { 1 })) || (fs.blocks <= fs.first + u32(2)) || (fs.inodes < u32(2)) || (!fs.bpg) || (fs.bpg > fs.block_size * u32(8)) || (!fs.ipg) || (fs.ipg > fs.block_size * u32(8)) || (fs.inode_size < u32(128)) || (fs.inode_size > fs.block_size) || (fs.inode_size & (fs.inode_size - u32(1))) || (e2_u32(&sb[0] + 36) != fs.bpg) || (fs.first_inode < u32(11)) || (fs.first_inode > fs.inodes) || (u64(fs.blocks) * u64(fs.block_size) > bytes) {
@@ -381,8 +390,9 @@ pub fn e2_open(context voidptr, size usize, read Vinix_ext2_reader, write Vinix_
 		fs.writable = u32(write != (voidptr(0)))
 		fs.filetype = incompat & u32(2)
 		fs.largefile = rocompat & u32(2)
-		root := E2_inode{}
-		rc := e2_inode_get(&fs, u32(2), &root)
+		root := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*root = E2_inode{}
+		rc := e2_inode_get(&fs, u32(2), root)
 		if rc || (root.mode & 61440) != 16384 || !root.size {
 			return if rc { rc } else { (-22) }
 		}
@@ -392,16 +402,16 @@ pub fn e2_open(context voidptr, size usize, read Vinix_ext2_reader, write Vinix_
 }
 
 @[export: 'vinix_ext2_open']
-pub fn vinix_ext2_open(context voidptr, size usize, read Vinix_ext2_reader, cookie voidptr, bytes u64) i32 {
+pub fn vinix_ext2_open(context voidptr, size uint, read Vinix_ext2_reader, cookie voidptr, bytes u64) i32 {
 	unsafe {
 		return e2_open(voidptr(context), size, read, (voidptr(0)), voidptr(cookie), bytes)
 	}
 }
 
 @[export: 'vinix_ext2_open_rw']
-pub fn vinix_ext2_open_rw(context voidptr, size usize, read Vinix_ext2_reader, write Vinix_ext2_writer, cookie voidptr, bytes u64) i32 {
+pub fn vinix_ext2_open_rw(context voidptr, size uint, read Vinix_ext2_reader, write Vinix_ext2_writer, cookie voidptr, bytes u64) i32 {
 	unsafe {
-		if usize(write) == 0 {
+		if uint(write) == 0 {
 			return -22
 		}
 		return e2_open(voidptr(context), size, read, write, voidptr(cookie), bytes)
@@ -412,7 +422,7 @@ pub fn vinix_ext2_open_rw(context voidptr, size usize, read Vinix_ext2_reader, w
 pub fn vinix_ext2_begin_write(context voidptr) i32 {
 	unsafe {
 		fs := &E2_fs(context)
-		if (usize(fs) == 0) || !fs.opened || !fs.writable || fs.active {
+		if (uint(fs) == 0) || !fs.opened || !fs.writable || fs.active {
 			return -22
 		}
 		state := [2]u8{}
@@ -430,7 +440,7 @@ pub fn vinix_ext2_begin_write(context voidptr) i32 {
 pub fn vinix_ext2_close_clean(context voidptr) i32 {
 	unsafe {
 		fs := &E2_fs(context)
-		if (usize(fs) == 0) || !fs.opened || !fs.writable {
+		if (uint(fs) == 0) || !fs.opened || !fs.writable {
 			return -22
 		}
 		if fs.failed {
@@ -452,12 +462,13 @@ pub fn vinix_ext2_close_clean(context voidptr) i32 {
 @[export: 'vinix_ext2_stat']
 pub fn vinix_ext2_stat(context voidptr, ino u32, fields &u64) i32 {
 	unsafe {
-		if usize(fields) == 0 {
+		if uint(fields) == 0 {
 			return -22
 		}
 		fs := &E2_fs(context)
-		in_ := E2_inode{}
-		rc := e2_inode_get(fs, ino, &in_)
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		rc := e2_inode_get(fs, ino, in_)
 		if rc {
 			return rc
 		}
@@ -476,27 +487,59 @@ pub fn vinix_ext2_stat(context voidptr, ino u32, fields &u64) i32 {
 }
 
 @[export: 'vinix_ext2_read']
-pub fn vinix_ext2_read(context voidptr, ino u32, buffer voidptr, offset u64, n usize) i64 {
+pub fn vinix_ext2_read(context voidptr, ino u32, buffer voidptr, offset u64, n uint) i64 {
 	unsafe {
-		in_ := E2_inode{}
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
 		fs := &E2_fs(context)
-		rc := e2_inode_get(fs, ino, &in_)
+		rc := e2_inode_get(fs, ino, in_)
 		if rc {
 			return i64(rc)
 		}
-		return e2_read_inode(fs, &in_, voidptr(buffer), offset, n)
+		return e2_read_inode(fs, in_, voidptr(buffer), offset, n)
 	}
 }
 
-@[export: 'vinix_ext2_next']
-pub fn vinix_ext2_next(context voidptr, directory u32, offset &u64, inode &u32, name &char, capacity usize) i32 {
+struct DirRecord {
+	size   u32
+	length u32
+	inode  u32
+}
+
+fn e2_dir_record(fs &E2_fs, header &u8, remaining u32) DirRecord {
+	if remaining < 8 { return DirRecord{} }
 	unsafe {
-		if (usize(offset) == 0) || (usize(inode) == 0) || (usize(name) == 0) || capacity < usize(256) {
+		size := u32(e2_u16(header + 4))
+		length := if fs.filetype != 0 { u32(header[6]) } else { u32(e2_u16(header + 6)) }
+		inode := e2_u32(header)
+		if size < 8 || size & 3 != 0 || size > remaining || length > 255
+			|| length > size - 8 || inode > fs.inodes
+			|| (inode != 0 && (length == 0 || (fs.filetype != 0 && header[7] > 7))) {
+			return DirRecord{}
+		}
+		return DirRecord{size: size, length: length, inode: inode}
+	}
+}
+
+fn e2_valid_dir_name(name &char, length u32) bool {
+	unsafe {
+		for index in 0 .. length {
+			if name[index] == 0 || name[index] == i8(`/`) { return false }
+		}
+	}
+	return true
+}
+
+@[export: 'vinix_ext2_next']
+pub fn vinix_ext2_next(context voidptr, directory u32, offset &u64, inode &u32, name &char, capacity uint) i32 {
+	unsafe {
+		if (uint(offset) == 0) || (uint(inode) == 0) || (uint(name) == 0) || capacity < uint(256) {
 			return -22
 		}
 		fs := &E2_fs(context)
-		in_ := E2_inode{}
-		rc := e2_inode_get(fs, directory, &in_)
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		rc := e2_inode_get(fs, directory, in_)
 		if rc {
 			return rc
 		}
@@ -509,34 +552,22 @@ pub fn vinix_ext2_next(context voidptr, directory u32, offset &u64, inode &u32, 
 		pos := (*offset)
 		for pos < in_.size {
 			h := [8]u8{}
-			if e2_read_inode(fs, &in_, voidptr(&h[0]), pos, usize(8)) != i64(8) {
+			if e2_read_inode(fs, in_, voidptr(&h[0]), pos, uint(8)) != i64(8) {
 				return -5
 			}
-			rec := u32(e2_u16(&h[0] + 4))
-			len := u32(if fs.filetype { i32(h[6]) } else { i32(e2_u16(&h[0] + 6)) })
-
-			ino := e2_u32(&h[0])
-			if rec < u32(8) || (rec & u32(3)) || u64(rec) > u64(fs.block_size) - pos % u64(fs.block_size) || u64(rec) > in_.size - pos || len > u32(255) || len > rec - u32(8) || ino > fs.inodes {
-				return -22
-			}
-			if !ino {
-				pos += u64(rec)
+			rec := e2_dir_record(fs, &h[0], fs.block_size - u32(pos % fs.block_size))
+			if rec.size == 0 { return -22 }
+			if rec.inode == 0 {
+				pos += rec.size
 				continue
 			}
-			if !len || (fs.filetype && i32(h[7]) > 7) {
-				return -22
-			}
-			if e2_read_inode(fs, &in_, voidptr(name), pos + u64(8), usize(len)) != i64(len) {
+			if e2_read_inode(fs, in_, voidptr(name), pos + 8, rec.length) != i64(rec.length) {
 				return -5
 			}
-			for i := u32(0); i < len; i++ {
-				if !name[i] || i32(name[i]) == i8(`/`) {
-					return -22
-				}
-			}
-			name[len] = i8(0)
-			*inode = ino
-			*offset = pos + u64(rec)
+			if !e2_valid_dir_name(name, rec.length) { return -22 }
+			name[rec.length] = 0
+			*inode = rec.inode
+			*offset = pos + rec.size
 			return 1
 		}
 		*offset = pos
@@ -544,10 +575,7 @@ pub fn vinix_ext2_next(context voidptr, directory u32, offset &u64, inode &u32, 
 	}
 }
 
-// Writable classic-ext2 support.  The routines below intentionally keep the
-// *mutation surface small: regular files use direct and singly-indirect blocks,
-// *directory entries are linear, and all allocation bitmaps remain one block.
-// *Those limits are validated before changing media.
+// Writable classic ext2 uses linear directories and one-block allocation bitmaps.
 
 @[export: 'e2_bgdt']
 pub fn e2_bgdt(fs &E2_fs) u64 {
@@ -562,7 +590,7 @@ pub fn e2_desc_get(fs &E2_fs, group u32, raw &u8) i32 {
 		if group >= fs.groups {
 			return -22
 		}
-		return e2_disk(fs, voidptr(raw), e2_bgdt(fs) + u64(group) * u64(32), usize(32))
+		return e2_disk(fs, voidptr(raw), e2_bgdt(fs) + u64(group) * u64(32), uint(32))
 	}
 }
 
@@ -572,14 +600,14 @@ pub fn e2_desc_put(fs &E2_fs, group u32, raw &u8) i32 {
 		if group >= fs.groups {
 			return -22
 		}
-		return e2_store(fs, voidptr(raw), e2_bgdt(fs) + u64(group) * u64(32), usize(32))
+		return e2_store(fs, voidptr(raw), e2_bgdt(fs) + u64(group) * u64(32), uint(32))
 	}
 }
 
 @[export: 'e2_inode_offset']
 pub fn e2_inode_offset(fs &E2_fs, ino u32, off &u64) i32 {
 	unsafe {
-		if !ino || ino > fs.inodes || (usize(off) == 0) {
+		if !ino || ino > fs.inodes || (uint(off) == 0) {
 			return -22
 		}
 		group := (ino - u32(1)) / fs.ipg
@@ -641,11 +669,47 @@ pub fn e2_inode_put(fs &E2_fs, ino u32, in_ &E2_inode) i32 {
 	}
 }
 
+// Set an inode's permission bits, owner and times; its type stays. Nothing is written
+// if the inode already has them.
+@[export: 'vinix_ext2_set_attributes']
+pub fn vinix_ext2_set_attributes(context voidptr, ino u32, mode u32, uid u32, gid u32, atime u32, mtime u32, ctime u32) i32 {
+	unsafe {
+		fs := &E2_fs(context)
+		if (uint(fs) == 0) || !fs.active {
+			return -30
+		}
+		if mode & ~u32(4095) {
+			return -22
+		}
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		rc := e2_inode_get(fs, ino, in_)
+		if rc {
+			return rc
+		}
+		if in_.flags & (16 | 32) {
+			return -95
+		}
+		wanted := (in_.mode & 61440) | mode
+		if in_.mode == wanted && in_.uid == uid && in_.gid == gid && in_.times[0] == atime
+			&& in_.times[1] == mtime && in_.times[2] == ctime {
+			return 0
+		}
+		in_.mode = wanted
+		in_.uid = uid
+		in_.gid = gid
+		in_.times[0] = atime
+		in_.times[1] = mtime
+		in_.times[2] = ctime
+		return e2_inode_put(fs, ino, in_)
+	}
+}
+
 @[export: 'e2_super_count']
 pub fn e2_super_count(fs &E2_fs, offset u32, delta i32) i32 {
 	unsafe {
 		raw := [4]u8{}
-		rc := e2_disk(fs, voidptr(&raw[0]), u64(u32(1024) + offset), usize(4))
+		rc := e2_disk(fs, voidptr(&raw[0]), u64(u32(1024) + offset), uint(4))
 		if rc {
 			return rc
 		}
@@ -655,14 +719,20 @@ pub fn e2_super_count(fs &E2_fs, offset u32, delta i32) i32 {
 		}
 		value = if delta < 0 { value - u32(-delta) } else { value + u32(delta) }
 		e2_p32(&raw[0], value)
-		return e2_store(fs, voidptr(&raw[0]), u64(u32(1024) + offset), usize(4))
+		return e2_store(fs, voidptr(&raw[0]), u64(u32(1024) + offset), uint(4))
 	}
 }
 
 @[export: 'e2_block_allocate']
 pub fn e2_block_allocate(fs &E2_fs, out &u32) i32 {
+	return e2_allocate_block(fs, unsafe { nil }, out)
+}
+
+// Initialize the block before any inode or table can point to it. A complete
+// data block or indirect table can be written here in place of a zero fill.
+fn e2_allocate_block(fs &E2_fs, contents voidptr, out &u32) i32 {
 	unsafe {
-		if usize(out) == 0 {
+		if uint(out) == 0 {
 			return -22
 		}
 		for group := u32(0); group < fs.groups; group++ {
@@ -687,7 +757,7 @@ pub fn e2_block_allocate(fs &E2_fs, out &u32) i32 {
 			if !e2_block_valid(fs, map_) || group_first >= group_end {
 				return -22
 			}
-			rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+			rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 			if rc {
 				return rc
 			}
@@ -706,7 +776,7 @@ pub fn e2_block_allocate(fs &E2_fs, out &u32) i32 {
 				// corrupt bitmap tried to allocate metadata
 
 				bitmap[bit >> 3] |= i32(u8((1 << (bit & u32(7)))))
-				rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+				rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 				if rc {
 					return rc
 				}
@@ -719,8 +789,12 @@ pub fn e2_block_allocate(fs &E2_fs, out &u32) i32 {
 				if rc {
 					return rc
 				}
-				e2_zero(voidptr(&bitmap[0]), usize(fs.block_size))
-				rc = e2_store(fs, voidptr(&bitmap[0]), u64(block) * u64(fs.block_size), usize(fs.block_size))
+				mut data := contents
+				if data == nil {
+					e2_zero(voidptr(&bitmap[0]), uint(fs.block_size))
+					data = voidptr(&bitmap[0])
+				}
+				rc = e2_store(fs, data, u64(block) * u64(fs.block_size), uint(fs.block_size))
 				if rc {
 					return rc
 				}
@@ -755,7 +829,7 @@ pub fn e2_block_free(fs &E2_fs, block u32) i32 {
 		if !e2_block_valid(fs, map_) || bit >= fs.block_size * u32(8) {
 			return -22
 		}
-		rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+		rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 		if rc {
 			return rc
 		}
@@ -763,7 +837,7 @@ pub fn e2_block_free(fs &E2_fs, block u32) i32 {
 			return -22
 		}
 		bitmap[bit >> 3] &= i32(u8(~(1 << (bit & u32(7)))))
-		rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+		rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 		if rc {
 			return rc
 		}
@@ -783,7 +857,7 @@ pub fn e2_block_free(fs &E2_fs, block u32) i32 {
 @[export: 'e2_inode_allocate']
 pub fn e2_inode_allocate(fs &E2_fs, out &u32) i32 {
 	unsafe {
-		if usize(out) == 0 {
+		if uint(out) == 0 {
 			return -22
 		}
 		for group := u32(0); group < fs.groups; group++ {
@@ -802,7 +876,7 @@ pub fn e2_inode_allocate(fs &E2_fs, out &u32) i32 {
 			if !e2_block_valid(fs, map_) {
 				return -22
 			}
-			rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+			rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 			if rc {
 				return rc
 			}
@@ -816,7 +890,7 @@ pub fn e2_inode_allocate(fs &E2_fs, out &u32) i32 {
 					continue
 				}
 				bitmap[bit >> 3] |= i32(u8((1 << (bit & u32(7)))))
-				rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+				rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 				if rc {
 					return rc
 				}
@@ -834,8 +908,8 @@ pub fn e2_inode_allocate(fs &E2_fs, out &u32) i32 {
 				if rc {
 					return rc
 				}
-				e2_zero(voidptr(&bitmap[0]), usize(fs.inode_size))
-				rc = e2_store(fs, voidptr(&bitmap[0]), off, usize(fs.inode_size))
+				e2_zero(voidptr(&bitmap[0]), uint(fs.inode_size))
+				rc = e2_store(fs, voidptr(&bitmap[0]), off, uint(fs.inode_size))
 				if rc {
 					return rc
 				}
@@ -868,7 +942,7 @@ pub fn e2_inode_free(fs &E2_fs, ino u32) i32 {
 		if !e2_block_valid(fs, map_) {
 			return -22
 		}
-		rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+		rc = e2_disk(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 		if rc {
 			return rc
 		}
@@ -876,7 +950,7 @@ pub fn e2_inode_free(fs &E2_fs, ino u32) i32 {
 			return -22
 		}
 		bitmap[bit >> 3] &= i32(u8(~(1 << (bit & u32(7)))))
-		rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), usize(fs.block_size))
+		rc = e2_store(fs, voidptr(&bitmap[0]), u64(map_) * u64(fs.block_size), uint(fs.block_size))
 		if rc {
 			return rc
 		}
@@ -895,126 +969,196 @@ pub fn e2_inode_free(fs &E2_fs, ino u32) i32 {
 
 @[export: 'e2_write_limit']
 pub fn e2_write_limit(fs &E2_fs) u64 {
+	per := u64(fs.block_size / 4)
+	tree_limit := (12 + per + per * per + per * per * per) * u64(fs.block_size)
+	return if fs.largefile == 0 && tree_limit > 0x7fffffff { u64(0x7fffffff) } else { tree_limit }
+}
+
+// Construct the missing suffix from the data block back to the existing
+// parent. While detached, all blocks can be returned on ENOSPC.
+fn e2_attach_branch(fs &E2_fs, in_ &E2_inode, path BlockPath, level int, parent u64,
+	contents voidptr, out &u32) i32 {
+	allocated := u32(path.depth - level + 1)
+	sectors := allocated * (fs.block_size / 512)
+	if in_.sectors > u32(0xffffffff) - sectors { return -27 }
 	unsafe {
-		return u64((12 + fs.block_size / 4)) * u64(fs.block_size)
+		mut blocks := [4]u32{}
+		data := &u32(C.vinix_stack_alloc(sizeof(u32)))
+		mut rc := e2_allocate_block(fs, contents, data)
+		if rc != 0 { return rc }
+		blocks[0] = *data
+		mut child := *data
+		table := &u8(C.vinix_stack_alloc(fs.block_size))
+		for index := 1; index < int(allocated); index++ {
+			e2_zero(table, fs.block_size)
+			e2_p32(table + path.indices[path.depth - index] * 4, child)
+			rc = e2_allocate_block(fs, table, data)
+			if rc != 0 {
+				if rc != -5 {
+					for previous in 0 .. index {
+						cleanup := e2_block_free(fs, blocks[previous])
+						if cleanup != 0 { return cleanup }
+					}
+				}
+				return rc
+			}
+			child = *data
+			blocks[index] = child
+		}
+		if parent == 0 {
+			in_.ptr[path.root] = child
+		} else {
+			e2_p32(table, child)
+			rc = e2_store(fs, table, parent, 4)
+			if rc != 0 { return rc }
+		}
+		in_.sectors += sectors
+		*out = blocks[0]
+		return if contents == nil { 0 } else { 1 }
 	}
 }
 
-@[export: 'e2_map_write']
-pub fn e2_map_write(fs &E2_fs, in_ &E2_inode, logical u64, allocate i32, out &u32) i32 {
+// A positive result means the new data block already contains the supplied
+// full block. Existing blocks and new partial blocks are written by the caller.
+fn e2_map_write(fs &E2_fs, in_ &E2_inode, logical u64, contents voidptr, out &u32) i32 {
+	path := e2_block_path(fs, logical)
+	if path.root < 0 { return -27 }
 	unsafe {
-		if usize(out) == 0 {
-			return -22
-		}
-		if logical < u64(12) {
-			if !in_.ptr[logical] && allocate {
-				rc := e2_block_allocate(fs, &in_.ptr[0] + logical)
-				if rc {
-					return rc
-				}
-				in_.sectors += fs.block_size / u32(512)
+		mut parent := u64(0)
+		mut block := in_.ptr[path.root]
+		raw := &u8(C.vinix_stack_alloc(4))
+		for level in 0 .. path.depth + 1 {
+			if block == 0 {
+				return e2_attach_branch(fs, in_, path, level, parent, contents, out)
 			}
-			*out = in_.ptr[logical]
-			return 0
-		}
-		logical -= u64(12)
-		per := fs.block_size / u32(4)
-		if logical >= u64(per) {
-			return -27
-		}
-		if !in_.ptr[12] {
-			if !allocate {
-				*out = u32(0)
-				return 0
-			}
-			rc := e2_block_allocate(fs, &in_.ptr[0] + 12)
-			if rc {
-				return rc
-			}
-			in_.sectors += fs.block_size / u32(512)
-		}
-		raw := [4]u8{}
-		off := u64(in_.ptr[12]) * u64(fs.block_size) + logical * u64(4)
-		rc := e2_disk(fs, voidptr(&raw[0]), off, usize(4))
-		if rc {
-			return rc
-		}
-		block := e2_u32(&raw[0])
-		if block && !e2_block_valid(fs, block) {
-			return -22
-		}
-		if !block && allocate {
-			rc = e2_block_allocate(fs, &block)
-			if rc {
-				return rc
-			}
-			e2_p32(&raw[0], block)
-			rc = e2_store(fs, voidptr(&raw[0]), off, usize(4))
-			if rc {
-				return rc
-			}
-			in_.sectors += fs.block_size / u32(512)
+			if !e2_block_valid(fs, block) { return -22 }
+			if level == path.depth { break }
+			parent = u64(block) * u64(fs.block_size) + u64(path.indices[level]) * 4
+			rc := e2_disk(fs, raw, parent, 4)
+			if rc != 0 { return rc }
+			block = e2_u32(raw)
 		}
 		*out = block
-		return 0
+	}
+	return 0
+}
+
+// Zero the exposed part of an existing EOF block. The remainder of an
+// unwritten gap consists of holes, so a sparse seek takes constant time.
+fn e2_zero_tail(fs &E2_fs, in_ &E2_inode, start u64, end u64) i32 {
+	within := start % u64(fs.block_size)
+	if within == 0 || end <= start { return 0 }
+	unsafe {
+		block := &u32(C.vinix_stack_alloc(sizeof(u32)))
+		rc := e2_map(fs, in_, start / u64(fs.block_size), block)
+		if rc != 0 || *block == 0 { return rc }
+		remaining := u64(fs.block_size) - within
+		length := if end - start < remaining { end - start } else { remaining }
+		zero := C.vinix_stack_alloc(length)
+		e2_zero(zero, uint(length))
+		return e2_store(fs, zero, u64(*block) * u64(fs.block_size) + within, uint(length))
 	}
 }
 
-@[export: 'e2_zero_tail']
-pub fn e2_zero_tail(fs &E2_fs, in_ &E2_inode, size u64) i32 {
-	unsafe {
-		if !size || !(size % u64(fs.block_size)) {
-			return 0
-		}
-		block := u32(0)
-		rc := e2_map(fs, in_, size / u64(fs.block_size), &block)
-		if rc || !block {
-			return rc
-		}
-		zero := [256]u8{}
-		e2_zero(voidptr(&zero[0]), sizeof([256]u8))
-		pos := u32((size % u64(fs.block_size)))
-		for pos < fs.block_size {
-			n := usize(fs.block_size - pos)
-			if n > sizeof([256]u8) {
-				n = sizeof([256]u8)
-			}
-			rc = e2_store(fs, voidptr(&zero[0]), u64(block) * u64(fs.block_size) + u64(pos), n)
-			if rc {
-				return rc
-			}
-			pos += u32(n)
-		}
-		return 0
-	}
+fn e2_release_block(fs &E2_fs, in_ &E2_inode, block u32) i32 {
+	sectors := fs.block_size / 512
+	if in_.sectors < sectors { return -22 }
+	rc := e2_block_free(fs, block)
+	if rc == 0 { unsafe { in_.sectors -= sectors } }
+	return rc
 }
 
-@[export: 'e2_zero_range']
-pub fn e2_zero_range(fs &E2_fs, in_ &E2_inode, start u64, end u64) i32 {
+// For a detached subtree, free all entries without writing its tables again.
+// In a retained table, clear each removed pointer before returning its blocks.
+fn e2_prune_table(fs &E2_fs, in_ &E2_inode, block u32, span u64, kept u64) i32 {
+	if !e2_block_valid(fs, block) { return -22 }
+	per := u64(fs.block_size / 4)
+	child_span := span / per
+	base := u64(block) * u64(fs.block_size)
 	unsafe {
-		zero := [4096]u8{}
-		e2_zero(voidptr(&zero[0]), usize(fs.block_size))
-		for start < end {
-			within := u32((start % u64(fs.block_size)))
-			block := u32(0)
-
-			n := usize(fs.block_size - within)
-			if u64(n) > end - start {
-				n = usize((end - start))
+		table := &u8(C.vinix_stack_alloc(fs.block_size))
+		rc := e2_disk(fs, table, base, fs.block_size)
+		if rc != 0 { return rc }
+		zero := &u8(C.vinix_stack_alloc(4))
+		e2_p32(zero, 0)
+		mut empty := true
+		for index := u64(0); index < per; index++ {
+			child := e2_u32(table + index * 4)
+			if child == 0 { continue }
+			if !e2_block_valid(fs, child) { return -22 }
+			first := index * child_span
+			if first + child_span <= kept {
+				empty = false
+				continue
 			}
-			rc := e2_map(fs, in_, start / u64(fs.block_size), &block)
-			if rc {
-				return rc
+			child_kept := if kept > first { kept - first } else { u64(0) }
+			mut remove_child := child_kept == 0
+			if child_span > 1 && !remove_child {
+				rc = e2_prune_table(fs, in_, child, child_span, child_kept)
+				if rc < 0 { return rc }
+				remove_child = rc == 1
 			}
-			if block {
-				rc = e2_store(fs, voidptr(&zero[0]), u64(block) * u64(fs.block_size) + u64(within), n)
-				if rc {
-					return rc
+			if remove_child {
+				if kept != 0 {
+					rc = e2_store(fs, zero, base + index * 4, 4)
+					if rc != 0 { return rc }
 				}
+				if child_span > 1 && child_kept == 0 {
+					rc = e2_prune_table(fs, in_, child, child_span, 0)
+					if rc < 0 { return rc }
+				}
+				rc = e2_release_block(fs, in_, child)
+				if rc != 0 { return rc }
+			} else {
+				empty = false
 			}
-			start += u64(n)
 		}
-		return 0
+		return if empty { 1 } else { 0 }
+	}
+}
+
+fn e2_shrink(fs &E2_fs, ino u32, in_ &E2_inode, size u64) i32 {
+	mut rc := e2_zero_tail(fs, in_, size, in_.size)
+	if rc != 0 { return rc }
+	kept := (size + u64(fs.block_size) - 1) / u64(fs.block_size)
+	per := u64(fs.block_size / 4)
+	unsafe {
+		mut removed := [15]u32{}
+		first_indirect := [u64(12), 12 + per, 12 + per + per * per]!
+		spans := [per, per * per, per * per * per]!
+		for root in 0 .. 15 {
+			first := if root < 12 { u64(root) } else { first_indirect[root - 12] }
+			if first >= kept {
+				removed[root] = in_.ptr[root]
+				in_.ptr[root] = 0
+			}
+		}
+		in_.size = size
+		rc = e2_inode_put(fs, ino, in_)
+		if rc != 0 { return rc }
+		for root in 0 .. 15 {
+			mut block := removed[root]
+			if root >= 12 {
+				span := spans[root - 12]
+				first := first_indirect[root - 12]
+				if block != 0 {
+					rc = e2_prune_table(fs, in_, block, span, 0)
+				} else if in_.ptr[root] != 0 && kept < first + span {
+					rc = e2_prune_table(fs, in_, in_.ptr[root], span, kept - first)
+					if rc == 1 {
+						block = in_.ptr[root]
+						in_.ptr[root] = 0
+						rc = e2_inode_put(fs, ino, in_)
+					}
+				}
+				if rc < 0 { return rc }
+			}
+			if block != 0 {
+				rc = e2_release_block(fs, in_, block)
+				if rc != 0 { return rc }
+			}
+		}
+		return e2_inode_put(fs, ino, in_)
 	}
 }
 
@@ -1022,98 +1166,36 @@ pub fn e2_zero_range(fs &E2_fs, in_ &E2_inode, start u64, end u64) i32 {
 pub fn vinix_ext2_truncate(context voidptr, ino u32, size u64) i32 {
 	unsafe {
 		fs := &E2_fs(context)
-		in_ := E2_inode{}
-		if (usize(fs) == 0) || !fs.active {
-			return -30
-		}
-		if size > e2_write_limit(fs) {
-			return -27
-		}
-		rc := e2_inode_get(fs, ino, &in_)
-		if rc {
-			return rc
-		}
-		if (in_.mode & 61440) != 32768 || (in_.flags & (16 | 32)) {
-			return -95
-		}
-		if in_.size > e2_write_limit(fs) {
-			return -27
-		}
-		if size < in_.size {
-			rc = e2_zero_tail(fs, &in_, size)
-			if rc {
-				return rc
-			}
-			first_free := (size + u64(fs.block_size) - u64(1)) / u64(fs.block_size)
-			old_blocks := (in_.size + u64(fs.block_size) - u64(1)) / u64(fs.block_size)
-			per := fs.block_size / u32(4)
-			for logical := first_free; logical < old_blocks; logical++ {
-				block := u32(0)
-				rc = e2_map_write(fs, &in_, logical, 0, &block)
-				if rc {
-					return rc
-				}
-				if !block {
-					continue
-				}
-				rc = e2_block_free(fs, block)
-				if rc {
-					return rc
-				}
-				if in_.sectors < fs.block_size / u32(512) {
-					return -22
-				}
-				in_.sectors -= fs.block_size / u32(512)
-				if logical < u64(12) {
-					in_.ptr[logical] = u32(0)
-				} else {
-					zero := [4]u8{}
-					rc = e2_store(fs, voidptr(&zero[0]), u64(in_.ptr[12]) * u64(fs.block_size) + (logical - u64(12)) * u64(4), usize(4))
-					if rc {
-						return rc
-					}
-				}
-			}
-			if in_.ptr[12] {
-				pointers := [4096]u8{}
-				rc = e2_disk(fs, voidptr(&pointers[0]), u64(in_.ptr[12]) * u64(fs.block_size), usize(fs.block_size))
-				if rc {
-					return rc
-				}
-				used := u32(0)
-				for i := u32(0); i < per; i++ {
-					used |= e2_u32(&pointers[0] + (i * u32(4)))
-				}
-				if !used {
-					rc = e2_block_free(fs, in_.ptr[12])
-					if rc {
-						return rc
-					}
-					in_.ptr[12] = u32(0)
-					if in_.sectors < fs.block_size / u32(512) {
-						return -22
-					}
-					in_.sectors -= fs.block_size / u32(512)
-				}
-			}
-		}
+		if fs == nil || !fs.active { return -30 }
+		if size > e2_write_limit(fs) { return -27 }
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		mut rc := e2_inode_get(fs, ino, in_)
+		if rc != 0 { return rc }
+		if in_.mode & 61440 != 32768 || in_.flags & (16 | 32) != 0 { return -95 }
+		if size < in_.size { return e2_shrink(fs, ino, in_, size) }
+		if size == in_.size { return 0 }
+		rc = e2_zero_tail(fs, in_, in_.size, size)
+		if rc != 0 { return rc }
 		in_.size = size
-		return e2_inode_put(fs, ino, &in_)
+		return e2_inode_put(fs, ino, in_)
 	}
 }
 
 @[export: 'vinix_ext2_write']
-pub fn vinix_ext2_write(context voidptr, ino u32, buffer voidptr, offset u64, count usize) i64 {
+pub fn vinix_ext2_write(context voidptr, ino u32, buffer voidptr, offset u64, count uint) i64 {
 	unsafe {
 		fs := &E2_fs(context)
-		in_ := E2_inode{}
-		if (usize(fs) == 0) || !fs.active || ((usize(buffer) == 0) && count) {
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		if (uint(fs) == 0) || !fs.active || ((uint(buffer) == 0) && count) {
 			return i64((-30))
 		}
-		if offset > e2_write_limit(fs) || u64(count) > e2_write_limit(fs) - offset {
-			return i64((-27))
-		}
-		rc := e2_inode_get(fs, ino, &in_)
+		if count == 0 { return 0 }
+		limit := e2_write_limit(fs)
+		if offset >= limit { return -27 }
+		if u64(count) > limit - offset { count = uint(limit - offset) }
+		rc := e2_inode_get(fs, ino, in_)
 		if rc {
 			return i64(rc)
 		}
@@ -1124,53 +1206,58 @@ pub fn vinix_ext2_write(context voidptr, ino u32, buffer voidptr, offset u64, co
 			return i64((-95))
 		}
 		if offset > in_.size {
-			rc = e2_zero_range(fs, &in_, in_.size, offset)
+			rc = e2_zero_tail(fs, in_, in_.size, offset)
 			if rc {
 				return i64(rc)
 			}
 		}
 		p := &u8(buffer)
-		done := usize(0)
+		done := uint(0)
+		original_sectors := in_.sectors
+		block := &u32(C.vinix_stack_alloc(sizeof(u32)))
 		for done < count {
 			pos := offset + u64(done)
 			within := u32((pos % u64(fs.block_size)))
-			block := u32(0)
 
-			n := usize(fs.block_size - within)
+			n := uint(fs.block_size - within)
 			if n > count - done {
 				n = count - done
 			}
-			rc = e2_map_write(fs, &in_, pos / u64(fs.block_size), 1, &block)
-			if rc {
+			full_block := if n == fs.block_size { voidptr(p + done) } else { nil }
+			rc = e2_map_write(fs, in_, pos / u64(fs.block_size), full_block, block)
+			if rc < 0 {
+				if done != 0 && (rc == -28 || rc == -27) { break }
 				return i64(rc)
 			}
-			rc = e2_store(fs, voidptr(p + done), u64(block) * u64(fs.block_size) + u64(within), n)
-			if rc {
-				return i64(rc)
+			if rc == 0 {
+				rc = e2_store(fs, voidptr(p + done), u64(*block) * u64(fs.block_size) + u64(within), n)
+				if rc != 0 { return i64(rc) }
 			}
 			done += n
 		}
-		if offset + u64(done) > in_.size {
-			in_.size = offset + u64(done)
+		end := offset + u64(done)
+		if end > in_.size || original_sectors != in_.sectors {
+			if end > in_.size { in_.size = end }
+			rc = e2_inode_put(fs, ino, in_)
+			if rc != 0 { return i64(rc) }
 		}
-		rc = e2_inode_put(fs, ino, &in_)
-		return if rc { i64(rc) } else { i64(done) }
+		return i64(done)
 	}
 }
 
 @[export: 'e2_name_valid']
-pub fn e2_name_valid(name &char, n usize) i32 {
+pub fn e2_name_valid(name &char, n uint) i32 {
 	unsafe {
-		if (usize(name) == 0) || !n {
+		if (uint(name) == 0) || !n {
 			return -22
 		}
-		if n > usize(255) {
+		if n > uint(255) {
 			return -36
 		}
-		if (n == usize(1) && i32(name[0]) == i8(`.`)) || (n == usize(2) && i32(name[0]) == i8(`.`) && i32(name[1]) == i8(`.`)) {
+		if (n == uint(1) && i32(name[0]) == i8(`.`)) || (n == uint(2) && i32(name[0]) == i8(`.`) && i32(name[1]) == i8(`.`)) {
 			return -22
 		}
-		for i := usize(0); i < n; i++ {
+		for i := uint(0); i < n; i++ {
 			if !name[i] || i32(name[i]) == i8(`/`) {
 				return -22
 			}
@@ -1180,12 +1267,12 @@ pub fn e2_name_valid(name &char, n usize) i32 {
 }
 
 @[export: 'e2_name_equal']
-pub fn e2_name_equal(a &char, an usize, b &char, bn usize) i32 {
+pub fn e2_name_equal(a &char, an uint, b &char, bn uint) i32 {
 	unsafe {
 		if an != bn {
 			return 0
 		}
-		for i := usize(0); i < an; i++ {
+		for i := uint(0); i < an; i++ {
 			if i32(a[i]) != i32(b[i]) {
 				return 0
 			}
@@ -1195,46 +1282,43 @@ pub fn e2_name_equal(a &char, an usize, b &char, bn usize) i32 {
 }
 
 @[export: 'e2_lookup']
-pub fn e2_lookup(fs &E2_fs, dir u32, name &char, n usize, ino &u32, type_ &u8) i32 {
+pub fn e2_lookup(fs &E2_fs, dir u32, name &char, n uint, ino &u32, type_ &u8) i32 {
 	unsafe {
-		pos := u64(0)
-		found := [256]char{}
-		child := u32(0)
-		for {
-			rc := vinix_ext2_next(voidptr(fs), dir, &pos, &child, &char(&found[0]), sizeof([256]char))
-			if rc <= 0 {
-				return if rc { rc } else { -2 }
-			}
-			length := usize(0)
-			for length < sizeof([256]char) && i32(found[length]) {
-				length++
-			}
-			if e2_name_equal(&char(&found[0]), length, name, n) {
-				if ino {
-					*ino = child
-				}
-				if type_ {
-					in_ := E2_inode{}
-					rc = e2_inode_get(fs, child, &in_)
-					if rc {
-						return rc
-					}
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		mut rc := e2_inode_get(fs, dir, in_)
+		if rc != 0 { return rc }
+		if in_.mode & 61440 != 16384 { return -20 }
+		data := &u8(C.vinix_stack_alloc(fs.block_size))
+		for offset := u64(0); offset < in_.size; offset += fs.block_size {
+			// Read one block per scan step. Looking up every name through
+			// readdir rereads both the inode and its data for each entry.
+			read := e2_read_inode(fs, in_, data, offset, fs.block_size)
+			if read != i64(fs.block_size) { return -5 }
+			for pos := u32(0); pos < fs.block_size; {
+				entry := data + pos
+				rec := e2_dir_record(fs, entry, fs.block_size - pos)
+				if rec.size == 0 { return -22 }
+				pos += rec.size
+				if rec.inode == 0 { continue }
+				found := &char(entry + 8)
+				if !e2_valid_dir_name(found, rec.length) { return -22 }
+				if !e2_name_equal(found, rec.length, name, n) { continue }
+				if ino != nil { *ino = rec.inode }
+				if type_ != nil {
+					rc = e2_inode_get(fs, rec.inode, in_)
+					if rc != 0 { return rc }
 					kind := in_.mode & 61440
-					*type_ = u8(if kind == 16384 {
-						2
-					} else {
-						if kind == 40960 { 7 } else { 1 }
-					})
+					*type_ = u8(if kind == 16384 { 2 } else if kind == 40960 { 7 } else { 1 })
 				}
 				return 0
 			}
 		}
-		return -22
+		return -2
 	}
 }
 
 @[export: 'e2_dir_add']
-pub fn e2_dir_add(fs &E2_fs, dir u32, name &char, n usize, child u32, type_ u8) i32 {
+pub fn e2_dir_add(fs &E2_fs, dir u32, name &char, n uint, child u32, type_ u8) i32 {
 	unsafe {
 		rc := e2_name_valid(name, n)
 		if rc {
@@ -1248,24 +1332,25 @@ pub fn e2_dir_add(fs &E2_fs, dir u32, name &char, n usize, child u32, type_ u8) 
 		if rc != -2 {
 			return rc
 		}
-		in_ := E2_inode{}
-		rc = e2_inode_get(fs, dir, &in_)
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		rc = e2_inode_get(fs, dir, in_)
 		if rc {
 			return rc
 		}
 		if (in_.mode & 61440) != 16384 || (in_.flags & 4096) {
 			return -20
 		}
-		needed := u16(((usize(8) + n + usize(3)) & usize(~3)))
+		needed := u16(((uint(8) + n + uint(3)) & uint(~3)))
 		block_data := [4096]u8{}
 		blocks := in_.size / u64(fs.block_size)
 		for logical := u64(0); logical < blocks; logical++ {
 			block := u32(0)
-			rc = e2_map(fs, &in_, logical, &block)
+			rc = e2_map(fs, in_, logical, &block)
 			if rc || !block {
 				return if rc { rc } else { (-22) }
 			}
-			rc = e2_disk(fs, voidptr(&block_data[0]), u64(block) * u64(fs.block_size), usize(fs.block_size))
+			rc = e2_disk(fs, voidptr(&block_data[0]), u64(block) * u64(fs.block_size), uint(fs.block_size))
 			if rc {
 				return rc
 			}
@@ -1279,45 +1364,46 @@ pub fn e2_dir_add(fs &E2_fs, dir u32, name &char, n usize, child u32, type_ u8) 
 				if i32(rec) >= i32(actual) + i32(needed) {
 					e2_p16(&block_data[0] + pos + 4, actual)
 					entry := &block_data[0] + pos + i32(actual)
-					e2_zero(voidptr(entry), usize(i32(rec) - i32(actual)))
+					e2_zero(voidptr(entry), uint(i32(rec) - i32(actual)))
 					e2_p32(entry, child)
 					e2_p16(entry + 4, u16(i32(rec) - i32(actual)))
 					entry[6] = u8(n)
 					entry[7] = u8(if fs.filetype { i32(type_) } else { 0 })
 					e2_copy(voidptr(entry + 8), voidptr(name), n)
-					return e2_store(fs, voidptr(&block_data[0]), u64(block) * u64(fs.block_size), usize(fs.block_size))
+					return e2_store(fs, voidptr(&block_data[0]), u64(block) * u64(fs.block_size), uint(fs.block_size))
 				}
 				pos += u32(rec)
 			}
 		}
-		if in_.size > e2_write_limit(fs) - u64(fs.block_size) {
+		if in_.size >= 64 * 1024 * 1024 {
 			return -27
 		}
 		block := u32(0)
-		rc = e2_map_write(fs, &in_, blocks, 1, &block)
+		rc = e2_map_write(fs, in_, blocks, nil, &block)
 		if rc {
 			return rc
 		}
-		e2_zero(voidptr(&block_data[0]), usize(fs.block_size))
+		e2_zero(voidptr(&block_data[0]), uint(fs.block_size))
 		e2_p32(&block_data[0], child)
 		e2_p16(&block_data[0] + 4, u16(fs.block_size))
 		block_data[6] = u8(n)
 		block_data[7] = u8(if fs.filetype { i32(type_) } else { 0 })
 		e2_copy(voidptr(&block_data[0] + 8), voidptr(name), n)
-		rc = e2_store(fs, voidptr(&block_data[0]), u64(block) * u64(fs.block_size), usize(fs.block_size))
+		rc = e2_store(fs, voidptr(&block_data[0]), u64(block) * u64(fs.block_size), uint(fs.block_size))
 		if rc {
 			return rc
 		}
 		in_.size += u64(fs.block_size)
-		return e2_inode_put(fs, dir, &in_)
+		return e2_inode_put(fs, dir, in_)
 	}
 }
 
 @[export: 'e2_dir_remove']
-pub fn e2_dir_remove(fs &E2_fs, dir u32, name &char, n usize, removed &u32) i32 {
+pub fn e2_dir_remove(fs &E2_fs, dir u32, name &char, n uint, removed &u32) i32 {
 	unsafe {
-		in_ := E2_inode{}
-		rc := e2_inode_get(fs, dir, &in_)
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		rc := e2_inode_get(fs, dir, in_)
 		if rc {
 			return rc
 		}
@@ -1328,11 +1414,11 @@ pub fn e2_dir_remove(fs &E2_fs, dir u32, name &char, n usize, removed &u32) i32 
 		blocks := in_.size / u64(fs.block_size)
 		for logical := u64(0); logical < blocks; logical++ {
 			block := u32(0)
-			rc = e2_map(fs, &in_, logical, &block)
+			rc = e2_map(fs, in_, logical, &block)
 			if rc || !block {
 				return if rc { rc } else { (-22) }
 			}
-			rc = e2_disk(fs, voidptr(&data[0]), u64(block) * u64(fs.block_size), usize(fs.block_size))
+			rc = e2_disk(fs, voidptr(&data[0]), u64(block) * u64(fs.block_size), uint(fs.block_size))
 			if rc {
 				return rc
 			}
@@ -1344,14 +1430,14 @@ pub fn e2_dir_remove(fs &E2_fs, dir u32, name &char, n usize, removed &u32) i32 
 				if i32(rec) < 8 || (i32(rec) & 3) || u32(rec) > fs.block_size - pos || i32(len) > i32(rec) - 8 {
 					return -22
 				}
-				if child && e2_name_equal(&char(voidptr(&data[0])) + pos + 8, usize(len), name, n) {
+				if child && e2_name_equal(&char(voidptr(&data[0])) + pos + 8, uint(len), name, n) {
 					if previous != u32(4294967295) {
 						e2_p16(&data[0] + previous + 4, u16((i32(e2_u16(&data[0] + previous + 4)) + i32(rec))))
 					} else {
 						e2_p32(&data[0] + pos, u32(0))
 					}
-					rc = e2_store(fs, voidptr(&data[0]), u64(block) * u64(fs.block_size), usize(fs.block_size))
-					if !rc && !(usize(removed) == 0) {
+					rc = e2_store(fs, voidptr(&data[0]), u64(block) * u64(fs.block_size), uint(fs.block_size))
+					if !rc && !(uint(removed) == 0) {
 						*removed = child
 					}
 					return rc
@@ -1426,10 +1512,10 @@ pub fn e2_release_inode(fs &E2_fs, ino u32, in_ &E2_inode) i32 {
 }
 
 @[export: 'vinix_ext2_create']
-pub fn vinix_ext2_create(context voidptr, parent u32, name &char, name_length usize, mode u32, created &u32) i32 {
+pub fn vinix_ext2_create(context voidptr, parent u32, name &char, name_length uint, mode u32, created &u32) i32 {
 	unsafe {
 		fs := &E2_fs(context)
-		if (usize(fs) == 0) || !fs.active || (usize(created) == 0) {
+		if (uint(fs) == 0) || !fs.active || (uint(created) == 0) {
 			return -30
 		}
 		kind := mode & 61440
@@ -1453,18 +1539,19 @@ pub fn vinix_ext2_create(context voidptr, parent u32, name &char, name_length us
 		if rc {
 			return rc
 		}
-		in_ := E2_inode{}
-		e2_zero(voidptr(&in_), sizeof(in_))
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		e2_zero(voidptr(in_), sizeof(E2_inode))
 		in_.mode = mode
 		in_.links = u32(if kind == 16384 { 2 } else { 1 })
 		if kind == 16384 {
 			block := u32(0)
-			rc = e2_map_write(fs, &in_, u64(0), 1, &block)
+			rc = e2_map_write(fs, in_, u64(0), nil, &block)
 			if rc {
 				return rc
 			}
 			data := [4096]u8{}
-			e2_zero(voidptr(&data[0]), usize(fs.block_size))
+			e2_zero(voidptr(&data[0]), uint(fs.block_size))
 			e2_p32(&data[0], ino)
 			e2_p16(&data[0] + 4, u16(12))
 			data[6] = u8(1)
@@ -1476,13 +1563,13 @@ pub fn vinix_ext2_create(context voidptr, parent u32, name &char, name_length us
 			data[19] = u8(if fs.filetype { 2 } else { 0 })
 			data[20] = u8(`.`)
 			data[21] = u8(`.`)
-			rc = e2_store(fs, voidptr(&data[0]), u64(block) * u64(fs.block_size), usize(fs.block_size))
+			rc = e2_store(fs, voidptr(&data[0]), u64(block) * u64(fs.block_size), uint(fs.block_size))
 			if rc {
 				return rc
 			}
 			in_.size = u64(fs.block_size)
 		}
-		rc = e2_inode_put(fs, ino, &in_)
+		rc = e2_inode_put(fs, ino, in_)
 		if rc {
 			return rc
 		}
@@ -1491,13 +1578,14 @@ pub fn vinix_ext2_create(context voidptr, parent u32, name &char, name_length us
 			return rc
 		}
 		if kind == 16384 {
-			p := E2_inode{}
-			rc = e2_inode_get(fs, parent, &p)
+			p := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+			*p = E2_inode{}
+			rc = e2_inode_get(fs, parent, p)
 			if rc {
 				return rc
 			}
 			p.links++
-			rc = e2_inode_put(fs, parent, &p)
+			rc = e2_inode_put(fs, parent, p)
 			if rc {
 				return rc
 			}
@@ -1523,13 +1611,13 @@ pub fn vinix_ext2_create(context voidptr, parent u32, name &char, name_length us
 }
 
 @[export: 'vinix_ext2_symlink']
-pub fn vinix_ext2_symlink(context voidptr, parent u32, name &char, name_length usize, target &char, target_length usize, created &u32) i32 {
+pub fn vinix_ext2_symlink(context voidptr, parent u32, name &char, name_length uint, target &char, target_length uint, created &u32) i32 {
 	unsafe {
 		fs := &E2_fs(context)
-		if (usize(fs) == 0) || !fs.active || (usize(created) == 0) || (usize(target) == 0) || !target_length {
+		if (uint(fs) == 0) || !fs.active || (uint(created) == 0) || (uint(target) == 0) || !target_length {
 			return -30
 		}
-		if target_length > usize(60) {
+		if target_length > uint(60) {
 			return -36
 		}
 		rc := e2_name_valid(name, name_length)
@@ -1549,13 +1637,14 @@ pub fn vinix_ext2_symlink(context voidptr, parent u32, name &char, name_length u
 		if rc {
 			return rc
 		}
-		in_ := E2_inode{}
-		e2_zero(voidptr(&in_), sizeof(in_))
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		e2_zero(voidptr(in_), sizeof(E2_inode))
 		in_.mode = 40960 | u32(511)
 		in_.links = u32(1)
 		in_.size = u64(target_length)
 		e2_copy(in_.ptr, voidptr(target), target_length)
-		rc = e2_inode_put(fs, ino, &in_)
+		rc = e2_inode_put(fs, ino, in_)
 		if rc {
 			return rc
 		}
@@ -1569,14 +1658,15 @@ pub fn vinix_ext2_symlink(context voidptr, parent u32, name &char, name_length u
 }
 
 @[export: 'vinix_ext2_link']
-pub fn vinix_ext2_link(context voidptr, parent u32, name &char, name_length usize, ino u32) i32 {
+pub fn vinix_ext2_link(context voidptr, parent u32, name &char, name_length uint, ino u32) i32 {
 	unsafe {
 		fs := &E2_fs(context)
-		in_ := E2_inode{}
-		if (usize(fs) == 0) || !fs.active {
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		if (uint(fs) == 0) || !fs.active {
 			return -30
 		}
-		rc := e2_inode_get(fs, ino, &in_)
+		rc := e2_inode_get(fs, ino, in_)
 		if rc {
 			return rc
 		}
@@ -1584,7 +1674,7 @@ pub fn vinix_ext2_link(context voidptr, parent u32, name &char, name_length usiz
 			return -95
 		}
 		in_.links++
-		rc = e2_inode_put(fs, ino, &in_)
+		rc = e2_inode_put(fs, ino, in_)
 		if rc {
 			return rc
 		}
@@ -1595,7 +1685,7 @@ pub fn vinix_ext2_link(context voidptr, parent u32, name &char, name_length usiz
 		}))
 		if rc {
 			in_.links--
-			e2_inode_put(fs, ino, &in_)
+			e2_inode_put(fs, ino, in_)
 		}
 		return rc
 	}
@@ -1605,11 +1695,12 @@ pub fn vinix_ext2_link(context voidptr, parent u32, name &char, name_length usiz
 pub fn vinix_ext2_drop_link(context voidptr, ino u32) i32 {
 	unsafe {
 		fs := &E2_fs(context)
-		in_ := E2_inode{}
-		if (usize(fs) == 0) || !fs.active {
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		if (uint(fs) == 0) || !fs.active {
 			return -30
 		}
-		rc := e2_inode_get(fs, ino, &in_)
+		rc := e2_inode_get(fs, ino, in_)
 		if rc {
 			return rc
 		}
@@ -1618,19 +1709,19 @@ pub fn vinix_ext2_drop_link(context voidptr, ino u32) i32 {
 		}
 		if in_.links > u32(1) {
 			in_.links--
-			return e2_inode_put(fs, ino, &in_)
+			return e2_inode_put(fs, ino, in_)
 		}
-		return e2_release_inode(fs, ino, &in_)
+		return e2_release_inode(fs, ino, in_)
 	}
 }
 
 @[export: 'vinix_ext2_unlink']
-pub fn vinix_ext2_unlink(context voidptr, parent u32, name &char, name_length usize, directory i32) i32 {
+pub fn vinix_ext2_unlink(context voidptr, parent u32, name &char, name_length uint, directory i32) i32 {
 	unsafe {
 		fs := &E2_fs(context)
 		ino := u32(0)
 		type_ := u8(0)
-		if (usize(fs) == 0) || !fs.active {
+		if (uint(fs) == 0) || !fs.active {
 			return -30
 		}
 		rc := e2_name_valid(name, name_length)
@@ -1658,21 +1749,23 @@ pub fn vinix_ext2_unlink(context voidptr, parent u32, name &char, name_length us
 		if rc {
 			return rc
 		}
-		in_ := E2_inode{}
-		rc = e2_inode_get(fs, removed, &in_)
+		in_ := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+		*in_ = E2_inode{}
+		rc = e2_inode_get(fs, removed, in_)
 		if rc {
 			return rc
 		}
 		if directory {
-			p := E2_inode{}
-			rc = e2_inode_get(fs, parent, &p)
+			p := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+			*p = E2_inode{}
+			rc = e2_inode_get(fs, parent, p)
 			if rc {
 				return rc
 			}
 			if p.links {
 				p.links--
 			}
-			rc = e2_inode_put(fs, parent, &p)
+			rc = e2_inode_put(fs, parent, p)
 			if rc {
 				return rc
 			}
@@ -1691,21 +1784,21 @@ pub fn vinix_ext2_unlink(context voidptr, parent u32, name &char, name_length us
 			if rc {
 				return rc
 			}
-			return e2_release_inode(fs, removed, &in_)
+			return e2_release_inode(fs, removed, in_)
 		}
 		return vinix_ext2_drop_link(voidptr(fs), removed)
 	}
 }
 
 @[export: 'vinix_ext2_rename']
-pub fn vinix_ext2_rename(context voidptr, old_parent u32, old_name &char, old_length usize, new_parent u32, new_name &char, new_length usize, replace i32) i32 {
+pub fn vinix_ext2_rename(context voidptr, old_parent u32, old_name &char, old_length uint, new_parent u32, new_name &char, new_length uint, replace i32) i32 {
 	unsafe {
 		fs := &E2_fs(context)
 		source := u32(0)
 		destination := u32(0)
 
 		type_ := u8(0)
-		if (usize(fs) == 0) || !fs.active {
+		if (uint(fs) == 0) || !fs.active {
 			return -30
 		}
 		rc := e2_name_valid(old_name, old_length)
@@ -1737,8 +1830,9 @@ pub fn vinix_ext2_rename(context voidptr, old_parent u32, old_name &char, old_le
 			if !replace {
 				return -17
 			}
-			target := E2_inode{}
-			rc = e2_inode_get(fs, destination, &target)
+			target := &E2_inode(C.vinix_stack_alloc(sizeof(E2_inode)))
+			*target = E2_inode{}
+			rc = e2_inode_get(fs, destination, target)
 			if rc {
 				return rc
 			}

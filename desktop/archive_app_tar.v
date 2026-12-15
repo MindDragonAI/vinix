@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Strict, bounded USTAR/TAR parsing. No entry may name an unsafe filesystem object.
 module main
 
@@ -65,7 +66,7 @@ fn archive_name_valid(name string) bool {
 
 fn archive_is_parent(parent string, child string) bool {
 	return child.len > parent.len && child[parent.len] == `/`
-		&& unsafe { C.memcmp(parent.str, child.str, usize(parent.len)) } == 0
+		&& unsafe { C.memcmp(parent.str, child.str, uint(parent.len)) } == 0
 }
 
 fn archive_entry_conflict(entries []ArchiveEntry, name string, directory bool) bool {

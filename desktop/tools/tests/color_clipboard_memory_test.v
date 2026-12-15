@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 
 #include "@VMODROOT/heap_tracker.h"
 fn C.vinix_heap_begin()
@@ -22,7 +23,7 @@ mut:
 	typed_length int
 }
 
-fn (mut _ ColorClipboardHeapReceiver) build(_ ui2.Rect) !ui2.Element { return ui2.Element{} }
+fn (mut _ ColorClipboardHeapReceiver) build(_ ui.Rect) !ui.Element { return ui.Element{} }
 fn (mut _ ColorClipboardHeapReceiver) handle(_ string) ! {}
 
 fn (mut receiver ColorClipboardHeapReceiver) paste_input(text string) {

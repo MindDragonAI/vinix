@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 // Frozen StaticString is pointer/scalar, byte count, then one flag byte.
@@ -183,6 +184,15 @@ fn swift_fatal_emit(code u64, string_message bool) {
 	}
 }
 
+// Native swift_deletedMethodError takes no arguments and reports through the
+// runtime's abort path, unlike Swift assertion entries that execute BRK.
+@[noreturn]
+fn swift_deleted_method_failure() {
+	text := 'Fatal error: Call of deleted method\n'
+	swift_fatal_write(u64(text.str), u64(text.len))
+	for { C.abort() }
+}
+
 fn swift_fatal_entry(string_message bool) u64 {
 	$if arm64 {
 		C.ios_objc_initialize_lock()
@@ -194,7 +204,9 @@ fn swift_fatal_entry(string_message bool) u64 {
 			if code == unsafe { voidptr(-1) } { panic('iOS: cannot allocate Swift assertion entry') }
 			swift_fatal_emit(u64(code), false)
 			swift_fatal_emit(u64(code) + 96, true)
-			C.__builtin___clear_cache(code, unsafe { voidptr(u64(code) + 184) })
+			swift_dictionary_hashable_emit(u64(code) + 192)
+			swift_unexpected_error_emit(u64(code) + 224)
+			C.__builtin___clear_cache(code, unsafe { voidptr(u64(code) + 256) })
 			if C.mprotect(code, page, C.PROT_READ | C.PROT_EXEC) != 0 {
 				C.munmap(code, page)
 				panic('iOS: cannot seal Swift assertion entry')
@@ -221,6 +233,9 @@ fn swift_fatal_symbol(symbol string) ?u64 {
 		'_$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_A2HSus6UInt32VtF',
 		'_$ss18_fatalErrorMessage__4file4line5flagss5NeverOs12StaticStringV_A2HSus6UInt32VtF' { swift_fatal_entry(false) }
 		'_$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_SSAHSus6UInt32VtF' { swift_fatal_entry(true) }
+		'_$ss53KEY_TYPE_OF_DICTIONARY_VIOLATES_HASHABLE_REQUIREMENTSys5NeverOypXpF' { swift_fatal_entry(false) + 192 }
+		'_swift_unexpectedError' { swift_fatal_entry(false) + 224 }
+		'_swift_deletedMethodError' { u64(unsafe { voidptr(swift_deleted_method_failure) }) }
 		else { none }
 	}
 }

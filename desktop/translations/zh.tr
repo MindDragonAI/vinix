@@ -661,6 +661,21 @@ files.new_folder
 files.quicklook.cannot_preview
 无法预览此文件。
 -----
+files.quicklook.items
+{0} 个项目
+-----
+files.quicklook.mono
+单声道
+-----
+files.quicklook.open
+打开
+-----
+files.quicklook.open_preview
+用预览打开
+-----
+files.quicklook.stereo
+立体声
+-----
 files.quicklook.truncated
 正在显示文件开头
 -----
@@ -955,6 +970,9 @@ settings.category.date_time
 settings.category.display
 显示
 -----
+settings.category.graphics
+图形
+-----
 settings.category.keyboard
 键盘
 -----
@@ -1040,7 +1058,7 @@ settings.display.built_in
 内置显示屏
 -----
 settings.display.dcp_required
-仍需集成 DCP 后端。
+M1 内置屏幕：请在启动时启用 Apple DCP。
 -----
 settings.display.enlarge
 放大设置窗口以显示控件。
@@ -1058,7 +1076,7 @@ settings.display.error.permission
 权限不足。调节亮度需要写入权限。
 -----
 settings.display.error.unavailable
-亮度驱动不可用。
+无法调节亮度。
 -----
 settings.display.pending
 亮度请求正在等待显示驱动处理。
@@ -1095,6 +1113,60 @@ settings.display.unavailable
 -----
 settings.display.unknown
 未知
+-----
+settings.graphics.heading
+桌面的显示方式
+-----
+settings.graphics.note
+桌面、窗口和文字由以下方式之一显示。
+-----
+settings.graphics.automatic
+自动
+-----
+settings.graphics.automatic_note
+优先使用 GPU，不可用时使用 CPU
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+Vinix 的图形 API，不使用 Mesa
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+Mesa 的 GPU 程序，使用更多内存
+-----
+settings.graphics.software
+软件
+-----
+settings.graphics.software_note
+全部由 CPU 显示
+-----
+settings.graphics.restart_desktop
+重新启动桌面后可选择。
+-----
+settings.graphics.unknown
+无法获取桌面的显示方式。
+-----
+settings.graphics.now
+当前方式
+-----
+settings.graphics.device
+设备
+-----
+settings.graphics.cpu
+CPU
+-----
+settings.graphics.mesa_restart
+重新启动桌面后使用 Mesa。打开的窗口将关闭。
+-----
+settings.graphics.restart
+重新启动桌面
+-----
+settings.graphics.problem
+所选方式未使用：
 -----
 settings.keyboard.layout.french
 法语
@@ -1166,7 +1238,7 @@ settings.theme.macos_note_1
 浅灰色窗口，标题居中，左侧有三个
 -----
 settings.theme.macos_note_2
-彩色圆形按钮，配有程序坞。
+彩色圆形按钮。
 -----
 settings.theme.note
 窗口和任务栏的绘制样式。
@@ -1211,7 +1283,7 @@ settings.wifi.enlarge
 放大设置窗口以显示控件。
 -----
 settings.wifi.error.disabled
-请先开启 Wi-Fi，再扫描网络。
+请先开启 Wi-Fi。
 -----
 settings.wifi.error.invalid
 Wi-Fi 驱动响应无效。
@@ -1230,6 +1302,36 @@ Wi-Fi 设备不可用。请使用 vinix.apple_wifi=1 启动。
 -----
 settings.wifi.hidden_network
 <隐藏网络>
+-----
+settings.wifi.join.button
+连接
+-----
+settings.wifi.join.cancel
+取消
+-----
+settings.wifi.join.password
+Wi-Fi 密码
+-----
+settings.wifi.join.password_hint
+请使用 8 至 63 个可打印 ASCII 字符。
+-----
+settings.wifi.join.unavailable
+Wi-Fi 当前无法连接。
+-----
+settings.wifi.join.gone
+此网络已不可用，请重新扫描。
+-----
+settings.wifi.join.failed
+无法连接到此网络。
+-----
+settings.wifi.join.save_failed
+已连接，但无法保存此网络。
+-----
+settings.wifi.join.unsupported
+此适配器需要加密网络。
+-----
+settings.wifi.join.unsupported_short
+不支持
 -----
 settings.wifi.list.driver_error
 Wi-Fi 因驱动错误而停止；请重启后重试。
@@ -1286,7 +1388,7 @@ settings.wifi.signal
 {0} dBm
 -----
 settings.wifi.state.authenticated
-Wi-Fi 连接已通过身份验证。
+已连接到 Wi-Fi。
 -----
 settings.wifi.state.connecting
 正在连接 Wi-Fi 网络…
@@ -1619,7 +1721,7 @@ window.notes.line_2
 壁纸、边框、文字和鼠标指针。
 -----
 window.notes.line_3
-布局和点击判定来自 ui2 元素树，
+布局和点击判定来自 ui 元素树，
 -----
 window.notes.line_4
 每一帧都会重新构建。
@@ -1891,6 +1993,12 @@ Android APK 已退出。
 activity.column.cpu_time
 CPU 时间（秒）
 -----
+activity.column.gpu
+% GPU
+-----
+activity.column.gpu_time
+GPU 时间
+-----
 activity.column.ppid
 父进程 PID
 -----
@@ -1948,6 +2056,9 @@ activity.energy.battery
 activity.energy.current
 电流：{0} A
 -----
+activity.energy.package_power
+CPU 封装功率 (RAPL)：{0}
+-----
 activity.energy.power
 电池功率：{0} W
 -----
@@ -1999,6 +2110,9 @@ activity.inspector.executable
 activity.inspector.export
 保存报告
 -----
+activity.inspector.export_rates
+保存速率
+-----
 activity.inspector.export_failed
 无法保存报告。
 -----
@@ -2011,6 +2125,24 @@ activity.inspector.fd_unavailable
 activity.inspector.files
 文件 / 套接字
 -----
+activity.inspector.files.soft_limit
+打开文件的软限制：{0}
+-----
+activity.inspector.files.hard_limit
+打开文件的硬限制：{0}
+-----
+activity.inspector.files.filesystem_uid
+文件系统 UID：{0}
+-----
+activity.inspector.files.filesystem_gid
+文件系统 GID：{0}
+-----
+activity.inspector.files.umask
+文件创建权限限制 (umask)：{0}
+-----
+activity.inspector.files.unlimited
+无限制
+-----
 activity.inspector.files_unavailable
 打开的文件信息不可用（进程已退出或访问被拒绝）。
 -----
@@ -2019,6 +2151,27 @@ activity.inspector.maps
 -----
 activity.inspector.memory
 内存
+-----
+activity.inspector.memory.locked
+锁定内存：{0}
+-----
+activity.inspector.memory.locked_soft
+锁定内存的软限制：{0}
+-----
+activity.inspector.memory.locked_hard
+锁定内存的硬限制：{0}
+-----
+activity.inspector.memory.address_soft
+地址空间的软限制：{0}
+-----
+activity.inspector.memory.address_hard
+地址空间的硬限制：{0}
+-----
+activity.inspector.memory.minor_faults
+次要缺页次数：{0}
+-----
+activity.inspector.memory.major_faults
+主要缺页次数：{0}
 -----
 activity.inspector.memory_unavailable
 内存映射不可用（进程已退出或访问被拒绝）。
@@ -2149,6 +2302,12 @@ activity.search
 activity.sort_by.cpu_time
 按 CPU 时间排序
 -----
+activity.sort_by.gpu
+按 GPU 使用率排序
+-----
+activity.sort_by.gpu_time
+按 GPU 时间排序
+-----
 activity.sort_by.ppid
 按父进程 PID 排序
 -----
@@ -2209,6 +2368,222 @@ activity.view.resources
 activity.view.startup
 启动项
 -----
+activity.view.groups
+分组
+-----
+activity.groups.scope
+GPU 时间按采样成员统计
+-----
+activity.groups.skipped
+跳过的进程：{0}
+-----
+activity.groups.live_count
+直接 / 子树
+-----
+activity.groups.sampled_count
+采样进程
+-----
+activity.groups.rss
+采样 RSS
+-----
+activity.groups.live_memory
+已计量内存
+-----
+activity.groups.memory_peak
+最高计量内存
+-----
+activity.groups.memory_anonymous
+无名内存
+-----
+activity.groups.memory_kernel
+内核预留
+-----
+activity.groups.memory_anonymous_paged
+已换出的无名内存
+-----
+activity.groups.live_cpu
+组 CPU 时间
+-----
+activity.groups.cpu_utilization
+组 CPU 使用率 %
+-----
+activity.groups.sampled_cpu
+采样 CPU 时间
+-----
+activity.groups.memory_pressure
+内存压力
+-----
+activity.groups.cpu_throttles
+CPU 限流次数
+-----
+activity.groups.cpu_user_time
+用户态 CPU 时间
+-----
+activity.groups.cpu_system_time
+内核态 CPU 时间
+-----
+activity.groups.cpu_throttle_time
+CPU 预计限流时间
+-----
+activity.groups.descendants
+下级组
+-----
+activity.groups.descendant_limit
+下级组上限
+-----
+activity.groups.depth_limit
+深度上限
+-----
+activity.groups.local_freeze
+本组暂停
+-----
+activity.groups.effective_freeze
+实际暂停
+-----
+activity.groups.population
+进程状态
+-----
+activity.groups.populated
+有进程
+-----
+activity.groups.empty
+空
+-----
+activity.groups.available_controllers
+可用控制器
+-----
+activity.groups.enabled_controllers
+对子组启用
+-----
+activity.groups.configured_cpus
+配置的 CPU 集合
+-----
+activity.groups.configured_memory_nodes
+配置的内存节点
+-----
+activity.groups.inherited
+父组设置
+-----
+activity.groups.effective_cpus
+有效 CPU 集合
+-----
+activity.groups.effective_memory_nodes
+有效内存节点
+-----
+activity.groups.freeze_on
+开启
+-----
+activity.groups.freeze_off
+关闭
+-----
+activity.groups.cpu_quota
+CPU 时间上限
+-----
+activity.groups.cpu_period
+CPU 周期
+-----
+activity.groups.cpu_periods_elapsed
+已过 CPU 周期
+-----
+activity.groups.disk_read_ops
+磁盘读取次数
+-----
+activity.groups.disk_write_ops
+磁盘写入次数
+-----
+activity.groups.disk_read_rate
+磁盘读取速度
+-----
+activity.groups.disk_write_rate
+磁盘写入速度
+-----
+activity.groups.disk_read_ops_rate
+磁盘读取次数/秒
+-----
+activity.groups.disk_write_ops_rate
+磁盘写入次数/秒
+-----
+activity.groups.disk_read_device
+读取量最高的磁盘
+-----
+activity.groups.disk_write_device
+写入量最高的磁盘
+-----
+activity.rate.small_count
+<0.1
+-----
+activity.groups.disk_limit_devices
+本组 I/O 限速设备
+-----
+activity.groups.disk_limit_types
+本组 I/O 限速类型
+-----
+activity.groups.disk_limit_byte_rate
+字节速率
+-----
+activity.groups.disk_limit_operation_rate
+操作速率
+-----
+activity.groups.disk_limit_both_rates
+字节和操作速率
+-----
+activity.groups.disk_limit_none
+无
+-----
+activity.groups.io_throttles
+磁盘限流次数
+-----
+activity.groups.memory_high
+内存高值
+-----
+activity.groups.memory_limit
+内存上限
+-----
+activity.groups.memory_high_events
+高值次数
+-----
+activity.groups.memory_limit_events
+上限次数
+-----
+activity.groups.memory_oom_events
+内存不足次数
+-----
+activity.groups.memory_oom_targets
+OOM 终止目标
+-----
+activity.groups.memory_oom_policy
+OOM 设置
+-----
+activity.groups.memory_oom_largest_process
+最大进程
+-----
+activity.groups.memory_oom_whole_group
+全组
+-----
+activity.groups.swap
+交换空间用量
+-----
+activity.groups.swap_limit
+交换空间上限
+-----
+activity.groups.swap_limit_events
+交换空间上限拒绝次数
+-----
+activity.groups.tasks
+子树任务数
+-----
+activity.groups.task_limit
+组任务上限
+-----
+activity.groups.task_peak
+最高任务数
+-----
+activity.groups.task_denials
+上限拒绝次数
+-----
+activity.groups.unlimited
+无限制
+-----
 activity.startup.launch_ms
 {0} 毫秒
 -----
@@ -2263,6 +2638,111 @@ activity.inspector.io.unavailable
 activity.inspector.io.unknown
 未知
 -----
+activity.inspector.diagnostics
+历史记录
+-----
+activity.inspector.resource_group
+资源组：{0}
+-----
+activity.inspector.cpu_affinity
+主线程 CPU 集合：{0}
+-----
+activity.inspector.scheduling.policy
+主线程 CPU 调度方式：{0}
+-----
+activity.inspector.scheduling.nice
+主线程 nice 值：{0}
+-----
+activity.inspector.scheduling.realtime_priority
+主线程实时优先级：{0}
+-----
+activity.inspector.security.no_new_privs
+禁止获取新权限：{0}
+-----
+activity.inspector.security.seccomp
+Seccomp 模式：{0}
+-----
+activity.inspector.security.filters
+Seccomp 筛选器数：{0}
+-----
+activity.inspector.security.on
+启用
+-----
+activity.inspector.security.off
+禁用
+-----
+activity.inspector.security.strict
+严格
+-----
+activity.inspector.security.filter
+筛选
+-----
+activity.inspector.capabilities.inheritable
+权限 (CapInh)：{0}
+-----
+activity.inspector.capabilities.permitted
+允许的权限：{0}
+-----
+activity.inspector.capabilities.effective
+有效权限：{0}
+-----
+activity.inspector.capabilities.bounding
+权限上限：{0}
+-----
+activity.inspector.capabilities.ambient
+环境权限：{0}
+-----
+activity.inspector.oom_adjustment
+OOM 调整：{0}
+-----
+activity.inspector.exited
+进程已退出。活动监视器显示保留的数据。
+-----
+activity.inspector.history
+最近的活动数据
+-----
+activity.inspector.history_time
+开始监视后 {0}
+-----
+activity.inspector.history_usage
+CPU 时间 {0} · GPU 时间 {1} · 内存 {2}
+-----
+activity.inspector.history_resident_change
+内存变化 {0}
+-----
+activity.inspector.history_cpu_times
+用户 CPU {0} 秒 · 系统 CPU {1} 秒
+-----
+activity.inspector.history_cpu_rates
+用户 CPU 使用率 {0} · 系统 CPU 使用率 {1}
+-----
+activity.inspector.history_cpu_percent
+{0}%
+-----
+activity.inspector.history_gpu_percent
+GPU 处理单元使用率 {0}% (100% = 一个处理单元)
+-----
+activity.inspector.final_usage
+退出时 · CPU 时间 {0} · GPU 时间 {1} · 最大内存 {2}
+-----
+activity.inspector.history_counters
+接收 {0} B · 发送 {1} B · 事件恢复 {2}
+-----
+activity.inspector.idle_dispatches
+空闲后调度 {0} 次
+-----
+activity.inspector.history_rates
+事件恢复 {0} · 空闲后调度 {1}
+-----
+activity.inspector.history_disk_rates
+磁盘读取 {0} · 磁盘写入 {1}
+-----
+activity.inspector.history_network_rates
+网络接收 {0} · 网络发送 {1}
+-----
+activity.inspector.history_page_fault_rates
+次要缺页 {0} · 主要缺页 {1}
+-----
 activity.search.done
 关闭搜索
 -----
@@ -2289,6 +2769,15 @@ activity.history.clear
 -----
 activity.history.cleared
 资源历史记录已清除
+-----
+activity.history.keep
+保留资源历史
+-----
+activity.history.stop
+停止保留历史
+-----
+activity.history.unavailable
+私人资源历史不可用
 -----
 activity.filter.inactive
 非活动进程
@@ -4743,6 +5232,15 @@ start.sleep
 start.restart
 重新启动
 -----
+start.restart_macos
+重启进入 macOS
+-----
+start.restart_vinix
+重启进入 Vinix
+-----
+power.restart_targets_unavailable
+无法选择启动磁盘。
+-----
 power.sleep_failed
 计算机无法进入待机状态。
 -----
@@ -4937,3 +5435,237 @@ start.xp.log_off
 -----
 start.xp.internet
 Internet
+-----
+app_selection.release.heading
+此版本的应用
+-----
+app_selection.release.intro
+查看此版本声明的完整应用集合。
+-----
+app_selection.release.removals
+此操作可能移除其他已安装的软件包。
+-----
+app_selection.release.confirm
+在软件中确认之前不会进行任何更改。
+-----
+app_selection.release.review
+查看版本应用
+-----
+app_selection.release.skip
+暂时跳过
+-----
+app_selection.release.save_failed
+无法保存选择。请检查主文件夹后重试。
+-----
+wine.package.starting
+正在启动应用程序…
+-----
+wine.package.missing
+签名软件包启动器不可用。
+-----
+wine.package.exited
+应用程序已关闭。请查看其启动日志。
+-----
+wine.package.back
+返回软件中心
+-----
+settings.category.pointer
+鼠标和指针
+-----
+settings.pointer.speed
+指针速度
+-----
+settings.pointer.speed_note
+设置指针移动的速度。默认为 100%。
+-----
+settings.pointer.tablet_note
+仅对鼠标和笔记本电脑有效；在 VM 中指针由主机控制。
+-----
+settings.pointer.unavailable
+此系统无法更改指针速度。
+-----
+settings.pointer.failed
+无法更改指针速度。
+-----
+settings.pointer.restart
+重新启动桌面后即可更改指针速度。
+-----
+tray.share.title
+屏幕查看
+-----
+tray.share.active_short
+屏幕查看中
+-----
+tray.share.description
+允许一位观看者查看桌面。
+-----
+tray.share.invite
+等待 SSH 连接
+-----
+tray.share.waiting
+正在等待 SSH 连接。
+-----
+tray.share.waiting_remaining
+等待 SSH 连接。剩余 {0}
+-----
+tray.share.cancel
+取消等待
+-----
+tray.share.viewer
+有观看者以此账户连接。
+-----
+tray.share.confirm
+允许此连接查看屏幕？
+-----
+tray.share.confirm_remaining
+允许查看屏幕？剩余 {0}
+-----
+tray.share.approve
+允许查看
+-----
+tray.share.approve_timed
+允许查看15分钟
+-----
+tray.share.limit_view
+15 分钟后停止
+-----
+tray.share.shorten_view
+5 分钟后停止
+-----
+tray.share.transfers.cancel
+取消所有传输
+-----
+tray.share.timed_active
+限时查看模式。
+-----
+tray.share.timed_remaining
+仅限查看。剩余 {0}
+-----
+tray.share.video.pause
+暂停画面
+-----
+tray.share.video.resume
+继续画面
+-----
+tray.share.video.paused
+画面已暂停
+-----
+tray.share.video.paused_remaining
+画面已暂停。剩余 {0}
+-----
+tray.share.deny
+拒绝
+-----
+tray.share.active
+此连接只能查看屏幕。
+-----
+tray.share.stop
+停止屏幕查看
+-----
+tray.share.failed
+无法打开屏幕查看套接字。
+-----
+tray.share.control
+允许操控 (5分钟)
+-----
+tray.share.control_active
+观看者可以操作键盘和指针。
+-----
+tray.share.control_revoked
+已收回控制，仍可查看屏幕。
+-----
+tray.share.control_short
+操控中
+-----
+tray.share.text.send
+发送剪贴板文本
+-----
+tray.share.text.cancel_send
+取消发送剪贴板文本
+-----
+tray.share.text.receive
+接收观看者的文本
+-----
+tray.share.text.cancel_receive
+取消接收剪贴板文本
+-----
+tray.share.text.discard
+丢弃观看者的文本
+-----
+tray.share.text.copy
+复制观看者的文本
+-----
+tray.share.text.waiting
+正在等待观看者发送文本。
+-----
+tray.share.text.failed
+无法传输剪贴板文本。
+-----
+tray.share.file.offer
+提供文件
+-----
+tray.share.file.cancel
+取消文件发送
+-----
+tray.share.file.waiting
+等待下载。
+-----
+tray.share.file.sending
+正在发送文件…
+-----
+tray.share.file.complete
+文件已发送。
+-----
+tray.share.file.failed
+文件传输失败。
+-----
+tray.share.file.invalid
+请选择不超过 8 MiB 的普通文件。
+-----
+tray.share.upload.receive
+接收文件
+-----
+tray.share.upload.cancel
+取消接收文件
+-----
+tray.share.upload.waiting
+正在等待查看者发送文件。
+-----
+tray.share.upload.ready
+文件已就绪，可以保存。
+-----
+tray.share.upload.save
+保存收到的文件
+-----
+tray.share.upload.invalid
+请选择文件夹和新文件名。
+-----
+tray.share.upload.failed
+文件上传失败或已超时。
+-----
+tray.share.upload.saved
+收到的文件已保存。
+-----
+tray.share.audio.allow
+允许播放一段声音
+-----
+tray.share.audio.cancel
+取消播放声音
+-----
+tray.share.audio.waiting
+正在等待查看者发送声音。
+-----
+tray.share.audio.waiting_remaining
+等待音频（剩余 {0}）。
+-----
+tray.share.audio.playing
+正在播放查看者的声音。
+-----
+tray.share.audio.complete
+声音已播放。
+-----
+tray.share.audio.failed
+音频传输失败。
+-----
+tray.share.audio.expired
+音频接收许可已过期。

@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import os
 import time
 
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) int
+} $else {
+	fn C.mkfifo(&char, u32) int
+}
 fn C.link(&char, &char) int
 fn C.fork() int
-fn C.waitpid(int, &int, int) int
+fn C.waitpid(int, &i32, int) int
 fn C._exit(int)
 
 fn new_metadata_work() !string {
@@ -37,7 +42,7 @@ fn new_metadata_flush_failure(fd int) int {
 	return if info.st_mode & 0o170000 == 0o040000 { -1 } else { C.fsync(fd) }
 }
 
-fn new_metadata_write_failure(_ int, _ voidptr, _ usize) isize { C.errno = C.ENOSPC; return -1 }
+fn new_metadata_write_failure(_ int, _ voidptr, _ uint) int { C.errno = C.ENOSPC; return -1 }
 
 fn test_new_metadata_never_replaces_existing_files_aliases_fifo_directories_or_hardlinks() {
 	work := new_metadata_work()!; defer { os.rmdir_all(work) or {} }
@@ -102,8 +107,64 @@ fn test_new_metadata_concurrent_publishers_produce_one_complete_durable_winner()
 		children << child
 	}
 	mut winners := 0
-	for child in children { mut status := 0; assert C.waitpid(child, &status, 0) == child; assert status in [0, 42 << 8]; if status == 0 { winners++ } }
+	for child in children { mut status := i32(0); assert C.waitpid(child, &status, 0) == child; assert status in [0, 42 << 8]; if status == 0 { winners++ } }
 	assert winners == 1 && read_metadata(path)! in texts && os.lstat(path)!.mode & 0o777 == 0o644
 	assert os.ls(work)! == ['saved']
 	println('NEW METADATA concurrent publishers admit exactly one complete file with canonical final mode and no temporary leftovers PASS')
+}
+
+fn test_new_metadata_uses_parent_captured_before_preparation() {
+	work := new_metadata_work()!
+	defer { os.rmdir_all(work) or {} }
+	parent := work + '/output'
+	saved := parent + '/pins.txt'
+	moved := work + '/original'
+	os.mkdir(parent)!
+	directory := capture_prepared_root(parent, 'test metadata parent')!
+	defer { C.close(directory) }
+	options := AtomicWriteOptions{ exclusive: true, parent_fd: directory }
+
+	os.rename(parent, moved)!
+	os.mkdir(parent)!
+	os.write_file(parent + '/existing', 'replacement contents')!
+	mut diagnostic := ''
+	atomic_write_with(saved, 'fixture pins\n', options) or { diagnostic = err.msg() }
+	assert diagnostic.contains('parent path changed before writing')
+	assert os.ls(parent)! == ['existing'] && os.ls(moved)!.len == 0
+	assert os.read_file(parent + '/existing')! == 'replacement contents'
+
+	os.rename(parent, work + '/replacement')!
+	os.rename(moved, parent)!
+	atomic_write_with(saved, 'fixture pins\n', options)!
+	assert os.read_file(saved)! == 'fixture pins\n' && os.ls(parent)! == ['pins.txt']
+	// The same borrowed descriptor remains usable after both operations.
+	mut info := C.stat{}
+	assert C.fstat(directory, unsafe { &info }) == 0
+}
+
+fn test_new_metadata_callback_captures_parent_before_preparing_bytes() {
+	work := new_metadata_work()!
+	defer { os.rmdir_all(work) or {} }
+	parent := work + '/parent'
+	moved := work + '/original'
+	path := parent + '/saved'
+	os.mkdir(parent)!
+	mut diagnostic := ''
+	atomic_write_new_after(path, fn () !string { return error('preparation refused') }) or { diagnostic = err.msg() }
+	assert diagnostic == 'preparation refused' && os.ls(parent)!.len == 0
+
+	atomic_write_new_after(path, fn [parent, moved] () !string {
+		os.rename(parent, moved)!
+		os.mkdir(parent)!
+		os.write_file(parent + '/existing', 'replacement')!
+		return 'prepared bytes\n'.clone()
+	}) or { diagnostic = err.msg() }
+	assert diagnostic.contains('parent path changed before writing')
+	assert os.ls(parent)! == ['existing'] && os.ls(moved)!.len == 0
+
+	atomic_write_new_after(path, fn () !string { return 'exact retry\n'.clone() })!
+	assert os.read_file(path)! == 'exact retry\n'
+	atomic_write_new_after(path, fn () !string { return error('callback ran unexpectedly') }) or { diagnostic = err.msg() }
+	assert diagnostic.contains('already exists') && os.read_file(path)! == 'exact retry\n'
+	println('NEW METADATA preparation refusal, captured-parent replacement and exclusive retry PASS')
 }

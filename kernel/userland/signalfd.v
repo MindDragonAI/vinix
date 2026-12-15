@@ -65,21 +65,27 @@ fn take_for_signalfd(current &proc.Thread, wanted u64, mut info [16]u64) int {
 	mut own := unsafe { current }
 	signum, shared := take_wait_signal(mut own, wanted)
 	if signum == -1 { return 0 }
-	fill_signalfd_info(mut info, current, signum, shared)
-	if !shared { posixtimer.acknowledge_signal(mut own, signum) }
+	source := posixtimer.take_signal_info(mut own, signum, shared)
+	fill_signalfd_info(mut info, signum, source)
 	return signum
 }
 
-// struct signalfd_siginfo: ssi_signo, ssi_errno, ssi_code, then for a POSIX
-// timer its overrun at 32 and value in ssi_int and ssi_ptr, at 44 and 48.
-fn fill_signalfd_info(mut info [16]u64, holder &proc.Thread, signum int, shared bool) {
-	timer_info := if shared { posixtimer.SignalInfo{} } else { posixtimer.signal_info(holder, signum) }
+// struct signalfd_siginfo: ssi_signo, ssi_errno, ssi_code, ssi_pid at 12 and
+// ssi_uid at 16 for a sent signal, a POSIX timer's overrun at 32, and the
+// value in ssi_int and ssi_ptr, at 44 and 48.
+fn fill_signalfd_info(mut info [16]u64, signum int, timer_info posixtimer.SignalInfo) {
 	unsafe {
 		mut words := &u32(&info[0])
 		words[0] = u32(signum)
 		words[2] = u32(timer_info.code)
 		if timer_info.found {
 			words[8] = u32(timer_info.overrun)
+			words[11] = u32(timer_info.value)
+			info[6] = timer_info.value
+		}
+		if timer_info.sent {
+			words[3] = u32(timer_info.pid)
+			words[4] = timer_info.uid
 			words[11] = u32(timer_info.value)
 			info[6] = timer_info.value
 		}
@@ -94,7 +100,7 @@ fn process_pending(mask u64) u64 {
 	return proc.pending_signals(current) & mask
 }
 
-fn (mut this SignalFD) poll_status() int {
+fn (mut this SignalFD) poll_status(_access int) int {
 	this.l.acquire()
 	mask := this.mask
 	this.l.release()
@@ -239,14 +245,17 @@ fn (mut this SignalFD) grow(_handle voidptr, _new_size u64) ? {
 // signalfd4(fd, mask, sizemask, flags): a new descriptor for the signals in
 // `mask` when `fd` is -1, or a new mask for the signalfd `fd` is.
 pub fn syscall_signalfd4(_ voidptr, fdnum int, mask_ptr u64, sizemask u64, flags int) (u64, u64) {
-	if flags & ~(sfd_nonblock | sfd_cloexec) != 0 || sizemask != sigset_size {
+	// Linux takes C int arguments. On amd64 a caller can pass -1 in a
+	// 32-bit register and leave the high half zero.
+	open_flags := int(u32(flags))
+	if open_flags & ~(sfd_nonblock | sfd_cloexec) != 0 || sizemask != sigset_size {
 		return errno.err, errno.einval
 	}
 	mut mask := u64(0)
 	if !usercopy.copy_from_user(voidptr(&mask), mask_ptr, sigset_size) {
 		return errno.err, errno.efault
 	}
-	return signalfd_set(fdnum, proc.sigset_from_user(mask) & ~unblockable_mask(), flags)
+	return signalfd_set(int(i32(fdnum)), proc.sigset_from_user(mask) & ~unblockable_mask(), open_flags)
 }
 
 // Make a signalfd for `mask`, given in this kernel's layout, or give the one

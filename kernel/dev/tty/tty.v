@@ -75,7 +75,7 @@ pub fn initialise() {
 	proc.register_session_exit_hook(voidptr(session_exit))
 	mut device := &DevTty{}
 	device.stat.blksize = 4096
-	device.stat.rdev = resource.create_dev_id()
+	device.stat.rdev = resource.linux_dev_tty
 	device.stat.mode = 0o666 | stat.ifchr
 	fs.devtmpfs_add_device(device, 'tty')
 }

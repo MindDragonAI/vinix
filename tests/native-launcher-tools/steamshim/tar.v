@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module steamshim
 
 import cachecli
@@ -231,7 +232,7 @@ pub fn extract(archive string, directory string, options TarOptions) ! {
 						mut part := unsafe { buffer[..take] }
 						n := reader.read(mut part)!
 						if n != take { return error('truncated sparse archive data') }
-						unsafe { file.write_full_buffer(buffer.data, usize(n))! }
+						unsafe { file.write_full_buffer(buffer.data, uint(n))! }
 						left -= n
 					}
 				}
@@ -239,7 +240,7 @@ pub fn extract(archive string, directory string, options TarOptions) ! {
 				for {
 					n := reader.read(mut buffer)!
 					if n == 0 { break }
-					unsafe { file.write_full_buffer(buffer.data, usize(n))! }
+					unsafe { file.write_full_buffer(buffer.data, uint(n))! }
 				}
 			}
 			file.close()
@@ -294,7 +295,7 @@ fn copy_link(source string, target string, saved SavedMember) ! {
 				return err
 			}
 			if count == 0 { break }
-			unsafe { output.write_full_buffer(buffer.data, usize(count))! }
+			unsafe { output.write_full_buffer(buffer.data, uint(count))! }
 		}
 		output.close()
 	}

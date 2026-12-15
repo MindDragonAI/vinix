@@ -13,6 +13,7 @@ import event
 import security
 import pager
 import vmstorage
+import stat
 
 pub const prot_none = 0x00
 pub const prot_read = 0x01
@@ -28,6 +29,7 @@ pub const map_anonymous = 0x20
 pub const map_locked = 0x2000
 
 const prot_mask = prot_read | prot_write | prot_exec
+const map_denywrite = 0x0800
 const ms_async = 1
 const ms_invalidate = 2
 const ms_sync = 4
@@ -53,13 +55,15 @@ fn validate_protection(prot int) ? {
 // portion up to brk_current is charged to RLIMIT_AS; the inaccessible reserve
 // exists solely to keep unrelated mappings out of future heap addresses.
 const map_brk_reservation = 0x20000000
-// Asked by the caller for a shared mapping of a file opened without write
-// access, which mprotect() then may not make writable; see no_write.
+// Shared file mappings with a write ceiling from access, policy or seals.
+// Retained ranges carry the ceiling across splits, faults, fork and remap.
 pub const map_no_write = 0x40000000
 // Internal permission ceiling for files mapped through a noexec mount.
 pub const map_no_exec = 0x10000000
+// Linux clears VM_SHARED for MAP_SHARED on a read-only description.
+pub const map_read_only_handle = 0x08000000
 // Userspace cannot supply any of the kernel's mapping bookkeeping bits.
-pub const map_internal_mask = map_brk_reservation | map_no_write | map_no_exec
+pub const map_internal_mask = map_brk_reservation | map_no_write | map_no_exec | map_read_only_handle
 
 // Runtimes such as JavaScriptCore reserve multi-gigabyte anonymous arenas but
 // commit only a small fraction of them. Keep large reservations sparse and let
@@ -120,8 +124,10 @@ pub mut:
 	offset    i64
 	prot      int
 	flags     int
+	policy    proc.NumaPolicy
 	cow       bool
 	immutable bool
+	sealed    bool
 	// What fork(2) does with the range, set by madvise(2) and minherit(2):
 	// leaves it out of the child, or gives the child an empty one.
 	dont_fork    bool
@@ -138,8 +144,13 @@ pub mut:
 	// A reservation needs no physical page tables until its first page is
 	// installed. top_level is created under shadow_pagemap.l at that point.
 	serial u64
+	// Anonymous page index of the first page after a moving remap or wipe
+	// on fork. Zero uses the original mapping base for interleave placement.
+	policy_origin u64
+	shared_policies numa.SharedPolicies
 	private_cow bool
 	tracked_file bool
+	truncation_inode u64
 	file_registered bool
 	file_previous &MmapRangeGlobal = unsafe { nil }
 	file_next &MmapRangeGlobal = unsafe { nil }
@@ -150,6 +161,8 @@ pub mut:
 	handle            voidptr
 	handle_ref        fn (voidptr) = unsafe { nil }
 	handle_unref      fn (voidptr) = unsafe { nil }
+	// Distinct from temporary fault/inspection pins; the handle is still held.
+	on_unmap          fn (voidptr, int) = unsafe { nil }
 	base              u64
 	length            u64
 	offset            i64
@@ -170,15 +183,20 @@ pub mut:
 
 struct MmapOptions {
 mut:
+	on_unmap         fn (voidptr, int) = unsafe { nil }
 	lazy_file        bool
 	segmented_file   bool
 	file_data_start  u64
 	file_data_length u64
 	no_write         bool
 	no_exec          bool
+	inherit_mapping_ref bool
 	credit_base      u64
 	credit_serial    u64
 	created_serial   &u64 = unsafe { nil }
+	file_remap FileRemapSource
+	policy proc.NumaPolicy
+	policy_origin u64
 }
 
 pub fn list_ranges(pagemap &memory.Pagemap) {
@@ -382,18 +400,6 @@ pub fn anonymous_resident_bytes(_pagemap &memory.Pagemap) u64 {
 	return bytes
 }
 
-// Whether `addr` lies in a MAP_SHARED mapping, whose pages are the same
-// physical memory in every address space that maps them.
-pub fn is_shared_address(_pagemap &memory.Pagemap, addr u64) bool {
-	mut pagemap := unsafe { _pagemap }
-	pagemap.l.acquire()
-	defer {
-		pagemap.l.release()
-	}
-	local_range, _, _ := addr2range(pagemap, addr) or { return false }
-	return local_range.flags & map_shared != 0
-}
-
 // The caller must hold pagemap.l. MAP_FIXED_NOREPLACE and non-fixed address
 // hints need this check to reserve Windows' preferred image addresses without
 // destroying an existing mapping.
@@ -529,11 +535,16 @@ fn find_free_base_unlocked(pagemap &memory.Pagemap, start u64, length u64) ?u64 
 }
 
 pub fn delete_pagemap(mut pagemap memory.Pagemap) ? {
-	delete_pagemap_impl(mut pagemap, false)?
+	delete_pagemap_impl(mut pagemap, false, proc.current_thread().process.pid)?
 }
 
 pub fn delete_pagemap_traced(mut pagemap memory.Pagemap) ? {
-	delete_pagemap_impl(mut pagemap, true)?
+	delete_pagemap_impl(mut pagemap, true, proc.current_thread().process.pid)?
+}
+
+// Exit switches its Thread to the kernel process before retiring this map.
+pub fn delete_pagemap_for_exit(mut pagemap memory.Pagemap, pid int) ? {
+	delete_pagemap_impl(mut pagemap, false, pid)?
 }
 
 // The caller already owns a process reference. Called before publishing the
@@ -548,31 +559,33 @@ pub fn share_pagemap(_pagemap &memory.Pagemap) &memory.Pagemap {
 
 // A brk transaction can populate a swapped page or reclaim memory. Keep the
 // map spinlock only around its busy flag, never across those sleeping paths.
-fn begin_brk(mut pagemap memory.Pagemap) ? {
+// Serialize mapping changes that release pagemap.l before completing.
+// A seal or fork must see their completed state.
+fn begin_mapping_update(mut pagemap memory.Pagemap) ? {
 	for {
 		pagemap.l.acquire()
-		if !pagemap.brk_busy {
-			pagemap.brk_busy = true
+		if !pagemap.mapping_busy {
+			pagemap.mapping_busy = true
 			pagemap.l.release()
 			return
 		}
-		generation := event.generation(mut pagemap.brk_changed)
+		generation := event.generation(mut pagemap.mapping_changed)
 		pagemap.l.release()
-		event.await_one_from_generation_masked(mut pagemap.brk_changed, generation) or {
+		event.await_one_from_generation_killable(mut pagemap.mapping_changed, generation) or {
 			errno.set(errno.eintr)
 			return none
 		}
 	}
 }
 
-fn end_brk(mut pagemap memory.Pagemap) {
+fn end_mapping_update(mut pagemap memory.Pagemap) {
 	pagemap.l.acquire()
-	pagemap.brk_busy = false
-	event.trigger(mut pagemap.brk_changed, true)
+	pagemap.mapping_busy = false
+	event.trigger(mut pagemap.mapping_changed, true)
 	pagemap.l.release()
 }
 
-fn delete_pagemap_impl(mut pagemap memory.Pagemap, trace bool) ? {
+fn delete_pagemap_impl(mut pagemap memory.Pagemap, trace bool, pid int) ? {
 	pagemap.l.acquire()
 	katomic.dec(mut &pagemap.owners)
 	last := pagemap.owners == 0
@@ -616,11 +629,14 @@ fn delete_pagemap_impl(mut pagemap memory.Pagemap, trace bool) ? {
 				u64(range_index), u64(local_range.base), u64(local_range.length), i64(old_len))
 		}
 		munmap_unlocked_impl(mut pagemap, voidptr(local_range.base), local_range.length,
-			false) or {
+			false, pid) or {
 			if trace {
 				C.kprintf(c'exec[gpu]/vm: ERROR unmapping old range %llu\n', u64(range_index))
 			}
 			pagemap.l.release()
+			failure := errno.get()
+			release_executable(mut pagemap)
+			errno.set(failure)
 			return none
 		}
 		if pagemap.mmap_ranges.len >= old_len {
@@ -629,6 +645,7 @@ fn delete_pagemap_impl(mut pagemap memory.Pagemap, trace bool) ? {
 					u64(range_index))
 			}
 			pagemap.l.release()
+			release_executable(mut pagemap)
 			errno.set(errno.einval)
 			return none
 		}
@@ -655,6 +672,8 @@ fn delete_pagemap_impl(mut pagemap memory.Pagemap, trace bool) ? {
 		println('exec[gpu]/vm: old top-level table freed; freeing page-map object')
 	}
 	charge := pagemap.kernel_charge
+	// Release the embedded executable token before freeing its storage.
+	release_executable(mut pagemap)
 	unsafe { free(pagemap) }
 	kbudget.release(charge)
 	if trace {
@@ -669,12 +688,13 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap, owner kbudget.Owner) ?&memory.
 	mut new_pagemap := memory.new_user_pagemap(owner)?
 	mut completed := false
 	defer { if !completed { delete_pagemap(mut new_pagemap) or {} } }
-	begin_brk(mut old_pagemap)?
-	defer { end_brk(mut old_pagemap) }
+	begin_mapping_update(mut old_pagemap)?
+	defer { end_mapping_update(mut old_pagemap) }
 	old_pagemap.l.acquire()
 	new_pagemap.l.acquire()
 	new_pagemap.brk_base = old_pagemap.brk_base
 	new_pagemap.brk_current = old_pagemap.brk_current
+	new_pagemap.membarrier_registrations = katomic.load(&old_pagemap.membarrier_registrations)
 	defer {
 		new_pagemap.l.release()
 		old_pagemap.l.release()
@@ -717,8 +737,10 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap, owner kbudget.Owner) ?&memory.
 			mut empty_global := allocate_global_range(MmapRangeGlobal{
 				locals: []&MmapRangeLocal{}
 				base: local_range.base
+				policy_origin: range_policy_index(local_range, local_range.base)
 				length: local_range.length
 				shadow_pagemap: memory.Pagemap{
+			flat_shadow: true
 			kernel_owner: owner
 					top_level: unsafe { &u64(0) }
 				}
@@ -768,12 +790,14 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap, owner kbudget.Owner) ?&memory.
 					handle_ref: global_range.handle_ref
 					handle_unref: global_range.handle_unref
 					base: global_range.base
+					policy_origin: global_range.policy_origin
 					length: global_range.length
 					offset: global_range.offset
 					pte_extra: global_range.pte_extra
 					owns_resource_ref: global_range.owns_resource_ref
 					owns_mapping_ref: global_range.owns_mapping_ref
 					tracked_file: global_range.tracked_file
+					truncation_inode: global_range.truncation_inode
 					private_cow: global_range.private_cow
 					no_write: global_range.no_write
 					no_exec: global_range.no_exec
@@ -783,6 +807,7 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap, owner kbudget.Owner) ?&memory.
 					file_data_length: global_range.file_data_length
 					locals: []&MmapRangeLocal{}
 					shadow_pagemap: memory.Pagemap{
+			flat_shadow: true
 			kernel_owner: owner
 						top_level: unsafe { &u64(0) }
 					}
@@ -850,6 +875,9 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap, owner kbudget.Owner) ?&memory.
 
 	}
 
+	if old_pagemap.executable != unsafe { nil } {
+		retain_executable(mut new_pagemap, old_pagemap.executable, old_pagemap.executable_node)?
+	}
 	completed = true
 	return new_pagemap
 }
@@ -919,6 +947,10 @@ fn (mut g MmapRangeGlobal) ensure_local_capacity(required int) ? {
 fn split_off_unlocked(mut pagemap memory.Pagemap, _local &MmapRangeLocal, piece &MmapRangeLocal) ? {
 	mut local := unsafe { _local }
 	mut global := local.global
+	// Every caller splits an existing mapping, including protection and
+	// inheritance changes that construct the new piece field by field.
+	mut split := unsafe { piece }
+	split.policy = local.policy
 	ensure_range_capacity_unlocked(mut pagemap, pagemap.mmap_ranges.len + 1)?
 	range_locals_lock.acquire()
 	global.ensure_local_capacity(global.locals.len + 1) or {
@@ -933,6 +965,17 @@ fn split_off_unlocked(mut pagemap memory.Pagemap, _local &MmapRangeLocal, piece 
 	local.length -= piece.length
 	range_locals_lock.release()
 	insert_range_unlocked(mut pagemap, piece)
+}
+
+fn split_upper_range_unlocked(mut pagemap memory.Pagemap, local &MmapRangeLocal, boundary u64) ? {
+	mut upper := new_local_range(unsafe { *local })? @[freed]
+	upper.base = boundary
+	upper.length = local.base + local.length - boundary
+	upper.offset = local.offset + i64(boundary - local.base)
+	split_off_unlocked(mut pagemap, local, upper) or {
+		free_local_range(upper)
+		return none
+	}
 }
 
 pub fn map_page_in_range(_g &MmapRangeGlobal, virt_addr u64, phys_addr u64, _prot int) ? {
@@ -987,10 +1030,7 @@ fn install_range_page(mut pagemap memory.Pagemap, source RangePageSource, virt u
 	}
 	// Split since, by an mprotect(): the address is still mapped, so the access
 	// is only retried, and faults again against the range as it is now.
-	if voidptr(current) != source.local_identity || current.global.serial != source.global_serial
-		|| current.generation != source.local_generation
-		|| current_file_page != source.file_page || file_page != source.file_page
-		|| current.flags != source.flags {
+	if !source.matches(current, current_file_page) || file_page != source.file_page {
 		pagemap.l.release()
 		source.give_back(file_page, page)
 		return
@@ -1051,7 +1091,7 @@ fn install_range_page(mut pagemap memory.Pagemap, source RangePageSource, virt u
 // Resolve a write to a private page shared with a file cache or by fork().
 // A range retains PROT_WRITE while its PTE is read-only, so no software-only
 // PTE bit is needed and both architectures use the same state machine.
-pub fn resolve_cow_fault(_pagemap &memory.Pagemap, address u64) bool {
+pub fn resolve_cow_fault(_pagemap &memory.Pagemap, address u64, retry_truncated bool) bool {
 	if resolve_shared_file_write(_pagemap, address) { return true }
 	mut pagemap := unsafe { _pagemap }
 	virt := lib.align_down(address, page_size)
@@ -1066,8 +1106,10 @@ pub fn resolve_cow_fault(_pagemap &memory.Pagemap, address u64) bool {
 		return false
 	}
 	old_phys := pagemap.virt2phys(virt) or {
+		// Truncate can revoke a COW PTE after the CPU took the write fault.
+		retry := retry_truncated && local_range.global.truncation_inode != 0
 		pagemap.l.release()
-		return false
+		return retry
 	}
 	// Another thread resolved this page while we waited for the lock, and its
 	// writes already go to the page mapped now. Copying that page again would
@@ -1086,10 +1128,14 @@ pub fn resolve_cow_fault(_pagemap &memory.Pagemap, address u64) bool {
 		return false
 	}
 	if current.global.serial != source.global_serial || current.flags != source.flags
-		|| current.generation != source.local_generation
 		|| file_page != source.file_page || !current.cow || current.prot & prot_write == 0 {
 		pagemap.l.release()
 		return false
+	}
+	if current.generation != source.local_generation {
+		retry := retry_truncated && current.global.truncation_inode != 0
+		pagemap.l.release()
+		return retry
 	}
 	if _ := pagemap.user_page_phys(virt, true) {
 		pagemap.l.release()
@@ -1127,7 +1173,8 @@ fn unshare_private_page_unlocked(mut pagemap memory.Pagemap, local_range &MmapRa
 	// A private copy is written by, and then read by, the thread taking this
 	// fault, so it belongs on that thread's node rather than next to the shared
 	// page it was copied from.
-	new_page := numa.alloc_user_page_nozero()
+	index := range_policy_index(local_range, virt)
+	new_page := numa.alloc_range_page(explicit_policy(local_range, virt), index, false)
 	if new_page == unsafe { nil } {
 		return none
 	}
@@ -1173,6 +1220,7 @@ pub fn map_range(mut pagemap memory.Pagemap, _virt_addr u64, phys_addr u64, _len
 		length: length
 		resource: unsafe { nil }
 		shadow_pagemap: memory.Pagemap{
+			flat_shadow: true
 			kernel_owner: range_local.kernel_charge.owner
 			top_level: unsafe { &u64(0) }
 		}
@@ -1229,6 +1277,7 @@ pub fn map_pages(mut pagemap memory.Pagemap, virt_addr u64, phys_pages []u64, pr
 		length: length
 		resource: unsafe { nil }
 		shadow_pagemap: memory.Pagemap{
+			flat_shadow: true
 			kernel_owner: range_local.kernel_charge.owner
 			top_level: unsafe { &u64(0) }
 		}
@@ -1262,7 +1311,35 @@ pub fn map_pages(mut pagemap memory.Pagemap, virt_addr u64, phys_pages []u64, pr
 }
 
 pub fn mmap(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot int, flags int, _resource &resource.Resource, offset i64, handle voidptr, handle_ref fn (voidptr), handle_unref fn (voidptr)) ?voidptr {
+	$if arm64 {
+		// The translated ELF loader initially maps the virtual span of a DSO
+		// from its file. QEMU then fills the final 4 KiB ELF fragments with
+		// pread into a 16 KiB host page that can be entirely beyond file EOF.
+		// Use the ELF segment's zero-filled tail for these loader mappings.
+		if flags & (map_shared | map_private | map_anonymous | map_denywrite)
+			== (map_private | map_denywrite) && _resource != unsafe { nil }
+			&& stat.isreg(_resource.stat.mode) && offset >= 0 {
+			path := proc.current_thread().process.executable_path
+			size := _resource.stat.size
+			if (path == '/usr/bin/qemu-x86_64' || path == '/usr/bin/qemu-i386')
+				&& offset < size && u64(size - offset) < _length {
+				return mmap_with_credit(_pagemap, addr, _length, prot, flags, _resource,
+					offset, handle, handle_ref, handle_unref, 0, MmapOptions{
+					lazy_file: true
+					segmented_file: true
+					file_data_length: u64(size - offset)
+				})
+			}
+		}
+	}
 	return mmap_with_credit(_pagemap, addr, _length, prot, flags, _resource, offset, handle, handle_ref, handle_unref, 0, MmapOptions{})
+}
+
+pub fn mmap_notify_unmap(pagemap &memory.Pagemap, addr voidptr, length u64, prot int,
+	flags int, res &resource.Resource, offset i64, handle voidptr, retain fn (voidptr),
+	release fn (voidptr), on_unmap fn (voidptr, int)) ?voidptr {
+	return mmap_with_credit(pagemap, addr, length, prot, flags, res, offset, handle,
+		retain, release, 0, MmapOptions{ on_unmap: on_unmap })
 }
 
 // Install an ELF PT_LOAD range without populating it. file_data_start is the
@@ -1307,12 +1384,13 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		errno.set(errno.eperm)
 		return none
 	}
-	no_write := (mac_no_write || options.no_write || requested_flags & map_no_write != 0)
+	mut no_write := (mac_no_write || options.no_write || requested_flags & map_no_write != 0)
 		&& flags & map_shared != 0 && flags & map_anonymous == 0
 	if no_write && prot & prot_write != 0 {
 		errno.set(errno.eacces)
 		return none
 	}
+	if no_write { flags |= map_no_write }
 
 	// Every user mapping, the program's own segments included, is made here,
 	// so the resolver is in place before anything can copy from one.
@@ -1367,6 +1445,15 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		return none
 	}
 
+	// brk owns the update while it installs its reservation, and mremap owns
+	// it through construction and copying of a destination. An exec map is
+	// private to the loader until it replaces the old page map.
+	own_update := voidptr(pagemap) == voidptr(process.pagemap)
+		&& flags & map_brk_reservation == 0 && options.created_serial == unsafe { nil }
+		&& options.file_remap.serial == 0
+	if own_update { begin_mapping_update(mut pagemap)? }
+	defer { if own_update { end_mapping_update(mut pagemap) } }
+
 	mut range_local := new_local_range(MmapRangeLocal{
 		pagemap: pagemap
 		base: base
@@ -1374,6 +1461,7 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		offset: offset
 		prot: prot
 		flags: flags
+		policy: options.policy
 		global: unsafe { nil }
 	})?
 
@@ -1415,18 +1503,39 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		resource_retained = true
 	}
 	if flags & map_anonymous == 0 && voidptr(resource_) != unsafe { nil } {
-		if !resource.retain_mapping_range(mut resource_, range_handle, u64(offset), length, flags) {
+		mapping_retained = if options.inherit_mapping_ref {
+			resource.retain_mapping_range(mut resource_, range_handle, u64(offset), length, flags)
+		} else {
+			mut request := unsafe { &resource.MappingAdmission(C.vinix_stack_alloc(sizeof(resource.MappingAdmission))) }
+			unsafe { *request = resource.MappingAdmission{flags: flags, writable: prot & prot_write != 0} }
+			admitted := resource.admit_mapping_range(mut resource_, range_handle, u64(offset), length, mut request)
+			flags = request.flags
+			no_write = flags & map_no_write != 0
+			admitted
+		}
+		if !mapping_retained {
 			unsafe { free_local_range(range_local) }
 			return none
 		}
-		mapping_retained = true
+		// A remap may move a view from beyond EOF to live file data. Admit
+		// any needed backing storage before removing the old mapping.
+		if options.file_remap.serial != 0 && !reserve_shared_file_span(mut resource_, u64(offset), length) {
+			free_local_range(range_local)
+			errno.set(errno.enomem)
+			return none
+		}
 		if flags & map_shared == 0 {
 			range_local.cow = resource.private_mapping_cow(mut resource_)
 		}
 		extra_pte |= resource.mapping_attributes(mut resource_, range_handle, u64(offset))
 	}
 	tracked_file := flags & map_anonymous == 0 && voidptr(resource_) != unsafe { nil }
-		&& resource.private_mapping_cow(mut resource_)
+		&& resource.tracks_mapping_dirty(resource_)
+	truncation_inode := if flags & map_anonymous == 0 && voidptr(resource_) != unsafe { nil } {
+		resource.mapping_truncate_id(mut resource_)
+	} else {
+		u64(0)
+	}
 	if tracked_file && flags & map_shared != 0 { extra_pte |= memory.pte_file_tracked }
 	lazy_file := options.lazy_file || (flags & map_anonymous == 0
 		&& flags & map_shared != 0 && voidptr(resource_) != unsafe { nil }
@@ -1435,15 +1544,18 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 	mut range_global := allocate_global_range(MmapRangeGlobal{
 		locals: []&MmapRangeLocal{}
 		base: base
+		policy_origin: options.policy_origin
 		length: length
 		resource: resource_
 		handle: range_handle
 		handle_ref: handle_ref
 		handle_unref: handle_unref
+		on_unmap: options.on_unmap
 		offset: offset
 		pte_extra: extra_pte
 		owns_mapping_ref: mapping_retained
 		tracked_file: tracked_file
+		truncation_inode: truncation_inode
 		private_cow: range_local.cow
 		owns_resource_ref: resource_retained
 		lazy_file: lazy_file
@@ -1453,6 +1565,7 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		no_write: no_write
 		no_exec: no_exec
 		shadow_pagemap: memory.Pagemap{
+			flat_shadow: true
 			kernel_owner: range_local.kernel_charge.owner
 			top_level: unsafe { &u64(0) }
 		}
@@ -1496,6 +1609,21 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		}
 	} else if fixed {
 		base = u64(addr)
+		failure := if options.file_remap.serial != 0
+			&& !file_remap_matches_unlocked(pagemap, base, base + length, prot, options) {
+			errno.einval
+		} else if first_protected_range_unlocked(pagemap, base, length, .sealed) != unsafe { nil } {
+			errno.eperm
+		} else {
+			u64(0)
+		}
+		if failure != 0 {
+			pagemap.l.release()
+			free_global_range(range_global)
+			free_local_range(range_local)
+			errno.set(u64(failure))
+			return none
+		}
 		if voidptr(pagemap) == voidptr(process.pagemap)
 			&& !mapping_fits_address_limit(pagemap, process, base, length, true, charged_length, limit_credit) {
 			pagemap.l.release()
@@ -1568,8 +1696,7 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 	// a short-lived span which is never touched then needs neither data pages
 	// nor a separate shadow page-table hierarchy. Shared small mappings keep
 	// their existing eager policy, and MAP_POPULATE explicitly commits pages.
-	// ARM keeps small mappings eager: HVF cannot handle every LDP/STP data
-	// abort on an absent page, so changing that policy needs separate testing.
+	// So does arm64; see demand_private_anonymous().
 	// Large reservations and cgroup-accounted mappings were already sparse.
 	lazy_anonymous := flags & map_anonymous != 0 && flags & map_populate == 0
 		&& (length >= lazy_anonymous_threshold
@@ -1579,18 +1706,11 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 	// Convert movable shared-file storage before any page can be handed out,
 	// including when the mapping itself will be populated on demand.
 	if flags & map_anonymous == 0 && flags & map_shared != 0
-		&& voidptr(resource_) != unsafe { nil } {
-		reserve_length := if u64(offset) < u64(resource_.stat.size) {
-			min_u64(length, u64(resource_.stat.size) - u64(offset))
-		} else {
-			u64(0)
-		}
-		if reserve_length > 0
-			&& !resource.reserve_shared_mapping(mut resource_, u64(offset), reserve_length) {
-			unmap_created_range(mut pagemap, base, length, mapping_serial)
-			errno.set(errno.enomem)
-			return none
-		}
+		&& voidptr(resource_) != unsafe { nil } && options.file_remap.serial == 0
+		&& !reserve_shared_file_span(mut resource_, u64(offset), length) {
+		unmap_created_range(mut pagemap, base, length, mapping_serial)
+		errno.set(errno.enomem)
+		return none
 	}
 	if prot != prot_none && !lazy_anonymous && !lazy_private_file && !lazy_file {
 		for i := u64(0); i < length; i += page_size {
@@ -1633,7 +1753,12 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		}
 	}
 
-	if flags & map_locked != 0 {
+	if options.file_remap.serial != 0 {
+		// Linux treats prefault as best effort after a successful remap.
+		if prot != prot_none && (options.file_remap.populate || flags & map_locked != 0) {
+			populate_missing_pages(mut pagemap, base, length, prot, false) or {}
+		}
+	} else if flags & map_locked != 0 {
 		populate_missing_pages(mut pagemap, base, length, prot, false) or {
 			failure := errno.get()
 			unmap_created_range(mut pagemap, base, length, mapping_serial)
@@ -1642,6 +1767,11 @@ fn mmap_with_credit(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot in
 		}
 	}
 	return voidptr(base)
+}
+
+fn reserve_shared_file_span(mut res resource.Resource, offset u64, length u64) bool {
+	size := u64(res.stat.size)
+	return offset >= size || resource.reserve_shared_mapping(mut res, offset, min_u64(length, size - offset))
 }
 
 // A failed prefill may race MAP_FIXED replacement of the same span. Remove
@@ -1694,7 +1824,20 @@ pub fn syscall_mprotect(_ voidptr, addr voidptr, length u64, prot int) (u64, u64
 	if u64(addr) % page_size != 0 {
 		return errno.err, errno.einval
 	}
-	mprotect(mut process.pagemap, addr, length, prot) or { return errno.err, errno.get() }
+	// personality(READ_IMPLIES_EXEC) adds PROT_EXEC to readable memory, unless
+	// part of the range may never be executable (Linux decides per mapping).
+	mut effective := prot
+	rounded := lib.align_up(length, page_size)
+	if prot & prot_read != 0 && length != 0 && rounded >= length
+		&& current_thread.personality & proc.read_implies_exec != 0 {
+		process.pagemap.l.acquire()
+		blocked := no_exec_overlap_unlocked(process.pagemap, u64(addr), rounded)
+		process.pagemap.l.release()
+		if !blocked { effective |= prot_exec }
+	}
+	mprotect_range(mut process.pagemap, addr, length, effective, true) or {
+		return errno.err, errno.get()
+	}
 
 	return 0, 0
 }
@@ -1742,6 +1885,26 @@ pub fn syscall_msync(_ voidptr, addr u64, _length u64, flags int) (u64, u64) {
 }
 
 pub fn mprotect(mut pagemap memory.Pagemap, addr voidptr, len u64, prot int) ? {
+	mprotect_range(mut pagemap, addr, len, prot, false)?
+}
+
+fn protectable_length_unlocked(pagemap &memory.Pagemap, base u64, length u64,
+	allow_sealed_prefix bool) ?u64 {
+	if immutable_overlap_unlocked(pagemap, base, length) {
+		errno.set(errno.eperm)
+		return none
+	}
+	sealed := first_protected_range_unlocked(pagemap, base, length, .sealed)
+	if sealed == unsafe { nil } { return length }
+	if !allow_sealed_prefix || sealed.base <= base {
+		errno.set(errno.eperm)
+		return none
+	}
+	return sealed.base - base
+}
+
+fn mprotect_range(mut pagemap memory.Pagemap, addr voidptr, len u64, prot int,
+	allow_sealed_prefix bool) ? {
 	validate_protection(prot)?
 	if len == 0 {
 		errno.set(errno.einval)
@@ -1753,41 +1916,45 @@ pub fn mprotect(mut pagemap memory.Pagemap, addr voidptr, len u64, prot int) ? {
 		return none
 	}
 
-	// Preflight before populating sparse pages. Otherwise a denied protection
-	// change could still allocate physical memory inside an immutable range.
+	// Linux mprotect can update the prefix before a sealed mapping. Internal
+	// callers such as brk need a refusal before changing any page.
 	pagemap.l.acquire()
-	if immutable_overlap_unlocked(pagemap, u64(addr), length) {
+	prefix := protectable_length_unlocked(pagemap, u64(addr), length, allow_sealed_prefix) or {
 		pagemap.l.release()
-		errno.set(errno.eperm)
 		return none
 	}
-	if prot & prot_exec != 0 && no_exec_overlap_unlocked(pagemap, u64(addr), length) {
+	if prot & prot_exec != 0 && no_exec_overlap_unlocked(pagemap, u64(addr), prefix) {
 		pagemap.l.release()
 		errno.set(errno.eacces)
 		return none
 	}
-	if prot & prot_write != 0 && no_write_overlap_unlocked(pagemap, u64(addr), length) {
+	if prot & prot_write != 0 && no_write_overlap_unlocked(pagemap, u64(addr), prefix) {
 		pagemap.l.release()
 		errno.set(errno.eacces)
 		return none
 	}
 	pagemap.l.release()
 
-	// mmap() deliberately leaves PROT_NONE reservations without physical pages.
-	// ARM64 HVF cannot reliably resume every paired load/store page fault, so
-	// populate pages here, before an application can touch a newly accessible
-	// part of the reservation. A process in a cgroup is left to fault them in
-	// instead, as mmap() leaves it to (see there).
-	if prot != prot_none && !memory_accounted(proc.current_thread().process, &pagemap) {
-		populate_missing_pages(mut pagemap, u64(addr), len, prot, true)?
-	}
+	// mmap() leaves PROT_NONE reservations without physical pages, and making
+	// part of one accessible leaves its pages to be faulted in as they are
+	// touched, as they already were for a process in a cgroup. They were all
+	// filled here, for an HVF thought unable to resume a fault on a paired
+	// load or store (see demand_private_anonymous()): a runtime that reserves
+	// its heap PROT_NONE and opens it a slice at a time had every slice of it
+	// made resident at once.
 
 	pagemap.l.acquire()
 	defer {
 		pagemap.l.release()
 	}
 
-	mprotect_unlocked(mut pagemap, addr, len, prot)?
+	// A seal installed during population can shorten the allowed prefix.
+	current_prefix := protectable_length_unlocked(pagemap, u64(addr), length, allow_sealed_prefix)?
+	mprotect_unlocked(mut pagemap, addr, current_prefix, prot)?
+	if current_prefix != length {
+		errno.set(errno.eperm)
+		return none
+	}
 }
 
 // Fill in the pages of [address, address + length) a range has no page for
@@ -1884,6 +2051,7 @@ fn extend_brk_range_unlocked(mut pagemap memory.Pagemap, base u64, length u64, p
 		|| reserve.length == length
 		|| committed.global != reserve.global || committed.flags != reserve.flags
 		|| committed.cow != reserve.cow || committed.immutable != reserve.immutable
+		|| committed.sealed != reserve.sealed
 		|| committed.dont_fork != reserve.dont_fork
 		|| committed.wipe_on_fork != reserve.wipe_on_fork || committed.offset + i64(committed.length) != reserve.offset {
 		return false
@@ -1948,7 +2116,7 @@ pub fn mprotect_unlocked(mut pagemap memory.Pagemap, addr voidptr, _length u64, 
 		errno.set(errno.einval)
 		return none
 	}
-	if immutable_overlap_unlocked(pagemap, u64(addr), length) {
+	if first_protected_range_unlocked(pagemap, u64(addr), length, .metadata) != unsafe { nil } {
 		errno.set(errno.eperm)
 		return none
 	}
@@ -1995,6 +2163,7 @@ pub fn mprotect_unlocked(mut pagemap memory.Pagemap, addr voidptr, _length u64, 
 				flags: local_range.flags
 				cow: local_range.cow
 				immutable: local_range.immutable
+				sealed: local_range.sealed
 				dont_fork: local_range.dont_fork
 				wipe_on_fork: local_range.wipe_on_fork
 				global: local_range.global
@@ -2017,6 +2186,7 @@ pub fn mprotect_unlocked(mut pagemap memory.Pagemap, addr voidptr, _length u64, 
 				flags: local_range.flags
 				cow: local_range.cow
 				immutable: local_range.immutable
+				sealed: local_range.sealed
 				dont_fork: local_range.dont_fork
 				wipe_on_fork: local_range.wipe_on_fork
 				global: local_range.global
@@ -2057,7 +2227,7 @@ pub fn munmap(mut pagemap memory.Pagemap, addr voidptr, len u64) ? {
 }
 
 pub fn munmap_unlocked(mut pagemap memory.Pagemap, addr voidptr, _length u64) ? {
-	munmap_unlocked_impl(mut pagemap, addr, _length, true)?
+	munmap_unlocked_impl(mut pagemap, addr, _length, true, proc.current_thread().process.pid)?
 }
 
 // A split or a fork can keep a global range alive after one local stops
@@ -2111,7 +2281,7 @@ fn reclaim_uncovered_shadow_pages_locked(mut global_range MmapRangeGlobal, begin
 }
 
 fn munmap_unlocked_impl(mut pagemap memory.Pagemap, addr voidptr, _length u64,
-	enforce_immutable bool) ? {
+	enforce_immutable bool, pid int) ? {
 	if _length == 0 {
 		C.printf(c'munmap: length is 0\n')
 		errno.set(errno.einval)
@@ -2123,7 +2293,8 @@ fn munmap_unlocked_impl(mut pagemap memory.Pagemap, addr voidptr, _length u64,
 		errno.set(errno.einval)
 		return none
 	}
-	if enforce_immutable && immutable_overlap_unlocked(pagemap, u64(addr), length) {
+	if enforce_immutable
+		&& first_protected_range_unlocked(pagemap, u64(addr), length, .metadata) != unsafe { nil } {
 		errno.set(errno.eperm)
 		return none
 	}
@@ -2155,6 +2326,7 @@ fn munmap_unlocked_impl(mut pagemap memory.Pagemap, addr voidptr, _length u64,
 				flags: local_range.flags
 				cow: local_range.cow
 				immutable: local_range.immutable
+				sealed: local_range.sealed
 				dont_fork: local_range.dont_fork
 				wipe_on_fork: local_range.wipe_on_fork
 				global: local_range.global
@@ -2215,6 +2387,9 @@ fn munmap_unlocked_impl(mut pagemap memory.Pagemap, addr voidptr, _length u64,
 				}
 				if global_range.handle != unsafe { nil }
 					&& global_range.handle_unref != unsafe { nil } {
+					if global_range.on_unmap != unsafe { nil } {
+						global_range.on_unmap(global_range.handle, pid)
+					}
 					global_range.handle_unref(global_range.handle)
 				} else if global_range.owns_resource_ref {
 					mut retained := global_range.resource
@@ -2265,9 +2440,11 @@ fn free_local_range(local &MmapRangeLocal) {
 	kbudget.release(charge)
 }
 
-fn free_global_range(global &MmapRangeGlobal) {
+fn free_global_range(_global &MmapRangeGlobal) {
+	mut global := unsafe { _global }
 	assert global.shadow_pagemap.top_level == unsafe { nil }
 	charge := global.shadow_pagemap.kernel_charge
+	global.shared_policies.release()
 	unsafe { global.locals.free(); free(global) }
 	kbudget.release(charge)
 }

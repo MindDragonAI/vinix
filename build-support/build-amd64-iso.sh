@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Assemble an amd64 ISO around an already-built kernel and initramfs. It boots
 # through either BIOS or UEFI, from a CD or written to a disk: VirtualBox VMs
 # start in BIOS mode unless EFI is switched on. Limine's pinned release
@@ -31,13 +31,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for command_name in cc curl xorriso; do
+for command_name in cc curl xorriso mformat mmd mcopy; do
     command -v "$command_name" >/dev/null 2>&1 || {
         echo "ERROR: required command not found: $command_name" >&2
         exit 1
     }
 done
-for input in "$KERNEL" "$INITRAMFS" "$SCRIPT_DIR/build-support/limine.conf"; do
+for input in "$KERNEL" "$INITRAMFS"; do
     if [ ! -f "$input" ]; then
         echo "ERROR: required ISO input not found: $input" >&2
         exit 1
@@ -52,6 +52,7 @@ sha256_file() {
     fi
 }
 
+LIMINE_ARCHIVE="$(limine_binary_archive "$BUILD_DIR/limine")"
 LIMINE_DIR="$(limine_binary_dir "$BUILD_DIR/limine")"
 
 # The host tool that writes the BIOS boot sector of a hybrid image.
@@ -64,24 +65,20 @@ fi
 mkdir -p "$ISO_ROOT/boot" "$ISO_ROOT/EFI/BOOT"
 install -m644 "$KERNEL" "$ISO_ROOT/boot/vinix"
 install -m644 "$INITRAMFS" "$ISO_ROOT/boot/initramfs.tar"
-# The image goes in compressed (below); Limine loads it as it is.
-sed 's#^\(    module_path: boot():/boot/initramfs\.tar\)$#\1.gz#' \
-    "$SCRIPT_DIR/build-support/limine.conf" > "$ISO_ROOT/boot/limine.conf"
-grep -q 'module_path: boot():/boot/initramfs\.tar\.gz$' "$ISO_ROOT/boot/limine.conf" || {
-    echo "ERROR: limine.conf has no module_path for boot/initramfs.tar" >&2
-    exit 1
-}
-# A machine booted from the ISO keeps its system on a blank disk if it has
-# one, installing it there on the first boot (kernel/sysdisk). The entry is the
-# file's last, so the option goes at the end. VINIX_CMDLINE adds more.
-printf '    cmdline: vinix.disk=auto%s\n' "${VINIX_CMDLINE:+ $VINIX_CMDLINE}" >> "$ISO_ROOT/boot/limine.conf"
-# The image's identity, which a system installed from it keeps in
-# /.vinix-image-id: an ISO with a different image updates that system. Taken
-# from the image's contents, so an unchanged image rebuilt is no update.
+# Record the image identity in /.vinix-image-id. The legacy boot entry uses
+# it to tell whether an earlier whole-disk installation needs an update.
 mkdir -p "$IMAGE_ID_DIR"
 sha256_file "$INITRAMFS" | cut -c1-16 > "$IMAGE_ID_DIR/.vinix-image-id"
-COPYFILE_DISABLE=1 tar --format=ustar -rf "$ISO_ROOT/boot/initramfs.tar" \
-    -C "$IMAGE_ID_DIR" ./.vinix-image-id
+install -m644 "$LIMINE_DIR/limine-uefi-cd.bin" "$ISO_ROOT/boot/limine-uefi-cd.bin"
+install -m644 "$LIMINE_DIR/limine-bios-cd.bin" "$ISO_ROOT/boot/limine-bios-cd.bin"
+install -m644 "$LIMINE_DIR/limine-bios.sys" "$ISO_ROOT/boot/limine-bios.sys"
+install -m644 "$LIMINE_DIR/BOOTX64.EFI" "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI"
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/isoboot/main.v" \
+    "$ISO_ROOT" "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI" "$LIMINE_TOOL" \
+    "$ISO_ROOT/boot/limine-bios.sys" "${VINIX_CMDLINE:-}" "$IMAGE_ID_DIR"
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/limine-provenance.v" \
+    "$ISO_ROOT" x86_64 "$LIMINE_BINARY_VERSION" "$LIMINE_ARCHIVE" \
+    "$LIMINE_BINARY_SHA256" "$LIMINE_SOURCE_SHA256" "$LIMINE_DIR" ''
 # Ship the image gzip-compressed, as Ubuntu, Debian and Arch ship their
 # initramfs compressed: the bootloader reads about a third of the bytes and the
 # kernel inflates them (kernel/initramfs/gzip.v). The header's comment field
@@ -100,16 +97,22 @@ fi
     tail -c +11 "$ISO_ROOT/boot/initramfs.plain.gz"
 } > "$ISO_ROOT/boot/initramfs.tar.gz"
 rm -f "$ISO_ROOT/boot/initramfs.tar" "$ISO_ROOT/boot/initramfs.plain.gz"
-install -m644 "$LIMINE_DIR/limine-uefi-cd.bin" "$ISO_ROOT/boot/limine-uefi-cd.bin"
-install -m644 "$LIMINE_DIR/limine-bios-cd.bin" "$ISO_ROOT/boot/limine-bios-cd.bin"
-install -m644 "$LIMINE_DIR/limine-bios.sys" "$ISO_ROOT/boot/limine-bios.sys"
-install -m644 "$LIMINE_DIR/BOOTX64.EFI" "$ISO_ROOT/EFI/BOOT/BOOTX64.EFI"
 
 mkdir -p "$(dirname "$OUTPUT_ISO")"
 OUTPUT_ISO_TMP="$(mktemp "$(dirname "$OUTPUT_ISO")/.vinix-amd64.iso.XXXXXX")"
 echo "==> Assembling $OUTPUT_ISO..."
+ISO_STARTUP=()
+ISO_TIMES=()
+if [ -f "$ISO_STAGING_DIR/iso-metadata" ]; then
+    read -r ISO_DATE GPT_GUID < "$ISO_STAGING_DIR/iso-metadata"
+    export TZ=UTC0 LC_ALL=C
+    ISO_STARTUP=(-no_rc)
+    ISO_TIMES=("--modification-date=$ISO_DATE" --set_all_file_dates "$ISO_DATE"
+        --gpt_disk_guid "$GPT_GUID")
+fi
 # ISO level 3 lets the initramfs grow past 4 GiB.
-xorriso -as mkisofs -iso-level 3 -R -r -J \
+xorriso ${ISO_STARTUP[@]+"${ISO_STARTUP[@]}"} -as mkisofs -iso-level 3 -R -r -J \
+    ${ISO_TIMES[@]+"${ISO_TIMES[@]}"} \
     -b boot/limine-bios-cd.bin \
     -no-emul-boot -boot-load-size 4 -boot-info-table \
     --efi-boot boot/limine-uefi-cd.bin \

@@ -29,8 +29,6 @@ const linux_sa_onstack = 0x08000000
 const linux_sa_restorer = 0x04000000
 const linux_sa_nodefer = 0x40000000
 const linux_sa_restart = 0x10000000
-const linux_sa_resethand = int(u32(0x80000000))
-
 // struct rt_sigframe (arch/x86/kernel/signal_64.c): the return address the
 // handler's `ret` pops, a struct ucontext, then a siginfo.
 const frame_ucontext = u64(8)
@@ -87,20 +85,27 @@ fn get_u64(buf []u8, offset u64) u64 {
 }
 
 // Deliver `which` to the calling Linux process on its way back to userspace.
-fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int, info_code int, info_addr u64, restarting bool, shared bool) {
+fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int, info_code int,
+	info_addr u64, restarting bool, shared bool, hardware_fault bool) {
 	mut t := unsafe { proc.current_thread() }
 	seccomp_info := take_seccomp_signal(mut t, which, shared)
-	sigaction := t.sigactions[which]
+	sigaction := take_signal_action(mut t, which, true)
 	handler := u64(sigaction.sa_sigaction)
 
-	// A mask sigsuspend() put in place for the wait belongs to the handler's
-	// frame, which puts the one from before it back on return.
+	// The frame restores the mask from before a masked wait. Handler entry
+	// still uses the live temporary mask, plus sa_mask and (unless NODEFER)
+	// the delivered signal; restoring the saved mask here changes which
+	// signals can interrupt the handler itself.
 	previous_mask := if t.saved_mask_valid { t.saved_mask } else { t.masked_signals }
 	t.saved_mask_valid = false
 
 	// Default stop dispositions park the whole process. SIGSTOP always stops.
 	if which == sigstop || (handler == linux_sig_dfl && stop_signal(which)) {
 		t.masked_signals = previous_mask
+		if which == sigstop {
+			stop_info := posixtimer.take_signal_info(mut t, which, shared)
+			if trace_stop_at(voidptr(context), which, stop_info, 0) { return }
+		}
 		request_group_stop(mut t, which)
 		return
 	}
@@ -109,6 +114,15 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 		return
 	}
 	if handler == linux_sig_dfl || sigaction.sa_flags & linux_sa_restorer == 0 {
+		if hardware_fault && which == info_signum {
+			exit_with_hardware_fault(u8(which), context, i32(info_code), info_addr)
+		}
+		if handler == linux_sig_dfl && which == sigabrt {
+			info := posixtimer.take_signal_info(mut t, which, shared)
+			if info.self_directed {
+				exit_signal(u8(which), FaultFrame{pc: context.rip, sp: context.rsp, fp: context.rbp})
+			}
+		}
 		exit_with_fatal_signal(u8(which))
 	}
 
@@ -142,7 +156,7 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 	// uc_flags and uc_link stay 0. uc_stack describes the alternate stack as
 	// it was when the signal arrived.
 	put_u64(mut buf, frame_ucontext + 16, t.sigaltstack_sp)
-	put_u32(mut buf, frame_ucontext + 24, altstack_flags(t, context.rsp))
+	put_u32(mut buf, frame_ucontext + 24, altstack_flags(t))
 	put_u64(mut buf, frame_ucontext + 32, t.sigaltstack_size)
 	mc := frame_mcontext
 	registers := [context.r8, context.r9, context.r10, context.r11, context.r12, context.r13,
@@ -166,10 +180,18 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 	}
 	// A POSIX timer's signal reports SI_TIMER, the overrun count and the
 	// sigevent's value; musl's SIGEV_THREAD helper ignores it otherwise.
-	timer_info := if shared { posixtimer.SignalInfo{} } else { posixtimer.signal_info(t, which) }
+	// Timer or sender information, taken with the claim it describes.
+	timer_info := posixtimer.take_signal_info(mut t, which, shared)
 	if timer_info.found {
 		put_u32(mut buf, frame_siginfo + 8, u32(timer_info.code))
 		put_u32(mut buf, frame_siginfo + 20, u32(timer_info.overrun))
+		put_u64(mut buf, frame_siginfo + 24, timer_info.value)
+	}
+	// A sent signal: si_code, si_pid and si_uid, and si_value when queued.
+	if timer_info.sent && info_signum != which {
+		put_u32(mut buf, frame_siginfo + 8, u32(timer_info.code))
+		put_u32(mut buf, frame_siginfo + 16, u32(timer_info.pid))
+		put_u32(mut buf, frame_siginfo + 20, timer_info.uid)
 		put_u64(mut buf, frame_siginfo + 24, timer_info.value)
 	}
 	if seccomp_info.pending {
@@ -179,7 +201,6 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 		put_u32(mut buf, frame_siginfo + 24, seccomp_info.syscall)
 		put_u32(mut buf, frame_siginfo + 28, proc.audit_arch_x86_64)
 	}
-	if !shared { posixtimer.acknowledge_signal(mut t, which) }
 
 	// The registers still hold the program's FPU state; the kernel uses none.
 	fpu_save(t.fpu_storage)
@@ -191,14 +212,18 @@ fn dispatch_linux_signal(context &cpulocal.GPRState, which int, info_signum int,
 		exit_with_fatal_signal(u8(sigsegv))
 	}
 
-	t.masked_signals = previous_mask | sigaction.sa_mask
+	// The saved context retains the configuration; handler entry disarms it.
+	if t.sigaltstack_flags & ss_autodisarm != 0 {
+		t.sigaltstack_sp = 0
+		t.sigaltstack_size = 0
+		t.sigaltstack_flags = u32(ss_disable)
+	}
+
+	t.masked_signals |= sigaction.sa_mask
 	if sigaction.sa_flags & linux_sa_nodefer == 0 {
 		t.masked_signals |= signal_bit(which)
 	}
 	t.masked_signals &= ~unblockable_mask()
-	if sigaction.sa_flags & linux_sa_resethand != 0 {
-		t.sigactions[which].sa_sigaction = voidptr(0)
-	}
 
 	// Enter the handler as handler(signal, &info, &ucontext), with the frame's
 	// return address on top of the stack.
@@ -263,11 +288,17 @@ pub fn syscall_linux_rt_sigreturn(gpr_state voidptr) (u64, u64) {
 	fpstate := get_u64(buf, mc + mc_fpstate)
 	mask := get_u64(buf, frame_sigmask)
 	selectors := get_u64(buf, mc + mc_cs)
+	stack_sp := get_u64(buf, frame_ucontext + 16)
+	stack_flags := u32(get_u64(buf, frame_ucontext + 24))
+	stack_size := get_u64(buf, frame_ucontext + 32)
 	unsafe { buf.free() }
 	if !valid_sigreturn_context(&context) {
 		exit_with_fatal_signal(u8(sigsegv))
 	}
 	sanitize_sigreturn_context(mut context, u16(selectors), u16(selectors >> 48), syscall_frame)
+	// Linux x86 restores uc_stack before the interrupted SP, so an active
+	// handler's current alternate stack still prevents a configuration change.
+	restore_sigaltstack(syscall_frame, stack_sp, stack_flags, stack_size)
 
 	if fpstate != 0 {
 		mut t := unsafe { proc.current_thread() }
@@ -307,21 +338,24 @@ pub fn syscall_linux_rt_sigreturn(gpr_state voidptr) (u64, u64) {
 // Whether `sp` is on `t`'s alternate signal stack, which is how Linux tells a
 // handler already running there.
 fn on_sigaltstack(t &proc.Thread, sp u64) bool {
-	return t.sigaltstack_size != 0 && sp - t.sigaltstack_sp < t.sigaltstack_size
+	// Linux treats an automatically disarmed stack as available for changes.
+	if t.sigaltstack_flags & ss_autodisarm != 0 {
+		return false
+	}
+	return sp > t.sigaltstack_sp && sp - t.sigaltstack_sp <= t.sigaltstack_size
 }
 
-fn altstack_flags(t &proc.Thread, sp u64) u32 {
-	if t.sigaltstack_size == 0 {
-		return u32(ss_disable)
-	}
-	return if on_sigaltstack(t, sp) { u32(ss_onstack) } else { u32(0) }
+// Signal frames save the configured flags, even when interrupted on this stack.
+fn altstack_flags(t &proc.Thread) u32 {
+	return if t.sigaltstack_size == 0 { u32(ss_disable) | (t.sigaltstack_flags & ss_autodisarm) } else { t.sigaltstack_flags }
 }
 
 // Whether the thread is running on its alternate signal stack now, for
 // sigaltstack(2) in signal.v: whether the stack pointer it made the syscall
 // with is on it.
-fn thread_on_sigaltstack(t &proc.Thread) bool {
-	return on_sigaltstack(t, t.user_stack)
+fn thread_on_sigaltstack(t &proc.Thread, context voidptr) bool {
+	frame := unsafe { &cpulocal.GPRState(context) }
+	return on_sigaltstack(t, frame.rsp)
 }
 
 // Signals Linux ignores by default.

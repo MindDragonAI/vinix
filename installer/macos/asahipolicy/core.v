@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module asahipolicy
 
 import strconv
@@ -23,6 +24,7 @@ pub struct Config {
 pub:
 	disk       string
 	allocation i64
+	ssd        bool
 }
 
 pub fn config(disk string, allocation string) !Config {
@@ -49,6 +51,9 @@ pub fn (selected Config) action(current string, system string, available []strin
 		return 'd'
 	}
 	if current != system {
+		if selected.ssd {
+			return Failure{ description: 'SSD mode requires the internal Apple startup disk' }
+		}
 		if 'w' !in available {
 			return Failure{ description: 'External disk ' + selected.disk + ' cannot be installed' }
 		}

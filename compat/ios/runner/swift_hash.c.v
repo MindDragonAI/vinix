@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 // Hashable witnesses follow the descriptor and inherited Equatable table:
@@ -37,6 +38,17 @@ fn swift_hash_emit(code u64) {
 }
 
 fn swift_hash_symbol(symbol string) ?u64 {
+	if entry := swift_coding_key_debug_description_symbol(symbol) { return entry }
+	if entry := swift_coding_key_description_symbol(symbol) { return entry }
+	if entry := swift_encoder_keyed_dispatch_symbol(symbol) { return entry }
+	if entry := swift_decoder_keyed_dispatch_symbol(symbol) { return entry }
+	if entry := swift_keyed_generic_encoding_symbol(symbol) { return entry }
+	if entry := swift_keyed_integer_encoding_symbol(symbol) { return entry }
+	if entry := swift_keyed_string_encoding_symbol(symbol) { return entry }
+	if entry := swift_keyed_generic_decoding_symbol(symbol) { return entry }
+	if entry := swift_keyed_integer_decoding_symbol(symbol) { return entry }
+	if entry := swift_keyed_string_decoding_symbol(symbol) { return entry }
+	if entry := swift_hash_table_symbol(symbol) { return entry }
 	if symbol == '_$sSSSHsWP' {
 		return swift_string_hashable_table_checked() or { panic(err) }
 	}
@@ -44,6 +56,8 @@ fn swift_hash_symbol(symbol string) ?u64 {
 		return u64(unsafe { voidptr(swift_string_hash_into) })
 	}
 	if entry := swift_raw_symbol(symbol) { return entry }
+	if entry := swift_raw_integer_encoding_symbol(symbol) { return entry }
+	if entry := swift_raw_integer_decoding_symbol(symbol) { return entry }
 	if entry := swift_hasher_symbol(symbol) { return entry }
 	offset := match symbol {
 		'_$sSYsSHRzSH8RawValueSYRpzrlE04hashB0Sivg' { 0 }
@@ -70,7 +84,18 @@ fn swift_hash_entry(offset u64) u64 {
 		swift_hasher_emit(u64(code) + 192)
 		swift_raw_emit(u64(code) + 640)
 		swift_raw_equality_emit(u64(code) + 800)
-		C.__builtin___clear_cache(code, unsafe { voidptr(u64(code) + 836) })
+		swift_raw_integer_encoding_emit(u64(code) + 896)
+		swift_raw_integer_decoding_emit(u64(code) + 1152)
+		swift_keyed_string_decoding_emit(u64(code) + 1440)
+		swift_keyed_integer_decoding_emit(u64(code) + 1488)
+		swift_keyed_generic_decoding_emit(u64(code) + 1536)
+		swift_keyed_string_encoding_emit(u64(code) + 1600)
+		swift_keyed_integer_encoding_emit(u64(code) + 1664)
+		swift_keyed_generic_encoding_emit(u64(code) + 1728)
+		swift_decoder_keyed_dispatch_emit(u64(code) + 1792)
+		swift_coding_key_description_emit(u64(code) + 1824)
+		swift_coding_key_debug_description_emit(u64(code) + 1888)
+		C.__builtin___clear_cache(code, unsafe { voidptr(u64(code) + 1900) })
 		if C.mprotect(code, page, C.PROT_READ | C.PROT_EXEC) != 0 {
 			C.munmap(code, page)
 			panic('iOS: cannot seal Swift hashing entries')

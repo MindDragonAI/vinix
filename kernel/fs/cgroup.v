@@ -35,6 +35,7 @@ import time
 import kbudget
 
 const cgroup_controllers = ['cpuset', 'cpu', 'io', 'memory', 'pids']
+const cgroup_hierarchy_max_depth = 64
 
 // The interface files every cgroup directory has. The generated ones are
 // answered from the tree; the rest read back what was last written, starting
@@ -51,6 +52,7 @@ const cgroup_default_files = {
 	'cgroup.max.depth':       'max'
 	'cgroup.max.descendants': 'max'
 	'cgroup.stat':            ''
+	'cgroup.vinix.processes':  ''
 	'resource.pressure':      ''
 	'memory.max':             'max'
 	'memory.min':             '0'
@@ -107,15 +109,20 @@ pub struct CGroup {
 pub mut:
 	kernel_charge kbudget.Charge
 	depth int
+	process_counts_inode u64
 	descendants u64
 	max_depth u64 = ~u64(0)
 	max_descendants u64 = ~u64(0)
 	removed bool
 	lock    klock.Lock
 	node    &VFSNode = unsafe { nil }
+	procs_node &VFSNode = unsafe { nil }
+	threads_node &VFSNode = unsafe { nil }
 	parent  &CGroup  = unsafe { nil }
 	next_account &CGroup = unsafe { nil }
 	subtree []string
+	device_programs &CGroupDeviceAttachment = unsafe { nil }
+	device_program_count int
 	// What its limits are and what it has used; nil for the root, which has
 	// no limits.
 	account &proc.CGroupAccount = unsafe { nil }
@@ -223,7 +230,7 @@ fn create_cgroup_directory(parent &VFSNode, name string, parent_group &CGroup) &
 	cgroup_hierarchy_lock.acquire()
 	defer { cgroup_hierarchy_lock.release() }
 	depth := if parent_group == unsafe { nil } { 0 } else { parent_group.depth + 1 }
-	if depth > 64 || (parent_group != unsafe { nil } && parent_group.removed) {
+	if depth > cgroup_hierarchy_max_depth || (parent_group != unsafe { nil } && parent_group.removed) {
 		errno.set(errno.enospc)
 		return unsafe { nil }
 	}
@@ -249,9 +256,20 @@ fn create_cgroup_directory(parent &VFSNode, name string, parent_group &CGroup) &
 		node:   node
 		parent: unsafe { parent_group }
 	}
+	mut uid := u32(0)
+	mut gid := u32(0)
 	if parent_group != unsafe { nil } {
 		group.account = proc.new_cgroup_account(parent_group.account)
 		group.account.group_data = voidptr(group)
+		creator := calling_process()
+		if creator != unsafe { nil } {
+			uid = creator.fsuid
+			gid = if parent.resource.stat.mode & 0o2000 != 0 {
+				parent.resource.stat.gid
+			} else {
+				creator.fsgid
+			}
+		}
 	}
 	mut dir_res := unsafe { &CGroupResource(node.resource) }
 	dir_res.group = group
@@ -275,6 +293,14 @@ fn create_cgroup_directory(parent &VFSNode, name string, parent_group &CGroup) &
 		res.group = group
 		res.name = file_name
 		res.text = default
+		res.stat.uid = uid
+		res.stat.gid = gid
+		match file_name {
+			'cgroup.procs' { group.procs_node = child }
+			'cgroup.threads' { group.threads_node = child }
+			'cgroup.vinix.processes' { group.process_counts_inode = res.stat.ino }
+			else {}
+		}
 		child.resource = res.box
 		publish_child(node, file_name, child)
 	}
@@ -289,7 +315,7 @@ fn create_cgroup_directory(parent &VFSNode, name string, parent_group &CGroup) &
 // literal, which was made for every file of every group.
 fn cgroup_read_only_file(name string) bool {
 	return match name {
-		'cgroup.controllers', 'cgroup.events', 'cgroup.stat', 'memory.current', 'memory.stat',
+		'cgroup.controllers', 'cgroup.events', 'cgroup.stat', 'cgroup.vinix.processes', 'memory.current', 'memory.stat',
 		'memory.events', 'memory.peak', 'pids.current', 'pids.events', 'cpu.stat', 'io.stat',
 		'cpuset.cpus.effective', 'cpuset.mems.effective', 'resource.pressure', 'pids.peak', 'memory.swap.current' {
 			true
@@ -367,18 +393,36 @@ fn add_cgroup_path(mut text lib.Text, group &CGroup, root &CGroup) {
 	}
 }
 
-// /proc/<pid>/cgroup.
-pub fn process_cgroup_text(pid int) string {
+// Both procfs views capture the membership under the process-table lock.
+// The identity view identifies the exact count file without granting access
+// to it. Its path is usable only within the reader's cgroup namespace.
+fn process_cgroup_text(pid int, identify bool) string {
+	viewer := proc.current_pid_namespace()
 	proc.lock_table()
 	process := proc.process_at(pid)
-	proc.unlock_table()
-	if process == unsafe { nil } {
+	if process == unsafe { nil } || (identify && (process.constructing || process.exiting
+		|| proc.pid_in(process, viewer) == 0)) {
+		proc.unlock_table()
 		return ''
 	}
 	group := cgroup_of_process(process)
 	root := cgroup_namespace_root(calling_process())
+	if identify && (group == unsafe { nil } || !group.is_within(root)) {
+		proc.unlock_table()
+		return ''
+	}
+	accounting_id := process.accounting_id
+	proc.unlock_table()
 	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
-	unsafe { *text = lib.new_text(64) }
+	unsafe { *text = lib.new_text(if identify { 128 } else { 64 }) }
+	if identify {
+		text.add_unsigned(accounting_id)
+		text.add_byte(` `)
+		text.add_unsigned(cgroup_dev_id)
+		text.add_byte(` `)
+		text.add_unsigned(group.process_counts_inode)
+		text.add_byte(`\n`)
+	}
 	text.add('0::')
 	add_cgroup_path(mut text, group, root)
 	text.add_byte(`\n`)
@@ -402,6 +446,44 @@ fn cgroup_members(group &CGroup, recursive bool) []int {
 		}
 	}
 	return members
+}
+
+// Count both scopes while process publication, exit and migration are locked.
+// Use the reader's PID namespace even when its descriptor was inherited.
+fn cgroup_process_counts(group &CGroup) ?string {
+	reader := calling_process()
+	viewer := proc.current_pid_namespace()
+	proc.lock_table()
+	if !group.is_within(cgroup_namespace_root(reader)) {
+		proc.unlock_table()
+		errno.set(errno.eacces)
+		return none
+	}
+	mut direct := u64(0)
+	mut subtree := u64(0)
+	for pid := 1; pid < proc.max_pid; pid++ {
+		process := proc.process_at(pid)
+		if process == unsafe { nil } || process.constructing || process.exiting
+			|| process.pagemap == unsafe { nil } || proc.pid_in(process, viewer) == 0 {
+			continue
+		}
+		member := cgroup_of_process(process)
+		if member == group {
+			direct++
+			subtree++
+		} else if member.is_within(group) {
+			subtree++
+		}
+	}
+	proc.unlock_table()
+	mut report := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
+	unsafe { *report = lib.new_text(64) }
+	report.add('direct ')
+	report.add_unsigned(direct)
+	report.add('\nsubtree ')
+	report.add_unsigned(subtree)
+	report.add_byte(`\n`)
+	return report.str()
 }
 
 fn append_decimal(mut text []u8, value int) {
@@ -449,6 +531,10 @@ fn anonymous_bytes_locked(mut process proc.Process) u64 {
 fn cgroup_memory_bytes(group &CGroup) u64 {
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	return cgroup_memory_bytes_locked(group)
+}
+
+fn cgroup_memory_bytes_locked(group &CGroup) u64 {
 	mut total := u64(0)
 	for pid := 1; pid < proc.max_pid; pid++ {
 		mut process := proc.process_at(pid)
@@ -859,6 +945,10 @@ fn (mut this CGroupResource) open(flags int) ?&resource.Resource {
 	return open_cgroup_pressure(this.group, this.stat)
 }
 
+fn (mut this CGroupResource) poll_status(_access int) int {
+	return 0x145 // IN | OUT | RDNORM | WRNORM
+}
+
 fn (mut this CGroupResource) read(_handle voidptr, buf voidptr, loc u64, count u64) ?i64 {
 	if stat.isdir(this.stat.mode) {
 		errno.set(errno.eisdir)
@@ -867,7 +957,11 @@ fn (mut this CGroupResource) read(_handle voidptr, buf voidptr, loc u64, count u
 	this.l.acquire()
 	defer { this.l.release() }
 	// Every read makes the text afresh, and it is only needed until copied.
-	text := this.contents()
+	text := if this.name == 'cgroup.vinix.processes' {
+		cgroup_process_counts(this.group)?
+	} else {
+		this.contents()
+	}
 	defer {
 		unsafe { text.free() }
 	}
@@ -922,9 +1016,8 @@ fn (mut this CGroupResource) write(_handle voidptr, buf voidptr, _loc u64, count
 		'cgroup.procs', 'cgroup.threads' {
 			parsed := cgcontrol.decimal(value) or { errno.set(errno.einval); return none }
 			if parsed > u64(0x7fffffff) { errno.set(errno.einval); return none }
-			pid := int(parsed)
-			target := if pid == 0 { calling_process().pid } else { proc.kernel_id(pid) }
-			move_to_cgroup(mut group, target)?
+			destination := if this.name == 'cgroup.procs' { group.procs_node } else { group.threads_node }
+			move_to_cgroup(mut group, destination, int(parsed))?
 			return i64(count)
 		}
 		'cgroup.subtree_control' {
@@ -1084,15 +1177,44 @@ fn decimal_text(value u64) string {
 	return text.str()
 }
 
-fn move_to_cgroup(mut group CGroup, pid int) ? {
+// Hierarchy links and process membership are stable under the hierarchy lock
+// and process table lock. Use the stored nodes to avoid taking the VFS lock.
+fn require_cgroup_migration(caller &proc.Process, source &CGroup, destination &CGroup, member_file &VFSNode) ? {
+	namespace_root := cgroup_namespace_root(caller)
+	if namespace_root != unsafe { nil }
+		&& (!source.is_within(namespace_root) || !destination.is_within(namespace_root)) {
+		errno.set(errno.eacces)
+		return none
+	}
+	require_access(member_file, access_write)?
+	mut left := unsafe { source }
+	mut right := unsafe { destination }
+	for left.depth > right.depth { left = left.parent }
+	for right.depth > left.depth { right = right.parent }
+	for voidptr(left) != voidptr(right) {
+		left = left.parent
+		right = right.parent
+	}
+	if voidptr(left.procs_node) != voidptr(member_file) {
+		require_access(left.procs_node, access_write)?
+	}
+}
+
+fn move_to_cgroup(mut group CGroup, member_file &VFSNode, local_pid int) ? {
 	cgroup_hierarchy_lock.acquire()
 	defer { cgroup_hierarchy_lock.release() }
 	if group.removed { errno.set(errno.enoent); return none }
-	cgroup_memory_bytes(&group)
 	proc.lock_table()
 	defer { proc.unlock_table() }
+	caller := calling_process()
+	pid := if local_pid == 0 { caller.pid } else { proc.kernel_id_locked(local_pid) }
 	mut process := proc.process_at(pid)
-	if process == unsafe { nil } || process.exiting { errno.set(errno.esrch); return none }
+	if process == unsafe { nil } || process.constructing || process.exiting {
+		errno.set(errno.esrch)
+		return none
+	}
+	require_cgroup_migration(caller, cgroup_of_process(process), &group, member_file)?
+	cgroup_memory_bytes_locked(&group)
 	if process.pagemap != unsafe { nil } {
 		if usage := mmap.anonymous_usage(process.pagemap) {
 			process.cgroup_anonymous_bytes = usage.resident + usage.paged
@@ -1223,18 +1345,26 @@ fn parse_memory_amount(value string) ?u64 {
 	return if amount == 0 { u64(1) } else { amount }
 }
 
-// CLONE_INTO_CGROUP: the group a directory descriptor names, or none.
-pub fn cgroup_from_node(node &VFSNode) ?voidptr {
+// Authorize direct child placement using the same boundary as a PID move.
+pub fn cgroup_for_clone(node &VFSNode) ?voidptr {
 	if node == unsafe { nil } || node.resource == unsafe { nil }
 		|| !is_cgroup_resource(node.resource) || !stat.isdir(node.resource.stat.mode) {
+		errno.set(errno.ebadf)
 		return none
 	}
 	res := unsafe { &CGroupResource(node.resource) }
-	if res.group.removed { return none }
-	if voidptr(res.group) == voidptr(cgroup_root) {
+	group := res.group
+	cgroup_hierarchy_lock.acquire()
+	defer { cgroup_hierarchy_lock.release() }
+	if group.removed { errno.set(errno.enoent); return none }
+	proc.lock_table()
+	defer { proc.unlock_table() }
+	caller := calling_process()
+	require_cgroup_migration(caller, cgroup_of_process(caller), group, group.procs_node)?
+	if voidptr(group) == voidptr(cgroup_root) {
 		return unsafe { nil }
 	}
-	return voidptr(res.group)
+	return voidptr(group)
 }
 
 fn kill_cgroup(group &CGroup) {
@@ -1291,6 +1421,7 @@ pub fn cgroup_may_remove(node &VFSNode) ?bool {
 	}
 	mut removed := unsafe { group }
 	removed.removed = true
+	clear_cgroup_device_programs(mut removed)
 	mut ancestor := group.parent
 	for ancestor != unsafe { nil } { ancestor.descendants--; ancestor = ancestor.parent }
 	return true
@@ -1317,7 +1448,13 @@ fn (mut this CGroupResource) link(_handle voidptr) ? {
 }
 
 fn (mut this CGroupResource) unlink(_handle voidptr) ? {
-	if stat.isdir(this.stat.mode) && this.group.parent != unsafe { nil } {
+	// Interface files last until their group is removed. In particular the
+	// hierarchy must retain the membership nodes used to authorize placement.
+	if !stat.isdir(this.stat.mode) {
+		errno.set(errno.eperm)
+		return none
+	}
+	if this.group.parent != unsafe { nil } {
 		cgroup_hierarchy_lock.acquire()
 		if !this.group.removed {
 			// Generic ACL/MAC admission can reject a freshly created node

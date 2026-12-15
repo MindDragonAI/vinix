@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Stage Minecraft: Java Edition for the Vinix aarch64 desktop.
 #
 # The game itself is downloaded from Mojang's own distribution endpoints at
@@ -16,6 +16,24 @@ JAVA_STAGING="${VINIX_JAVA_STAGING:-$SCRIPT_DIR/build-aarch64-java/staging}"
 
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine/v3.21}"
 ALPINE_ARCH=aarch64
+ALPINE_INDEX_KEY="${VINIX_MINECRAFT_ALPINE_INDEX_KEY:-}"
+ALPINE_INDEX_KEY_SHA256="${VINIX_MINECRAFT_ALPINE_INDEX_KEY_SHA256:-}"
+if [ -z "$ALPINE_INDEX_KEY" ] && [ -z "$ALPINE_INDEX_KEY_SHA256" ]; then
+    ALPINE_INDEX_KEY="$SCRIPT_DIR/build-support/alpine-keys/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub"
+    ALPINE_INDEX_KEY_SHA256=d11f6b21c61b4274e182eb888883a8ba8acdbf820dcc7a6d82a7d9fc2fd2836d
+elif [ -z "$ALPINE_INDEX_KEY" ] || [ -z "$ALPINE_INDEX_KEY_SHA256" ]; then
+    echo 'Set both VINIX_MINECRAFT_ALPINE_INDEX_KEY and VINIX_MINECRAFT_ALPINE_INDEX_KEY_SHA256 to replace the pinned Alpine index key.' >&2
+    exit 2
+fi
+
+ALPINE_ONLY=0
+if [ "$#" -eq 1 ] && [ "$1" = --alpine-only ]; then
+    ALPINE_ONLY=1
+    STAGING="$BUILD_DIR/alpine-staging"
+elif [ "$#" -ne 0 ]; then
+    echo "Usage: $0 [--alpine-only]" >&2
+    exit 2
+fi
 
 # Mojang pins the client to a Java feature release; the Vinix Java layer stages
 # OpenJDK 25, which covers every version that asks for 21 or 25.
@@ -27,29 +45,26 @@ if [ "${VINIX_MINECRAFT_ASSETS:-full}" = none ]; then
     FETCH_ARGS+=(--no-assets)
 fi
 
-for tool in curl tar; do
+for tool in curl openssl tar; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "missing build tool: $tool" >&2
         exit 1
     fi
 done
 
-if [ ! -x "$JAVA_STAGING/usr/bin/java" ]; then
+if [ "$ALPINE_ONLY" = 0 ] && [ ! -x "$JAVA_STAGING/usr/bin/java" ]; then
     echo "Minecraft needs the Java layer; run ./scripts/build-java-aarch64.sh first" >&2
     exit 1
 fi
 
 mkdir -p "$DOWNLOADS"
-rm -rf "$STAGING"
-mkdir -p "$STAGING"
+resolution=$(mktemp -d "$BUILD_DIR/.alpine-resolution.XXXXXX")
+trap 'rm -rf "$resolution"' EXIT
 
 for repository in main community; do
-    index="$DOWNLOADS/${repository}_APKINDEX"
-    archive="$DOWNLOADS/${repository}_APKINDEX.tar.gz"
     echo "  fetching ${repository} index"
-    curl -fL --retry 3 -o "$archive" \
+    curl -fL --retry 3 -o "$resolution/${repository}_APKINDEX.tar.gz" \
         "$ALPINE_MIRROR/$repository/$ALPINE_ARCH/APKINDEX.tar.gz"
-    tar xOf "$archive" APKINDEX > "$index"
 done
 
 echo "=== resolving the Minecraft runtime for $ALPINE_ARCH ==="
@@ -61,28 +76,78 @@ echo "=== resolving the Minecraft runtime for $ALPINE_ARCH ==="
 # client requires. wayland-libs-server is a server-side edge of Mesa's gbm
 # loader that Alpine's dependency graph does not record.
 "$SCRIPT_DIR/build-support/alpine-resolve" \
-    --index main "$DOWNLOADS/main_APKINDEX" \
-    --index community "$DOWNLOADS/community_APKINDEX" \
+    --with-apk-identities \
+    --signed-index main "$resolution/main_APKINDEX.tar.gz" "$ALPINE_INDEX_KEY" "$ALPINE_INDEX_KEY_SHA256" \
+    --signed-index community "$resolution/community_APKINDEX.tar.gz" "$ALPINE_INDEX_KEY" "$ALPINE_INDEX_KEY_SHA256" \
     gcompat jemalloc openal-soft-libs glfw freetype harfbuzz \
     mesa-dri-gallium mesa-gl mesa-egl mesa-gbm \
     libx11 libxcursor libxrandr libxinerama libxi libxxf86vm \
-    wayland-libs-server > "$BUILD_DIR/packages"
+    wayland-libs-server > "$resolution/packages-with-identities"
+cut -f1,2 "$resolution/packages-with-identities" > "$resolution/packages"
 
+mkdir "$resolution/archives"
 while IFS=$'\t' read -r repository filename; do
-    [ -n "$filename" ] || continue
-    archive="$DOWNLOADS/$filename"
-    if [ ! -f "$archive" ]; then
+    archive="$resolution/archives/$filename"
+    if [ -f "$DOWNLOADS/$filename" ]; then
+        cp "$DOWNLOADS/$filename" "$archive"
+    else
         echo "  downloading $filename"
         curl -fL --retry 3 -o "$archive" \
             "$ALPINE_MIRROR/$repository/$ALPINE_ARCH/$filename"
     fi
+done < "$resolution/packages"
+
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" verify-packages \
+    "$ALPINE_ARCH" "$resolution/packages-with-identities" "$resolution/archives" "$resolution/payloads" \
+    "$ALPINE_INDEX_KEY" "$ALPINE_INDEX_KEY_SHA256"
+
+# Keep the previous stage until both indexes and all selected archives verify.
+# Extract only the verified payloads, and use the same private archives for
+# provenance even if the shared download cache changes.
+mv -f "$resolution/main_APKINDEX.tar.gz" "$resolution/community_APKINDEX.tar.gz" "$DOWNLOADS/"
+rm -rf "$STAGING"
+mkdir -p "$STAGING"
+
+while IFS=$'\t' read -r _ filename; do
+    if [ ! -f "$DOWNLOADS/$filename" ]; then
+        cp "$resolution/archives/$filename" "$DOWNLOADS/$filename"
+    fi
     echo "  extracting $filename"
-    # APK files concatenate signature, metadata and payload tar streams; the
-    # host tar reports the trailing stream after extracting the payload.
-    tar xzf "$archive" -C "$STAGING" 2>/dev/null || true
-    rm -f "$STAGING/.PKGINFO" "$STAGING/.SIGN"* "$STAGING/.trigger"* \
-        "$STAGING/.pre-"* "$STAGING/.post-"*
-done < "$BUILD_DIR/packages"
+    tar xzf "$resolution/payloads/$filename.tar.gz" -C "$STAGING"
+done < "$resolution/packages"
+
+# Vinix's musl loader opens DT_NEEDED objects without following links, and
+# gcompat ships its glibc ABI entirely as aliases of libgcompat. Turn every
+# library alias in this layer into an ordinary file.
+for library_dir in "$STAGING/lib" "$STAGING/usr/lib"; do
+    [ -d "$library_dir" ] || continue
+    find "$library_dir" -type l 2>/dev/null | while IFS= read -r link; do
+        target=$(readlink "$link")
+        case "$target" in
+            /*) real="$STAGING$target" ;;
+            *) real="$(dirname "$link")/$target" ;;
+        esac
+        if [ -f "$real" ]; then
+            rm "$link"
+            cp "$real" "$link"
+        fi
+    done
+done
+
+# Alpine's Mesa package carries every ARM64 Gallium driver. Keep the software
+# rasteriser and the LLVM image llvmpipe needs for OpenGL 3.2.
+if [ -d "$STAGING/usr/lib/gallium-pipe" ]; then
+    find "$STAGING/usr/lib/gallium-pipe" -type f ! -name pipe_swrast.so -delete
+fi
+
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" stage minecraft \
+    "$STAGING" "$ALPINE_ARCH" "$ALPINE_MIRROR" "$resolution/packages" "$resolution/archives"
+mv -f "$resolution/packages" "$BUILD_DIR/packages"
+
+if [ "$ALPINE_ONLY" = 1 ]; then
+    echo "staged Alpine dependencies: $STAGING"
+    exit 0
+fi
 
 echo "=== downloading Minecraft: Java Edition ==="
 # The game is resolved into a cache beside the staging tree, which this script
@@ -112,32 +177,6 @@ install -m755 "$SCRIPT_DIR/build-support/minecraft/minecraft-xinitrc" \
     "$STAGING/usr/share/vinix/minecraft-xinitrc"
 install -m755 "$SCRIPT_DIR/tests/minecraft/smoke.sh" \
     "$STAGING/root/minecraft-smoke.sh"
-
-# Vinix's musl loader opens DT_NEEDED objects without following links, and
-# gcompat ships its glibc ABI entirely as aliases of libgcompat. Turn every
-# library alias in this layer into an ordinary file.
-for library_dir in "$STAGING/lib" "$STAGING/usr/lib"; do
-    [ -d "$library_dir" ] || continue
-    find "$library_dir" -type l 2>/dev/null | while IFS= read -r link; do
-        target=$(readlink "$link")
-        case "$target" in
-            /*) real="$STAGING$target" ;;
-            *) real="$(dirname "$link")/$target" ;;
-        esac
-        if [ -f "$real" ]; then
-            rm "$link"
-            cp "$real" "$link"
-        fi
-    done
-done
-
-# Alpine's Mesa package carries every ARM64 Gallium driver. Minecraft uses the
-# software rasteriser, so keep that one pipe — and, unlike the layer this
-# replaces, the LLVM image it needs, because llvmpipe is what provides the
-# OpenGL 3.2 core profile. softpipe alone cannot start the modern client.
-if [ -d "$STAGING/usr/lib/gallium-pipe" ]; then
-    find "$STAGING/usr/lib/gallium-pipe" -type f ! -name pipe_swrast.so -delete
-fi
 
 # Minecraft is a Java application and no image stages a JVM on its own, so this
 # layer carries the Java one. It is merged after the alias pass above because

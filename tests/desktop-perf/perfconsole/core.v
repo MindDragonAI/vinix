@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module perfconsole
 
@@ -31,7 +32,11 @@ fn C.forkpty(&i32, &char, voidptr, voidptr) i32
 fn C.waitid(i32, u32, &C.vinix_source_child_info, i32) i32
 fn C.waitpid(i32, &i32, i32) i32
 fn C.killpg(i32, i32) i32
-fn C.poll(&C.pollfd, usize, i32) i32
+$if macos || ios || freebsd || openbsd || dragonfly || android || termux {
+	fn C.poll(&C.pollfd, u32, i32) i32
+} $else {
+	fn C.poll(&C.pollfd, uint, i32) i32
+}
 fn C.signal(i32, voidptr) voidptr
 fn C.__atomic_load_n(&i32, i32) i32
 fn C.__atomic_store_n(&i32, i32, i32)

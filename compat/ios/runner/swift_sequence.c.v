@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 struct SwiftSequenceFailure {}
@@ -58,6 +59,7 @@ fn swift_sequence_value_checked(metadata u64) !SwiftSequenceValue {
 		|| alignment & (alignment - 1) != 0 || flags & 0x00400000 != 0
 		|| copy == 0 || take == 0 || destroy == 0 || tag == 0
 		|| copy & 3 != 0 || take & 3 != 0 || destroy & 3 != 0 || tag & 3 != 0 {
+		swift_sequence_value_probe(metadata, size, stride, flags, copy, take, destroy, tag)
 		return swift_sequence_failure()
 	}
 	return SwiftSequenceValue{ metadata: metadata, size: size, alignment: alignment,
@@ -228,7 +230,13 @@ fn swift_sequence_arena() u64 {
 		write32(base + 384 + u64(i * 4), op)
 	}
 	unsafe { *(&u64(base + 400)) = u64(voidptr(swift_sequence_contents)) }
-	C.__builtin___clear_cache(allocation, unsafe { voidptr(base + 408) })
+	// Swift default contiguous-storage query -> C: borrowed Self in x20 and
+	// indirect Optional<Result> in x8; C preserves the incoming x21 unchanged.
+	for i, op in [u32(0xaa1403e5), 0xaa0803e6, 0x58000050, 0xd61f0200]! {
+		write32(base + 448 + u64(i * 4), op)
+	}
+	unsafe { *(&u64(base + 464)) = u64(voidptr(swift_sequence_storage)) }
+	C.__builtin___clear_cache(allocation, unsafe { voidptr(base + 472) })
 	if C.mprotect(allocation, page, C.PROT_READ | C.PROT_EXEC) != 0 {
 		C.munmap(allocation, page); panic('iOS: cannot seal Swift Sequence adapters')
 	}

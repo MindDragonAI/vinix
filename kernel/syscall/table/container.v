@@ -11,6 +11,7 @@ module table
 import errno
 import memory
 import proc
+import parentfixture
 import usercopy
 
 // capget/capset data layout. Version 3 splits each 64-bit set into two 32-bit
@@ -146,7 +147,7 @@ fn syscall_linux_capset(_ voidptr, header_ptr u64, data_ptr u64) (u64, u64) {
 	if inheritable & ~(caps.inheritable | caps.bounding) != 0 {
 		return errno.err, errno.eperm
 	}
-	if !proc.has_capability(process, proc.cap_setpcap)
+	if !proc.has_own_capability(process, proc.cap_setpcap)
 		&& inheritable & ~(caps.inheritable | caps.permitted) != 0 {
 		return errno.err, errno.eperm
 	}
@@ -237,7 +238,8 @@ fn seccomp_install(prog u64, flags u32) (u64, u64) {
 	}
 	// Linux reads the header and validates its length before authorization;
 	// only authorized tasks may reach instruction copying and verification.
-	if proc.no_new_privs_state(proc.current_thread()) == 0 && !proc.current_has_capability(proc.cap_sys_admin) {
+	if proc.no_new_privs_state(proc.current_thread()) == 0
+		&& !proc.has_own_capability(proc.current_thread().process, proc.cap_sys_admin) {
 		return errno.err, errno.eacces
 	}
 	// A user-requested buffer must not use V's panic-on-OOM constructor.
@@ -292,6 +294,9 @@ const pr_get_seccomp = 21
 const pr_set_seccomp = 22
 
 fn syscall_container_prctl(gpr_state voidptr, _option int, arg2 u64, arg3 u64, arg4 u64, arg5 u64) (u64, u64) {
+	$if parent_publication_fixture ? {
+		if _option == 0x56585041 { return parentfixture.control(arg2, arg3, arg4, arg5) }
+	}
 	mut process := proc.current_thread().process
 	// Linux's option is a C int; reserved NNP arguments remain unsigned long.
 	option := int(i32(_option))
@@ -319,7 +324,7 @@ fn syscall_container_prctl(gpr_state voidptr, _option int, arg2 u64, arg3 u64, a
 			return if process.caps.bounding & (u64(1) << arg2) != 0 { u64(1) } else { u64(0) }, 0
 		}
 		pr_capbset_drop {
-			if !proc.has_capability(process, proc.cap_setpcap) {
+			if !proc.has_own_capability(process, proc.cap_setpcap) {
 				return errno.err, errno.eperm
 			}
 			if arg2 > u64(proc.cap_last_cap) {

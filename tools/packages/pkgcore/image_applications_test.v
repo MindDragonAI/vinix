@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import json2
 import os
 import time
+import tools.packages.imageinputs
 import tools.packages.pkgprotocol
+import tools.packages.signing
 
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) int
+} $else {
+	fn C.mkfifo(&char, u32) int
+}
 fn C.link(&char, &char) int
 
 fn image_apps_fixture() !(string, string) {
@@ -48,6 +55,260 @@ fn image_apps_config(work string, architecture string, key string, policy Policy
 			Repository{ id: 'native', public_key: key, url: 'file://' + image_repositories_path + '/native' },
 			Repository{ id: 'remote', public_key: key, url: 'https://packages.example.invalid/release' }] }))!
 	return path
+}
+
+fn test_iso_offline_media_exclusive_publication_retires_stages_and_preserves_outside_data() {
+	work, key := image_apps_fixture()!
+	defer { os.rmdir_all(work) or {} }
+	root := work + '/image'
+	parent := work + '/media-parent'
+	saved := work + '/saved-parent'
+	destination := parent + '/release'
+	os.mkdir(root)!
+	os.mkdir(parent)!
+	source := image_apps_config(work, 'aarch64', key, Policy{})!
+	mut configuration := prepare_image_configuration(root, 'aarch64', source)!
+	defer { configuration.close() }
+	mut repositories := configuration.prepare_repositories(work + '/bundle')!
+	defer { repositories.close() }
+	mut applications := configuration.prepare_applications(&repositories, ['editor', 'modern'])!
+	defer { applications.close() }
+	bundle := unsafe { &repositories }
+	deployment := applications.text
+	mut refused := false
+	write_iso_offline_media(destination, fn (_ &IsoOfflineMedia) ! {}) or {
+		refused = err.msg().contains('missing its deployment lock')
+	}
+	assert refused && os.ls(parent)!.len == 0
+	refused = false
+	write_iso_offline_media(destination, fn [bundle, deployment, destination] (media &IsoOfflineMedia) ! {
+		media.write(bundle, deployment)!
+		os.mkdir(destination)!
+		os.write_file(destination + '/keep', 'concurrent owner')!
+	}) or { refused = err.msg().contains('without replacing') }
+	assert refused && os.ls(parent)! == ['release']
+	assert os.read_file(destination + '/keep')! == 'concurrent owner'
+	os.rmdir_all(destination)!
+	refused = false
+	write_iso_offline_media(destination, fn [bundle, deployment, parent, saved] (media &IsoOfflineMedia) ! {
+		media.write(bundle, deployment)!
+		os.rename(parent, saved)!
+		os.mkdir(parent)!
+		os.write_file(parent + '/keep', 'replacement parent')!
+	}) or { refused = err.msg().contains('parent path changed') }
+	assert refused && os.ls(saved)!.len == 0
+	assert os.ls(parent)! == ['keep'] && os.read_file(parent + '/keep')! == 'replacement parent'
+	os.rename(parent, work + '/outside')!
+	os.rename(saved, parent)!
+	write_iso_offline_media(destination, fn [bundle, deployment] (media &IsoOfflineMedia) ! {
+		media.write(bundle, deployment)!
+	})!
+	assert os.ls(parent)! == ['release']
+	assert os.ls(destination)!.sorted() == [pkgprotocol.deployment_mirror_filename, 'native', 'organization']
+	assert os.read_file(destination + '/' + pkgprotocol.deployment_mirror_filename)! == deployment
+	for id in ['native', 'organization']! {
+		assert os.read_file(destination + '/' + id + '/index.json')! == os.read_file(work + '/bundle/' + id + '/index.json')!
+	}
+	report := json2.decode[ImageInputCheck](applications.report())!
+	pins := report.bundled_repositories.map(IsoOfflinePublisher{ id: it.id, public_key: key,
+		sequence: it.sequence, index_sha256: it.index_sha256, payload_bytes: it.payload_bytes })
+	verify_iso_offline_media(destination, 'aarch64', ['editor', 'modern'],
+		report.image_application_deployment_sha256, pins)!
+	refused = false
+	verify_iso_offline_media(destination, 'aarch64', ['editor', 'modern'],
+		report.image_application_deployment_sha256, [pins[0], pins[0]]) or {
+		refused = err.msg().contains('duplicate publisher pin')
+	}
+	assert refused
+	assert os.ls(root)!.len == 0
+	check_offline_media_pin_refusals(destination, pins, 0)!
+	check_saved_media_deployment(work, destination, deployment, key)!
+	check_archived_media(work, destination, report.image_application_deployment_sha256, pins)!
+	println('ISO OFFLINE MEDIA complete signed bundle, concurrent destination and parent replacement, cleanup and retry PASS')
+	println('ISO OFFLINE MEDIA verification checks both signed publishers and rejects duplicate receipt pins PASS')
+}
+
+fn check_offline_media_pin_refusals(directory string, publishers []IsoOfflinePublisher, release_time i64) ! {
+	path := directory + '/' + pkgprotocol.deployment_mirror_filename
+	original := os.read_file(path)!
+	mut document := decode_deployment(original, 'aarch64')!
+	defer { document.close() }
+	assert document.locked[0].id == 'editor'
+	pin := document.locked[0]
+	index := json2.decode[Index](os.read_file(directory + '/native/index.json')!)!
+	defer { close_decoded_index(index) }
+	unused := index.packages.filter(it.id == 'arm-only')[0]
+	unused_pin := DeploymentPackage{ ...pin, id: unused.id, version: unused.version,
+		architecture: unused.architecture, metadata_sha256: package_metadata_digest(unused)! }
+	older_runtime := index.packages.filter(it.id == 'runtime' && it.architecture == 'aarch64' && it.version == '1.0.0')[0]
+	older_digest := package_metadata_digest(older_runtime)!
+	for mode in ['version', 'metadata', 'sequence', 'publisher', 'missing-root', 'missing-dependency', 'wrong-runtime', 'unused-package']! {
+		mut locked := document.locked.clone()
+		locked[0] = match mode {
+			'version' { DeploymentPackage{ ...pin, version: '99.0.0' } }
+			'metadata' { DeploymentPackage{ ...pin, metadata_sha256: '0'.repeat(64) } }
+			'sequence' { DeploymentPackage{ ...pin, minimum_sequence: 100 } }
+			'publisher' { DeploymentPackage{ ...pin, repository: 'missing-publisher' } }
+			else { pin }
+		}
+		if mode == 'missing-root' { locked.delete(0) }
+		if mode == 'missing-dependency' { locked = locked.filter(it.id != 'support') }
+		if mode == 'wrong-runtime' {
+			for offset, item in locked {
+				if item.id == 'runtime' { locked[offset] = DeploymentPackage{ ...item, version: older_runtime.version, metadata_sha256: older_digest } }
+			}
+		}
+		if mode == 'unused-package' { locked << unused_pin }
+		text := json2.encode(DeploymentLock{ ...document, locked: locked }) + '\n'
+		os.write_file(path, text)!
+		expected := match mode {
+			'version' { 'publisher is absent from the authenticated catalog' }
+			'publisher' { 'offline media deployment publisher is absent from the bundle' }
+			'missing-root' { 'offline media deployment lock is missing an application pin: editor' }
+			'missing-dependency' { 'candidate satisfies support' }
+			'wrong-runtime' { 'candidate satisfies runtime' }
+			'unused-package' { 'outside the requested dependency closure' }
+			else { 'sequence or package metadata changed' }
+		}
+		if _ := verify_iso_offline_media_at(directory, 'aarch64', document.packages, index_digest(text), publishers, release_time) {
+			return error('offline media verified an inconsistent deployment pin: ${mode}')
+		} else { assert err.msg().contains(expected), err.msg() }
+	}
+	// The requested app can use a pinned dependency from a second signed index.
+	shared := document.locked.map(if it.id == 'support' { DeploymentPackage{ ...it, repository: 'organization' } } else { it })
+	shared_text := json2.encode(DeploymentLock{ ...document, locked: shared }) + '\n'
+	os.write_file(path, shared_text)!
+	verify_iso_offline_media_at(directory, 'aarch64', document.packages, index_digest(shared_text), publishers, release_time)!
+	os.write_file(path, original)!
+	verify_iso_offline_media_at(directory, 'aarch64', document.packages, index_digest(original), publishers, release_time)!
+	assert os.read_file(path)! == original
+}
+
+fn check_archived_media(work string, source string, digest string, pins []IsoOfflinePublisher) ! {
+	archive := work + '/archived-media'
+	os.cp_all(source, archive, true)!
+	directory := archive + '/native'
+	index_path := directory + '/index.json'
+	signature_path := directory + '/index.sig'
+	index := json2.decode[Index](os.read_file(index_path)!)!
+	expires := time.now().unix() - 60
+	text := canonical_index(Index{ ...index, expires: expires })!
+	seed := read_signing_seed(work + '/seed', SigningSeedOptions{})!
+	defer { seed.close() }
+	mut private := signing.new_key_from_seed(seed.bytes)
+	defer { retire_signing_bytes(mut private) }
+	signature := signing.sign(private, text.bytes())!.hex() + '\n'
+	os.write_file(index_path, text)!
+	os.write_file(signature_path, signature)!
+	archived_pins := pins.map(if it.id == 'native' {
+		IsoOfflinePublisher{ ...it, index_sha256: index_digest(text) }
+	} else { it })
+	apps := ['editor', 'modern']
+	if _ := verify_iso_offline_media(archive, 'aarch64', apps, digest, archived_pins) { assert false }
+	else { assert err.msg().contains('expired') }
+	if _ := check_release_export(directory, 'native', archived_pins.filter(it.id == 'native')[0].public_key) { assert false }
+	else { assert err.msg().contains('expired') }
+	for invalid in [i64(0), -1, time.now().unix() + 3600] {
+		if _ := verify_archived_iso_offline_media(archive, 'aarch64', apps, digest, archived_pins, invalid) { assert false }
+		else { assert err.msg().contains('valid past Unix release time') }
+	}
+	if _ := verify_archived_iso_offline_media(archive, 'aarch64', apps, digest, archived_pins, expires) { assert false }
+	else { assert err.msg().contains('expired') }
+	release_time := expires - 1
+	verify_archived_iso_offline_media(archive, 'aarch64', apps, digest, archived_pins, release_time)!
+	if _ := verify_archived_iso_offline_media(archive, 'aarch64', apps, digest, pins, release_time) { assert false }
+	else { assert err.msg().contains('index differs') }
+	os.write_file(signature_path, '0'.repeat(128))!
+	if _ := verify_archived_iso_offline_media(archive, 'aarch64', apps, digest, archived_pins, release_time) { assert false }
+	else { assert err.msg().contains('signature') }
+	os.write_file(signature_path, signature)!
+	verify_archived_iso_offline_media(archive, 'aarch64', apps, digest, archived_pins, release_time)!
+	check_offline_media_pin_refusals(archive, archived_pins, release_time)!
+	assert os.read_file(index_path)! == text && os.read_file(signature_path)! == signature
+	println('ISO OFFLINE MEDIA archived verification checks signed bytes and exact expiry while current verification refuses PASS')
+	println('ISO OFFLINE MEDIA current and archived verification match deployment pins to bundled signed indexes PASS')
+	println('ISO OFFLINE MEDIA exact dependency closure rejects missing, incompatible and unused pins across publishers PASS')
+}
+
+fn check_saved_media_deployment(work string, exported string, deployment string, key string) ! {
+	// The export refusal fixture deliberately publishes the same app IDs under
+	// both publishers. Use only its lock's publisher for the consumer flow.
+	media := work + '/lock-media'
+	os.mkdir(media)!
+	os.cp_all(exported + '/native', media + '/native', true)!
+	path := media + '/' + pkgprotocol.deployment_mirror_filename
+	os.write_file(path, deployment)!
+	os.chmod(path, 0o644)!
+	root := work + '/consumer'
+	config_path := root + '/etc/vinix-packages/config.json'
+	os.mkdir_all(os.dir(config_path))!
+	config := Config{ architecture: 'aarch64', repositories: [
+		Repository{ id: 'native', url: 'https://packages.example.invalid/native', public_key: key }] }
+	os.write_file(config_path, json2.encode(config))!
+	service := Service{ root: root, offline: true }
+	mut catalog := service.import_repository_media_bundle(media)!
+	catalog.close()
+	directory := state_directory(root)
+	before_catalog := read_metadata(directory + '/catalog.json')!
+	before_history := read_metadata(directory + '/trust-history.json')!
+	output := work + '/saved media lock é.json'
+	refused := work + '/refused.json'
+	if _ := service.save_media_deployment(media, refused, '0'.repeat(64)) { assert false }
+	else { assert err.msg().contains('SHA-256 differs') }
+	if _ := service.save_media_deployment(media, media + '/inside.json', '') { assert false }
+	else { assert err.msg().contains('outside the media directory') }
+	guard := acquire(directory)!
+	if _ := service.save_media_deployment(media, refused, '') { assert false }
+	else { assert err.msg().contains('another package transaction') }
+	guard.release()
+	wrong_policy := Config{ ...config, policy: Policy{ allowed: ['unrelated'] } }
+	os.write_file(config_path, json2.encode(wrong_policy))!
+	if _ := service.save_media_deployment(media, refused, '') { assert false }
+	else { assert err.msg().contains('organization allowlist') }
+	mut document := decode_deployment(deployment, config.architecture)!
+	defer { document.close() }
+	partial := json2.encode(DeploymentLock{ ...document, locked: document.locked.filter(it.id != 'support') })
+	os.write_file(path, partial)!
+	if _ := service.save_media_deployment(media, refused, index_digest(partial)) { assert false }
+	else { assert err.msg().contains('candidate satisfies support') }
+	os.write_file(path, deployment)!
+	os.write_file(config_path, json2.encode(Config{ ...config, repositories: [] }))!
+	if _ := service.save_media_deployment(media, refused, index_digest(deployment)) { assert false }
+	else { assert err.msg().contains('publisher is absent from the authenticated catalog') }
+	os.write_file(config_path, json2.encode(config))!
+
+	os.rm(path)!
+	os.symlink(work + '/nonexistent', path)!
+	if _ := service.save_media_deployment(media, refused, '') { assert false }
+	else { assert err.msg().contains('ordinary single-link file') }
+	os.rm(path)!
+	os.write_file(path, '{"format":1,"architecture":"aarch64","packages":["editor"]}\n')!
+	os.chmod(path, 0o644)!
+	if _ := service.save_media_deployment(media, refused, '') { assert false }
+	else { assert err.msg().contains('nonempty format-2 deployment lock') }
+	assert !os.exists(refused) && !os.exists(media + '/inside.json')
+	// Legal noncanonical whitespace must survive along with the pinned fields.
+	text := ' ' + deployment + '\n'
+	os.write_file(path, text)!
+	digest := hash_file(path)!
+	mut saved := service.save_media_deployment(media, output, digest)!
+	assert saved.destination == output && saved.architecture == 'aarch64' && saved.sha256 == digest
+	assert saved.format == 1 && saved.roots == 2 && saved.packages == 4
+	saved.close(); saved.close()
+	assert os.read_file(output)! == text && os.lstat(output)!.mode & 0o777 == 0o644
+	if _ := service.save_media_deployment(media, output, digest) { assert false }
+	else { assert err.msg().contains('already exists') }
+	assert os.read_file(output)! == text && os.read_file(path)! == text
+	assert read_metadata(directory + '/catalog.json')! == before_catalog
+	assert read_metadata(directory + '/trust-history.json')! == before_history
+	assert service.state()!.generation == 0
+	os.rename(media, work + '/disconnected-media')!
+	mut review := service.review_deployment_additions(output)!
+	defer { review.close() }
+	mut installed := service.apply_deployment_additions(output, review.fingerprint)!
+	defer { installed.close() }
+	assert installed.requested == ['editor', 'modern'] && installed.packages.len == 4
+	println('DEPLOYMENT MEDIA SAVE preserves exact bytes, refuses digest and policy drift, and supports reviewed installation after disconnect PASS')
 }
 
 fn test_image_catalog_refuses_identical_replaced_capture_before_report_and_declaration() {
@@ -163,6 +424,13 @@ fn image_catalog_checkpoint(phase string, temporary string) ! {
 	kind := os.getenv('VINIX_IMAGE_CATALOG_FAULT')
 	defer { unsafe { kind.free() } }
 	if kind == 'race' && phase == 'flushed' { os.write_file(os.dir(temporary) + '/applications.json', 'concurrent owner bytes')! }
+	if phase == 'prepared' && kind in ['parent-replacement', 'bundle-replacement']! {
+		parent := os.dir(temporary)
+		path := if kind == 'parent-replacement' { parent } else { parent + '/repositories' }
+		os.rename(path, path + '.moved')!
+		os.mkdir(path)!
+		os.write_file(path + '/sentinel', 'replacement contents')!
+	}
 	if kind == phase { return error('injected image catalog failure') }
 }
 
@@ -210,6 +478,46 @@ fn test_image_catalog_failure_cleanup_and_changed_dependencies_refuse_before_pub
 	}
 	assert !os.exists(root + '/var')
 	println('IMAGE CATALOG changed trust/payloads, write/space/flush/checkpoint failures and concurrent destinations refuse safely; saved diagnostics, cleanup and retry PASS')
+}
+
+fn test_image_catalog_publish_refuses_replaced_declaration_parent_or_published_bundle() {
+	work, key := image_apps_fixture()!
+	defer { os.rmdir_all(work) or {}; os.unsetenv('VINIX_IMAGE_CATALOG_FAULT') }
+	root := work + '/image'
+	os.mkdir(root)!
+	source := image_apps_config(work, 'aarch64', key, Policy{})!
+	mut configuration := prepare_image_configuration(root, 'aarch64', source)!
+	defer { configuration.close() }
+	mut repositories := unsafe { &configuration }.prepare_repositories(work + '/bundle')!
+	defer { repositories.close() }
+	mut applications := unsafe { &configuration }.prepare_applications(unsafe { &repositories }, ['editor'])!
+	defer { applications.close() }
+	assert unsafe { &repositories }.publish()! && unsafe { &configuration }.publish()!
+	path := root + pkgprotocol.image_applications_path
+	parent := os.dir(path)
+	for kind in ['parent-replacement', 'bundle-replacement']! {
+		replaced := if kind == 'parent-replacement' { parent } else { root + image_repositories_path }
+		before := os.ls(replaced)!.sorted()
+		os.setenv('VINIX_IMAGE_CATALOG_FAULT', kind, true)
+		mut diagnostic := ''
+		unsafe { &applications }.publish_with(unsafe { &repositories },
+			AtomicWriteOptions{ checkpoint: image_catalog_checkpoint }) or { diagnostic = err.msg() }
+		expected := if kind == 'parent-replacement' { 'deployment parent changed' } else { 'repository directory changed' }
+		assert diagnostic.contains(expected), diagnostic
+		assert !os.exists(path) && os.ls(replaced)!.sorted() == ['sentinel']
+		assert os.read_file(replaced + '/sentinel')! == 'replacement contents'
+		assert os.ls(replaced + '.moved')!.sorted() == before
+
+		os.rename(replaced, replaced + '.replacement')!
+		os.rename(replaced + '.moved', replaced)!
+		assert unsafe { &applications }.publish(unsafe { &repositories })!
+		assert os.read_file(path)! == applications.text
+		assert !unsafe { &applications }.publish(unsafe { &repositories })!
+		os.rm(path)!
+		os.rmdir_all(replaced + '.replacement')!
+	}
+	assert !os.exists(root + '/var')
+	println('IMAGE CATALOG replaced output parent and published bundle refuse before writing; restoration permits exact publication and preservation PASS')
 }
 
 fn test_image_application_catalog_reports_owned_reproducible_joint_lock_for_both_hosts() {
@@ -412,7 +720,7 @@ fn test_image_requirements_file_captures_exact_digest_and_resolves_owned_target_
 	println('IMAGE REQUIREMENTS FILE exact-byte digests, canonical both-host joint locks, inline parity, whitespace/order provenance and independent reports without publication PASS')
 }
 
-fn test_image_requirements_file_refuses_unpinned_lock_downgrades_bad_documents_and_special_inputs() {
+fn test_image_requirements_file_refuses_bad_documents_and_special_inputs() {
 	work, key := image_apps_fixture()!; defer { os.rmdir_all(work) or {} }
 	root := work + '/image'; os.mkdir(root)!
 	source := image_apps_config(work, 'aarch64', key, Policy{})!
@@ -422,11 +730,6 @@ fn test_image_requirements_file_refuses_unpinned_lock_downgrades_bad_documents_a
 	defer { repositories.close() }
 	path := work + '/requirements.json'
 	valid := '{"format":1,"architecture":"aarch64","packages":["editor"]}'
-	inline := json2.decode[ImageInputCheck](unsafe { &configuration }.check_applications(unsafe { &repositories }, ['editor'])!)!
-	os.write_file(path, publisher_json(inline.application_deployment))!
-	if _ := unsafe { &configuration }.check_application_file(unsafe { &repositories }, path) { assert false } else {
-		assert err.msg().contains('exact format-2 deployment locks cannot be used as unpinned requirements')
-	}
 	for text in ['{}', valid + '{}', valid.replace('1,', 'true,'), valid.replace('"editor"', 'null'),
 		valid.replace('"editor"', '"editor","editor"'), valid.replace('"editor"', '"../editor"'),
 		valid.replace('"editor"', '"support"'), valid.replace('"editor"', '"missing"'),
@@ -454,14 +757,88 @@ fn test_image_requirements_file_refuses_unpinned_lock_downgrades_bad_documents_a
 	}
 	os.write_file(path, valid)!
 	assert unsafe { &configuration }.check_application_file(unsafe { &repositories }, path)!.len > 0 && os.ls(root)!.len == 0
-	println('IMAGE REQUIREMENTS FILE format-2 pin downgrades, schema/host/empty/invalid/oversized/conflicting sets and missing/aliased/special/oversized files refuse unchanged; restore/retry PASS')
+	println('IMAGE REQUIREMENTS FILE schema/host/empty/invalid/oversized/conflicting sets and missing/aliased/special/oversized files refuse unchanged; restore/retry PASS')
+}
+
+fn test_image_requirements_file_honors_reviewed_versions_publishers_and_sequence_floors() {
+	for architecture in ['aarch64', 'x86_64']! {
+		work, key := image_apps_fixture()!
+		defer { os.rmdir_all(work) or {} }
+		root := work + '/image'
+		os.mkdir(root)!
+		source := image_apps_config(work, architecture, key, Policy{})!
+		mut configuration := prepare_image_configuration(root, architecture, source)!
+		defer { configuration.close() }
+		mut original := unsafe { &configuration }.prepare_repositories(work + '/bundle')!
+		defer { original.close() }
+		path := work + '/reviewed.json'
+		review := json2.decode[ImageInputCheck](unsafe { &configuration }.export_applications(unsafe { &original }, ['editor', 'modern'], path)!)!
+		reviewed := review.application_deployment
+		golden := os.read_file(path)!
+		assert reviewed.locked.map(it.id) == ['editor', 'modern', 'runtime', 'support']
+		assert reviewed.locked[0].version == '1.0.0'
+
+		os.write_file(work + '/manifest.json', publisher_json(Package{ id: 'editor', architecture: architecture,
+			version: '2.0.0', kind: 'native', name: 'New editor', license: 'MIT', entrypoint: 'bin/runner' }))!
+		pack(work + '/manifest.json', work + '/payload', work + '/workspace')!
+		for id in ['native', 'organization']! {
+			publish_release(work + '/workspace', id, work + '/seed', 12, time.now().unix() + 3600, work + '/later/' + id)!
+		}
+		mut later := unsafe { &configuration }.prepare_repositories(work + '/later')!
+		defer { later.close() }
+		latest := json2.decode[ImageInputCheck](unsafe { &configuration }.check_applications(unsafe { &later }, reviewed.packages)!)!
+		assert latest.application_deployment.locked[0].version == '2.0.0'
+		captured := json2.decode[ImageInputCheck](unsafe { &configuration }.check_application_file(unsafe { &later }, path)!)!
+		assert captured.application_requirements_sha256 == index_digest(golden)
+		assert captured.application_deployment == reviewed
+
+		editor := reviewed.locked[0]
+		for changed in [DeploymentPackage{ ...editor, version: '0.1.0' },
+			DeploymentPackage{ ...editor, public_key: '1'.repeat(64) },
+			DeploymentPackage{ ...editor, metadata_sha256: '2'.repeat(64) },
+			DeploymentPackage{ ...editor, minimum_sequence: 13 }] {
+			os.write_file(path, publisher_json(DeploymentLock{ ...reviewed, locked: [changed, ...reviewed.locked[1..]] }))!
+			if _ := unsafe { &configuration }.check_application_file(unsafe { &later }, path) { assert false }
+		}
+		for invalid in [DeploymentLock{ ...reviewed, locked: reviewed.locked[..3] },
+			DeploymentLock{ ...reviewed, packages: ['editor'] },
+			DeploymentLock{ ...reviewed, packages: ['support'], locked: [reviewed.locked[3]] }] {
+			os.write_file(path, publisher_json(invalid))!
+			if _ := unsafe { &configuration }.check_application_file(unsafe { &later }, path) { assert false }
+		}
+		assert os.ls(root)!.len == 0
+		os.write_file(path, golden)!
+		mut applications := unsafe { &configuration }.prepare_application_file(unsafe { &later }, path)!
+		defer { applications.close() }
+		os.rm(path)!
+		if _ := unsafe { &applications }.publish(unsafe { &original }) { assert false } else {
+			assert err.msg().contains('matching captured repositories')
+		}
+		assert unsafe { &later }.publish()! && unsafe { &configuration }.publish()!
+		assert unsafe { &applications }.publish(unsafe { &later })!
+		assert os.read_file(root + pkgprotocol.image_applications_path)! == golden
+		assert !unsafe { &applications }.publish(unsafe { &later })! && !os.exists(root + '/var')
+	}
+	println('IMAGE REQUIREMENTS LOCK both targets retain an older reviewed version and sequence floor, refuse changed pins or closure, and publish through the matching capture PASS')
 }
 
 fn test_image_requirements_file_cli_explicit_and_environment_inputs_preserve_precedence_and_gate_staging() {
 	binary := os.getenv('VINIX_PACKAGE_STAGE_CHECK_CLI'); if binary == '' { return }
-	previous := os.getenv_opt('VINIX_PACKAGE_IMAGE_APPLICATIONS')
-	defer { if value := previous { os.setenv('VINIX_PACKAGE_IMAGE_APPLICATIONS', value, true) } else { os.unsetenv('VINIX_PACKAGE_IMAGE_APPLICATIONS') } }
+	variables := [imageinputs.configuration, imageinputs.repositories, imageinputs.applications]!
+	suffixes := ['', '_AARCH64', '_X86_64']!
+	previous := os.environ()
+	defer {
+		for variable in variables {
+			for suffix in suffixes {
+				name := variable + suffix
+				if value := previous[name] { os.setenv(name, value, true) } else { os.unsetenv(name) }
+			}
+		}
+	}
 	for architecture in ['aarch64', 'x86_64']! {
+		for variable in variables {
+			for suffix in suffixes { os.unsetenv(variable + suffix) }
+		}
 		work, key := image_apps_fixture()!; defer { os.rmdir_all(work) or {} }
 		root := work + '/image'; os.mkdir(root)!
 		source := image_apps_config(work, architecture, key, Policy{})!
@@ -480,6 +857,45 @@ fn test_image_requirements_file_cli_explicit_and_environment_inputs_preserve_pre
 		os.setenv('VINIX_PACKAGE_IMAGE_APPLICATIONS', path, true)
 		env_code, environment := image_apps_cli(binary, ['--check', ...base])
 		assert env_code == 0 && environment == explicit, environment
+
+		reviewed_path := work + '/reviewed.lock.json'
+		bare := ['--arch', architecture, '--staging', root, '--cc', work + '/missing-compiler']
+		export_code, export_report := image_apps_cli(binary, ['--check', ...base, '--export-deployment', reviewed_path])
+		assert export_code == 0, export_report
+		inputs := [source, work + '/bundle', reviewed_path]!
+		target_suffix := '_' + architecture.to_upper()
+		other_suffix := if architecture == 'aarch64' { '_X86_64' } else { '_AARCH64' }
+		missing := work + '/missing-input'
+		for index, variable in variables {
+			os.setenv(variable, missing, true)
+			os.setenv(variable + other_suffix, missing, true)
+			os.setenv(variable + target_suffix, inputs[index], true)
+		}
+		target_code, target := image_apps_cli(binary, ['--check', ...bare])
+		assert target_code == 0, target
+		target_report := json2.decode[ImageInputCheck](target)!
+		assert target_report.application_requirements_sha256 == hash_file(reviewed_path)!
+		assert target_report.application_deployment == report.application_deployment
+		inline_code, inline_report := image_apps_cli(binary, ['--check', ...bare, '--require-app', 'editor'])
+		assert inline_code == 0, inline_report
+		assert json2.decode[ImageInputCheck](inline_report)!.application_deployment.packages == ['editor']
+		for index, variable in variables {
+			os.setenv(variable, inputs[index], true)
+			os.setenv(variable + target_suffix, '', true)
+		}
+		for index, variable in variables {
+			os.setenv(variable + target_suffix, missing, true)
+			code, diagnostic := image_apps_cli(binary, [...bare, '--check'])
+			assert code != 0 && !diagnostic.contains('missing-compiler'), diagnostic
+			option := ['--config', '--repositories', '--applications'][index]
+			override_code, overridden := image_apps_cli(binary, [...bare, '--check', option, inputs[index]])
+			assert override_code == 0 && overridden == target, overridden
+			os.setenv(variable + target_suffix, '', true)
+		}
+		fallback_code, fallback := image_apps_cli(binary, [...bare, '--check'])
+		assert fallback_code == 0 && fallback == target, fallback
+		os.setenv(imageinputs.applications, path, true)
+
 		for check in [true, false]! {
 			mut args := base.clone(); if check { args << '--check' }
 			for mixed in [['--applications', path, '--require-app', 'editor'], ['--require-app', 'editor', '--applications', path]] {
@@ -498,6 +914,7 @@ fn test_image_requirements_file_cli_explicit_and_environment_inputs_preserve_pre
 		assert os.ls(root)!.len == 0
 	}
 	println('IMAGE REQUIREMENTS FILE CLI both-host inherited/explicit selection, inline override, mutual exclusion and normal/check compiler gates preserve unchanged images PASS')
+	println('PACKAGE IMAGE TARGET CLI signed deployment locks, all three target overrides, generic fallback and explicit precedence PASS')
 }
 
 fn test_image_deployment_exports_exact_owned_locks_and_saved_digests_for_inline_and_file_requirements() {
@@ -574,12 +991,19 @@ fn test_image_deployment_export_preserves_existing_outputs_and_refuses_image_nam
 }
 
 fn image_export_checkpoint(phase string, temporary string) ! {
-	kind := os.file_name(os.dir(temporary))
-	if kind == 'race' && phase == 'flushed' { os.write_file(os.dir(temporary) + '/result.json', 'concurrent owner bytes')! }
+	parent := os.dir(temporary)
+	kind := os.file_name(parent)
+	if kind == 'race' && phase == 'flushed' { os.write_file(parent + '/result.json', 'concurrent owner bytes')! }
+	if phase == 'prepared' && kind in ['parent-replacement', 'image-replacement']! {
+		path := if kind == 'parent-replacement' { parent } else { os.dir(parent) + '/image' }
+		os.rename(path, path + '.moved')!
+		os.mkdir(path)!
+		os.write_file(path + '/sentinel', 'replacement contents')!
+	}
 	if kind == phase { return error('injected image export ' + phase + ' failure') }
 }
 
-fn image_export_no_space(_ int, _ voidptr, _ usize) isize { C.errno = C.ENOSPC; return -1 }
+fn image_export_no_space(_ int, _ voidptr, _ uint) int { C.errno = C.ENOSPC; return -1 }
 fn image_export_directory_flush_failure(fd int) int {
 	mut info := C.stat{}; assert C.fstat(fd, unsafe { &info }) == 0
 	return if info.st_mode & 0o170000 == 0o040000 { -1 } else { C.fsync(fd) }
@@ -591,7 +1015,7 @@ fn test_image_deployment_export_failure_cleanup_saved_diagnostics_and_retry_pres
 	source := image_apps_config(work, 'x86_64', key, Policy{})!
 	mut configuration := prepare_image_configuration(root, 'x86_64', source)!; defer { configuration.close() }
 	mut repositories := unsafe { &configuration }.prepare_repositories(work + '/bundle')!; defer { repositories.close() }
-	for kind in ['created', 'written', 'flushed', 'published', 'race', 'space', 'directory-flush']! {
+	for kind in ['created', 'written', 'flushed', 'published', 'race', 'space', 'directory-flush', 'parent-replacement', 'image-replacement']! {
 		parent := work + '/' + kind; os.mkdir(parent)!
 		path := parent + '/result.json'
 		options := AtomicWriteOptions{ checkpoint: image_export_checkpoint,
@@ -602,6 +1026,16 @@ fn test_image_deployment_export_failure_cleanup_saved_diagnostics_and_retry_pres
 				assert err.msg().contains('saved, but')
 				mut document := decode_deployment(os.read_file(path)!, 'x86_64')!; assert document.packages == ['editor']; document.close()
 			} else if kind == 'race' { assert os.read_file(path)! == 'concurrent owner bytes' }
+			else if kind in ['parent-replacement', 'image-replacement']! {
+				diagnostic := if kind == 'parent-replacement' { 'parent path changed before writing' } else { 'image root changed before deployment export' }
+				assert err.msg().contains(diagnostic)
+				replaced := if kind == 'parent-replacement' { parent } else { root }
+				assert os.ls(replaced)! == ['sentinel'] && os.ls(replaced + '.moved')!.len == 0
+				assert os.read_file(replaced + '/sentinel')! == 'replacement contents'
+				os.rename(replaced, replaced + '.replacement')!
+				os.rename(replaced + '.moved', replaced)!
+				assert os.ls(parent)!.len == 0
+			}
 			else { assert !os.exists(path) && !os.is_link(path) }
 		}
 		assert os.ls(parent)!.all(!it.starts_with('.package-'))
@@ -615,6 +1049,7 @@ fn test_image_deployment_export_failure_cleanup_saved_diagnostics_and_retry_pres
 	}
 	assert os.ls(root)!.len == 0
 	println('IMAGE DEPLOYMENT EXPORT write/space/checkpoint/flush failures and destination races retire temporary files, report saved outputs accurately and permit safe retry without image writes PASS')
+	println('IMAGE DEPLOYMENT EXPORT replaced parent and image roots refuse before writing and exact directory restoration permits retry PASS')
 }
 
 fn test_image_deployment_export_cli_requires_explicit_context_and_saves_a_reviewable_file_without_compilers() {
@@ -637,6 +1072,19 @@ fn test_image_deployment_export_cli_requires_explicit_context_and_saves_a_review
 		file_code, file_text := image_apps_cli(binary, ['--export-deployment', work + '/file.json', ...base, '--applications', requirements, '--check'])
 		assert file_code == 0, file_text
 		assert os.read_file(work + '/file.json')! == os.read_file(path)!
+		locked_code, locked_text := image_apps_cli(binary, [...base, '--applications', path, '--check'])
+		assert locked_code == 0, locked_text
+		locked := json2.decode[ImageInputCheck](locked_text)!
+		assert locked.application_deployment == report.application_deployment
+		assert locked.application_requirements_sha256 == hash_file(path)!
+		build_code, build_text := image_apps_cli(binary, [...base, '--applications', path])
+		assert build_code != 0 && build_text.contains('target compiler is missing or not executable:'), build_text
+		pin := report.application_deployment.locked[0]
+		reviewed := report.application_deployment
+		bad := DeploymentLock{ ...reviewed, locked: [DeploymentPackage{ ...pin, minimum_sequence: 99 }, ...reviewed.locked[1..]] }
+		os.write_file(requirements, publisher_json(bad))!
+		bad_code, bad_text := image_apps_cli(binary, [...base, '--applications', requirements])
+		assert bad_code != 0 && bad_text.contains('locked publisher sequence') && !bad_text.contains('missing-compiler'), bad_text
 		for options in [['--check'], ['--require-app', 'editor']] {
 			invalid, reason := image_apps_cli(binary, [...base, ...options, '--export-deployment', work + '/uncreated'])
 			assert invalid != 0 && reason.contains('requires --check and selected application requirements'), reason

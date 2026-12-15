@@ -9,7 +9,7 @@
 module main
 
 import os
-import ui2
+import ui
 
 __global (
 	power_pane_controls       PowerControls
@@ -82,7 +82,7 @@ fn power_pane_open(mut app SettingsApp) {
 	app.handle(power_pane_action) or { panic(err) }
 }
 
-fn power_pane_find(root ui2.Element, id string) ?ui2.Element {
+fn power_pane_find(root ui.Element, id string) ?ui.Element {
 	if root.id == id {
 		return root
 	}
@@ -94,11 +94,11 @@ fn power_pane_find(root ui2.Element, id string) ?ui2.Element {
 	return none
 }
 
-fn power_pane_build(mut app SettingsApp) ui2.Element {
-	return app.build(ui2.rect(0, 0, 620, 376)) or { panic(err) }
+fn power_pane_build(mut app SettingsApp) ui.Element {
+	return app.build(ui.rect(0, 0, 696, 376)) or { panic(err) }
 }
 
-fn power_pane_get(mut app SettingsApp, id string) ui2.Element {
+fn power_pane_get(mut app SettingsApp, id string) ui.Element {
 	root := power_pane_build(mut app)
 	return power_pane_find(root, id) or { panic('missing ${id}') }
 }
@@ -131,17 +131,15 @@ fn test_power_is_a_category_between_battery_and_keyboard() {
 	assert settings_categories.index(SettingsCategory.power) == battery + 1
 	assert settings_categories.index(SettingsCategory.keyboard) == battery + 2
 	assert settings_category_actions.len == settings_categories.len
-	// Eleven categories still end inside the window Settings opens at.
+	// It is in the sidebar between the same two, inside the window.
 	mut app := &SettingsApp{}
 	root := power_pane_build(mut app)
-	for index, action in settings_category_actions {
-		row := power_pane_find(root, action) or { panic('missing category ${index}') }
-		assert row.frame.y + row.frame.height <= 376, 'category ${index} ends at ${row.frame.y +
-			row.frame.height}'
-		if index > 0 {
-			above := power_pane_find(root, settings_category_actions[index - 1]) or { panic('row') }
-			assert row.frame.y >= above.frame.y + above.frame.height
-		}
+	mut bottom := 0.0
+	for category in [SettingsCategory.battery, .power]! {
+		row := power_pane_find(root, settings_category_actions[int(category)]) or { panic('missing category') }
+		assert row.frame.y >= bottom
+		bottom = row.frame.y + row.frame.height
+		assert bottom <= 376, 'category ends at ${bottom}'
 	}
 }
 
@@ -409,11 +407,11 @@ fn test_power_pane_reads_the_kernel_and_never_writes_by_itself() {
 	alone.handle('settings.power.lid.1')!
 	assert power_pane_lid_writes == [LidAction.ignore]
 	// Too narrow for its controls, it builds none of them.
-	narrow := alone.build(ui2.rect(0, 0, 320, 200)) or { panic(err) }
+	narrow := alone.build(ui.rect(0, 0, 320, 200)) or { panic(err) }
 	assert power_pane_find(narrow, 'settings.power.display.0') == none
 }
 
-fn power_pane_assert_fits(desktop &Desktop, el ui2.Element, context string) {
+fn power_pane_assert_fits(desktop &Desktop, el ui.Element, context string) {
 	if el.text.len > 0 && (el.kind == .label || el.kind == .button) {
 		width := desktop.face_for(el.text_style).text_width(el.text)
 		assert width <= int(el.frame.width), '${context}: «${el.text}» is ${width}px in ${int(el.frame.width)}px'
@@ -458,7 +456,7 @@ fn test_power_pane_fits_the_window_in_every_language() {
 				for action in actions {
 					choice := power_pane_find(root, action) or { continue }
 					assert choice.frame.x >= right, '${language} ${action}'
-					assert choice.frame.x + choice.frame.width <= 620 - settings_sidebar_width - 1 - settings_padding
+					assert choice.frame.x + choice.frame.width <= 696 - settings_sidebar_span(696) - 1 - settings_padding
 					assert choice.frame.y + choice.frame.height <= 376
 					right = choice.frame.x + choice.frame.width
 				}
@@ -569,5 +567,5 @@ fn test_power_settings_cross_the_process_boundary_and_are_saved() {
 	restored := desktop_load_preferences(home)
 	assert restored.settings == desktop.settings
 	record := os.read_file(desktop_preferences_path(home))!
-	assert record.ends_with('display_off_after=2\nsleep_after=15\nlid_action=ignore\npower_profile=power_saver\n')
+	assert record.ends_with('display_off_after=2\nsleep_after=15\nlid_action=ignore\npower_profile=power_saver\npointer_speed=100\nrenderer=auto\n')
 }

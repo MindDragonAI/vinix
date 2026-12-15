@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This patch targets `vlang/vinix` **master** at
+This patch targets `vinixorg/vinix` **master** at
 `cf9d952376ca96af721a182b3604a07742717050`, not the separate `main` branch.
 It adds the built-in M1 MacBook Air touchpad to the existing ARM64
 `/dev/pointer` interface used by the Vinix framebuffer desktop.
@@ -13,20 +13,18 @@ The test reports are synthetic protocol fixtures, not captured M1 hardware data.
 Treat this as an experimental hardware-driver implementation pending device
 validation, not a known-working binary release.
 
-Implemented: one-finger relative movement; contact-lift and discontinuity
-rebasing; physical left-button press/release and dragging; signed boot-mouse
-fallback reports; native multitouch report-mode setup; bounded fragmented
-report assembly; reset handling; and preservation of fast click edges between
-userspace reads. The native parser accepts up to 16 contact slots, but only
-one active contact drives the cursor.
+One finger moves the cursor. Two fingers scroll vertically and horizontally
+while the button is up. While holding a physical click with one finger, move
+another finger to drag. The driver keeps brief clicks between userspace reads
+and resets the motion baseline after a lift or transport error. It accepts
+signed boot-mouse reports and can request, assemble and decode native
+multitouch reports with up to 16 contact slots.
 
-Not implemented: tap-to-click, two-finger scrolling, secondary-click gestures,
+Not implemented: tap-to-click, secondary-click gestures,
 pinch/zoom, momentum, sophisticated palm rejection, haptic configuration,
 suspend/resume, an evdev device, or the legacy `/dev/mouse` Xorg protocol.
-Multiple active contacts intentionally stop cursor movement. This is not an
-M2/M3/M4/M5 DockChannel/MTP driver. The existing platform layer still restricts
-probing to an enabled `apple,spi-hid-transport` beneath an `apple,t8103-spi`
-controller on an `apple,t8103` machine.
+The platform layer restricts probing to an enabled `apple,spi-hid-transport`
+beneath an `apple,t8103-spi` controller on an `apple,t8103` machine.
 
 ## Checking out and building
 
@@ -77,7 +75,7 @@ existing device-tree/power/pinmux setup
     -> bounded PIO packet read or feature-command/status transaction
        -> keyboard device 1 -> existing console decoder
        -> touchpad device 2 -> report assembly -> relative pointer state
-    -> locked 8-word snapshot -> existing /dev/pointer -> desktop cursor
+    -> locked snapshot -> /dev/pointer -> desktop cursor and scrolling
 ```
 
 `kernel/apple/spi_keyboard/spicore/core.v` contains the allocation-free
@@ -92,8 +90,10 @@ the pointer resource lock, so there is no reverse lock ordering. After a valid
 Apple report, the Apple snapshot is used; before that, the original VirtIO
 snapshot remains the fallback. Simultaneous Apple/VirtIO inputs are not merged.
 
-The public pointer packet remains exactly eight 32-bit words:
-`x, y, max_x, max_y, buttons, pressed, released, scroll`.
+The first 32 bytes of the public pointer packet contain
+`x, y, max_x, max_y, buttons, pressed, released, scroll`. A 36-byte read
+appends `scroll_x` for horizontal scrolling. Both deltas accumulate between
+reads and are consumed with the button edges.
 A final button-release edge survives transport disable. Snapshot reads do not
 consume console bytes, drain SPI packets, or trigger unbounded hardware work.
 
@@ -141,14 +141,21 @@ The pointer uses a virtual `65535 x 40959` coordinate range with a centered
 initial position. This is a **logical 16:10 cursor space**, not a measured
 sensor range. `TP_GAIN=8` scales each native coordinate delta; `TP_BOOT_GAIN=32`
 scales boot-mouse deltas. The desktop maps this space to its framebuffer.
-These defaults have not been calibrated on hardware.
+These defaults have not been calibrated on hardware. Settings > Mouse & trackpad
+scales both gains (50% to 400%) through `/dev/pointer`; see
+[desktop/SETTINGS.md](../desktop/SETTINGS.md#mouse--trackpad).
 
-The first single-contact report establishes a baseline without moving the
-cursor. A lift, multiple active contacts, a report gap of at least 100 ms,
-a malformed report, or a delta larger than 2048 sensor units rebases movement.
-This limits jumps where no documented stable contact ID is available. It is
-not a substitute for full multitouch tracking or palm rejection. Rebuild after
-changing the constants in `spicore/core.v` to tune speed/thresholds.
+The first report of a gesture establishes a baseline. Contact count changes,
+report gaps of at least 100 ms, malformed reports, and motion deltas larger
+than 2048 sensor units on either axis rebase movement. For a held click with
+two contacts, the driver pairs them with the previous report by proximity and
+moves the cursor by the larger of the two displacements. Rebuild after changing
+the constants in `spicore/core.v` to tune the default speed or the thresholds.
+
+Two active contacts scroll from the motion of their midpoint while the click
+button is up. Content follows the fingers. Each axis accumulates 128 sensor
+units per wheel step. Changing the contact count, clicking, or encountering a
+report gap or discontinuity starts a new scroll baseline.
 
 ## Reproducible tests
 
@@ -168,6 +175,8 @@ one-finger message; maximum-size three-packet reports; device interleaving;
 bad lengths/CRCs; retry/reset rules; and the actual shared PIO implementation
 against a register model. The model checks chip-select timing, the write and
 status stages, timeouts, invalid FIFO counts, and frozen-timer iteration bounds.
+The V touchpad fixture also checks both wheel axes, sub-step accumulation,
+one-time delivery, gesture rebasing, and click-and-drag with two fingers.
 All fixtures are synthetic; passing them does not verify the physical device.
 
 ## M1 Air acceptance checklist
@@ -178,10 +187,13 @@ All fixtures are synthetic; passing them does not verify the physical device.
    log. Move one finger in both axes; confirm orientation and useful speed.
 3. Lift and reposition repeatedly. The cursor should stay put on initial
    contact, then move from that point rather than jump to an absolute position.
-4. Physically click, hold, drag, and release. Verify a click pressed and
-   released between frames is not lost. Tap-to-click is intentionally absent.
-5. Place two fingers down and lift one; cursor movement should pause and
-   rebase, not jump between fingers. Two-finger scrolling is not implemented.
+4. Physically click, hold, drag, and release. Repeat with one finger holding
+   the click and another moving. Verify that a brief click between frames is
+   delivered.
+5. With the pointer over scrollable content, swipe with two fingers vertically.
+   For horizontal scrolling, use Files with more columns than fit in the
+   window. Content should follow the swipe, and the cursor should stay in place
+   until one-finger movement resumes.
 6. Type while moving the pointer. Confirm keyboard input, modifiers, and key
    repeat remain usable. Verify cold boot as well as a subsequent warm boot.
 
@@ -194,7 +206,7 @@ debugger. These counters are not exposed through a new userspace ABI.
 
 ## Primary references and provenance
 
-- Vinix base tree: `https://github.com/vlang/vinix/tree/cf9d952376ca96af721a182b3604a07742717050`.
+- Vinix base tree: `https://github.com/vinixorg/vinix/tree/cf9d952376ca96af721a182b3604a07742717050`.
 - Existing transport: `kernel/c/apple_spi_keyboard.c` and
   `kernel/modules/apple/spi_keyboard/spi_keyboard.v` in that tree.
 - Existing pointer ABI/consumer: `kernel/modules/dev/pointerdev/pointerdev.v`

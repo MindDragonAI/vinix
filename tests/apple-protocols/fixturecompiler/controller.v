@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Alexander Medvednikov
 module fixturecompiler
 
 import hosttest
@@ -23,7 +24,7 @@ fn host_arch() string {
 
 fn choices(family Family) []string {
 	return match family {
-		.ans { ['ext2', 'platform', 'ans'] }
+		.ans { ['ext2', 'platform', 'ans', 'm5'] }
 		.spi { ['keyboard', 'touchpad'] }
 		.wifi { ['protocol', 'platform', 'ctl'] }
 		else { []string{} }

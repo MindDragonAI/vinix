@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+
 module androidhost
 
 import os
@@ -7,7 +10,7 @@ import crypto.sha256
 #include <stdlib.h>
 
 fn C.mkstemp(&u8) i32
-fn C.write(i32, voidptr, usize) isize
+fn C.write(i32, voidptr, uint) int
 fn C.close(i32) i32
 fn C.unlink(&char) i32
 fn C.rename(&char, &char) i32
@@ -127,7 +130,7 @@ pub fn configuration_probe_digest(support string) !string {
 }
 
 pub fn dex_adapter_digest(support string) !string {
-	return native_producer_digest(support, ['tests/native-android-tools/main.v'], ['tests/native-android-tools/androidtools', 'build-support/android/androidhost', 'build-support/android/boothost', 'tools/sourcecommand', 'build-support/cachecli', 'build-support/cachekey', 'tests/linuxkpi/hosttest', 'build-support/tarcore', 'build-support/tarstream'])!
+	return native_producer_digest(support, ['tests/native-android-tools/main.v'], ['tests/native-android-tools/androidtools', 'build-support/android/androidhost', 'build-support/android/boothost', 'build-support/android/atlframework', 'tools/sourcecommand', 'build-support/cachecli', 'build-support/cachekey', 'tests/linuxkpi/hosttest', 'build-support/tarcore', 'build-support/tarstream'])!
 }
 
 fn producer_sources(root string, relative string, mut paths []string) ! {
@@ -145,6 +148,10 @@ fn producer_sources(root string, relative string, mut paths []string) ! {
 fn native_producer_digest(support string, inputs []string, directories []string) !string {
 	root := path_parent(path_parent(support))
 	mut paths := inputs.clone()
+	if 'build-support/android/atlframework' in directories {
+		for directory in ['build-support/android/nativews','build-support/android/wsloader','build-support/android/nativeapk','build-support/android/nativeidentity','build-support/android/nativecache','build-support/android/nativeaccountauth'] { producer_sources(root,directory,mut paths)! }
+		paths << ['build-support/android/nativews/bindings.txt','build-support/android/native-entry.v','build-support/android/native-run.v']
+	}
 	for directory in directories { producer_sources(root, directory, mut paths)! }
 	paths.sort()
 	mut hash := sha256.new()
@@ -225,7 +232,7 @@ fn copy_to_temporary(source string, temporary Temporary) ! {
 		if count == 0 { break }
 		mut cursor := 0
 		for cursor < count {
-			written := C.write(temporary.fd, unsafe { &u8(buffer.data) + cursor }, usize(count - cursor))
+			written := C.write(temporary.fd, unsafe { &u8(buffer.data) + cursor }, uint(count - cursor))
 			if written < 0 {
 				if int(C.errno) == int(C.EINTR) { continue }
 				failure := file_error('')

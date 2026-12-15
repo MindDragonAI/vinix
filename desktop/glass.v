@@ -21,7 +21,7 @@
 // the clip, that fringe is repainted by the next frame.
 module main
 
-import ui2
+import ui
 
 // One cell is this many logical pixels on a side.
 const glass_cell = 4
@@ -327,6 +327,8 @@ fn (mut d Desktop) glass_backdrop(key u64, sx int, sy int, sw int, sh int, hx in
 // takes the others from the nearest pixels the clip does hold and reports
 // that as approximate. It also reports whether any cell changed.
 fn (mut d Desktop) glass_capture(mut slot GlassBackdrop, fresh bool) (bool, bool) {
+	// Glass is made of what is behind it, so that has to be drawn by now.
+	d.canvas.sync()
 	width := d.canvas.width
 	height := d.canvas.height
 	clip := d.canvas.clip
@@ -683,6 +685,8 @@ fn (mut d Desktop) glass_fill(slot &GlassBackdrop, tint GlassTint, x int, y int,
 		return
 	}
 	d.glass_prepare_streaks()
+	// Every pixel is worked out here and written below.
+	d.canvas.sync()
 	clip := d.canvas.clip
 	mut x0 := if x > clip.x { x } else { clip.x }
 	mut y0 := if y > clip.y { y } else { clip.y }
@@ -753,7 +757,7 @@ fn (mut d Desktop) glass_fill(slot &GlassBackdrop, tint GlassTint, x int, y int,
 				}
 			}
 			if coverage < 255 || !plain_clip {
-				d.canvas.blend_pixel(px, py, color, coverage)
+				d.canvas.blend_pixel_now(px, py, color, coverage)
 				continue
 			}
 			first := py * scale * stride + px * scale
@@ -787,7 +791,7 @@ const aero_inactive_shadow = u32(120)
 
 // draw_glass_window paints a window's frame: its shadow, the glass around
 // the body, and the frame's lines. The body itself is the window's child.
-fn (mut d Desktop) draw_glass_window(el &ui2.Element, x int, y int, w int, h int) {
+fn (mut d Desktop) draw_glass_window(el &ui.Element, x int, y int, w int, h int) {
 	theme := d.theme()
 	radius := int(el.box.radius)
 	active := el.focused
@@ -849,7 +853,7 @@ fn (mut d Desktop) draw_glass_window(el &ui2.Element, x int, y int, w int, h int
 // glass_title_under is the glass where the title's icon goes, worked out from
 // the backdrop rather than read back from the canvas: a partial frame's
 // canvas outside its clip holds whatever was last on top there.
-fn (d &Desktop) glass_title_under(el &ui2.Element, slot &GlassBackdrop, tint GlassTint, x int, y int) u32 {
+fn (d &Desktop) glass_title_under(el &ui.Element, slot &GlassBackdrop, tint GlassTint, x int, y int) u32 {
 	if slot.cols <= 0 || slot.rows <= 0 || slot.blurred == unsafe { nil } {
 		return d.theme().title_active_bg
 	}
@@ -938,7 +942,7 @@ enum AeroCaption {
 // draw_aero_caption_button paints one of Windows 7's caption buttons. The
 // three share one outline with rounded lower corners, so each is cut out of
 // the whole group's shape.
-fn (mut d Desktop) draw_aero_caption_button(el &ui2.Element, x int, y int, w int, h int) {
+fn (mut d Desktop) draw_aero_caption_button(el &ui.Element, x int, y int, w int, h int) {
 	kind := if el.id.ends_with('.close') {
 		AeroCaption.close
 	} else if el.id.ends_with('.maximize') {
@@ -1155,7 +1159,7 @@ const aero_bar_edge_alpha = u32(118)
 
 // draw_glass_taskbar paints the bar: glass, its dark top line and the bright
 // one under it.
-fn (mut d Desktop) draw_glass_taskbar(el &ui2.Element, x int, y int, w int, h int) {
+fn (mut d Desktop) draw_glass_taskbar(el &ui.Element, x int, y int, w int, h int) {
 	slot := d.glass_backdrop(glass_key(el.id), x, y, w, h, 0, 0, 0, 0)
 	tint := d.glass_tint(true)
 	d.glass_fill(slot, GlassTint{
@@ -1217,7 +1221,7 @@ const aero_menu_shade = u32(112)
 
 // draw_glass_menu paints the Start menu's shell: its shadow, the glass, and
 // the frame's dark and bright lines.
-fn (mut d Desktop) draw_glass_menu(el &ui2.Element, x int, y int, w int, h int) {
+fn (mut d Desktop) draw_glass_menu(el &ui.Element, x int, y int, w int, h int) {
 	theme := d.theme()
 	radius := int(el.box.radius)
 	slot := d.glass_backdrop(glass_key(el.id), x, y, w, h, 0, 0, 0, 0)

@@ -25,11 +25,11 @@ MINECRAFT_DOWNLOAD_JOBS=${VINIX_MINECRAFT_DOWNLOAD_JOBS:-8}
 # scripts/build-voffice-aarch64.sh produces this asset for the vlang/office releases.
 VOFFICE_URL=${VINIX_VOFFICE_URL:-https://github.com/vlang/office/releases/latest/download/VOffice-vinix-aarch64.tar.gz}
 VOFFICE_SHA256_URL=${VINIX_VOFFICE_SHA256_URL:-$VOFFICE_URL.sha256}
-# Release images leave X11 out. scripts/deploy-iso.sh publishes one bundle per
-# architecture beside the ISOs; an image takes its own release's bundle, and an
-# image built outside a release the latest one.
+# scripts/deploy-iso.sh publishes an X11 bundle for each architecture.
+# When X11 is absent, a release image takes its own bundle. A development
+# image takes the latest release's bundle.
 X11_URL=${VINIX_X11_URL:-}
-X11_RELEASES=${VINIX_X11_RELEASES:-https://github.com/vlang/vinix/releases}
+X11_RELEASES=${VINIX_X11_RELEASES:-https://github.com/vinixorg/vinix/releases}
 
 usage() {
 	cat <<'EOF'
@@ -44,7 +44,8 @@ commands:
   info PACKAGE...     show package information
   list                list installed packages
 
-Alpine package names can be used directly. Vinix currently tracks Alpine 3.21
+Alpine package names can be used directly. The top alias installs procps-ng.
+Vinix currently tracks Alpine 3.21
 for aarch64; package changes affect the running root filesystem. Installing a
 graphical application also installs X11, which the desktop runs it on.
 EOF
@@ -327,6 +328,9 @@ resolve_packages() {
 			firefox)
 				resolved="$resolved firefox-esr"
 				;;
+			top)
+				resolved="$resolved procps-ng"
+				;;
 			gtk)
 				# Keep GTK out of the image while making the obvious command
 				# produce a complete, demonstrably useful desktop install.
@@ -415,6 +419,9 @@ install_packages() {
 			ffmpeg)
 				apk_install ffmpeg
 				finalize_ffmpeg
+				;;
+			top)
+				apk_install procps-ng
 				;;
 			obs|obs-studio)
 				apk_install obs-studio qt6-qtbase-x11 font-dejavu
@@ -957,7 +964,8 @@ install_minecraft() {
 		--max-java "$MINECRAFT_JAVA_MAJOR" \
 		--staging "${ROOT:-/}" \
 		--game-root /usr/share/minecraft \
-		--jobs "$MINECRAFT_DOWNLOAD_JOBS"
+		--jobs "$MINECRAFT_DOWNLOAD_JOBS" \
+		--patch-lwjgl
 	if [ "${VINIX_MINECRAFT_ASSETS:-full}" = none ]; then
 		set -- "$@" --no-assets
 	fi

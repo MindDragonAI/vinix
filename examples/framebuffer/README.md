@@ -1,13 +1,13 @@
 # Framebuffer demo
 
 A standalone Vinix GUI application using only `desktop.windowfb`, mmap, and a
-waitable Unix socket. It does not import ui2. Move the pointer to move the white
+waitable Unix socket. It does not import ui. Move the pointer to move the white
 square; press `q` or Escape to exit, or close its normal desktop window.
 
 Build with the repository on V's module path:
 
 ```sh
-v -new-compiler -path '@vlib|@vmodules|.' -o framebuffer-demo examples/framebuffer
+v -path '@vlib|@vmodules|.' -o framebuffer-demo examples/framebuffer
 ```
 
 For Vinix, compile for the guest architecture and link against its musl SDK,

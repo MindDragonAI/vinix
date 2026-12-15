@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module guesthost
 
@@ -28,6 +29,8 @@ mut:
 	revents i16
 }
 
+struct C.sockaddr {}
+
 struct C.sockaddr_un {
 mut:
 	sun_len    u8
@@ -38,12 +41,18 @@ mut:
 fn C.forkpty(&i32, &char, voidptr, voidptr) i32
 fn C.execve(&char, &&char, &&char) i32
 fn C.killpg(i32, i32) i32
-fn C.poll(&C.pollfd, usize, i32) i32
+// Some V libraries keep poll behind a C wrapper. Declare the native ABI here
+// too; when os exposes it, this must match its platform-specific nfds_t.
+$if macos || ios || freebsd || openbsd || dragonfly || android || termux {
+	fn C.poll(&C.pollfd, u32, i32) i32
+} $else {
+	fn C.poll(&C.pollfd, uint, i32) i32
+}
 fn C.socket(i32, i32, i32) i32
-fn C.connect(i32, voidptr, u32) i32
+fn C.connect(i32, &C.sockaddr, u32) i32
 fn C.getsockopt(i32, i32, i32, voidptr, &u32) i32
-fn C.send(i32, voidptr, usize, i32) i32
-fn C.recv(i32, voidptr, usize, i32) i32
+fn C.send(i32, voidptr, uint, i32) i32
+fn C.recv(i32, voidptr, uint, i32) i32
 fn C.signal(i32, voidptr) voidptr
 fn C.WIFSIGNALED(i32) i32
 fn C.__atomic_store_n(&i32, i32, i32)
@@ -192,7 +201,7 @@ fn monitor_send(fd i32, text string) ! {
 	mut sent := 0
 	for sent < text.len {
 		if !ready(fd, true, deadline)! { return error('QMP send timed out') }
-		count := unsafe { C.send(fd, text.str + sent, usize(text.len - sent), 0) }
+		count := unsafe { C.send(fd, text.str + sent, uint(text.len - sent), 0) }
 		if count < 0 {
 			if C.errno == C.EINTR { continue }
 			return posix_error()
@@ -209,12 +218,12 @@ fn quit_monitor(path string) ! {
 	$if macos {
 		address.sun_len = u8(sizeof(C.sockaddr_un))
 	}
-	unsafe { C.memcpy(&address.sun_path[0], path.str, usize(path.len)) }
+	unsafe { C.memcpy(&address.sun_path[0], path.str, uint(path.len)) }
 	fd := C.socket(C.AF_UNIX, C.SOCK_STREAM, 0)
 	if fd < 0 { return posix_error() }
 	defer { C.close(fd) }
 	if C.fcntl(fd, C.F_SETFL, C.O_NONBLOCK) < 0 { return posix_error() }
-	if C.connect(fd, &address, u32(sizeof(C.sockaddr_un))) < 0 {
+	if C.connect(fd, unsafe { &C.sockaddr(&address) }, u32(sizeof(C.sockaddr_un))) < 0 {
 		if C.errno !in [C.EINPROGRESS, C.EAGAIN] { return posix_error() }
 		if !ready(fd, true, now() + 1)! { return error('QMP connect timed out') }
 		mut failure := i32(0)

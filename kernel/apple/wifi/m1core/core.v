@@ -57,7 +57,7 @@ pub enum Bw_error {
 // Initialize software only. Pool must already be isolated by DART; bus master
 // *remains disabled until platform code has established that isolation.
 
-fn C.bw_init(arg &C.bw_device, arg_2 &C.bw_ops, cookie voidptr, pool_cpu voidptr, pool_dma u64, pool_len usize, registers_size u32, tcm_size u32) i32
+fn C.bw_init(arg &C.bw_device, arg_2 &C.bw_ops, cookie voidptr, pool_cpu voidptr, pool_dma u64, pool_len uint, registers_size u32, tcm_size u32) i32
 
 // Probe only accesses the declared endpoint. Reads core inventory and OTP;
 // *it does not upload firmware or turn on the radio.
@@ -70,24 +70,24 @@ fn C.bw_radio(arg &C.bw_device, enabled i32) i32
 
 fn C.bw_scan(arg &C.bw_device) i32
 
-fn C.bw_networks(arg &C.bw_device, output &u8, capacity usize) i32
+fn C.bw_networks(arg &C.bw_device, output &u8, capacity uint) i32
 
-fn C.bw_join_wpa2(arg &C.bw_device, ssid &u8, ssid_len usize, passphrase &u8, passphrase_len usize) i32
+fn C.bw_join_wpa2(arg &C.bw_device, ssid &u8, ssid_len uint, passphrase &u8, passphrase_len uint) i32
 
 fn C.bw_disconnect(arg &C.bw_device) i32
 
 fn C.bw_poll(arg &C.bw_device, budget u32) i32
 
-fn C.bw_transmit(arg &C.bw_device, ethernet &u8, length usize) i32
+fn C.bw_transmit(arg &C.bw_device, ethernet &u8, length uint) i32
 
 fn C.bw_stop(arg &C.bw_device)
 
 // Bounded, bw_m1_host-testable parsers. NVRAM input is board-specific text; output
 // *includes double NUL, padding, and the Broadcom complement length token.
 
-fn C.bw_nvram_pack(arg &u8, arg_2 usize, arg_3 &u8, arg_4 usize, arg_5 &usize) i32
+fn C.bw_nvram_pack(arg &u8, arg_2 uint, arg_3 &u8, arg_4 uint, arg_5 &uint) i32
 
-fn C.bw_otp_parse(arg &u8, arg_2 usize, arg_3 &C.bw_otp) i32
+fn C.bw_otp_parse(arg &u8, arg_2 uint, arg_3 &C.bw_otp) i32
 
 fn C.bw_state_name(arg i32) &char
 
@@ -116,8 +116,8 @@ pub mut:
 	gpio_active_low u32
 	calibration     &u8
 	seed            &u8
-	calibration_len usize
-	seed_len        usize
+	calibration_len uint
+	seed_len        uint
 	mac             [6]u8
 	antenna         [16]char
 }
@@ -209,7 +209,7 @@ pub fn m1_put64(p &u8, v u64) {
 @[export: 'vinix_m1_core_r32']
 pub fn m1_r32(a u64) u32 {
 	unsafe {
-	v := C.vinix_mmio_read32(voidptr(usize(a)))
+	v := C.vinix_mmio_read32(voidptr(uint(a)))
 	m1_barrier()
 	return v
 
@@ -220,7 +220,7 @@ pub fn m1_r32(a u64) u32 {
 pub fn m1_w32(a u64, v u32) {
 	unsafe {
 	m1_barrier()
-	C.vinix_mmio_write32(voidptr(usize(a)), v)
+	C.vinix_mmio_write32(voidptr(uint(a)), v)
 
 	}
 }
@@ -229,7 +229,7 @@ pub fn m1_w32(a u64, v u32) {
 pub fn m1_w16(a u64, v u16) {
 	unsafe {
 	m1_barrier()
-	C.vinix_mmio_write16(voidptr(usize(a)), v)
+	C.vinix_mmio_write16(voidptr(uint(a)), v)
 
 	}
 }
@@ -274,15 +274,16 @@ pub mut:
 	head           u16
 	tail           u16
 	drops          u64
-	total          [4]usize
-	used           [4]usize
-	firmware       [4194304]u8
-	nvram          [65536]u8
-	clm            [1048576]u8
-	txcap          [1048576]u8
+	total          [4]uint
+	used           [4]uint
+	// Where the firmware, NVRAM, CLM and TX-cap uploads are gathered for
+	// bw_start(), by part, in room the caller gives; see m1_part().
+	parts          [4]u64
 }
 
 __global bw_m1_host M1Host
+// Zero in the status record denotes kernels without join tracking.
+__global bw_m1_join_generation = u32(1)
 
 @[export: 'vinix_m1_core_flush_dart']
 pub fn m1_flush_dart() i32 {
@@ -315,6 +316,27 @@ pub fn m1_stop_dma(unused voidptr) {
 	}
 }
 
+// Final handoff with every old driver thread stopped. Close both DMA gates
+// and leave the endpoint in reset so the next kernel can probe it afresh.
+pub fn stop_for_warmboot() bool {
+	if !bw_m1_host.prepared {
+		return true
+	}
+	plan := bw_m1_host.p
+	if bw_m1_host.endpoint_valid && m1_r32(plan.port + 520) & 1 != 0 {
+		command := bw_m1_host.endpoint + 4
+		m1_w16(command, u16(m1_r32(command)) & ~u16(4))
+		if m1_r32(command) & 4 != 0 { return false }
+	}
+	stream := plan.dart + 256 + u64(plan.sid) * 4
+	m1_w32(stream, 0)
+	if m1_r32(stream) != 0 || m1_flush_dart() != 0 { return false }
+	reset := m1_r32(plan.gpio) & ~u32(1)
+	m1_w32(plan.gpio, reset | if plan.gpio_active_low { u32(0) } else { u32(1) })
+	m1_w32(plan.port + 128, 0)
+	return m1_wait_bits(plan.port + 520, 1, 0, 1000) == 0
+}
+
 @[export: 'vinix_m1_core_bus_read']
 pub fn m1_bus_read(unused voidptr, space u32, off u32, width u32) u32 {
 	unsafe {
@@ -333,7 +355,7 @@ pub fn m1_bus_read(unused voidptr, space u32, off u32, width u32) u32 {
 	if (width != u32(1) && width != u32(2) && width != u32(4)) || width > limit || off > limit - width || (off & (width - u32(1))) {
 		return u32(4294967295)
 	}
-	p := voidptr(usize((base + u64(off))))
+	p := voidptr(uint((base + u64(off))))
 	v := if width == u32(1) {
 		u32(C.vinix_mmio_read8(voidptr(p)))
 	} else {
@@ -367,7 +389,7 @@ pub fn m1_bus_write(unused voidptr, space u32, off u32, width u32, v u32) {
 	if (width != u32(1) && width != u32(2) && width != u32(4)) || width > limit || off > limit - width || (off & (width - u32(1))) {
 		return
 	}
-	p := voidptr(usize((base + u64(off))))
+	p := voidptr(uint((base + u64(off))))
 	m1_barrier()
 	if width == u32(1) {
 		C.vinix_mmio_write8(voidptr(p), u8(v))
@@ -401,7 +423,7 @@ pub fn m1_bus_delay(u voidptr, v u32) {
 }
 
 @[export: 'vinix_m1_core_bus_sync']
-pub fn m1_bus_sync(u voidptr, p voidptr, n usize, to_device i32) {
+pub fn m1_bus_sync(u voidptr, p voidptr, n uint, to_device i32) {
 	unsafe {
 
 
@@ -411,12 +433,12 @@ pub fn m1_bus_sync(u voidptr, p voidptr, n usize, to_device i32) {
 }
 
 @[export: 'vinix_m1_core_receive']
-pub fn m1_receive(u voidptr, p &C.bw_const_byte, n usize) {
+pub fn m1_receive(u voidptr, p &C.bw_const_byte, n uint) {
 	unsafe {
 
 
 	next := (u32(bw_m1_host.tail) + 1) % u32(64)
-	if n > usize(1514) || next == u32(bw_m1_host.head) {
+	if n > uint(1514) || next == u32(bw_m1_host.head) {
 		bw_m1_host.drops++
 		return
 	}
@@ -455,7 +477,7 @@ pub fn m1_dart_prepare() i32 {
 	// Install an RID2SID entry ONLY for Wi-Fi's RID 0x100.
 	//     *Bluetooth has a separate DT stream and is not assigned this mapping.
 
-	root := &u64(voidptr(usize(p.tables_cpu)))
+	root := &u64(voidptr(uint(p.tables_cpu)))
 	leaf := root + 2048
 
 	C.memset(voidptr(root), 0, u64(32768))
@@ -463,7 +485,7 @@ pub fn m1_dart_prepare() i32 {
 	for i := u32(0); i < (4 * 1024 * 1024) / u32(16384); i++ {
 		leaf[i] = (p.pool_physical + u64(i) * u64(16384)) | u64(3)
 	}
-	m1_cache_sync(voidptr(root), usize(32768), 1)
+	m1_cache_sync(voidptr(root), uint(32768), 1)
 	bw_m1_host.prepared = 1
 	// revoke on any subsequent partial-initialization failure
 
@@ -557,6 +579,11 @@ pub fn m1_platform_start() i32 {
 	gpio := m1_r32(p.gpio) & ~(96 | 15)
 	gpio |= 2
 	m1_w32(p.gpio, gpio | u32((if p.gpio_active_low { 0 } else { 1 })))
+	// The chip is powered with PERST# held, before the clock is set up.
+
+	if uint(voidptr(m1_power_hook)) != 0 {
+		m1_power_hook()
+	}
 	m1_set(p.phy + u64(4), 1 << 15)
 	m1_set(p.phy, u32(1))
 	bw_m1_probe_stage = 2
@@ -575,7 +602,9 @@ pub fn m1_platform_start() i32 {
 	m1_w32(p.phy + u64(4), m1_r32(p.phy + u64(4)) & ~(1 << 15))
 	m1_set(p.phy, u32(1536))
 	m1_set(p.port + u64(2064), u32(1))
-	m1_delay(u32(100))
+	// PERST# stays low 100 us after the clock, and 100 ms after the power.
+
+	m1_delay(if uint(voidptr(m1_power_hook)) != 0 { u32(100000) } else { u32(100) })
 	m1_set(p.port + u64(2068), u32(1))
 	m1_w32(p.gpio, gpio | u32((if p.gpio_active_low { 1 } else { 0 })))
 	m1_delay(u32(100000))
@@ -680,7 +709,7 @@ pub fn m1_platform_start() i32 {
 	}
 
 	bw_m1_probe_stage = 11
-	e = C.bw_init(&bw_m1_host.dev, &ops, voidptr((voidptr(0))), voidptr(usize(p.pool_cpu)), u64(268435456), usize((4 * 1024 * 1024)), bw_m1_host.bar0_len, bw_m1_host.bar2_len)
+	e = C.bw_init(&bw_m1_host.dev, &ops, voidptr((voidptr(0))), voidptr(uint(p.pool_cpu)), u64(268435456), uint((4 * 1024 * 1024)), bw_m1_host.bar0_len, bw_m1_host.bar2_len)
 	if e { goto reset }
 	bw_m1_probe_stage = 12
 	e = C.bw_probe(&bw_m1_host.dev)
@@ -691,11 +720,27 @@ pub fn m1_platform_start() i32 {
 	bw_m1_probe_stage = 13
 	return 0
 	reset:
+	if bw_m1_host.endpoint_valid {
+		m1_link_report[0] = m1_r32(p.port + u64(520))
+		m1_link_report[1] = m1_r32(p.port + u64(256))
+		m1_link_report[2] = m1_r32(bw_m1_host.endpoint + u64(4))
+		m1_link_report[3] = m1_r32(bw_m1_host.endpoint + u64(260))
+	}
 	m1_stop_dma(voidptr((voidptr(0))))
 	// Do not leave a failed reset sequence halfway asserted. A failed probe
 	//     *is terminal for this boot; no allocator object is released/reused.
 
-	m1_w32(p.gpio, gpio | u32((if p.gpio_active_low { 1 } else { 0 })))
+	if uint(voidptr(m1_unpower_hook)) != 0 {
+		// The chip is not left running with nobody to talk to it: held in
+		// reset, its clock off, and without power. Nothing may touch the link
+		// or the endpoint after this.
+		bw_m1_host.endpoint_valid = 0
+		m1_w32(p.gpio, gpio | u32((if p.gpio_active_low { 0 } else { 1 })))
+		m1_w32(p.port + u64(128), u32(0))
+		m1_unpower_hook()
+	} else {
+		m1_w32(p.gpio, gpio | u32((if p.gpio_active_low { 1 } else { 0 })))
+	}
 	bw_m1_host.dev.error = e
 	bw_m1_host.dev.state = i32(Bw_state.bw_fault)
 	return e
@@ -704,6 +749,28 @@ pub fn m1_platform_start() i32 {
 }
 
 __global bw_m1_probe_stage u32
+
+// What powers the chip, nil where nothing has to, and what takes its power away
+// again when it cannot be brought up.
+__global m1_power_hook fn ()
+__global m1_unpower_hook fn ()
+
+// The state of the link when a probe failed: the port's, its interrupts, the
+// endpoint's command and status, and its uncorrectable errors.
+__global m1_link_report [4]u32
+
+@[export: 'vinix_m1_core_set_power_hook']
+pub fn set_power_hook(hook fn ()) {
+	m1_power_hook = hook
+}
+
+pub fn set_unpower_hook(hook fn ()) {
+	m1_unpower_hook = hook
+}
+
+pub fn link_report(i u32) u32 {
+	return unsafe { if i < u32(4) { m1_link_report[i] } else { u32(0) } }
+}
 
 // Retained independently of the protocol state, including failures before
 // bw_init. Reading diagnostics never touches MMIO or a failed DMA stream.
@@ -716,7 +783,7 @@ pub fn brcm_m1_prepare(p &C.bw_m1_plan) i32 {
 	unsafe {
 	mut __c2v_condition_0 := false
 	mut __c2v_condition_1 := false
-	__c2v_condition_1 = (usize(p) == 0)
+	__c2v_condition_1 = (uint(p) == 0)
 	__c2v_condition_0 = __c2v_condition_1
 	if !__c2v_condition_0 {
 		mut __c2v_condition_2 := false
@@ -855,7 +922,7 @@ pub fn brcm_m1_prepare(p &C.bw_m1_plan) i32 {
 	}
 	if !__c2v_condition_0 {
 		mut __c2v_condition_29 := false
-		__c2v_condition_29 = (usize(p.calibration) == 0)
+		__c2v_condition_29 = (uint(p.calibration) == 0)
 		__c2v_condition_0 = __c2v_condition_29
 	}
 	if !__c2v_condition_0 {
@@ -865,17 +932,17 @@ pub fn brcm_m1_prepare(p &C.bw_m1_plan) i32 {
 	}
 	if !__c2v_condition_0 {
 		mut __c2v_condition_31 := false
-		__c2v_condition_31 = p.calibration_len > usize(1024 * 1024)
+		__c2v_condition_31 = p.calibration_len > uint(1024 * 1024)
 		__c2v_condition_0 = __c2v_condition_31
 	}
 	if !__c2v_condition_0 {
 		mut __c2v_condition_32 := false
-		__c2v_condition_32 = (usize(p.seed) == 0)
+		__c2v_condition_32 = (uint(p.seed) == 0)
 		__c2v_condition_0 = __c2v_condition_32
 	}
 	if !__c2v_condition_0 {
 		mut __c2v_condition_33 := false
-		__c2v_condition_33 = p.seed_len != usize(256)
+		__c2v_condition_33 = p.seed_len != uint(256)
 		__c2v_condition_0 = __c2v_condition_33
 	}
 	if !__c2v_condition_0 {
@@ -901,7 +968,7 @@ pub fn brcm_m1_prepare(p &C.bw_m1_plan) i32 {
 @[export: 'brcm_m1_status']
 pub fn brcm_m1_status(out &u8) i32 {
 	unsafe {
-	if usize(out) == 0 {
+	if uint(out) == 0 {
 		return i32(i32(Bw_error.bw_einval))
 	}
 	C.memset(voidptr(out), 0, u64(256))
@@ -923,43 +990,64 @@ pub fn brcm_m1_status(out &u8) i32 {
 	m1_put32(out + 164, u32(bw_m1_host.dev.scan_pending))
 	m1_put32(out + 168, bw_m1_host.dev.network_count)
 	m1_put32(out + 172, u32(bw_m1_host.dev.scan_error))
+	m1_put32(out + 176, bw_m1_join_generation)
 	return 0
 
 	}
 }
 
+// Where part k (0 firmware, 1 NVRAM, 2 CLM, 3 TX cap) is gathered, nil until
+// the caller gives it room with m1_give_part(). The parts were arrays inside
+// bw_m1_host, 6 MiB of every arm64 kernel's image whether or not the machine
+// had this chip; the caller owns them now, as it owns the DMA pool.
 @[export: 'vinix_m1_core_part']
 pub fn m1_part(k u32) &u8 {
 	unsafe {
-	return if k == u32(0) {
-		 &bw_m1_host.firmware[0] 
-	} else {
-		(if k == u32(1) {
-			 &bw_m1_host.nvram[0] 
-		} else {
-			(if k == u32(2) {  &bw_m1_host.clm[0]  } else {  &bw_m1_host.txcap[0]  })
-		})
+	return if k > u32(3) { nil } else { &u8(bw_m1_host.parts[k]) }
+
 	}
+}
+
+// Whether uploads are being taken, and so room for them wanted.
+pub fn m1_wants_parts() bool {
+	return u32(bw_m1_host.dev.state) == u32(i32(Bw_state.bw_chip))
+}
+
+// Room for part k, m1_part_capacity(k) bytes, which stays the caller's.
+pub fn m1_give_part(k u32, room &u8) {
+	if k <= u32(3) {
+		bw_m1_host.parts[k] = u64(room)
+	}
+}
+
+// Take part k's room back, nil while the chip may still need it: until it
+// has left the state uploads are made in, after which neither
+// brcm_m1_upload() nor brcm_m1_boot() accepts them.
+pub fn m1_spent_part(k u32) &u8 {
+	unsafe {
+	if k > u32(3) || u32(bw_m1_host.dev.state) == u32(i32(Bw_state.bw_chip)) {
+		return nil
+	}
+	room := &u8(bw_m1_host.parts[k])
+	bw_m1_host.parts[k] = 0
+	return room
 
 	}
 }
 
 @[export: 'vinix_m1_core_part_capacity']
-pub fn m1_part_capacity(k u32) usize {
-	unsafe {
-	return usize(if k == u32(0) {
-		sizeof([4194304]u8)
+pub fn m1_part_capacity(k u32) uint {
+	return uint(if k == u32(0) {
+		u32(4194304)
 	} else {
-		(if k == u32(1) { sizeof([65536]u8) } else { sizeof([1048576]u8) })
+		(if k == u32(1) { u32(65536) } else { u32(1048576) })
 	})
-
-	}
 }
 
 @[export: 'brcm_m1_upload']
 pub fn brcm_m1_upload(q &u8) i32 {
 	unsafe {
-	if (usize(q) == 0) || u32(bw_m1_host.dev.state) != u32(i32(Bw_state.bw_chip)) {
+	if (uint(q) == 0) || u32(bw_m1_host.dev.state) != u32(i32(Bw_state.bw_chip)) {
 		return i32(i32(Bw_error.bw_einval))
 	}
 	k := m1_get32(q)
@@ -988,12 +1076,12 @@ pub fn brcm_m1_upload(q &u8) i32 {
 	}
 	if !__c2v_condition_36 {
 		mut __c2v_condition_41 := false
-		__c2v_condition_41 = usize(total) > m1_part_capacity(k)
+		__c2v_condition_41 = uint(total) > m1_part_capacity(k)
 		__c2v_condition_36 = __c2v_condition_41
 	}
 	if !__c2v_condition_36 {
 		mut __c2v_condition_42 := false
-		__c2v_condition_42 = usize(off) != bw_m1_host.used[k]
+		__c2v_condition_42 = uint(off) != bw_m1_host.used[k]
 		__c2v_condition_36 = __c2v_condition_42
 	}
 	if !__c2v_condition_36 {
@@ -1008,24 +1096,28 @@ pub fn brcm_m1_upload(q &u8) i32 {
 	}
 	if !__c2v_condition_36 {
 		mut __c2v_condition_45 := false
-		__c2v_condition_45 = (bw_m1_host.total[k] && usize(total) != bw_m1_host.total[k])
+		__c2v_condition_45 = (bw_m1_host.total[k] && uint(total) != bw_m1_host.total[k])
 		__c2v_condition_36 = __c2v_condition_45
 	}
 	if __c2v_condition_36 {
 		return i32(i32(Bw_error.bw_einval))
 	}
-	bw_m1_host.total[k] = usize(total)
-	C.memcpy(voidptr(m1_part(k) + off), voidptr(q + 16), u64(n))
-	bw_m1_host.used[k] += usize(n)
+	part := m1_part(k)
+	if uint(part) == 0 {
+		return i32(i32(Bw_error.bw_enospc))
+	}
+	bw_m1_host.total[k] = uint(total)
+	C.memcpy(voidptr(part + off), voidptr(q + 16), u64(n))
+	bw_m1_host.used[k] += uint(n)
 	return 0
 
 	}
 }
 
 @[export: 'vinix_m1_core_string_equal']
-pub fn m1_string_equal(a &u8, b &char, n usize) i32 {
+pub fn m1_string_equal(a &u8, b &char, n uint) i32 {
 	unsafe {
-	len := usize(0)
+	len := uint(0)
 	for len < n && i32(b[len]) {
 		len++
 	}
@@ -1039,7 +1131,7 @@ pub fn brcm_m1_boot(q &u8) i32 {
 	unsafe {
 	mut __c2v_condition_46 := false
 	mut __c2v_condition_47 := false
-	__c2v_condition_47 = (usize(q) == 0)
+	__c2v_condition_47 = (uint(q) == 0)
 	__c2v_condition_46 = __c2v_condition_47
 	if !__c2v_condition_46 {
 		mut __c2v_condition_48 := false
@@ -1058,27 +1150,27 @@ pub fn brcm_m1_boot(q &u8) i32 {
 	}
 	if !__c2v_condition_46 {
 		mut __c2v_condition_51 := false
-		__c2v_condition_51 = !m1_string_equal(q + 8,  &char(&bw_m1_host.dev.otp.module_[0]) , usize(16))
+		__c2v_condition_51 = !m1_string_equal(q + 8,  &char(&bw_m1_host.dev.otp.module_[0]) , uint(16))
 		__c2v_condition_46 = __c2v_condition_51
 	}
 	if !__c2v_condition_46 {
 		mut __c2v_condition_52 := false
-		__c2v_condition_52 = !m1_string_equal(q + 24,  &char(&bw_m1_host.dev.otp.vendor[0]) , usize(16))
+		__c2v_condition_52 = !m1_string_equal(q + 24,  &char(&bw_m1_host.dev.otp.vendor[0]) , uint(16))
 		__c2v_condition_46 = __c2v_condition_52
 	}
 	if !__c2v_condition_46 {
 		mut __c2v_condition_53 := false
-		__c2v_condition_53 = !m1_string_equal(q + 40,  &char(&bw_m1_host.dev.otp.revision[0]) , usize(16))
+		__c2v_condition_53 = !m1_string_equal(q + 40,  &char(&bw_m1_host.dev.otp.revision[0]) , uint(16))
 		__c2v_condition_46 = __c2v_condition_53
 	}
 	if !__c2v_condition_46 {
 		mut __c2v_condition_54 := false
-		__c2v_condition_54 = !m1_string_equal(q + 56,  &char(&bw_m1_host.p.antenna[0]) , usize(16))
+		__c2v_condition_54 = !m1_string_equal(q + 56,  &char(&bw_m1_host.p.antenna[0]) , uint(16))
 		__c2v_condition_46 = __c2v_condition_54
 	}
 	if !__c2v_condition_46 {
 		mut __c2v_condition_55 := false
-		__c2v_condition_55 = !m1_string_equal(q + 72, c'apple,shikoku', usize(32))
+		__c2v_condition_55 = !m1_string_equal(q + 72, c'apple,shikoku', uint(32))
 		__c2v_condition_46 = __c2v_condition_55
 	}
 	if __c2v_condition_46 {
@@ -1094,11 +1186,20 @@ pub fn brcm_m1_boot(q &u8) i32 {
 			return i32(i32(Bw_error.bw_einval))
 		}
 	}
-	f := C.bw_firmware{
-		code:              &bw_m1_host.firmware[0] 
-		nvram:             &bw_m1_host.nvram[0] 
-		clm:               &bw_m1_host.clm[0] 
-		txcap:             &bw_m1_host.txcap[0] 
+	return m1_start_chip()
+
+	}
+}
+
+// Hand the gathered parts to the chip. Out of an unsafe block: V moves a
+// local whose address is taken inside one, here the descriptor and its MAC
+// array, to the heap for good.
+fn m1_start_chip() i32 {
+	mut f := C.bw_firmware{
+		code:              m1_part(0)
+		nvram:             m1_part(1)
+		clm:               m1_part(2)
+		txcap:             m1_part(3)
 		calibration:      bw_m1_host.p.calibration
 		seed:             bw_m1_host.p.seed
 		code_len:         bw_m1_host.total[0]
@@ -1110,26 +1211,33 @@ pub fn brcm_m1_boot(q &u8) i32 {
 		silicon_revision: bw_m1_host.dev.revision
 		mac:              [u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)]!
 	}
-
-	C.memcpy(f.mac, bw_m1_host.p.mac, u64(6))
+	// Copied a byte at a time: with C.memcpy, V moves `f` to the heap too.
+	for i in 0 .. 6 {
+		unsafe {
+			f.mac[i] = bw_m1_host.p.mac[i]
+		}
+	}
 	// DART was populated, enabled and flushed before this first BME write.
 
 	m1_w16(bw_m1_host.endpoint + u64(4), u16(1030))
-	e := C.bw_start(&bw_m1_host.dev, &f)
 	// Caller owns the entropy storage and must wipe its consumed copy.
-
-	return e
-
-	}
+	return C.bw_start(&bw_m1_host.dev, unsafe { &f })
 }
 
 @[export: 'brcm_m1_join']
 pub fn brcm_m1_join(q &u8) i32 {
 	unsafe {
-	if usize(q) == 0 {
+	if uint(q) == 0 {
 		return i32(i32(Bw_error.bw_einval))
 	}
-	return C.bw_join_wpa2(&bw_m1_host.dev, q + 8, usize(m1_get32(q)), q + 40, usize(m1_get32(q + 4)))
+	result := C.bw_join_wpa2(&bw_m1_host.dev, q + 8, uint(m1_get32(q)), q + 40, uint(m1_get32(q + 4)))
+	if result == 0 {
+		bw_m1_join_generation++
+		if bw_m1_join_generation == 0 {
+			bw_m1_join_generation = 1
+		}
+	}
+	return result
 
 	}
 }
@@ -1137,7 +1245,7 @@ pub fn brcm_m1_join(q &u8) i32 {
 @[export: 'brcm_m1_radio']
 pub fn brcm_m1_radio(q &u8) i32 {
 	unsafe {
-	if usize(q) == 0 {
+	if uint(q) == 0 {
 		return i32(i32(Bw_error.bw_einval))
 	}
 	enabled := m1_get32(q)
@@ -1157,7 +1265,7 @@ pub fn brcm_m1_scan() i32 {
 @[export: 'brcm_m1_networks']
 pub fn brcm_m1_networks(out &u8) i32 {
 	unsafe {
-	return C.bw_networks(&bw_m1_host.dev, out, usize((16 + 32 * 48)))
+	return C.bw_networks(&bw_m1_host.dev, out, uint((16 + 32 * 48)))
 
 	}
 }
@@ -1184,15 +1292,15 @@ pub fn brcm_m1_poll() i32 {
 }
 
 @[export: 'brcm_m1_read']
-pub fn brcm_m1_read(p &u8, n usize) i32 {
+pub fn brcm_m1_read(p &u8, n uint) i32 {
 	unsafe {
-	if usize(p) == 0 {
+	if uint(p) == 0 {
 		return i32(i32(Bw_error.bw_einval))
 	}
 	if i32(bw_m1_host.head) == i32(bw_m1_host.tail) {
 		return if u32(bw_m1_host.dev.state) == u32(i32(Bw_state.bw_fault)) { i32(Bw_error.bw_enolink) } else { 0 }
 	}
-	len := usize(bw_m1_host.length[bw_m1_host.head])
+	len := uint(bw_m1_host.length[bw_m1_host.head])
 	if n < len {
 		return i32(i32(Bw_error.bw_enospc))
 	}
@@ -1204,7 +1312,7 @@ pub fn brcm_m1_read(p &u8, n usize) i32 {
 }
 
 @[export: 'brcm_m1_write']
-pub fn brcm_m1_write(p &u8, n usize) i32 {
+pub fn brcm_m1_write(p &u8, n uint) i32 {
 	unsafe {
 	return C.bw_transmit(&bw_m1_host.dev, p, n)
 
@@ -1216,7 +1324,7 @@ pub fn brcm_m1_stop() {
 	unsafe {
 	if bw_m1_host.prepared {
 		// DART may be prepared before bw_init installs the protocol callbacks.
-		if usize(bw_m1_host.dev.ops.stop_dma) == 0 {
+		if uint(bw_m1_host.dev.ops.stop_dma) == 0 {
 			m1_stop_dma(nil)
 			return
 		}

@@ -70,7 +70,7 @@ fn (mut this Pointer) read(_handle voidptr, buf voidptr, _loc u64, count u64) ?i
 
 	this.l.acquire()
 
-	mut apple := [8]i32{}
+	mut apple := [9]i32{}
 	mut packet := PointerPacket{}
 	if spi_keyboard.read_pointer(&apple[0]) {
 		packet = PointerPacket{
@@ -82,6 +82,7 @@ fn (mut this Pointer) read(_handle voidptr, buf voidptr, _loc u64, count u64) ?i
 			pressed: u32(apple[5])
 			released: u32(apple[6])
 			scroll: i32(apple[7])
+			scroll_x: i32(apple[8])
 		}
 	} else {
 		// No verified Apple report: preserve the existing QEMU/VirtIO source.
@@ -133,8 +134,41 @@ fn (mut this Pointer) write(_handle voidptr, _buf voidptr, _loc u64, count u64) 
 	return i64(count)
 }
 
+// Pointer speed: how far relative motion (a trackpad, a mouse) moves the
+// position, as a percentage of what the drivers do by default. The argument
+// is the percentage itself, not a pointer to it, as for KDSETMODE. Absolute
+// devices, such as the tablet a virtual machine gives, are not changed: their
+// position is the host's. The speed is the machine's, not the opener's,
+// and outlives the descriptor.
+pub const pointer_set_speed = u64(0x56500001)
+pub const pointer_get_speed = u64(0x56500002)
+pub const pointer_speed_min = 25
+pub const pointer_speed_max = 400
+
+__global pointer_speed = int(0)
+
 fn (mut this Pointer) ioctl(handle voidptr, request u64, argp voidptr) ?int {
-	return resource.default_ioctl(handle, request, argp)
+	match request {
+		pointer_set_speed {
+			percent := u64(argp)
+			if percent < u64(pointer_speed_min) || percent > u64(pointer_speed_max) {
+				errno.set(errno.einval)
+				return none
+			}
+			this.l.acquire()
+			pointer_speed = int(percent)
+			virtio_input.set_relative_speed(pointer_speed)
+			spi_keyboard.set_speed(pointer_speed)
+			this.l.release()
+			return 0
+		}
+		pointer_get_speed {
+			return if pointer_speed == 0 { 100 } else { pointer_speed }
+		}
+		else {
+			return resource.default_ioctl(handle, request, argp)
+		}
+	}
 }
 
 fn (mut this Pointer) unref(_handle voidptr) ? {

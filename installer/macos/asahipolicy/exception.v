@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module asahipolicy
 
 import cpythonapi as py
@@ -42,7 +43,7 @@ fn (failure SdkError) restore() {
 
 fn raw_text(api &py.Api, reference py.Ref) string {
 	if reference == unsafe { nil } { return '' }
-	mut length := isize(0)
+	mut length := i64(0)
 	data := api.unicode_data(reference, &length)
 	if data == unsafe { nil } || length < 0 || length > 64 * 1024 * 1024 { return '' }
 	return unsafe { tos(&u8(data), int(length)).clone() }

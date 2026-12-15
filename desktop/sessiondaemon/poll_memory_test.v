@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sessiondaemon
 
 import desktop.sessionipc
+import desktop.sessioncore
+import desktop.serviceprocess
+import os
+import rand
 
 #include "@VMODROOT/tools/tests/heap_tracker.h"
 
@@ -29,7 +34,7 @@ fn test_broker_denied_socket_requests_and_logging_keep_no_allocations() {
 	}
 	C.vinix_heap_begin()
 	for _ in 0 .. 200 {
-		for request in ['shutdown', 'settings.set\tzz', 'clipboard.read\tzz',
+		for request in ['shutdown', 'settings.set\tzz', 'clipboard.read\tzz', 'service.authorized\tzz\tzz',
 			'sbp/selectors/register\tzz', 'ping\tzz', 'action\tzz']! {
 			mut pair := [i32(-1), -1]!
 			assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, unsafe { &pair[0] }) == 0
@@ -86,16 +91,58 @@ fn test_broker_idle_replies_keep_no_request_allocations() {
 	daemon.notifications.post('clock', 'timer', 'Tea', 'Ready', .normal, -1, '', 100) or { panic(err) }
 	daemon.notifications.schedule('clock', 'alarm', 'Wake', 200, 0, 0) or { panic(err) }
 	daemon.policy.bind('\x1b[110;9u', 'notifications') or { panic(err) }
+	daemon.supervisor.count = 1
+	daemon.supervisor.services[0].name.set('test.service') or { panic(err) }
 	C.vinix_heap_begin()
 	for _ in 0 .. 100 {
 		assert !daemon.notifications.tick(100, 0)
-		for command in ['ping', 'policy', 'history', 'take']! {
+		for command in ['ping', 'policy', 'history', 'take', 'desktop.health', 'services',
+			'service.status', 'service.status\t64657461696c', 'service.dependencies\t746573742e73657276696365']! {
 			reply := daemon.handle(peer, command, true) or { panic(err) }
 			if reply != 'ok' && reply != 'empty' { unsafe { reply.free() } }
 		}
 	}
 	live := broker_poll_kept('broker idle replies')
 	assert live == 0, 'broker idle replies retained ${live} bytes'
+}
+
+fn test_rejected_runner_starts_do_not_retain_service_copies() {
+	service := sessioncore.Service{}
+	C.vinix_heap_begin()
+	for _ in 0 .. 100 {
+		process := serviceprocess.start(unsafe { &service }, '/dev/null')
+		assert process.pid == -1 && process.lease == -1
+	}
+	assert C.vinix_heap_end() == 0
+}
+
+fn test_service_log_tail_requests_keep_no_allocations() ! {
+	home := os.join_path(os.temp_dir(), 'vinix-log-poll-' + rand.uuid_v4())
+	os.mkdir(home, mode: 0o700)!
+	defer { os.rmdir_all(home) or {} }
+	directory := os.join_path(home, '.vinix-service-logs')
+	os.mkdir(directory, mode: 0o700)!
+	path := os.join_path(directory, 'test.service.log')
+	os.write_file(path, 'first\nsecond\x1b[2J\nthird\n')!
+	os.chmod(path, 0o600)!
+	mut daemon := &SessionDaemon{home: home}
+	defer { unsafe { free(daemon) } }
+	daemon.supervisor.count = 1
+	daemon.supervisor.services[0].name.set('test.service')!
+	peer := sessionipc.SessionCredentials{pid: C.getpid(), uid: C.getuid()}
+	C.vinix_heap_begin()
+	for _ in 0 .. 100 {
+		for request in ['service.logs\t746573742e73657276696365\t32',
+			'service.logs\t746573742e73657276696365\t32\t7265706f7274']! {
+			reply := daemon.handle(peer, request, false)!
+			assert reply.ends_with('second\\x1b[2J\nthird\n')
+			unsafe { reply.free() }
+		}
+		counts := daemon.handle(peer, 'service.logs\t746573742e73657276696365\t32\t636f756e7473', false)!
+		assert counts == 'vinix-service-log-counts\t1\t0\t2\n'
+		unsafe { counts.free() }
+	}
+	assert C.vinix_heap_end() == 0
 }
 
 fn test_broker_queues_copy_request_text_before_request_storage_is_freed() {

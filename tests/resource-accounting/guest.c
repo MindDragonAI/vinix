@@ -400,7 +400,9 @@ static void errors_and_retention(void)
     if (!child) _exit(0);
     int status;
     errno = 0; CHECK(syscall(SYS_wait4, child, &status, 0, (void *)128) == -1 && errno == EFAULT);
-    (void)reap(child); /* EFAULT must preserve the child's wait event. */
+    /* As on Linux, the child was reaped before the rusage copy faulted, so
+     * its wait event is consumed and nothing is left to retry. */
+    errno = 0; CHECK(wait4(child, &status, WNOHANG, NULL) == -1 && errno == ECHILD);
     retention();
     puts("ACCOUNTING PASS: pointer errors, wait-event retry and bounded syscall scratch");
 }
@@ -431,7 +433,10 @@ int main(int argc, char **argv)
     retention();
 #else
     anonymous_rss(); shared_fork_rss(); physical_io(); threads_and_switches(); children(); exec_peak(); errors_and_retention();
-    CHECK(unlink("/root/accounting-data") == 0); sync();
+    /* Each name holds its own reference: sync must still find the file freed
+     * once both are removed, or the power cut leaves its blocks allocated. */
+    CHECK(link("/root/accounting-data", "/root/accounting-link") == 0);
+    CHECK(unlink("/root/accounting-link") == 0 && unlink("/root/accounting-data") == 0); sync();
 #endif
     puts("ACCOUNTING DONE pass ino=0");
     for (;;) pause();

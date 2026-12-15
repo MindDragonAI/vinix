@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module guesthost
 
 import crypto.sha256
@@ -6,6 +7,12 @@ import hosttest
 import json2
 import os
 import policyhost
+
+pub const borrowed_archive_path = 'tmp/linux-mmap-borrowed'
+
+pub fn borrowed_archive_bytes() []u8 {
+	return []u8{len: 2 * 1024 * 1024, init: u8(1 + index % 251)}
+}
 
 fn digest(path string) !string { return sha256.sum(os.read_bytes(path)!).hex() }
 

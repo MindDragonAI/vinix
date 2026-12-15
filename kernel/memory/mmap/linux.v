@@ -14,6 +14,8 @@ import proc
 import resource
 import usercopy
 
+fn C.vinix_stack_alloc(size u64) voidptr
+
 // mremap(2) flags.
 pub const mremap_maymove = 1
 
@@ -23,7 +25,9 @@ pub const mremap_fixed = 2
 const madv_dontneed = 4
 
 const madv_free = 8
+const madv_remove = 9
 const madv_pageout = 21
+const madv_dontneed_locked = 24
 
 // The program break lives in its own arena, well clear of the thread stacks at
 // 0x70000000000 and the anonymous mmap region at 0x80000000000.
@@ -45,7 +49,8 @@ const brk_arena_size = u64(0xf000000000)
 // address in every process is one an exploit needs no leak to find.
 const brk_aslr_span = u64(0x10000000)
 
-fn random_brk_start() u64 {
+fn random_brk_start(randomize bool) u64 {
+	if !randomize { return brk_arena_base }
 	mut random := u64(0)
 	if !krandom.fill(voidptr(&random), sizeof(random), true) {
 		return brk_arena_base
@@ -87,10 +92,16 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 		return errno.err, errno.einval
 	}
 
+	begin_mapping_update(mut pagemap) or { return errno.err, errno.get() }
+	defer { end_mapping_update(mut pagemap) }
 	pagemap.l.acquire()
 	source, _, source_file_page := addr2range(pagemap, old_address) or {
 		pagemap.l.release()
 		return errno.err, errno.efault
+	}
+	if source.metadata_protected() {
+		pagemap.l.release()
+		return errno.err, errno.eperm
 	}
 	// Restored lock/protection splits can still describe one original mapping.
 	// Incompatible pieces or independently created globals cannot be moved as
@@ -98,10 +109,6 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 	if !compatible_remap_span_unlocked(pagemap, old_address, old_length, source, source_file_page) {
 		pagemap.l.release()
 		return errno.err, errno.get()
-	}
-	if source.immutable {
-		pagemap.l.release()
-		return errno.err, errno.eperm
 	}
 	prot := source.prot
 	map_flags := source.flags
@@ -123,7 +130,7 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 	// resource and its handle come along, and the file offset is the source
 	// range's own offset advanced to wherever inside it the move starts.
 	mut global := source.global
-	source_resource := global.resource
+	mut source_resource := global.resource
 	source_handle := global.handle
 	source_handle_ref := global.handle_ref
 	source_handle_unref := global.handle_unref
@@ -154,8 +161,11 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 		segmented_file: global.segmented_file
 		no_write: global.no_write
 		no_exec: global.no_exec
+		inherit_mapping_ref: global.owns_mapping_ref
 		credit_base: old_address
 		credit_serial: global.serial
+		policy: source.policy
+		policy_origin: range_policy_index(source, old_address)
 	}
 	if global.segmented_file {
 		source_relative := old_address - global.base
@@ -170,6 +180,11 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 		}
 	}
 	pagemap.l.release()
+
+	if new_length > old_length && map_flags & map_anonymous == 0 && source_resource != unsafe { nil }
+		&& !resource.mapping_can_grow(mut source_resource) {
+		return errno.err, errno.efault
+	}
 
 	// Shrinking, or asking for what is already there, needs no new mapping.
 	if new_length <= old_length && flags & mremap_fixed == 0 {
@@ -212,9 +227,12 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 		destination_offset = source_offset
 	}
 
-	mut destination_serial := u64(0)
 	// mmap only writes this synchronous stack output while publishing its VMA.
-	source_options.created_serial = unsafe { &destination_serial }
+	// A stack slot of its own: V moved the local whose address this took to
+	// the heap and never freed it, 16 bytes leaked by every moving mremap.
+	destination_slot := unsafe { &u64(C.vinix_stack_alloc(sizeof(u64))) }
+	unsafe { *destination_slot = 0 }
+	source_options.created_serial = destination_slot
 	destination := mmap_with_credit(pagemap, destination_hint, new_length, prot, destination_flags, source_resource, destination_offset, source_handle, source_handle_ref, source_handle_unref, old_length, source_options) or {
 		return errno.err, errno.get()
 	}
@@ -222,16 +240,16 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 	// its child what the range was kept from children for.
 	if inheritance.dont_fork || inheritance.wipe_on_fork {
 		pagemap.l.acquire()
-		if !remap_span_unlocked(pagemap, u64(destination), new_length, destination_serial, true) {
+		if !remap_span_unlocked(pagemap, u64(destination), new_length, *destination_slot, true) {
 			failure := errno.get()
 			pagemap.l.release()
-			unmap_created_range(mut pagemap, u64(destination), new_length, destination_serial)
+			unmap_created_range(mut pagemap, u64(destination), new_length, *destination_slot)
 			return errno.err, failure
 		}
 		set_inheritance_unlocked(mut pagemap, u64(destination), new_length, inheritance) or {
 			failure := errno.get()
 			pagemap.l.release()
-			unmap_created_range(mut pagemap, u64(destination), new_length, destination_serial)
+			unmap_created_range(mut pagemap, u64(destination), new_length, *destination_slot)
 			return errno.err, failure
 		}
 		pagemap.l.release()
@@ -243,25 +261,25 @@ pub fn syscall_mremap(_ voidptr, old_address u64, old_size u64, new_size u64, fl
 	if anonymous || map_flags & map_shared == 0 {
 		carried := if old_length < new_length { old_length } else { new_length }
 		if !copy_between_mappings(mut pagemap, u64(destination), old_address, carried,
-			source_options.credit_serial, destination_serial, source_file_page) {
+			source_options.credit_serial, *destination_slot, source_file_page) {
 			failure := errno.get()
-			unmap_created_range(mut pagemap, u64(destination), new_length, destination_serial)
+			unmap_created_range(mut pagemap, u64(destination), new_length, *destination_slot)
 			return errno.err, failure
 		}
 	}
 
 	pagemap.l.acquire()
 	if !remap_span_unlocked(pagemap, old_address, old_length, source_options.credit_serial, true)
-		|| !remap_span_unlocked(pagemap, u64(destination), new_length, destination_serial, false) {
+		|| !remap_span_unlocked(pagemap, u64(destination), new_length, *destination_slot, true) {
 		failure := errno.get()
 		pagemap.l.release()
-		unmap_created_range(mut pagemap, u64(destination), new_length, destination_serial)
+		unmap_created_range(mut pagemap, u64(destination), new_length, *destination_slot)
 		return errno.err, failure
 	}
 	munmap_unlocked(mut pagemap, voidptr(old_address), old_length) or {
 		failure := errno.get()
 		pagemap.l.release()
-		unmap_created_range(mut pagemap, u64(destination), new_length, destination_serial)
+		unmap_created_range(mut pagemap, u64(destination), new_length, *destination_slot)
 		return errno.err, failure
 	}
 	pagemap.l.release()
@@ -274,9 +292,9 @@ fn compatible_remap_span_unlocked(pagemap &memory.Pagemap, base u64, length u64,
 	mut cursor := base
 	for cursor < base + length {
 		local, _, file_page := addr2range(pagemap, cursor) or { errno.set(errno.efault); return false }
-		if local.immutable { errno.set(errno.eperm); return false }
+		if local.metadata_protected() { errno.set(errno.eperm); return false }
 		if local.global != reference.global || local.prot != reference.prot
-			|| local.flags != reference.flags || local.cow != reference.cow
+			|| local.flags != reference.flags || local.cow != reference.cow || local.policy != reference.policy
 			|| local.dont_fork != reference.dont_fork || local.wipe_on_fork != reference.wipe_on_fork
 			|| file_page != first_page + (cursor - base) / page_size {
 			errno.set(errno.efault)
@@ -292,7 +310,7 @@ fn remap_span_unlocked(pagemap &memory.Pagemap, base u64, length u64, serial u64
 	for cursor < base + length {
 		local, _, _ := addr2range(pagemap, cursor) or { errno.set(errno.efault); return false }
 		if local.global.serial != serial { errno.set(errno.efault); return false }
-		if mutable && local.immutable { errno.set(errno.eperm); return false }
+		if mutable && local.metadata_protected() { errno.set(errno.eperm); return false }
 		cursor = min_u64(base + length, local.base + local.length)
 	}
 	return true
@@ -484,7 +502,7 @@ pub fn syscall_madvise(_ voidptr, address u64, length u64, advice int) (u64, u64
 		pageout(pagemap, address, span)
 		return 0, 0
 	}
-	if advice != madv_dontneed && advice != madv_free {
+	if advice !in [madv_dontneed, madv_free, madv_remove, madv_dontneed_locked]! {
 		return 0, 0
 	}
 	if length > u64(-1) - (guest_page_size - 1) {
@@ -501,27 +519,40 @@ pub fn syscall_madvise(_ voidptr, address u64, length u64, advice int) (u64, u64
 	defer {
 		pagemap.l.release()
 	}
+	sealed := first_protected_range_unlocked(pagemap, address, aligned_length, .sealed_discard)
+	if advice == madv_remove {
+		// The existing implementation has no hole punching for this advice.
+		// Still enforce the seal before offering it to a backing resource.
+		if sealed != unsafe { nil } { return errno.err, errno.eperm }
+		return 0, 0
+	}
 	if immutable_overlap_unlocked(pagemap, address, aligned_length) {
 		return errno.err, errno.eperm
 	}
-	if locked_overlap_unlocked(pagemap, lib.align_down(address, page_size),
-		lib.align_up(address % page_size + aligned_length, page_size)) > 0 {
+	limit := if sealed == unsafe { nil } { end } else { max_u64(address, sealed.base) }
+	allow_locked := advice == madv_dontneed_locked
+	if !allow_locked && limit > address && locked_overlap_unlocked(pagemap,
+		lib.align_down(address, page_size), lib.align_up(limit - address + address % page_size,
+		page_size)) > 0 {
 		return errno.err, errno.einval
 	}
 
 	mut virt := address
-	for virt < end {
+	for virt < limit {
 		in_page := virt % page_size
 		available := page_size - in_page
-		chunk := if end - virt < available { end - virt } else { available }
+		chunk := min_u64(limit - virt, available)
 		local_range, _, file_page := addr2range(pagemap, virt) or {
 			virt += chunk
 			continue
 		}
-		// File-page release callbacks temporarily drop pagemap.l. A lock
-		// installed while they run must protect each following page too.
-		if local_range.flags & map_locked != 0 { return errno.err, errno.einval }
-		if advice == madv_dontneed && local_range.flags & map_shared == 0
+		// File-page release callbacks temporarily drop pagemap.l. Recheck
+		// protection and locking after reacquiring it.
+		if local_range.immutable || local_range.sealed_from_discard() {
+			return errno.err, errno.eperm
+		}
+		if !allow_locked && local_range.flags & map_locked != 0 { return errno.err, errno.einval }
+		if (advice == madv_dontneed || allow_locked) && local_range.flags & map_shared == 0
 			&& local_range.global.private_cow && in_page == 0 && chunk == page_size {
 			mut owner := local_range.global
 			owner.shadow_pagemap.l.acquire()
@@ -611,6 +642,7 @@ pub fn syscall_madvise(_ voidptr, address u64, length u64, advice int) (u64, u64
 		virt += chunk
 	}
 
+	if limit != end { return errno.err, errno.eperm }
 	return 0, 0
 }
 
@@ -621,8 +653,8 @@ pub fn syscall_madvise(_ voidptr, address u64, length u64, advice int) (u64, u64
 pub fn syscall_brk(_ voidptr, address u64) (u64, u64) {
 	mut process := proc.current_thread().process
 	mut heap_map := process.pagemap
-	begin_brk(mut heap_map) or { return heap_map.brk_current, 0 }
-	defer { end_brk(mut heap_map) }
+	begin_mapping_update(mut heap_map) or { return heap_map.brk_current, 0 }
+	defer { end_mapping_update(mut heap_map) }
 
 	if process.pagemap.brk_base == 0 {
 		// Reserve the arena once and commit pages with mprotect as the break
@@ -634,7 +666,7 @@ pub fn syscall_brk(_ voidptr, address u64) (u64, u64) {
 		mmap(pagemap, voidptr(brk_arena_base), brk_arena_size, prot_none, map_anonymous | map_private | map_fixed_noreplace | map_brk_reservation, unsafe { nil }, 0, unsafe { nil }, unsafe { nil }, unsafe { nil }) or {
 			return 0, 0
 		}
-		start := random_brk_start()
+		start := random_brk_start(!process.layout_fixed)
 		pagemap.l.acquire()
 		katomic.store(mut &pagemap.brk_base, start)
 		katomic.store(mut &pagemap.brk_current, start)
@@ -664,7 +696,7 @@ pub fn syscall_brk(_ voidptr, address u64) (u64, u64) {
 		}
 		mut pagemap := process.pagemap
 		pagemap.l.acquire()
-		if immutable_overlap_unlocked(pagemap, current_page, growth) {
+		if first_protected_range_unlocked(pagemap, current_page, growth, .metadata) != unsafe { nil } {
 			pagemap.l.release()
 			return process.pagemap.brk_current, 0
 		}

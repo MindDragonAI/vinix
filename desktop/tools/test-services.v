@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Native service integration and memory checks, independent of ui2 and QEMU.
 module main
 
@@ -21,9 +22,9 @@ fn main() {
 	run(compiler, ['-nocache', 'run', root + '/desktop/tools/build-services.v', '--arch=native',
 		'--output=' + output])!
 	os.setenv('VINIX_SESSION_BIN_DIR', output, true)
-	for test in ['authorization', 'migration', 'lifecycle', 'poll_memory'] {
+	for test in ['authorization', 'migration', 'lifecycle', 'poll_memory', 'network_settings', 'service_logs'] {
 		binary := output + '/check-' + test
-		mut flags := ['-new-compiler', '-cc', 'clang', '-gc', 'none', '-manualfree', '-enable-globals',
+		mut flags := ['-cc', 'clang', '-gc', 'none', '-manualfree', '-enable-globals',
 			'-d', 'no_segfault_handler', '-path', '@vlib|@vmodules|' + root, '-stats']
 		if test == 'poll_memory' { flags << ['-d', 'track_heap'] }
 		run(compiler, [...flags, '-o', binary, root + '/desktop/sessiondaemon/' + test + '_test.v'])!
@@ -34,7 +35,7 @@ fn main() {
 	os.write_file(client + '/v.mod', "Module { name: 'session_control_start_checks' }")!
 	os.cp(root + '/desktop/session_service.c.v', client + '/session_service.c.v')!
 	os.cp(root + '/desktop/tools/tests/session_control_start_test.v', client + '/control_start_test.v')!
-	run(compiler, ['-new-compiler', '-cc', 'clang', '-gc', 'none', '-manualfree', '-enable-globals',
+	run(compiler, ['-cc', 'clang', '-gc', 'none', '-manualfree', '-enable-globals',
 		'-d', 'no_segfault_handler', '-path', '@vlib|@vmodules|' + root, '-stats', '-o',
 		output + '/check-control-start', client + '/control_start_test.v'])!
 	println('Session services: authorization, migration, persistence, restart, crash cleanup and allocation checks passed')

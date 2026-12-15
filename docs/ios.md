@@ -57,7 +57,12 @@ map or execute application code, and does not establish runnable support. The C
 Mach-O probe still works with `run-ios /opt/ios/calculator 7 + 5` after staging it.
 UIKit apps require the desktop's `VINIX_REQUEST_FD`/`VINIX_RESPONSE_FD` pipe pair;
 executing a GUI app directly from a shell does not create a window. Set
-`VINIX_IOS_TRACE=1` for UILabel update diagnostics.
+`VINIX_IOS_TRACE=1` for startup stages and UILabel update diagnostics.
+
+`run-ios --probe-no-ads BINARY` is diagnostic execution that binds only the
+StoreKit `_OBJC_CLASS_$_SKAdNetwork` import to `nil`. It prints a warning because
+this changes application behavior. Ordinary launches, import audits and dynamic
+symbol lookup remain strict. This flag does not implement advertising APIs.
 
 ## Supported ABI
 
@@ -105,8 +110,11 @@ ARM64e/PAC, encrypted images, non-PIE binaries, custom stack sizes, threaded dyl
 binding opcodes, TLS pointer/initializer sections and multiple chain starts
 per page are rejected. Objective-C exceptions and general Swift metadata are
 unsupported; the String metadata and value witnesses described below are available.
-Blocks support object/block captures, but not
-`__block` by-reference captures. ARC and weak tables are synchronized; UIKit
+Blocks support object/block captures and `__block` by-reference forwarding,
+shared ownership, compiler copy/dispose helpers and extended layouts. Native
+reference checks cover stack/heap cleanup orders, ARC strong/weak moves and
+concurrent retain/release of an already promoted capture; concurrent first
+promotion is unverified. ARC and weak tables are synchronized; UIKit
 view operations run on the main thread. Mach IPC services,
 direct Darwin syscalls, Swift/SwiftUI, general
 Foundation/UIKit APIs, multiple scenes, compiled nibs/storyboards and Auto Layout are not
@@ -292,6 +300,216 @@ Executable: Payload/FortniteClient-IOS-Shipping.app/FortniteClient-IOS-Shipping
 SHA-256:    6aae5109d316864fb67bea6a92046c347edbb04dc2a104c6666713da989cd373
 Imports:    2,239 (chained fixups)
 ```
+
+The 2026-10-26 diagnostic launch with `--probe-no-ads` passes the remaining
+SKAdNetwork import, initializer-table collection and Swift image metadata
+registration. Both host and Vinix guest probes pass all nine Objective-C
+`+load` methods and reach image initialization. Resolving the scene foreground
+notification export cleared the preceding null read at preferred PC
+`0x10009b674` in `GDTCORApplication +load`. The runner now supports
+`NSProcessInfo physicalMemory` and bounded file, HTTP and HTTPS loading through
+`NSData dataWithContentsOfURL:`. The HTTP/HTTPS fixtures pass certificate,
+framing, redirect and ownership checks. Both startup probes now print
+`Using MallocBinned3 allocator.` during image initialization, then crash: the
+host reports an ASan write fault at address 3 (status 134), and the guest reports
+a segmentation fault (status 139). Initializer completion, application entry,
+rendering, login and gameplay remain unverified. The ordinary launch still
+requires SKAdNetwork; advertising work is skipped. See the
+[diagnostic checkpoint](../tests/ios/foundation-http-checkpoint-20261026.md).
+
+A subsequent Vinix probe applies an enforced 2 GiB cgroup memory limit to the
+application, with the supervisor outside that group. Allocation and OOM checks
+verify enforcement before launch. All four traced `os_proc_available_memory`
+calls return 663,462,822 bytes, but the application still exits with signal 11
+after `Using MallocBinned3 allocator.`, without a cgroup OOM event. The crash
+persists with positive headroom; that run did not identify its location or cause.
+See the
+[enforced memory-budget checkpoint](../tests/ios/probe-memory-checkpoint-20261026.md).
+
+A further probe captures native Linux ARM64 fault context after verifying a
+real protection fault and signal-handler restoration. The guest PC maps to
+preferred Mach-O address `0x10489b4e4`: the application deliberately writes
+123 to address 3 in a routine containing an allocation-failure message.
+The enforced 2 GiB group again records no OOM event. That run did not establish
+the failed allocation's size, alignment or cause; startup remained incomplete.
+See the [native fault checkpoint](../tests/ios/probe-fault-checkpoint-20261026.md).
+
+A VM trace then identifies a failed 24 GiB anonymous reservation with Darwin
+VM accounting tag `0xf1`: the Linux bridge forwards the tag as a file descriptor
+and the guest returns `EBADF`. The bridge now normalizes anonymous accounting
+tags to native descriptor -1 and offset zero. Host sanitizer and ARM64 guest
+regressions pass; the diagnostic application launch reserves that virtual range
+successfully and proceeds to `unsupported block capture disposal`, exiting with
+status 1 and no cgroup OOM event. Reserving the range does not commit 24 GiB of
+physical memory. Initializer completion, application entry, rendering, login and
+gameplay remain unverified. See the
+[VM reservation checkpoint](../tests/ios/probe-vm-checkpoint-20261026.md).
+
+Blocks by-reference captures now pass native sanitizer and ARM64 guest
+regressions. The next no-ads launch passes the former capture-disposal panic
+and stops at `NSMutableDictionary allKeys`, with no cgroup OOM event.
+Image binding and all nine `+load` calls pass: 2 of 8 observable launch gates,
+or 25% of the checklist, without estimating remaining effort. Initializer
+completion, application entry, rendering and gameplay remain unverified.
+See the [Blocks capture checkpoint](../tests/ios/block-byref-checkpoint-20261026.md).
+
+Dictionary key/value snapshots now pass native sanitizer and ARM64 guest
+ownership checks, including mutation, owner release and pool-drain lifetimes.
+The next no-ads launch passes `NSMutableDictionary allKeys` and faults at a
+direct `TPIDRRO_EL0` thread-data read with a zero masked pointer. The application
+exits 139 with no cgroup OOM event. Progress remains 2 of 8 observable launch
+gates; initializer completion and application entry remain unverified.
+See the [dictionary snapshot checkpoint](../tests/ios/dictionary-snapshot-checkpoint-20261026.md).
+
+An earlier diagnostic checkpoint reaches application entry after all nine
+`+load` calls and three initializer groups return. Compiled launch-storyboard
+construction and the nominal `NSProcessInfo.thermalState` fallback now pass.
+All 13 guest regression fixtures and both sanitized host runs pass. A bounded
+VAPP v10 diagnostic peer now supplies the desktop pipes. Fortnite completes
+the handshake and returns two empty view trees, then exits 1 at unsupported
+CFString input encoding. No supervisor kill or application cgroup OOM occurs.
+The peer has no compositor; these trees do not establish a rendered game frame.
+Progress is 4 of 8 observable gates (50% of that checklist, without estimating
+remaining work).
+A rendered frame, interactive menu, login and playable match remain
+unverified. Advertising remains skipped. See the
+[desktop probe checkpoint](../tests/ios/desktop-probe-checkpoint-20261026.md).
+
+A preceding no-ads checkpoint implements canonical `NSString compare:`.
+Regular and deterministic ASan/UBSan runs, the normalization regression,
+2,704 native ordered-pair comparisons and all 31 guest fixtures pass. A fresh
+boot with the original cooked content reaches
+`AVAudioSession setCategory:mode:options:error:`. The game exits 1 without an
+application signal fault, OOM event or supervisor kill. Progress remains
+4 of 8 observable launch gates; frame, menu, login and playable match are
+unverified. The complete fresh capture has a standalone archive. The older
+audio-category bundle lost four boot-media files; its full audit remains
+unavailable. See the
+[string comparison checkpoint](../tests/ios/string-compare-checkpoint-20261028.md).
+
+A preceding no-ads checkpoint implements inactive output-session configuration
+through `AVAudioSession setCategory:mode:options:error:`, with validated options,
+immutable getter values and NSError failures that preserve prior state.
+Both sanitized host runs, native ABI metadata checks, the category regression
+and all 32 guest fixtures pass. Fortnite now reaches
+`setAllowHapticsAndSystemSoundsDuringRecording:error:` and exits 1 without an
+application signal fault, OOM event or supervisor kill. Audio activation,
+recording and output still need a backend. Progress remains 4 of 8 observable
+launch gates; no game frame, menu, login or playable match is verified. See the
+[audio configuration checkpoint](../tests/ios/audio-configuration-checkpoint-20261028.md).
+
+A preceding no-ads checkpoint stores the inactive recording policy through
+`AVAudioSession setAllowHapticsAndSystemSoundsDuringRecording:error:`. Both
+sanitized host runs, native ABI metadata checks, the configuration regression
+and all 33 guest fixtures pass. Fortnite reaches `setActive:error:` and exits 1
+without an application signal fault, OOM event or supervisor kill. The policy
+starts no recording or haptics provider. Progress remains 4 of 8 observable
+launch gates; no game frame, menu, login or playable match is verified. The
+complete capture restores exactly from its persistent archive and passes the
+unchanged auditor. See the
+[recording-policy checkpoint](../tests/ios/audio-haptics-checkpoint-20261028.md).
+
+A preceding no-ads checkpoint implements `AVAudioSession setActive:error:`.
+Activation reports the unavailable audio provider through NSError; deactivation
+succeeds without changing configuration. Both sanitized host runs, native ABI
+metadata checks, the configuration regression and all 34 guest fixtures pass.
+Fortnite reaches `NSError description` and exits 1 without an application
+signal fault, OOM event or supervisor kill. Progress remains 4 of 8 observable
+launch gates; no game frame, menu, login or playable match is verified. The
+complete capture restores exactly from its persistent archive and passes the
+unchanged auditor. See the
+[activation checkpoint](../tests/ios/audio-activation-checkpoint-20261028.md).
+
+A preceding no-ads checkpoint implements `NSError description`, including
+signed 64-bit codes, string userInfo precedence and independent diagnostic
+results. Native comparisons, both sanitized host runs, the JSON/NSError
+regression and all 35 guest fixtures pass. Fortnite passes this method and
+stops at `iOS: unsupported Swift mangled type suffix`, without an application
+signal fault, OOM event or supervisor kill. Progress remains 4 of 8 observable
+launch gates (50% of the checklist, not an estimate of remaining effort).
+No game frame, menu, login or playable match is verified. The complete capture
+restores exactly from its persistent archive and passes the unchanged auditor.
+See the [NSError checkpoint](../tests/ios/error-description-checkpoint-20261028.md).
+
+The preceding no-ads checkpoint resolves `TaskPriority?` (`ScPSg`) through bounded
+Swift Optional/Array name lookup. All seven native comparison and sanitized
+host suites and all 36 guest fixtures pass. Fortnite advances to an unsupported
+`NSURLSessionConfiguration` API, without an application signal fault, OOM event
+or supervisor kill. Progress remains 4/8 observable launch gates (50% of the
+checklist); no game frame, menu, login or playable match is verified. See the
+[Swift Optional checkpoint](../tests/ios/swift-optional-lookup-checkpoint-20261028.md).
+
+The preceding no-ads checkpoint implements the supported default settings for
+`+[NSURLSessionConfiguration defaultSessionConfiguration]`. Native comparisons,
+both sanitized host runs and all 37 guest fixtures pass. Fortnite gets past the
+factory and reaches a Swift Optional Wrapped metadata rejection. Progress
+remains 4/8 observed launch gates; no game frame, menu, login or playable match
+is verified. URL transport and the configuration's built-in protocols and
+stores remain unsupported. Complete persistent evidence passes its saved
+auditor and 207 negative controls. See the
+[default session checkpoint](../tests/ios/session-defaults-checkpoint-20261028.md).
+
+An earlier no-ads checkpoint implements configured `NSURLSession` ownership and
+configuration snapshots. Native comparisons, both sanitized host runs and all
+38 guest fixtures pass. Fortnite still reaches the 48-byte Swift Optional
+Wrapped layout rejection. Progress remains 4/8 observed gates; rendering is
+unverified. The complete archive restores and passes its saved auditor and
+231 negative controls. See the
+[configured session checkpoint](../tests/ios/session-configured-checkpoint-20261028.md).
+
+An earlier no-ads checkpoint supports out-of-line Swift Optional layouts through
+65,536 bytes. All 41 guest fixtures, three fresh sanitized Optional host suites
+and 273 audit negative controls pass. Fortnite gets past the 48-byte Wrapped
+layout rejection and reaches
+`NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:`.
+Progress remains 4/8 observed gates; no frame, menu, login or playable match is
+verified. See the
+[Optional layout checkpoint](../tests/ios/swift-optional-outline-checkpoint-20261028.md).
+
+An earlier no-ads checkpoint implements both background URL-session
+configuration factories, including copied identifiers and measured defaults.
+All 41 guest fixtures, both fresh sanitized session host suites and 283 audit
+negative controls pass. Fortnite gets past the factory and stops at
+`PLCrashReporter isEqual:`. Progress remains 4/8 observed gates; game rendering
+is unverified. See the
+[background session checkpoint](../tests/ios/session-background-checkpoint-20261028.md).
+
+An earlier no-ads checkpoint implements inherited NSObject identity equality,
+including application overrides, super dispatch and saved IMPs. All 42 guest
+fixtures, the fresh sanitized equality host suite and 297 audit negative controls
+pass. Fortnite gets past `PLCrashReporter isEqual:` and stops at
+`NSNumber numberWithUnsignedLong:`. Progress remains 4/8 observed gates; game
+rendering is unverified. See the
+[identity equality checkpoint](../tests/ios/object-equality-checkpoint-20261028.md).
+
+An earlier no-ads checkpoint implements `NSNumber numberWithUnsignedLong:`
+across the complete 64-bit range. All 43 guest fixtures, the fresh sanitized
+unsigned-number host suite and 311 audit negative controls pass. Fortnite gets
+past the constructor and stops at `NSDictionary dictionaryWithObject:forKey:`.
+Progress remains 4/8 observed gates; game rendering is unverified. See the
+[unsigned-number checkpoint](../tests/ios/number-unsigned-checkpoint-20261028.md).
+
+An earlier no-ads checkpoint implements `NSDictionary dictionaryWithObject:forKey:`,
+including the mutable factory, copied keys and retained values. All 44 guest
+fixtures, the fresh sanitized dictionary host suite and 325 audit negative
+controls pass. Fortnite gets past the constructor and stops at
+`NSMutableDictionary dictionaryWithObjectsAndKeys:`. Progress remains 4/8
+observed gates; game rendering is unverified. See the
+[single-entry dictionary checkpoint](../tests/ios/dictionary-single-checkpoint-20261028.md).
+
+The latest no-ads checkpoint implements `dictionaryWithObjectsAndKeys:` for
+both dictionary families, including Darwin arm64 stack arguments, copied keys,
+retained values and native duplicate-key behavior. All 45 guest fixtures, the
+fresh sanitized host suite and 339 audit negative controls pass. Fortnite gets
+past the mutable constructor and stops at the StoreKit purchase/request guard;
+the specific operation is not identified by that diagnostic. Progress remains
+4/8 observed gates; game rendering is unverified. See the
+[variadic dictionary checkpoint](../tests/ios/dictionary-variadic-checkpoint-20261028.md).
+
+`MTLCreateSystemDefaultDevice` still returns nil: a Metal device, shader,
+rendering and presentation backend remains to be implemented. The existing
+texture cache delegates to supplied devices; see the
+[Metal availability checkpoint](../tests/ios/metal-device-checkpoint-20261027.md).
 
 Its Mach-O metadata and memory layout are accepted. A structural relocation
 probe exposed 29 valid C++ RTTI pointers with a `high8` tag of `0x80` that the
@@ -817,6 +1035,16 @@ live child/parent limit changes and unlimited budgets. ASAN covers bounded
 hierarchy parsing and two Mach-O image loads/unloads with eight concurrent
 callers. The full ARM64 C++/GLES/PPSSPP regression passes. This resolves two more
 strong imports across Fortnite and EOSSDK.
+
+The notification VM harness accepts `VINIX_IOS_PROBE_MEMORY_MAX` only with
+`probe-no-ads`. Supply positive decimal bytes aligned to 4,096, for example
+`2147483648` for 2 GiB. Before launch, a separate 64 MiB group must charge and
+release an 8 MiB touch, kill a child touching 128 MiB, and leave its supervisor
+outside the group. The application then enters its own finite group before
+exec; its final memory events are recorded. Leaving the variable unset clears
+any inherited probe configuration and keeps the launch unmanaged.
+Calls preserve errno even before runtime initialization. Once initialized,
+runtime tracing logs each `os_proc_available_memory` result.
 
 The installed `libsystem_pthread.dylib` reference accepts null fork handlers
 and preserves errno across eight-thread registration. A real fork verifies
@@ -2137,12 +2365,12 @@ The heap probe now exits with status 1 before entry at EOSSDK's
 real CFError reference counts and final domain disposal. Full regression remains
 unpassed, and the five published runners retain their last passing hashes.
 
-V now supplies `_swift_errorRetain` and `_swift_errorRelease` through the existing
-Objective-C ownership functions, matching Darwin's ordinary C error ARC ABI.
+V supplies `_swift_errorRetain` and `_swift_errorRelease` with Darwin's ordinary
+C error ARC ABI. Toll-free owners use the existing Objective-C ownership functions;
+generic value boxes use the native heap lifetime described below.
 Error retain returns the same owner; final release runs the existing dealloc,
-weak-slot and owned-field cleanup. These exports add no Swift arenas, allocation
-registries or ARC adapters. Native Swift error boxes remain unsupported;
-the CFError extraction support below adds concrete Error protocol witnesses.
+weak-slot and owned-field cleanup. The CFError extraction support below adds
+concrete Error protocol witnesses without allocating generic error boxes.
 
 Installed SwiftCore and V error ARC, String and typed Array suites pass
 ASAN/UBSAN in both seed modes. Error checks cover real native CFErrors, reference
@@ -2169,8 +2397,9 @@ borrows a live VinixCFError into caller scratch and returns that address, its
 canonical type metadata and a complete Error witness table. The four witnesses
 return an owned domain String, signed code, owned user-info dictionary and owned
 embedded error. Long domain text is copied into owned Swift storage so it remains
-valid after the error and its NSString are destroyed. Native Swift error boxes,
-arbitrary NSError subclasses and general conformance discovery remain unsupported.
+valid after the error and its NSString are destroyed. Generic value boxes return
+their borrowed payload directly, as described below. Arbitrary NSError subclasses
+and general conformance discovery remain unsupported.
 
 Objective-C class metadata uses sealed wrapper kind `0x305`, the actual registered
 class pointer and a complete eight-byte reference value witness table. Swift
@@ -13249,24 +13478,5731 @@ Four isolated ARM64 phases, generated C/ARM64 reviews, native measurements and
 original-image traces are retained under
 `build/ios/fortnite/sequence-contents-checks`.
 
-The fresh launch exits 1 during linking at Sequence's
-`withContiguousStorageIfAvailable` default,
-`_$sSTsE32withContiguousStorageIfAvailableyqd__Sgqd__SRy7ElementQzGKXEKlF`.
-Its required cell `0x10dc9b840`, stub `0x10c63ad10`, branch island `0x107c28d24`
-and caller `0x100072fac` were inspected without executing app code. Fortnite
-still stops before application entry and remains unplayable.
+Sequence's `withContiguousStorageIfAvailable` default now resolves as a
+functional generic operation. The [standard default](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/Sequence.swift)
+returns `nil` without invoking the closure or reading the borrowed Sequence,
+its metadata or its conformance table. Result metadata is in ARM64 `x3` and
+the indirect Optional output is in `x8`; the result's
+`storeEnumTagSinglePayload` witness encodes `.none` with its own spare
+inhabitants. The incoming Swift error register `x21` is preserved. No value is
+copied, retained or destroyed, and no registry lock crosses that witness.
+The existing bounded Result metadata profile applies; invalid layouts, store
+callbacks, output alignment/extents and retired runtimes are checked before
+output initialization. The original required cell `0x10dc9b840`, stub
+`0x10c63ad10`, branch island `0x107c28d24` and caller `0x100072fac` were traced
+without executing application code.
+
+```sh
+v run tests/ios/native-checks.v build-sequence-storage
+```
+
+Native macOS comparisons cover 96 cases with Int, String, Objective-C, Void
+and four custom Result layouts. Tests compare every output byte and its guards
+for three initial fills, preserve both zero and nonzero incoming `x21`, and
+place inaccessible pointers in all unused arguments. Read-only metadata,
+unchanged borrowed ownership, zero-sized/padded/aligned/spare-inhabitant
+layouts, invalid/retired inputs, eight cold publishers and workers, reentrant
+store callbacks and two drained/unmapped lifetimes pass. Ten ASan/UBSan runs
+cover both C++ backend configurations and `_copyContents`, Array Sequence and
+Collection regressions. Four isolated ARM64 phases, generated C/ARM64 reviews,
+native measurements and original-image traces are retained under
+`build/ios/fortnite/sequence-storage-checks`.
+
+The integer-backed RawRepresentable `encode(to:)` default now resolves as a
+functional protocol dispatch. It follows the [Swift Codable default](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/Codable.swift):
+obtain an owned single-value container, read `rawValue` as Int, invoke the
+container's Int encoding witness, then destroy the container on success or
+throw while forwarding the original owned error. It also destroys an
+initialized container if a later checked dispatch fails. Encoder and Self
+remain borrowed. The fixed Int constraint needs no associated-type lookup or
+RawValue destruction; the Self Encodable table is unused.
+
+The supported profile accepts inline and borrowed boxed Encoders and owned
+inline mutable containers. Boxed mutable containers still require separate
+copy-on-write support and are rejected explicitly. Frame-local scratch holds
+the container and Int, and no registry lock crosses user callbacks. This
+default does not implement the JSONEncoder serializer or Dictionary encoding.
+The original required cell `0x10dc9b848`, stub `0x10c63ad1c`, branch island
+`0x107c284e0` and caller `0x1000659bc` were traced without running app code.
+
+```sh
+v run tests/ios/native-checks.v build-raw-integer-encoding
+```
+
+Native macOS comparisons cover 128 cases: eight signed Int bit patterns,
+inline/boxed Encoders, both guarded-record boundaries, zero/nonzero incoming
+errors and success/throw paths. Tests check container/getter/encode/destroy
+ordering, original owned error transfer, exact reference balance, a one-byte
+read-only Self and getters that clobber `x21`. Protected unused witnesses,
+checked dispatch failure cleanup, invalid/retired inputs, eight workers,
+reentrant callbacks and two drained/unmapped lifetimes pass. Ten ASan/UBSan
+runs cover both C++ backend configurations and RawRepresentable, Date and
+Dictionary conformance regressions. Four isolated ARM64 phases, generated
+C/ARM64 reviews, native measurements and original-image traces are retained
+under `build/ios/fortnite/raw-integer-encoding-checks`.
+
+The integer-backed RawRepresentable `init(from:)` default now dispatches
+through the Decoder's single-value container, decodes Int, and calls the
+failable `init(rawValue:)` witness. It consumes Decoder exactly once on success,
+getter/decode throws and checked dispatch failures. The owned container is
+destroyed before the raw initializer runs, matching native Swift. Shared boxes
+release their owned reference without destroying another reader's payload.
+Successful Self values move through their value witness into the caller's
+indirect result; no result is written on failure. The associated RawValue
+metadata and Self Decodable conformance are unused under the Int constraint.
+
+This is a bounded decoding profile. When the raw initializer rejects a value,
+native Swift constructs `DecodingError.dataCorrupted` with the decoder's
+coding path and type/value description. Generic Swift error boxes and that
+Context metadata are still unsupported here. This branch consumes its owned
+temporaries, then stops with an explicit diagnostic; it does not return a
+substitute error or pretend the value decoded successfully. Errors thrown by
+the getter or Int decoder transfer unchanged with their original ownership.
+This default also does not implement the JSONDecoder serializer.
+
+```sh
+v run tests/ios/native-checks.v build-raw-integer-decoding
+```
+
+Native macOS comparisons cover 288 cases: six Int bit patterns, inline/boxed
+Decoder and container, unique/shared boxes, both guarded-record boundaries and
+success/getter-throw/decode-throw paths. Tests check callback order, non-POD
+Self ownership, original error transfer and unreadable unused generic arguments.
+Additional compatibility tests cover guarded 1/24/32-byte results, an enum
+with an extra inhabitant, rejected raw values, checked dispatch failures,
+initialized Self cleanup after invalid output, eight workers, reentrant
+callbacks and two drained/unmapped lifetimes. The original required cell
+`0x10dc9b850`, stub `0x10c63ad28`, branch island `0x107c284dc` and caller
+`0x10006596c` were inspected without executing app code.
+
+Ten ASan/UBSan runs cover both C++ backend configurations and integer-backed
+encoding, Date and Dictionary encoding conformance regressions. Four isolated
+ARM64 phases pass: the decoding fixture, launch probe and two import audits.
+Generated C/ARM64 reviews, native measurements, compressed artifacts and
+original-image traces are retained under
+`build/ios/fortnite/raw-integer-decoding-checks`.
+
+Array's conditional Encodable conformance, `_$sSayxGSEsSERzlMc`, now supplies
+a genuine descriptor and canonical witness tables with one private
+Element:Encodable word. The conditional witness remains borrowed; cache hits
+read neither the argument array nor later replacement witnesses. Only
+canonical Array metadata from this runtime can specialize the conformance.
+The generic table pattern is never returned as a specialized table.
+
+Its encoding witness creates an owned unkeyed container even for an empty
+array. For each element it calls the element's copy witness, invokes the
+container's generic encoding requirement, then destroys the temporary before
+continuing or forwarding the original owned error. The container is destroyed
+after the last element temporary on success, throw or checked dispatch failure.
+Array and Encoder remain borrowed, and no registry lock spans user callbacks.
+This matches the [Swift Array Codable implementation](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/Codable.swift).
+
+The supported profile accepts typed native array storage and the immortal
+empty array, inline or borrowed boxed Encoders, and owned inline mutable
+containers. Empty arrays also release owned boxed containers correctly,
+including shared boxes. Nonempty boxed mutable containers need copy-on-write
+support and stop explicitly after cleanup. Bridged Objective-C array storage,
+the JSONEncoder serializer and Dictionary serialization remain unsupported.
+The required data cell `0x10dc9b868` and its four consumers at `0x100065cc0`,
+`0x10006ed00`, `0x10006f1c0` and `0x1000730c4` were inspected without running
+application code.
+
+```sh
+v run tests/ios/native-checks.v build-array-encoding
+```
+
+Native macOS comparisons cover 144 Int/String/Date cases: empty and nonempty
+arrays, inline/boxed Encoders, both guarded-record boundaries and errors at
+different element positions. They check element ownership and callback order,
+original error transfer, nested Array conformance specialization and expired
+conditional argument cache hits. Compatibility checks also cover sealed
+descriptor/table publication, eight cold publishers and workers, reentrant
+callbacks, checked dispatch failures, shared-box cleanup, invalid/retired
+requests and two drained/unmapped lifetimes.
+
+Ten ASan/UBSan runs cover both C++ backend configurations and Array Sequence,
+integer-backed decoding and Dictionary encoding conformance regressions.
+Four isolated ARM64 phases, generated C/ARM64 reviews, native measurements and
+original-image traces are retained under `build/ios/fortnite/array-encoding-checks`.
+
+Array's conditional Decodable conformance, `_$sSayxGSesSeRzlMc`, now supplies
+its own descriptor and sealed canonical witness tables with a borrowed private
+Element:Decodable word. It uses the native throwing unkeyed-container getter,
+nonthrowing `isAtEnd` and generic `decode(Element.self)` requirements. Successful
+elements move into typed native Array storage; growing the buffer moves the
+initialized prefix without extra retains or destruction. The builder uses the
+existing 1 MiB storage bound.
+
+The decoding witness consumes the Decoder, releases its owned container and
+publishes an Array only on success. A throwing container getter initializes no
+container; a throwing element decode initializes no element. On an element
+error or checked growth failure, the current initialized temporary and partial
+Array are released before the container and Decoder. The original owned Swift
+error is forwarded unchanged, and the failure result remains unwritten. No
+registry lock spans application callbacks. This follows the
+[Swift Array decoding implementation](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/Codable.swift).
+
+The supported profile includes inline and boxed/shared Decoders, inline mutable
+containers and empty boxed/shared containers. Nonempty boxed mutable containers
+stop explicitly after cleanup because they require copy-on-write support.
+This conformance does not add JSON serialization or the remaining decoding APIs.
+The required data cell `0x10dc9b878` and all four consumers at `0x100065fa8`,
+`0x10006f30c`, `0x100070950` and `0x100073268` were inspected without executing
+application code.
+
+```sh
+v run tests/ios/native-checks.v build-array-decoding
+```
+
+Native macOS comparisons cover 384 Int/String/Date cases, including empty
+arrays, inline/boxed/shared Decoders, guarded ABI records, throwing container
+getters and errors at different element positions. Additional 130-element
+cases check repeated growth and large partial-prefix cleanup. Compatibility
+checks cover expired conditional arguments, nested Array specialization,
+sealed descriptor/table publication, eight cold publishers and workers,
+reentrant callbacks, shared-box cleanup, missing dispatch, invalid output,
+bounded-growth failure and two drained/unmapped runtime lifetimes.
+
+Ten ASan/UBSan runs cover both C++ backend configurations and Array encoding,
+integer-backed decoding and Dictionary encoding regressions. Four isolated
+ARM64 phases pass: the decoding fixture, fresh launch probe and both import
+audits. Generated C/ARM64 reviews, native measurements, compressed artifacts
+and original-image traces are retained under
+`build/ios/fortnite/array-decoding-checks`.
+
+Swift Bool now exports canonical metadata, its nominal descriptor and complete
+metadata accessor through `_$sSbN`, `_$sSbMn` and `_$sSbMa`. Bool has a distinct
+metadata identity and value-witness table from Int, UInt8 and ObjectiveC.ObjCBool.
+The one-byte inline POD layout has 254 extra inhabitants. Copy/take operations
+preserve the payload byte, and the existing measured ObjCBool enum operations
+supply the same tag-width transitions and UInt32 wrapping as native Bool.
+Copy/take never widens beyond the payload byte.
+
+The accessor returns complete metadata for every request. Its code is sealed
+RX, its metadata/descriptors/witnesses RO, and publication is synchronized.
+Metadata remains alive while Swift owners and typed Array metadata drain;
+quiescent retirement unmaps both pages and prevents cache recreation. Only
+libswiftCore receives these three exports. Reflection field records, textual
+Bool mangling, dynamic-cast admission and additional Bool protocol/API exports
+remain outside this profile. The layout follows the
+[Swift metadata ABI](https://github.com/swiftlang/swift/blob/main/docs/ABI/TypeMetadata.rst).
+
+```sh
+v run tests/ios/native-checks.v build-bool-metadata
+```
+
+Native macOS comparisons cover all 256 payload bytes, guarded one-byte
+copy/take and zero-footprint destruction, all 254 extra inhabitants, enum-tag
+width boundaries and UInt32 count/tag wrapping, complete metadata responses
+and preserved x20/x21. Bool values inside Any exercise copy, take, same/different
+type assignment and destruction against native witnesses. Compatibility checks
+also cover symbolic descriptor lookup, typed POD arrays, scoped exports, actual
+RX/RO protection, eight cold publishers/readers and two drained/unmapped lifetimes.
+The original required cell `0x10dc9b888` and its consumer `0x10003e810`, which
+stores Bool metadata beside its payload in an existential, were inspected
+without executing application code.
+
+Ten ASan/UBSan runs cover both C++ backend configurations and ObjCBool metadata,
+Int8/UInt8 metadata and Any ownership regressions. Four isolated ARM64 phases
+pass: the Bool fixture, fresh launch probe and both import audits. Generated
+C/ARM64 reviews, primary ABI references, native measurements, compressed
+artifacts and original-image traces are retained under
+`build/ios/fortnite/bool-metadata-checks`.
+
+Int now supplies a genuine CustomStringConvertible conformance and witness
+table through `_$sSis23CustomStringConvertiblesMc` and
+`_$sSis23CustomStringConvertiblesWP`. It references the canonical protocol
+already used by String. The shared declaration now carries the measured
+getter discriminator, and its requirement/base aliases are exported.
+The generic `description` dispatcher forwards the caller's metadata, witness
+table and borrowed Self to the selected getter, including application witnesses.
+
+The Int witness borrows exactly eight bytes and returns an owned decimal String
+in x0/x1. Values through 15 characters use inline text; larger results use the
+existing registered String owner and ARC. Decimal formatting uses stack scratch
+and the same formatter as the consuming Int branch of String(describing:).
+It covers Int.min without negating it or overflowing a signed magnitude.
+This follows the [Swift integer description implementation](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/Integers.swift).
+
+A separate two-page arena holds RX call adapters and an RO concrete table and
+conformance. Int and String metadata initialize before publication, avoiding an
+initialization cycle. No registry lock spans generic getter callbacks. Owners
+and workers drain before this arena retires, while both metadata dependencies
+are still live; retired exports cannot recreate it. General conformance
+discovery, reflection and other types' description conformances remain outside
+this profile.
+
+```sh
+v run tests/ios/native-checks.v build-integer-description
+```
+
+Native macOS comparisons cover 247 integer inputs at both guarded record
+boundaries, through direct witnesses and generic dispatch: signed limits,
+powers of ten and neighboring values, and deterministic random bit patterns.
+They check exact decimal bytes, borrowed readonly inputs, owned inline/large
+results, retain/release balance and x20/x21. Generic dispatch also checks String's
+shared protocol and a caller-supplied owned String getter. Compatibility checks
+cover concrete lookup with protected unused arguments, RX/RO mappings, scoped
+exports, eight cold publishers/workers, reentrant callbacks and two drained,
+unmapped runtime lifetimes. The original required cell `0x10dc9b898` and its
+consumer `0x10006aa60` were inspected without running application code.
+
+Ten ASan/UBSan runs cover both C++ backend configurations and consuming
+descriptions, integer hashing and String protocol regressions. Four isolated
+ARM64 phases pass: the new fixture, fresh launch probe and both import audits.
+Generated C/ARM64 reviews, primary contracts, native measurements, compressed
+artifacts and original-image traces are retained under
+`build/ios/fortnite/integer-description-checks`.
+
+Optional now exports its generic metadata accessor `_$sSqMa` and nominal
+descriptor `_$sSqMn`. Specializations are canonical by the exact Wrapped
+metadata pointer and return complete responses in x0/x1. Each has a sealed
+metadata/value-witness page with Optional's distinct metadata kind, its Wrapped
+argument, and the computed size, stride, flags and remaining extra inhabitants.
+Wrapped's first spare representation encodes nil; payloads without one gain a
+tag byte. Nested Optionals consume further spare representations before growing.
+This follows the [Swift single-payload enum implementation](https://github.com/swiftlang/swift/blob/main/stdlib/public/runtime/Enum.cpp).
+
+Copy, take, assignment and destruction operate on live payloads through Wrapped's
+witnesses. Nil values never retain or destroy a payload. Enum witnesses support
+projection, injection and enclosing single-payload enums, including native tag
+widths and UInt32 arithmetic. Some-to-nil assignment publishes nil before
+destroying the old payload from bounded stack storage, so destructor callbacks
+can reenter safely. Typed arrays use these witnesses to retire only live values.
+The profile requires complete, copyable, bitwise-takable inline Wrapped values,
+alignment at most eight, and an Optional layout fitting the 24-byte value buffer.
+Unsupported layouts fail explicitly. General generic metadata allocation and
+reflection remain unsupported. Bounded Optional Codable support is described
+below; other Optional protocol conformances remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-optional-metadata
+```
+
+Native macOS comparisons cover three Optional nesting levels over Int, Bool,
+UInt8 and String: complete metadata responses, layouts/flags, remaining spare
+representations, byte footprints across tag-width/UInt32 boundaries, protected
+copy/take inputs, owned String payloads and x20/x21. Compatibility checks also
+cover Bool's spare-representation exhaustion through 256 levels, typed Array
+destruction, reentrant destructors, RX/RO mappings, eight cold publishers/workers
+and two drained/unmapped lifetimes. The original required cell `0x10dc9b8a0`,
+stub `0x10c63ae00`, branch island `0x107c28d18` and four callers were inspected,
+including Array<Optional<Element>> construction and a value-witness copy.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and Array
+Sequence, Bool metadata and Int description regressions. Four isolated ARM64
+phases pass: the Optional fixture, fresh launch probe and both import audits.
+Generated C/ARM64 reviews, primary contracts, native measurements, compressed
+artifacts and original-image traces are retained under
+`build/ios/fortnite/optional-metadata-checks`.
+
+The Swift core `_bridgeAnyObjectToAny` entry,
+`_$ss018_bridgeAnyObjectToB0yypyXlSgF`, now returns owned Any values from borrowed
+object references. Its ARM64 adapter accepts the object in x0 and the indirect
+32-byte result in x8. It writes the object word and metadata at offset 24 while
+preserving the intervening padding. A nonnull result carries its dynamic/formal
+class metadata and one acquired strong reference. A null input becomes an Any
+containing Optional<AnyObject>.none, using canonical class-constrained AnyObject
+metadata and the existing generic Optional witnesses. This matches
+[Swift's Objective-C bridge](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/BridgeObjectiveC.swift).
+
+The bridge supports live registered Objective-C instances/constants and Swift
+class instances with complete one-reference witnesses. Tagged references,
+private buffers and nonclass contexts remain unsupported; rejected inputs leave
+the result untouched and do not consume the source. Formal-class callbacks run
+without a registry lock. The sealed RX/RO adapter and AnyObject metadata retire
+after Optional specializations and before their shared UnknownObject witnesses,
+once all values and callbacks have drained. The export is scoped to Swift core.
+
+```sh
+v run tests/ios/native-checks.v build-object-any
+```
+
+Native macOS comparisons cover nil and dynamic base/subclass objects, exact
+result metadata and padding, guarded result boundaries, readonly Any sources,
+copy/take/assignment/destruction ownership and preserved x20/x21. Compatibility
+checks additionally cover registered constants, a Swift heap class whose last
+owner is an Any, rejection during deallocation, unlocked formal-class reentry,
+eight cold publishers/workers and two drained/unmapped lifetimes. The original
+cell `0x10dc9b8a8`, stub `0x10c63ae18`, branch island `0x107c29354` and two callers
+were inspected without executing application code.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and Any,
+dynamic-cast and object-type regressions. Four isolated ARM64 phases pass: the
+bridge fixture, fresh launch probe and both import audits. Generated C/ARM64
+reviews, primary contracts, native measurements, compressed artifacts and
+original-image traces are retained under
+`build/ios/fortnite/object-any-checks`.
+
+Swift core now exports `_HashTable.previousHole(before:)`,
+`_$ss10_HashTableV12previousHole6beforeAB6BucketVAF_tF`. The direct ARM64 entry
+accepts the bucket offset in x0 and the frozen table's words pointer and mask in
+x1/x2, returning the preceding hole in x0 while preserving x20/x21. It searches
+strictly before the given bucket, wraps through earlier words and can return
+the starting bucket after a full circle when that is the only hole. These
+semantics follow [Swift's HashTable implementation](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/HashTable.swift).
+
+The caller borrows a complete, stable, aligned occupancy bitmap. Its bucket
+count must be a positive signed power of two; unused bits in a partial word
+must be set. Checked failures reject malformed arguments and full bitmaps
+finitely. Valid searches only read the bitmap, allocate no memory and use no
+locks, ARC or runtime-owned storage. Publication is scoped to the active Swift
+core runtime; an existing direct function pointer can still read caller-owned
+storage after runtime teardown. Other HashTable operations remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-hash-previous-hole
+```
+
+Native macOS comparisons exhaust every nonfull bitmap with one, two, four,
+eight or sixteen buckets and every starting bucket. Both guarded readonly
+boundaries are checked through 32,768 buckets, including cross-word scans,
+wraparound, sole holes, random multiple holes and preserved x20/x21.
+Compatibility checks also cover finite full/malformed rejection, scoped
+exports, eight concurrent readers and two empty runtime teardowns. The required
+cell
+`0x10dc9b8b8`, stub `0x10c63ae30`, branch island `0x107c28b14` and two callers
+were inspected without executing application code.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and Set,
+Dictionary metadata and Hasher regressions. Four isolated ARM64 phases pass:
+the bitmap fixture, fresh launch probe and both import audits. Generated
+C/ARM64 reviews, primary contracts, native measurements, compressed artifacts
+and original-image traces are retained under
+`build/ios/fortnite/hash-previous-hole-checks`.
+
+Swift core now exports `_MergeError` metadata `_$ss11_MergeErrorON`, its
+complete accessor `_$ss11_MergeErrorOMa` and nominal descriptor
+`_$ss11_MergeErrorOMn`. The frozen enum has one `keyCollision` case, as defined
+in [Swift's Dictionary implementation](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/Dictionary.swift).
+Its identity is distinct from Void, with enum metadata kind, size zero, stride
+one, alignment one and no extra inhabitants. All eleven value witnesses are
+implemented. Copies, takes, destruction, projection and injection need no value
+storage; the enum's own tag is always zero.
+
+Enclosing single-payload enum tags use one, two or four bytes as required.
+At UInt32.max empty cases, native `_MergeError` still uses one byte, unlike
+Void's zero-byte behavior. Dedicated tag witnesses preserve that distinction.
+Nested Optionals add a tag byte at each level, and typed Arrays use stride one
+with POD destruction. The canonical accessor is sealed RX; metadata,
+descriptors and witnesses are sealed RO before publication. Both pages retire
+after Array/Optional users and callbacks drain, and retired exports cannot
+recreate them. Reflection remains unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-merge-error-metadata
+```
+
+Native macOS comparisons cover complete metadata responses, all eleven
+witnesses, inaccessible zero-size storage, guarded tag-width boundaries and
+UInt32 wrap, three nested Optional representations and preserved x20/x21.
+Compatibility checks also cover symbolic descriptor lookup, typed Array
+destruction, RX/RO mappings, scoped exports, eight cold publishers/readers and
+two drained/unmapped lifetimes. The original required cell `0x10dc9b8c0` and
+consumer `0x10006845c`, which passes the metadata to `swift_allocError`, were
+inspected without executing application code.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and Void,
+Bool metadata and Optional metadata regressions. Four isolated ARM64 phases
+pass: the metadata fixture, fresh launch probe and both import audits.
+Generated C/ARM64 reviews, primary contracts, native measurements, compressed
+artifacts and original-image traces are retained under
+`build/ios/fortnite/merge-error-metadata-checks`.
+
+The concrete `_MergeError: Error` witness table
+`_$ss11_MergeErrorOs0B0sWP` and conformance descriptor
+`_$ss11_MergeErrorOs0B0sMc` now work with the canonical enum metadata. All four
+requirements are implemented: domain `Swift._MergeError`, code zero, an owned
+empty NSDictionary for userInfo and nil for the embedded NSError. The domain
+is an owned immortal String literal that supports normal copy/take/destruction.
+These results match native Swift's [Error defaults](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/ErrorType.swift).
+
+The table and adapters share the enum's sealed RX/RO pages. A local indirect
+reference identifies the shared canonical Error protocol. Concrete witness
+lookup requires the exact live enum metadata and rejects remembered retired
+descriptors before reading unmapped bytes. The shared Error declaration outlives
+the conformance during teardown. General conformance discovery, native Swift
+error boxes and their NSError bridging remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-merge-error-conformance
+```
+
+Native macOS comparisons check all four requirements, concrete table lookup,
+String copy/take/destruction, dictionary ownership, inaccessible zero-size Self
+and preserved x20/x21. Native Swift also consumes the compatibility descriptor
+and returned String. Compatibility checks cover RX/RO mappings, scoped exports,
+rejected foreign metadata/stale descriptors, eight cold publishers/workers and
+two drained/unmapped lifetimes. The original required cell `0x10dc9b8c8` and
+consumer `0x100068464`, which loads the table alongside the enum metadata for
+`swift_allocError`, were inspected without executing application code.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and enum
+metadata, CFError extraction and concrete witness lookup regressions. Four
+isolated ARM64 phases pass: the conformance fixture, fresh launch probe and
+both import audits. Generated C/ARM64 reviews, primary contracts, native
+measurements, compressed artifacts and original-image traces are retained under
+`build/ios/fortnite/merge-error-conformance-checks`.
+
+`_StringGuts.grow(_:)`, `_$ss11_StringGutsV4growyySiF`, now creates uniquely
+owned native UTF-8 storage with the requested total capacity. Small and negative
+hints still convert the representation to native storage, preserving at least
+the current byte count. Unique native storage applies Swift's 1.625x geometric
+growth; retained aliases copy without inheriting spare capacity. This matches
+the [Swift String growth contract](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/StringGutsRangeReplaceable.swift).
+
+The sealed adapter receives signed capacity in x0 and the two-word inout value
+in x20, preserving x20/x21. Small Strings, borrowed immutable literals,
+registered native owners and checked foreign NSString storage are supported.
+Contents, ASCII flags and a trailing NUL survive the conversion. The replacement
+is published before the old owner is released. Invalid UTF-8, inconsistent
+native headers, unregistered native owners and capacities beyond the supported
+48-bit count fail explicitly; shared/custom storage remains unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-string-grow
+```
+
+Native macOS comparisons cover negative, zero, small and large capacity hints,
+UTF-8 and embedded NULs, unique geometric growth, retained aliases and preserved
+registers. Compatibility checks add inaccessible source boundaries, foreign
+storage conversion, append after growth, rejected owners/headers, eight cold
+publishers/workers and two drained/unmapped lifetimes. The original required
+cell `0x10dc9b8d0`, stub `0x10c63ae3c`, branch island `0x107c2873c` and four
+callers were inspected without executing application code.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and interpolation,
+String replacement and NSString unbridging regressions. Four isolated ARM64
+phases pass: the growth fixture, fresh launch probe and both import audits.
+Generated C/ARM64 reviews, primary contracts, native comparisons, compressed
+artifacts and original-image traces are retained under
+`build/ios/fortnite/string-grow-checks`.
+
+The `StaticString` nominal descriptor `_$ss12StaticStringVMn`, canonical metadata
+and complete accessor now work. The frozen value contains two words and a flag
+byte: size 17, stride 24, alignment 8, POD, inline, and no extra inhabitants.
+The descriptor exposes three field offsets, 0, 8 and 16, matching the
+[Swift StaticString layout](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/StaticString.swift).
+
+Copy and take witnesses preserve exactly 17 initialized bytes without reading
+the borrowed pointer or interpreting scalar/count/flag bits. Destruction does
+not access the value. Enclosing single-payload enums use one external tag byte
+when empty cases exist, with UInt32 indices encoded in the payload. The
+accessor is sealed RX and metadata/descriptors/witnesses are sealed RO before
+publication. Both pages retire after Optional/Array users and callbacks drain;
+retired exports cannot recreate them. Reflection and protocol conformances
+remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-static-string-metadata
+```
+
+Native macOS comparisons cover complete metadata responses, field offsets,
+all eight witnesses, protected 17-byte copy/take boundaries, inaccessible
+destruction, UInt32 enum tags, three nested Optional layouts and x20/x21.
+Compatibility checks add symbolic descriptor lookup, typed Array/POD
+destruction, RX/RO mappings, scoped exports, eight cold publishers/readers and
+two drained/unmapped lifetimes. The original required cell `0x10dc9b8d8` and
+indirect `__swift5_typeref` reference at `0x10dc7fa50` were inspected without
+executing application code.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and Bool,
+Optional and Array metadata regressions. Four isolated ARM64 phases pass:
+the metadata fixture, fresh launch probe and both import audits. Generated
+C/ARM64 reviews, primary contracts, native measurements, compressed artifacts
+and original-image traces are retained under
+`build/ios/fortnite/static-string-metadata-checks`.
+
+`_print_unlocked`, `_$ss15_print_unlockedyyx_q_zts16TextOutputStreamR_r0_lF`,
+now borrows supported values and calls the supplied TextOutputStream write
+witness. The generic ABI passes source, inout target, source metadata, target
+metadata and table in x0...x4. The shared sealed adapter supplies target self
+in x20 and preserves x20/x21. No registry lock spans the callback, so streams
+can reenter printing or retain the supplied String. Inputs remain owned by
+their callers; temporary owners retire after write returns. This follows
+[Swift's printing and stream contracts](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/OutputStream.swift).
+
+The concrete source profile covers String, Int, Bool, Void, StaticString and
+`_MergeError`. Pointer/scalar StaticStrings preserve Unicode and embedded NULs;
+copied text is bounded to 1 MiB. A reflection path handles single-case,
+zero-payload enums in loaded images. It checks aligned, file-backed metadata,
+zero-size POD witnesses, enum/field records and bounded UTF-8 case names.
+Static printing conformances prevent this fallback. Other source types,
+general reflection and custom source-conformance dispatch remain unsupported
+and fail explicitly.
+
+```sh
+v run tests/ios/native-checks.v build-print-unlocked
+```
+
+Native macOS comparisons cover the concrete source profile, arbitrary stream
+tables, retained callback Strings, Unicode/NUL text, zero-size inaccessible
+values and preserved context registers. Native reflection and Vinix both print
+a synthetic `TimePeriod.daily` enum as `daily`. Compatibility checks add owned
+input reference counts, malformed/unaligned image records, custom printing
+conformance rejection, reentrant callbacks, eight cold publishers/workers and
+two drained/unmapped lifetimes.
+
+The original required cell `0x10dc9b8e0`, stub `0x10c63ae48`, branch island
+`0x107c28744` and caller `0x1000686ec` were inspected without executing
+application code. That caller passes image metadata `0x10dc9e438` for
+`TimePeriod`: size zero, stride one, one empty case `daily`, and six non-printing
+static conformances. The implementation validates this representation rather
+than depending on its name or address.
+
+Ten ASan/UBSan runs pass across both C++ backend configurations and interpolation,
+Int description and StaticString metadata regressions. Four isolated ARM64
+phases pass: the printing fixture, fresh launch probe and both import audits.
+Generated C/ARM64 reviews, primary contracts, native comparisons, compressed
+artifacts and original-image traces are retained under
+`build/ios/fortnite/print-unlocked-checks`.
+The C review verifies explicit stack scratch and rejects hidden helper heap
+allocations on the printing paths.
+
+`IndexingIterator` now exports its generic nominal descriptor, metadata accessor
+and `IteratorProtocol` conformance. The descriptor records one type parameter
+and its `Collection` requirement, with two key arguments: `Elements` metadata
+and its canonical Collection witness. Array, ArraySlice and Range<Int> iterators
+share this nominal identity and reuse the existing Sequence/Collection caches.
+Their metadata preserves the native generic arguments and field-offset vector;
+all supported metadata requests return the same complete specialization.
+
+Array iterator metadata does not complete or read Element metadata. Foreign
+collections and mismatched witnesses fail before reading their records.
+Publication seals both metadata pages under the existing recursive registry
+lock, with no callback across it; quiescent shutdown retires the pages and
+rejects stale conformance lookups. General Collection conformances, generic
+mangled-name substitution and field reflection remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-indexing-iterator-metadata
+```
+
+Installed ARM64 Swift comparisons cover the generic signature, accessor ABI,
+three metadata layouts and exact single-payload enum bytes through UINT32_MAX.
+The existing iterator witnesses now clear unused payload bytes when an external
+tag is required, matching native storage. Compatibility checks cover protected
+generic inputs, ownership transfer, eight concurrent publishers and two fully
+retired runtime lifetimes; Array Sequence, Collection and Array metadata provide
+regression coverage.
+
+The original required descriptor cell `0x10dc9b8e8` and indirect
+`__swift5_typeref` reference at `0x10dc7fb74` were inspected without executing
+application code. Its expression is `IndexingIterator<Array<T>>`.
+Evidence is retained under
+`build/ios/fortnite/indexing-iterator-metadata-checks`.
+Ten ASan/UBSan host runs and four isolated ARM64 phases pass, including the
+fixture, fresh launch probe and both import audits. Generated C/ARM64 reviews
+verify the metadata helpers introduce no hidden allocations.
+
+`_DictionaryStorage.copy(original:)` now implements the allocation half of
+Swift's dictionary copy and mapValues operations. Its Swift class-method ABI
+borrows the original in x0 and destination class metadata in x20, returning an
+owned storage object in x0. A sealed adapter preserves x20/x21 and ignores x8.
+
+The result preserves the original scale, age and hash seed, resets reserve and
+extra fields, and starts with zero entries and an empty occupancy bitmap with
+native padding bits. Key and Value tails use the destination metadata's strides
+and alignments, including zero-size values and 256-byte alignment. The caller
+copies occupancy and initializes entries after return; this helper never copies
+source entries, retains their owners or invokes Hashable/value witnesses.
+Source count, capacity and tail pointers remain unread.
+
+Source storage must be a registered live native dictionary or a canonical empty
+singleton. Class records remain borrowed; destination Key/Value metadata must
+remain readable and complete.
+The supported class layout has a 64-byte instance header, no instance prefix,
+and four immediate metadata members. Allocations are bounded to scale 14 and
+16 MiB. Other layouts fail explicitly; storage-class metadata instantiation
+and general Dictionary operations still require further support.
+
+Native dictionary destruction passes `_swift_deallocClassInstance` the fixed
+header size 64 and alignment mask 7, including for larger, over-aligned tails.
+Only storage allocated by these raw storage helpers receives a registry marker
+allowing that entry to use its actual recorded allocation extent. Ordinary heap allocations
+and `_swift_deallocObject` retain exact extent checks. The Dictionary bridge
+also accepts fresh scale-zero typed storage with zero capacity.
+
+```sh
+v run tests/ios/native-checks.v build-dictionary-storage-copy
+```
+
+Installed ARM64 Swift comparisons cover seven target layouts, boundary scales,
+protected source tails, unchanged source ownership and caller-initialized
+snapshots. Compatibility checks add overflow/size and lifetime rejection,
+reentrant element destruction, eight concurrent workers and two fully retired
+runtimes. Dictionary metadata, Dictionary bridging and Swift heap allocation
+provide regression coverage. Evidence is retained under
+`build/ios/fortnite/dictionary-storage-copy-checks`.
+Ten ASan/UBSan host runs and four isolated ARM64 phases pass: the fixture,
+fresh launch probe and both import audits. Generated C/ARM64 reviews verify
+one registered allocation per result, stack allocation bookkeeping and no
+hidden helper allocations.
+
+The original required cell `0x10dc9b908`, stub `0x10c63ae6c`, branch island
+`0x107c28a3c` and five caller sites were inspected without executing application
+code. That launch passed the copy import and identified
+`_DictionaryStorage.resize(original:capacity:move:)` as the next linking blocker.
+
+`_DictionaryStorage.resize(original:capacity:move:)` now implements its native
+allocation contract. Original, capacity and move arrive in x0/x1/x2, with class
+metadata in x20 and an owned result in x0. A sealed adapter preserves x20/x21.
+The helper leaves the original untouched and ignores the move flag; its caller
+rehashes and copies or moves initialized entries, then clears a moved source.
+
+Capacity is rounded to the smallest supported power-of-two bucket count with
+the native three-quarter load factor and at least one hole. Zero and negative
+capacities normalize to one. The result starts empty with fresh age (the low
+32 bits of its address hash), fresh seed (its address, or scale with deterministic
+hashing), zero reserve/extra fields and native bitmap padding. Copy and resize
+share checked tail allocation, including zero-size values and 256-byte
+alignment, with the existing scale-14 and 16-MiB bounds. Requested capacities
+above 12,288 fail before allocation. The unused source and Hashable witness
+may be inaccessible; destination class and complete Key/Value metadata remain
+borrowed and readable.
+
+```sh
+v run tests/ios/native-checks.v build-dictionary-storage-resize
+```
+
+Installed ARM64 comparisons cover seven layouts, capacity boundaries, fresh
+age/seed in normal and deterministic hashing modes, inaccessible source/x8,
+and caller-owned rehash copy/move lifecycles. Compatibility checks add rejected
+tail extents and retired lifetimes, reentrant destruction, eight concurrent
+workers and two drained/unmapped runtimes. Dictionary storage copy, Dictionary
+metadata and Swift heap allocation provide regression coverage. Evidence is
+retained under `build/ios/fortnite/dictionary-storage-resize-checks`.
+
+Ten ASan/UBSan host runs and four isolated ARM64 phases pass: the fixture,
+fresh launch probe and both import audits. Generated C/ARM64 review confirms
+one registered allocation per result and no hidden helper allocations. The
+original required resize cell `0x10dc9b910`, stub `0x10c63ae78`, branch island
+`0x107c28928` and four caller sites were inspected without executing app code.
+That launch passed resize and identified `_DictionaryStorage.allocate(capacity:)`
+as the next linking blocker.
+
+`_DictionaryStorage.allocate(capacity:)` now returns fresh empty storage through
+its native class-method ABI: capacity in x0, storage metatype in x20 and an
+owned result in x0. A sealed adapter preserves x20/x21 and ignores x8.
+It shares capacity rounding and fresh age/seed initialization with resize.
+Zero and negative capacities normalize to one, producing independent owned
+allocations rather than the canonical empty singleton. Occupancy starts empty,
+including native padding bits, and the caller initializes Key/Value entries.
+No Hashable or value witness is invoked during allocation.
+
+The supported borrowed class metadata and complete Key/Value layouts retain
+the scale-14 and 16-MiB limits; requested capacities above 12,288 fail before
+allocation. Seven native target layouts include zero-size values and 256-byte
+alignment. Comparisons cover every supported capacity transition, normal and
+deterministic hashing, inaccessible x8 and caller-initialized copy/move
+lifecycles. Compatibility checks add protected Hashable records, independent
+empty owners, rejected tail extents and retired lifetimes, reentrant destruction,
+eight concurrent workers and two drained/unmapped runtimes.
+
+```sh
+v run tests/ios/native-checks.v build-dictionary-storage-allocate
+```
+
+Dictionary storage resize/copy and Swift heap allocation provide regression
+coverage. Evidence is retained under
+`build/ios/fortnite/dictionary-storage-allocate-checks`.
+
+Ten ASan/UBSan host runs and four isolated ARM64 phases pass: the fixture,
+fresh launch probe and both import audits. Generated C/ARM64 reviews verify
+one registered allocation per result and no hidden helper allocations.
+The original required allocation cell `0x10dc9b918`, stub `0x10c63ae84`, branch
+island `0x107c28710` and five caller sites were inspected without executing app
+code. That launch passed allocation and identified the `_DictionaryStorage`
+nominal descriptor, `_$ss18_DictionaryStorageCMn`, as its next linking blocker.
+Its required cell `0x10dc9b920` has four indirect context references in
+`__swift5_typeref`.
+
+`_$ss18_DictionaryStorageCMn` now publishes a canonical nominal class
+declaration in the existing sealed Dictionary arena, separate from Dictionary
+value metadata and heap-owner headers. The declaration carries its Swift
+module/name, `__RawDictionaryStorage` superclass identity, metadata bounds
+(three prefix words, 26 suffix words and four immediate members), and two
+type parameters with the `Key: Hashable` requirement and three key arguments.
+Native complete storage metadata places Key, Value and Hashable at words
+22, 23 and 24.
+
+Bounded mangled-name lookup substitutes Key (`x`) and Value (`q_`) in this
+canonical class context, including nested Array expressions and the supported
+metadata-state requests. Protected-memory checks verify that scalar substitution
+reads only the selected argument word, without reading the other type word,
+Hashable record or child metadata. Callers must supply live, complete child
+metadata; deferred child completion is unsupported. Invalid contexts are rejected
+before reading their argument spans. Array contexts retain their single Element
+parameter and reject Value lookups.
+
+This declaration has no metadata accessor, reflection record, instantiation
+cache/pattern, or native override/vtable tables. Storage-class instantiation
+and Objective-C inheritance remain unsupported and fail explicitly; publishing
+the descriptor creates no class specialization or storage owner.
+
+```sh
+v run tests/ios/native-checks.v build-dictionary-storage-class
+```
+
+Installed ARM64 comparisons cover the declaration/signature, native argument
+positions, Key/Value and nested Array lookup, six request states and protected
+argument boundaries. Compatibility checks cover sealed publication, opaque
+children, invalid contexts/arguments, explicit unsupported instantiation,
+eight publishers/readers and two drained/unmapped lifetimes. Array storage
+declaration, both mangled-name lookup entry points and Dictionary capacity allocation
+provide regression coverage. Evidence is retained under
+`build/ios/fortnite/dictionary-storage-class-checks`.
+
+Twelve ASan/UBSan host runs pass. Generated C/ARM64 reviews confirm the new
+helper bodies introduce no hidden V allocations or additional owner/cache
+lifetimes; the parser's pre-existing unsupported-expression error paths remain.
+The ARM64 fixture, fresh launch probe and both import audits pass. The required
+descriptor cell `0x10dc9b920` and four indirect context references were inspected
+without executing app code. That launch stopped at
+`_$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF`, before application
+entry. Its required cell `0x10dc9b928`, stub `0x10c63ae90`, branch island
+`0x107c28a74` and two caller sites were inspected read-only.
+
+`_$ss21_findStringSwitchCase5cases6stringSiSays06StaticB0VG_SStF` now searches
+borrowed `[StaticString]` case tables through its concrete ARM64 ABI: table owner
+in x0, String words in x1/x2 and a signed index in x0. The first canonically equal
+case wins; a miss returns `-1`. Equality uses the existing NFC implementation,
+including different UTF-8 lengths, combining marks and Hangul. Embedded NULs
+remain part of the string. Comparison does not fold case or compatibility forms.
+
+Supported tables are registered typed `Array<StaticString>` owners and readable,
+file-backed loaded-image tables with the native 32-byte header and 24-byte stride.
+Only the 17 initialized bytes of each visited case are read. Cases must use the
+pointer representation; scalar StaticStrings, arbitrary owners, Cocoa arrays and
+the cached switch intrinsic remain unsupported. Empty tables return `-1` without
+reading the String, capacity or tail. A hit leaves later cases untouched.
+
+The String reader supports inline values, immortal literals, registered native
+tails and registered foreign NSStrings. Both arguments remain borrowed under the
+existing registry lock, without table caches or ARC mutation. NFC temporaries
+are freed by the existing equality helper. The supported profile caps tables at
+4,096 cases, each String/case at 1 MiB and visited case bytes at 16 MiB.
+
+```sh
+v run tests/ios/native-checks.v build-string-switch
+```
+
+String Hashable, StaticString metadata and Array storage provide regression
+coverage. Evidence is retained under `build/ios/fortnite/string-switch-checks`.
+
+Ten ASan/UBSan host runs pass, including installed ARM64 comparisons of first
+matches, misses, canonical duplicates, embedded NULs, foreign ownership, preserved
+x20/x21, unused x8 and protected empty-table/case boundaries. Compatibility
+checks add typed/image tables, native String tails, limits, eight readers and
+two drained runtimes. The standalone ARM64 fixture, launch probe and both import
+audits pass. Generated C/ARM64 review confirms no hidden allocations in the new
+helpers, both NFC temporaries freed, and no new owner/cache lifetime.
+
+The fresh launch passes the switch import and exits 1 during linking at
+`_$ss22KeyedDecodingContainerV6decode_6forKeyS2Sm_xtKF`, the String decoding
+overload. Its required cell `0x10dc9b930`, stub `0x10c63ae9c`, branch island
+`0x107c28500` and two caller sites were inspected read-only. Fortnite still
+stops before application entry and remains unplayable.
+
+`_$ss22KeyedDecodingContainerV6decode_6forKeyS2Sm_xtKF` now forwards to the
+container box's String decoding override at class slot 128. The borrowed
+one-word container arrives through x20, the borrowed key through x0 and
+container metadata through x1. Metadata words 2 and 3 supply the key type and
+its CodingKey conformance. The override receives that type in x1/x8, the
+conformance in x2 and the box in x20. Its two-word String result and exact x21
+error channel pass through; the caller's x20 is restored after either outcome.
+
+This follows the [Swift Codable box forwarding implementation](https://github.com/swiftlang/swift/blob/main/stdlib/public/core/Codable.swift)
+and the installed ARM64 implementation. The dispatch entry reads only the
+container word, box metadata pointer, selected vtable slot and two generic
+argument words. It does not inspect key bytes or the box payload/refcount,
+retain/release arguments, decode JSON or manufacture errors. Callers supply
+live readable spans and a compatible override. Keyed decoding overloads beyond
+String and Int, container construction and the JSONDecoder backend remain
+unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-string-decoding
+```
+
+JSONDecoder dispatch, raw integer decoding and Array decoding provide regression
+coverage. Evidence is retained under
+`build/ios/fortnite/keyed-string-decoding-checks`.
+
+Ten ASan/UBSan host runs pass. Installed ARM64 comparisons cover all 16 protected
+container/header/generic-argument/slot placements, inline and long String
+returns, incoming and outgoing x21 errors, preserved context/vector registers
+and eight concurrent readers. Compatibility checks add concurrent sealed
+publication and two drained/unmapped runtime lifetimes. The standalone ARM64
+fixture also passes. The launch probe and both import audits complete in
+separate guests. Generated C/ARM64 review confirms no hidden allocations or
+new owner/cache lifetime in the emitter, resolver and existing arena path.
+
+The fresh launch passes this String overload and stops during linking at
+`_$ss22KeyedDecodingContainerV6decode_6forKeyS2im_xtKF`, the keyed Int decoding
+overload. Its required cell `0x10dc9b938`, stub `0x10c63aea8`, branch island
+`0x107c28508` and four caller sites were inspected read-only. Application entry
+is still unreached; Fortnite remains unplayable.
+
+`_$ss22KeyedDecodingContainerV6decode_6forKeyS2im_xtKF` now forwards keyed Int
+decoding through the box's class slot 152. It uses the same borrowed container,
+key, generic metadata and context ABI as the String overload. The actual
+override supplies the signed, full-width Int in x0 or its original owned error
+in x21. The thunk restores the caller's x20 after either outcome, without
+reading key bytes, the box payload or refcounts. It adds no ARC operations,
+owner/cache or JSON implementation, and uses the existing sealed runtime arena.
+
+The native and production-emitter probes compare zero, positive, negative,
+minimum, maximum and full-width Int results across all 16 protected placements
+of the borrowed container, header, generic arguments and selected method slot.
+They also check incoming/outgoing error registers, vector/context forwarding
+and eight concurrent readers.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-integer-decoding
+```
+
+Keyed String, raw integer and Array decoding provide regression coverage.
+Evidence is retained under `build/ios/fortnite/keyed-integer-decoding-checks`.
+
+Ten ASan/UBSan host runs pass, including both hash modes and the build without
+the optional C++ backend. The checks cover concurrent sealed publication and
+two drained/unmapped runtime lifetimes. The standalone ARM64 fixture, fresh
+launch probe and both import audits complete in four isolated guests.
+Generated C/ARM64 review confirms no hidden allocation or new owner/cache
+lifetime in the emitter, resolver and existing arena publication path.
+
+The fresh launch passes the Int overload and stops during linking at
+`_$ss22KeyedDecodingContainerV6decode_6forKeyqd__qd__m_xtKSeRd__lF`, generic keyed
+Decodable decoding. Its required cell `0x10dc9b940`, stub `0x10c63aeb4`, branch
+island `0x107c28504` and seven caller sites were inspected read-only. Application
+entry is still unreached; Fortnite remains unplayable.
+
+`_$ss22KeyedDecodingContainerV6decode_6forKeyqd__qd__m_xtKSeRd__lF` now forwards
+generic Decodable decoding through the box's class slot 248. The dispatcher
+passes the value metadata in x0/x2, key metadata and CodingKey witness in
+x3/x5, Decodable witness in x4 and indirect result address in x8. It restores
+the borrowed container context in x20 and preserves the override's original
+error in x21. The override initializes the result; the dispatcher adds no
+result, key, payload or refcount reads, ARC operations or JSON implementation.
+It uses the existing sealed runtime arena and retirement path.
+
+The installed native Swift method and production emitter are compared using
+opaque, protected key/type/witness addresses and all 16 boundary placements
+of the container, box header, generic arguments and selected method slot.
+Successful overrides initialize exactly 0, 1, 16, 32 or 64 result bytes at
+either end of a guarded page. Error cases use an inaccessible result address
+and check the unchanged result page, incoming/outgoing error registers,
+vector arguments and caller context. Eight readers exercise mixed success
+and failure results concurrently.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-generic-decoding
+```
+
+Keyed Int, keyed String and Array decoding provide regression coverage.
+Evidence is retained under `build/ios/fortnite/keyed-generic-decoding-checks`.
+
+Ten ASan/UBSan host runs pass in both hash modes, including the build without
+the optional C++ backend. They check concurrent sealed publication and two
+drained/unmapped runtime lifetimes. The standalone ARM64 fixture, fresh launch
+probe and both import audits complete in four isolated guests. Generated
+C/ARM64 review confirms no hidden allocation or new owner/cache lifetime in
+the emitter, resolver and existing arena publication path.
+
+The fresh launch passes generic decoding and stops during linking at
+`_$ss22KeyedDecodingContainerVMa`, the keyed decoding container metadata
+accessor. Its required cell `0x10dc9b948`, stub `0x10c63aec0`, branch island
+`0x107c28d30` and caller `0x1000731b4` were inspected read-only. Application
+entry is still unreached; Fortnite remains unplayable.
+
+`_$ss22KeyedDecodingContainerVMa` now returns complete, canonical metadata for
+each borrowed key metadata/CodingKey witness pair. Its frozen payload is one
+eight-byte native Swift box reference, with field offset zero and the generic
+arguments at metadata words two and three. Its eight value witnesses retain
+copies, transfer takes, publish assignments before releasing the old owner and
+preserve native single-payload enum bytes. Completing the compatibility layout
+does not read key metadata or invoke the borrowed conformance.
+
+The accessor, private descriptor and reference witnesses are sealed before
+publication. Specialization pages and cache records retire after workers and
+owned values drain. Private CodingKey declaration records describe the generic
+constraint; CodingKey witnesses/defaults, field reflection and additional
+nominal/protocol exports remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-container-metadata
+```
+
+The fixture compares native metadata request responses, field/generic layout,
+all eight ownership witnesses and protected eight/nine-byte enum storage.
+Compatibility checks cover paired cache identities, descriptor instantiation,
+eight cold publishers, assignment destructors that resolve/copy on another
+thread, invalid inputs and two drained/unmapped runtime lifetimes. Generic
+keyed decoding, Dictionary metadata and native heap ARC provide regressions.
+Evidence is retained under `build/ios/fortnite/keyed-container-metadata-checks`.
+
+Ten ASan/UBSan host runs pass in both hash modes, including the build without
+the optional C++ backend. The standalone ARM64 fixture, launch probe and both
+import audits complete in four isolated guests. Generated C/ARM64 review finds
+no hidden temporary allocations in the new cache or value-witness paths;
+cache records and sealed pages have explicit retirement after users drain.
+
+The fresh launch passes the accessor and stops during linking at
+`_$ss22KeyedDecodingContainerVMn`, the nominal descriptor data import. Its
+required GOT cell `0x10dc9b950` and four indirect context symbolic references
+in `__swift5_typeref` were inspected read-only. Application entry remains
+unreached; Fortnite is still unplayable.
+
+`_$ss22KeyedDecodingContainerVMn` now exports the canonical nominal descriptor
+from the existing sealed metadata arena. It identifies the Swift struct,
+one generic parameter, the CodingKey constraint and its two key arguments.
+The constraint uses the existing canonical CustomStringConvertible descriptor.
+The descriptor accessor and guarded two-word instantiation factory return the
+same complete metadata as the direct accessor, without another owner/cache.
+
+The native comparison checks the module/name, generic signature, CodingKey
+inheritance and six requirements, instantiation pattern's struct metadata kind
+and direct/descriptor responses. Native optimization flags for extra data and
+trailing flags do not apply to the compatibility factory. The fixture checks
+RO descriptor/metadata pages, an RX accessor, exact protected argument spans,
+eight cold publishers and two drained/unmapped lifetimes. Generic descriptors
+still reject invocation through the nongeneric mangled-lookup ABI; general
+generic type-expression lookup, CodingKey defaults and field reflection remain
+unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-container-nominal
+```
+
+Keyed container metadata, bounded mangled lookup and IndexingIterator metadata
+provide regression coverage. Evidence is retained under
+`build/ios/fortnite/keyed-container-nominal-checks`.
+
+The normal and deterministic ASan/UBSan runs passed for the new fixture with
+and without the C++ backend and all three regressions (ten runs), as did the
+ARM64 fixture, launch probe and both import audits. Generated C and ARM64
+review found no hidden temporary allocations in the metadata paths. Nine
+binary/generated-C archive pairs and the original IPA references are retained.
+
+The next launch blocker is the required Swift String encoding method
+`_$ss22KeyedEncodingContainerV6encode_6forKeyySS_xtKF`. Read-only inspection
+found GOT cell `0x10dc9b958`, stub `0x10c63aecc`, branch-island forwarder
+`0x107c284f0` and calls at `0x100065be8` and `0x10006ecbc`. Application
+entry remains unreached; Fortnite is still unplayable.
+
+`_$ss22KeyedEncodingContainerV6encode_6forKeyySS_xtKF` now forwards String
+encoding to the container box's virtual slot 112. It borrows the String in
+`x0/x1`, key in `x2` and one-word container in `x20`; container metadata in
+`x3` supplies K in `x3/x8` and K:CodingKey in `x4`. The entry restores the
+caller's `x20` and forwards the override's exact `x21` error. It does not read
+key bytes, String storage or refcounts, or add ARC, allocation or another owner.
+The existing sealed dispatch page owns and retires the entry.
+
+The native comparison checks all sixteen placements of the exact readable
+container/header/metadata/slot spans at protected boundaries, inline and long
+Strings, inaccessible String storage, success/error channels and scalar/vector
+forwarding. Eight cold publishers/readers and two drained/unmapped lifetimes
+exercise the compatibility entry. Keyed String decoding, RawRepresentable Int
+encoding and JSONEncoder virtual dispatch provide regression coverage. The
+default JSON encoding backend remains unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-string-encoding
+```
+
+Evidence is retained under `build/ios/fortnite/keyed-string-encoding-checks`.
+
+The normal and deterministic ASan/UBSan checks passed with and without the
+C++ backend and for all three regressions (ten runs). The ARM64 fixture,
+launch probe and both import audits passed. Generated C and ARM64 review found
+no hidden temporary allocations in the forwarding/resolution paths or shared
+page setup. Nine binary/generated-C archive pairs are retained.
+
+The next launch blocker is keyed Int encoding:
+`_$ss22KeyedEncodingContainerV6encode_6forKeyySi_xtKF`. Read-only inspection
+found GOT cell `0x10dc9b960`, stub `0x10c63aed8`, branch-island forwarder
+`0x107c284f8` and calls at `0x100065c80`, `0x10006ac7c`, `0x10006f210`
+and `0x10007311c`. Application entry remains unreached; Fortnite is still
+unplayable.
+
+`_$ss22KeyedEncodingContainerV6encode_6forKeyySi_xtKF` now forwards Int
+encoding through box slot 136. It preserves the full-width Int in `x0`,
+borrows the key in `x1` and one-word container in `x20`, and reads K and
+K:CodingKey from container metadata in `x2`. The override receives K in
+`x2/x8` and its conformance in `x3`; its original `x21` error is forwarded
+while restoring the caller's `x20`. No key bytes, box payload or refcounts
+are read, and no ARC, allocation or additional owner/cache is introduced.
+
+The native comparison checks zero, negative, minimum, maximum and mixed-bit
+Int arguments; all sixteen protected container/header/metadata/slot placements;
+scalar/vector forwarding and exact success/error channels. Eight publishers
+and readers plus two drained/unmapped lifetimes check sealed publication and
+retirement. Keyed String encoding, keyed Int decoding and RawRepresentable Int
+encoding provide regression coverage. Default JSON encoding remains unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-integer-encoding
+```
+
+Evidence is retained under `build/ios/fortnite/keyed-integer-encoding-checks`.
+
+The normal and deterministic ASan/UBSan checks passed with and without the
+C++ backend and for all three regressions (ten runs). The ARM64 fixture,
+launch probe and both import audits passed. Generated C and ARM64 review found
+no hidden temporary allocations in the dispatch/resolution paths or shared
+page setup. Nine binary/generated-C archive pairs are retained.
+
+The next launch blocker is generic keyed `encode<T: Encodable>(_:forKey:)`:
+`_$ss22KeyedEncodingContainerV6encode_6forKeyyqd___xtKSERd__lF`. Read-only
+inspection found GOT cell `0x10dc9b968`, stub `0x10c63aee4`, branch-island
+forwarder `0x107c284f4` and seven direct calls, including `0x100065c54`
+and `0x1000730f4`. Application entry remains unreached; Fortnite is still
+unplayable.
+
+`_$ss22KeyedEncodingContainerV6encode_6forKeyyqd___xtKSERd__lF` now forwards
+generic keyed encoding through box slot 232. It borrows the value/key in
+`x0/x1`, container in `x20` and container metadata in `x2`. T metadata from
+`x3` supplies `x2/x8`, K and K:CodingKey supply `x3/x5`, and T:Encodable in
+`x4` is preserved. The override returns Void or its exact owned `x21` error;
+the caller's `x20` is restored on either path. The entry does not read value,
+key, type, witness or refcount storage or add ARC, copying or another owner.
+
+The native comparison checks all sixteen protected container/header/metadata/
+slot placements, opaque type/conformance records and scalar/vector arguments.
+The box callback checksums 0/1/16/32/64-byte read-only payloads at both protected
+boundaries; empty and throwing values remain inaccessible. Eight cold
+publishers/readers and two drained/unmapped lifetimes exercise publication and
+retirement. Keyed Int encoding, generic keyed decoding and Array encoding
+provide regression coverage. The default JSON backend remains unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-generic-encoding
+```
+
+Evidence is retained under `build/ios/fortnite/keyed-generic-encoding-checks`.
+
+The normal and deterministic ASan/UBSan checks passed with and without the
+C++ backend and for all three regressions (ten runs). The ARM64 fixture,
+launch probe and both import audits passed. Generated C and ARM64 review found
+no hidden temporary allocations in the forwarding/resolution paths or shared
+page setup. Nine binary/generated-C archive pairs are retained.
+
+The next launch blocker is the keyed encoding container metadata accessor,
+`_$ss22KeyedEncodingContainerVMa`. Read-only inspection found GOT cell
+`0x10dc9b970`, stub `0x10c63aef0`, branch-island forwarder `0x107c28d28`
+and a direct call at `0x10007301c`. Application entry remains unreached;
+Fortnite is still unplayable.
+
+`_$ss22KeyedEncodingContainerVMa` now returns complete, canonical metadata
+for each borrowed K/CodingKey witness pair. Encoding and decoding containers
+have distinct nominal descriptors and specializations; they share the sealed
+arena, native-reference value witnesses and canonical CodingKey declaration.
+The encoding descriptor supplies its own accessor and guarded two-word
+instantiation factory. Its single box-reference field has size and stride 8.
+
+The installed Swift comparison covers metadata requests, the generic
+declaration graph, exact copy/take/destroy ownership and guarded enum bytes.
+The compatibility fixture also checks read-only metadata, executable accessor
+permissions, factories at both protected page boundaries, encoding/decoding
+identity separation, eight cold publishers, unlocked destructor reentry and
+two drained/unmapped lifetimes. Decoding metadata, its nominal descriptor and
+generic keyed encoding provide regression coverage.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-encoding-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/keyed-encoding-metadata-checks`.
+
+Normal and deterministic ASan/UBSan checks passed with and without the C++
+backend and for all three regressions (ten runs). The ARM64 fixture, launch
+probe and both import audits passed. Nine binary/generated-C archive pairs
+are retained. Generated C and ARM64 review cover specialization ownership,
+sealed publication and drained retirement without hidden temporary allocations.
+
+The next launch stops at `_$ss22KeyedEncodingContainerVMn`, the nominal
+descriptor data import. Read-only inspection found GOT cell `0x10dc9b978`
+and four indirect context symbolic references in `__swift5_typeref`.
+Application entry remains unreached; Fortnite is still unplayable.
+
+`_$ss22KeyedEncodingContainerVMn` now exports the canonical read-only nominal
+descriptor from the existing keyed-container metadata arena. It identifies
+the Swift struct, its K parameter and CodingKey constraint, the two generic
+arguments and its accessor/instantiation pattern. Encoding and decoding keep
+distinct nominal identities while sharing the same CodingKey declaration and
+canonical CustomStringConvertible parent. Looking up the descriptor does not
+instantiate a specialization or add another arena/cache owner.
+
+The native comparison checks the declaration graph and complete responses
+through both the direct and descriptor accessors. The compatibility fixture
+also checks read-only descriptor/metadata and executable accessor permissions,
+factory arguments at both protected page boundaries, generic-ABI rejection,
+eight cold publishers and two drained/unmapped lifetimes. Encoding metadata
+and the decoding metadata/descriptor fixtures provide regression coverage.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-encoding-nominal
+```
+
+Evidence is retained under `build/ios/fortnite/keyed-encoding-nominal-checks`.
+
+Normal and deterministic ASan/UBSan checks passed with and without the C++
+backend and for all three regressions (ten runs). The ARM64 fixture, launch
+probe and both import audits passed. Nine binary/generated-C archive pairs
+are retained. Generated C and ARM64 review cover canonical publication,
+existing owner/cache retirement and symbol lookup without temporary allocations.
+
+The next launch stops at Swift's `_minimumMergeRunLength` sorting helper,
+`_$ss22_minimumMergeRunLengthyS2iF`. Read-only inspection found GOT cell
+`0x10dc9b980`, stub `0x10c63aefc`, branch-island forwarder `0x107c28a44`
+and a direct call at `0x10006c458`. Application entry remains unreached;
+Fortnite is still unplayable.
+
+`_$ss22_minimumMergeRunLengthyS2iF` now computes Swift's minimum merge-run
+length as a signed scalar function. Counts below 64 pass through unchanged,
+including negative values. Larger counts retain the highest six bits and
+round up if any discarded bits were set, without overflowing at Int.max.
+The function has no runtime state, arena, cache, ARC or pointer accesses.
+
+The native comparison checks every count from -1,024 through 65,535, signed
+extrema, rounding boundaries for every positive exponent and retained prefix,
+and 32,768 concurrent full-width patterns. A guarded ARM64 adapter checks the
+scalar result and preserved x20/x21/x22 with inaccessible unused arguments
+and indirect-result storage. Compatibility checks include concurrent symbol
+resolution, a stable entry across two empty runtime lifetimes, and regression
+coverage for Int, Array storage/buffer allocation and Array encoding.
+
+```sh
+v run tests/ios/native-checks.v build-minimum-merge-run
+```
+
+Evidence is retained under `build/ios/fortnite/minimum-merge-run-checks`.
+
+Normal and deterministic ASan/UBSan checks passed with and without the C++
+backend and for all three regressions (ten runs). The ARM64 fixture, launch
+probe and both import audits passed. Nine binary/generated-C archive pairs
+are retained. Generated C and ARM64 review confirm that the scalar helper
+adds no temporary allocations, ARC, runtime state or owner/cache lifetime.
+
+The next launch stops at generic DefaultStringInterpolation.appendInterpolation,
+`_$ss26DefaultStringInterpolationV06appendC0yyxlF`. Read-only inspection found
+GOT cell `0x10dc9b998`, stub `0x10c63af14`, branch-island forwarder
+`0x107c29128` and direct calls at `0x10215070c` and `0x102150910`.
+Application entry remains unreached; Fortnite is still unplayable.
+
+`_$ss26DefaultStringInterpolationV06appendC0yyxlF` now implements generic
+`DefaultStringInterpolation.appendInterpolation` for the existing bounded
+printing profile. It borrows the value in x0 and its type in x1, and appends
+through the inout interpolation in x20. Native inspection confirms delegation
+to `_print_unlocked`; the compatibility path uses that same formatter and
+releases its temporary String after writing. It preserves the source's
+ownership instead of using the consuming `String.init(describing:)` path.
+
+Supported values are String, Int, Bool, Void, StaticString, `_MergeError` and
+validated zero-payload, single-case image enums, including the required
+`TimePeriod.daily` shape. Arbitrary reflection and custom printing
+conformances remain unsupported and are rejected. The new entry shares the
+sealed interpolation arena and its existing retirement; it adds no owner or
+cache.
+
+The native comparison checks Unicode, embedded NULs, signed extrema, both
+protected page boundaries, preserved x20/x21/x22, exact source reference counts
+and retained destination aliases during copy-on-write growth. Compatibility
+checks also cover invalid metadata and values, eight cold publishers,
+independent workers and two drained/unmapped lifetimes. Literal interpolation,
+`_print_unlocked` and `String.init(describing:)` provide regression coverage.
+
+```sh
+v run tests/ios/native-checks.v build-generic-interpolation
+```
+
+Evidence is retained under `build/ios/fortnite/generic-interpolation-checks`.
+
+Normal and deterministic ASan/UBSan checks passed with and without the C++
+backend and for all three regressions (ten runs). The ARM64 fixture, launch
+probe and both import audits passed. Nine binary/generated-C archive pairs
+are retained. Generated C and ARM64 review confirm the borrowed formatting
+path, deferred temporary release and shared arena lifetime without hidden
+temporary allocations or a new owner/cache.
+
+The next launch stops at Swift's `_stringCompareWithSmolCheck` helper,
+`_$ss27_stringCompareWithSmolCheck__9expectingSbs11_StringGutsV_ADs01_G16ComparisonResultOtF`.
+Read-only inspection found GOT cell `0x10dc9b9c8`, stub `0x10c63af44`,
+branch-island forwarder `0x107c2853c` and 23 direct calls, including
+`0x10003d8fc`. Application entry remains unreached; Fortnite is still
+unplayable.
+
+`_$ss27_stringCompareWithSmolCheck__9expectingSbs11_StringGutsV_ADs01_G16ComparisonResultOtF`
+now provides checked canonical String equality and ASCII less-than comparison.
+The two borrowed String values arrive in x0/x1 and x2/x3; the low byte of x4
+selects equality (0) or less-than (1), and x0 returns Bool. Read-only inspection
+verified 17 equality calls and six less-than calls in Fortnite's 23 direct
+call sites. The entry needs no new thunk, arena, owner or cache.
+
+Equality reuses the existing checked String reader and Unicode 17 NFC helper,
+including deferred normalization-buffer frees. Inline, immortal literal,
+registered native tail and registered foreign NSString storage remain borrowed.
+ASCII ordering compares length-delimited bytes, including embedded NULs, with
+a prefix-length tie-break. Invalid tags, malformed/unsupported storage and
+calls outside the runtime lifetime are rejected.
+
+Unicode less-than remains explicitly unsupported. The installed native helper
+and public String `<` both report false in both directions for `E\u0304\u0300`
+versus `\u1E14\u0304`, while replacing the first value with its canonically equal
+`\u1E14` changes the result. The retained native measurements document this
+mixed-normalization discrepancy. Complete NFC scalar-array ordering is not
+used as a substitute. A Unicode value reaching one of the six sorting calls
+will still stop execution.
+
+Native and compatibility fixtures check all 20,034 normalization records,
+canonical equality and adjacent canonical distinctions, ASCII ordering and
+case sensitivity, Unicode/NULs, 15/16-byte storage boundaries, exact native and
+foreign reference counts, protected nonterminated spans, ignored x8 and
+preserved x20/x21/x22. Compatibility checks also cover invalid/retired inputs,
+eight cold publishers and workers, and two drained runtime lifetimes.
+
+```sh
+v run tests/ios/native-checks.v build-string-compare
+```
+
+Evidence is retained under `build/ios/fortnite/string-compare-checks`.
+
+Normal and deterministic ASan/UBSan checks passed with and without the C++
+backend and for String Hashable/equality, String switch tables and String
+hashing (ten runs). The ARM64 fixture, launch probe and both import audits
+passed. Nine binary/generated-C archive pairs are retained. Generated C and
+ARM64 review cover borrowed storage, deferred NFC frees and allocation-free
+ASCII comparison; the new entry adds no owner or cache.
+
+The next launch stops at Swift's `_copySequenceToContiguousArray`,
+`_$ss30_copySequenceToContiguousArrayys0dE0Vy7ElementQzGxSTRzlF`.
+Read-only inspection found GOT cell `0x10dc9b9d0`, stub `0x10c63af50`,
+forwarders at `0x107c28d38` and `0x100073774`, and a direct call at
+`0x100072f74`. Application entry remains unreached; Fortnite is still
+unplayable.
+
+`_$ss30_copySequenceToContiguousArrayys0dE0Vy7ElementQzGxSTRzlF` now builds
+owned contiguous storage from a borrowed Sequence. The indirect source, Self
+metadata and Sequence table arrive in x0/x1/x2; the result's owned storage word
+returns in x0. The source is copied before consuming `makeIterator`, preserving
+the caller's value and any retained aliases. Each `next` payload moves into the
+result, and the iterator is destroyed on completion or failure.
+
+The implementation shares the existing direct-associated-witness Sequence
+profile, typed Array storage, geometric growth and sealed callback adapter.
+Each result buffer is bounded to 1 MiB including capacity. Invalid estimates,
+incomplete/tagged metadata, unsupported storage layouts and retired calls are
+rejected. Partial results and a pending owned payload are released on failure.
+No registry lock crosses a value witness or Sequence callback. General tagged
+associated metadata and storage-class reflection remain unsupported; no new
+arena or cache is added.
+
+Native comparisons cover Int, String and Objective-C element ownership,
+retained source aliases, protected source boundaries, ignored x8 and preserved
+x20/x21/x22. Compatibility checks also exercise zero estimates and repeated
+growth, cleanup after a 65,536-element partial result and one pending payload,
+empty/padded/32-byte-aligned elements, a count callback that reenters metadata
+lookup on another thread, eight cold publishers and workers, and two drained
+runtime lifetimes with the shared adapter unmapped at teardown.
+
+```sh
+v run tests/ios/native-checks.v build-sequence-array
+```
+
+Evidence is retained under `build/ios/fortnite/sequence-array-checks`.
+
+Normal and deterministic ASan/UBSan checks passed with and without the C++
+backend and for Array Sequence, generic Sequence helpers and consuming
+`_copyContents` regressions (ten runs). The ARM64 fixture, launch probe and
+both import audits passed. Nine binary/generated-C archive pairs are retained.
+Generated C and ARM64 review confirm stack scratch, source borrowing,
+iterator/payload/result cleanup and bounded growth without hidden temporary
+allocations or a new cache/arena.
+
+The next missing import is Swift's dictionary Hashable-violation diagnostic,
+`_$ss53KEY_TYPE_OF_DICTIONARY_VIOLATES_HASHABLE_REQUIREMENTSys5NeverOypXpF`.
+Read-only inspection found GOT cell `0x10dc9b9d8`, stub `0x10c63af5c`,
+forwarder `0x107c28738` and five direct calls, including `0x10003da44` and
+`0x1000717c8`. The loader stops at the unresolved binding; the diagnostic has
+not executed. Application entry remains unreached; Fortnite is still unplayable.
+
+`_$ss53KEY_TYPE_OF_DICTIONARY_VIOLATES_HASHABLE_REQUIREMENTSys5NeverOypXpF`
+now reports duplicate dictionary keys and traps. Native inspection confirms
+key-type metadata in x0; all five Fortnite callers pass String metadata.
+The bounded naming profile recognizes already-published canonical String,
+Int and Bool metadata. Other metadata produces an explicit unsupported-type
+fatal diagnostic without dereferencing the pointer. General type reflection
+remains unsupported.
+
+The entry shares the existing sealed assertion code page, calls an
+allocation-free V reporter and executes `BRK #1`. It traps again if a signal
+handler returns, and a failed stderr write cannot turn `Never` into a return.
+No new arena, owner or cache is added; runtime teardown unmaps the shared page.
+
+Native comparisons verify the exact three diagnostics and actual SIGTRAP,
+including closed stderr and a returning control. Compatibility checks also
+cover nil/interior/protected metadata, exact library/symbol routing, eight
+cold publishers and two drained lifetimes.
+
+```sh
+v run tests/ios/native-checks.v build-dictionary-hashable
+```
+
+Evidence is retained under `build/ios/fortnite/dictionary-hashable-checks`.
+Normal and deterministic ASan/UBSan runs passed with and without the C++
+backend and for assertion, String Hashable and generic hashing regressions
+(ten runs). The ARM64 fixture, launch probe and both import audits passed.
+Nine binary/generated-C archive pairs and five C/ARM64 reviews are retained.
+
+The next missing import is Error's `_getEmbeddedNSError`,
+`_$ss5ErrorPsE19_getEmbeddedNSErroryXlSgyF`. Read-only inspection found
+GOT cell `0x10dc9b9e8`, stub `0x10c63af68`, branch-island forwarder
+`0x107c28d14` and tail forwarders `0x100072b50` and `0x1000738c8`.
+The loader still stops before application entry; the dictionary diagnostic
+has not executed in Fortnite. Fortnite remains unplayable.
+
+`_$ss5ErrorPsE19_getEmbeddedNSErroryXlSgyF` now implements Error's default
+embedded-NSError method. It returns `Optional<AnyObject>.none` in x0, matching
+the installed native entry's `MOV x0,#0; RET`. Self, metadata, witness tables
+and x8 stay opaque. The default performs no allocation, ownership operation
+or witness dispatch and adds no arena or cache. The existing concrete CFError
+witness separately returns a retained NSError; native Swift-box bridging
+remains outside the implemented profile.
+
+Native and compatibility fixtures compare 125 combinations of nil, boundary,
+protected and opaque Self/metadata/table arguments, protected x8, preserved
+x20/x21/x22 and a nonzero adapter control. They also verify unchanged borrowed
+CFError ownership and the concrete witness's owned result. Compatibility checks
+cover exact library/symbol routing, eight cold resolvers and workers, and two
+drained runtimes, including state-independent calls after teardown.
+
+```sh
+v run tests/ios/native-checks.v build-error-embedded
+```
+
+Evidence is retained under `build/ios/fortnite/error-embedded-checks`.
+Normal and deterministic ASan/UBSan runs passed with and without the C++
+backend and for Error extraction, NSError bridging and _MergeError conformance
+regressions (ten runs). The ARM64 fixture, launch probe and both import audits
+passed. Nine binary/generated-C archive pairs and five C/ARM64 reviews are retained.
+
+The next missing import is Error's default `_code` getter,
+`_$ss5ErrorPsE5_codeSivg`. Read-only inspection found GOT cell
+`0x10dc9b9f0`, stub `0x10c63af74`, branch-island forwarder `0x107c28d0c`
+and tail forwarders `0x100072b48` and `0x1000738c0`. Application entry
+remains unreached; Fortnite is still unplayable.
+
+`_$ss5ErrorPsE5_codeSivg` now implements Error's default code getter.
+For enum metadata kind `0x201`, it calls the value-witness table's
+`getEnumTag` entry at byte 88 with borrowed Self and metadata. Its UInt32
+result zero-extends into Swift.Int, including `0xffffffff`. Other metadata
+kinds, including Optional, return one without reading Self or value witnesses.
+The Error protocol table and x8 are unused. The concrete CFError code witness
+continues to return its stored signed code, independently of this default.
+
+Metadata and enum witness tables are borrowed readable ABI records; the tag
+witness defines the payload layout. The implementation checks alignment,
+overflow and callback completeness, and rejects inactive runtimes before
+reading inputs. No registry lock crosses the callback. Its ARM64 adapter
+shares the existing sealed Error arena and teardown, adding no owner or cache.
+
+Native comparisons cover exact readable metadata/VWT/value boundaries, tags
+through UInt32.max, zero-sized _MergeError, protected unused arguments,
+x20/x21/x22 preservation and CFError ownership. Compatibility checks add a
+tag callback that resolves the getter from another thread, eight cold
+publishers and workers, invalid/retired inputs and two drained lifetimes.
+
+```sh
+v run tests/ios/native-checks.v build-error-code
+```
+
+Evidence is retained under `build/ios/fortnite/error-code-checks`.
+Normal and deterministic ASan/UBSan checks passed with and without the C++
+backend and for Error extraction, _MergeError conformance and CocoaError code
+regressions (ten runs). The ARM64 fixture, launch probe and both import audits
+passed. Nine binary/generated-C archive pairs and five C/ARM64 reviews are retained.
+
+The next missing import is Error's default `_domain` getter,
+`_$ss5ErrorPsE7_domainSSvg`. Read-only inspection found GOT cell
+`0x10dc9b9f8`, stub `0x10c63af80`, branch-island forwarder `0x107c28d08`
+and tail forwarders `0x100072b44` and `0x1000738bc`. The loader still stops
+before application entry; Fortnite remains unplayable.
+
+`_$ss5ErrorPsE7_domainSSvg` now implements Error's default domain getter for
+file-backed, non-generic Swift enum and struct metadata with named nominal
+parents and a module context, plus the runtime's canonical `_MergeError`.
+It returns the qualified type name, including nested and Unicode names.
+Native Swift obtains the dynamic type before naming it; this value-type
+profile never reads Self, the Error table or x8. Class values, generic,
+private/anonymous, extension and imported C contexts are explicitly unsupported.
+
+Every metadata, descriptor and terminated name read requires a readable,
+file-backed image range. Names are bounded to 1,023 bytes each, 32 contexts
+and 8,192 result bytes; cycles, malformed relatives, invalid UTF-8 and inactive
+runtimes fail before returning a result. Stack scratch holds the borrowed
+parts. The returned String copies their bytes into its own small representation
+or the existing String owner registry, so it survives loss of access to the
+metadata. The ARM64 adapter shares the sealed Error arena and its teardown.
+
+Read-only conformance inspection identifies the two Fortnite witness contexts
+as `FirebaseCoreInternal.StorageError` (descriptor flags `0x52`) and
+`FirebaseCoreInternal.RingBuffer.Error` (generic descriptors `0xd1`/`0xd2`).
+The first fits this profile; naming the second with its substituted generic
+arguments remains unsupported. Resolving the getter does not establish that
+both error paths can execute.
+
+```sh
+v run tests/ios/native-checks.v build-error-domain
+```
+
+Evidence is retained under `build/ios/fortnite/error-domain-checks`.
+Native comparisons and normal/deterministic ASan/UBSan checks passed with and
+without the C++ backend, together with Error code/extraction and _MergeError
+conformance regressions (ten runs). The ARM64 fixture, launch probe and both
+import audits passed. Nine binary/generated-C pairs and five C/ARM64 reviews
+retain the bounded reads, owned result path and shared arena lifetime evidence.
+
+The next missing import is Error's default `_userInfo` getter,
+`_$ss5ErrorPsE9_userInfoyXlSgvg`: GOT cell `0x10dc9ba00`, stub `0x10c63af8c`,
+branch-island forwarder `0x107c28d10`, and tail forwarders `0x100072b4c`
+and `0x1000738c4`. Application entry remains unreached; Fortnite is unplayable.
+
+`_$ss5ErrorPsE9_userInfoyXlSgvg` now implements the default getter for the
+runtime's concrete CFError and `_MergeError` conformances. Native Swift forwards
+to Foundation's generic default-userInfo helper; for these types the result is
+an owned empty NSDictionary. It differs from CFError's concrete userInfo
+witness, which returns the error's stored dictionary. Both results remain
+valid after the Error is destroyed and require their own release.
+
+The implementation checks the canonical metadata/table pair before reading
+Self. CFError requires a borrowed readable reference word and a live registered
+owner. Zero-sized `_MergeError` reads no Self bytes. Unknown metadata, witness
+tables, owners and retired runtimes fail explicitly. General value errors,
+LocalizedError, CustomNSError, RecoverableError and Swift error boxes still
+need protocol discovery and property dispatch; the empty fallback is not used
+for those unsupported inputs. The ARM64 adapter reuses the sealed Error arena.
+
+```sh
+v run tests/ios/native-checks.v build-error-user-info
+```
+
+Evidence is retained under `build/ios/fortnite/error-user-info-checks`.
+Native comparisons and normal/deterministic ASan/UBSan checks passed with and
+without the C++ backend, with Error domain/extraction and _MergeError
+conformance regressions (ten runs). Checks cover exact read-only input bounds,
+preserved registers, owned dictionaries after Error destruction, concurrent
+resolution/allocation, invalid inputs and two drained lifetimes. The ARM64
+fixture, launch probe and both import audits passed; nine binary/generated-C
+pairs and five C/ARM64 reviews are retained.
+
+The next missing import is Error's self-conformance witness data,
+`_$ss5ErrorWS`, at GOT cell `0x10dc9ba08`. It has no call stub; four GOT
+consumers include async task operations. No application code has executed,
+and Fortnite remains unplayable.
+
+`_$ss5ErrorWS` now exports Error's self-conformance witness table as read-only
+data. Its descriptor refers to the Error protocol context in both relative
+type/protocol fields, then to the concrete table pattern. The four entries
+open the one-word Error existential through the existing extraction path and
+invoke the contained error's domain, code, userInfo and embedded-NSError
+witnesses. They preserve the caller's Swift context and forward owned results.
+
+This reuses the existing CFError extraction profile. Swift error boxes and
+other owners remain unsupported; this table does not add general error-box
+allocation or conformance discovery. Opening uses stack scratch and releases
+the registry lock before calling a contained witness. Incoming metadata,
+self-conformance table and x8 are unused. The descriptor, table and four ARM64
+adapters share the existing sealed Error arena and its teardown.
+
+```sh
+v run tests/ios/native-checks.v build-error-self
+```
+
+Evidence is retained under `build/ios/fortnite/error-self-checks`. Native Swift
+comparisons and ten normal/deterministic ASan/UBSan runs passed, including
+both C++ configurations and Error extraction, default userInfo and _MergeError
+conformance regressions. Checks cover all four witnesses, native descriptor
+lookup, exact read-only input bounds, protected unused arguments, preserved
+registers, signed code extrema, Unicode/NUL domains and owned results surviving
+Error destruction. Eight concurrent publishers/workers and two fully drained,
+unmapped lifetimes passed. The ARM64 fixture, launch probe and both import
+audits passed; nine binary/generated-C pairs and five C/ARM64 reviews are
+retained.
+
+The next missing import is Never's nominal type descriptor, `_$ss5NeverOMn`,
+at GOT cell `0x10dc9ba10`. Its indirect context symbolic reference is at
+`0x10dc7fe28` in `__swift5_typeref`. Application entry remains unreached;
+Fortnite is still unplayable.
+
+`_$ss5NeverOMn` now exports Never's nominal descriptor through Swift core.
+It shares the existing SwiftUI Never descriptor, complete accessor and
+zero-sized enum metadata, preserving the type identity used by Body witnesses.
+The accessor returns Complete in x0/x1; its eight value witnesses preserve
+zero-sized copies/destruction and native single-payload tag widths, including
+UInt32 population wrap. Direct and bound indirect symbolic references use the
+existing nongeneric metadata lookup.
+
+The descriptor remains nonreflectable. Only this exact Swift core import is
+added; standalone metadata/accessor imports and graph construction remain
+unsupported. The existing sealed opacity arena owns these records and stays
+available during draining callbacks before it is unmapped. No new arena,
+metadata owner or cache is introduced.
+
+```sh
+v run tests/ios/native-checks.v build-never-nominal
+```
+
+Evidence is retained under `build/ios/fortnite/never-nominal-checks`. Native
+comparisons and ten normal/deterministic ASan/UBSan runs passed, including
+both C++ configurations, opacity and Never/View witnesses, and mangled metadata
+state lookup. Checks cover complete accessor responses, eight zero-sized
+witnesses, protected tag spans and UInt32 wrap, bounded symbolic references,
+unused contexts/arguments, preserved registers and empty typed Array capacity.
+Eight concurrent publishers/readers, both resolution orders and two drained,
+unmapped lifetimes with callback access passed. The ARM64 fixture, launch probe
+and both import audits passed; nine binary/generated-C pairs and five C/ARM64
+reviews are retained.
+
+The next missing import is Swift's `print(_:separator:terminator:)`,
+`_$ss5print_9separator10terminatoryypd_S2StF`: GOT cell `0x10dc9ba18`, stub
+`0x10c63af98` and branch-island forwarder `0x107c29130`. Callers are at
+`0x10003ec84`, `0x1021507bc` and `0x1021509c0`. Application entry remains
+unreached; Fortnite is still unplayable.
+
+`_$ss5print_9separator10terminatoryypd_S2StF` now implements public console
+printing for the existing bounded value profile: String, Int, Bool,
+StaticString, Void, _MergeError and reflected zero-sized single-case image
+enums without custom printing conformances. It borrows Array<Any> and both
+String arguments, preserves Unicode and embedded NULs, inserts separators
+between values and always appends the terminator. Zero/one-item calls never
+open the unused separator.
+
+Inputs require registered typed Array<Any> storage, the canonical empty Array,
+or a registered heap allocation with file-backed native storage metadata
+referring to the canonical _ContiguousArrayStorage declaration and Any type.
+Generic storage-class instantiation remains separate. The renderer validates
+up to 512 items and 1 MiB of output, releases all temporary Strings on failure,
+and finishes one owned message before locking stdout. The registry lock never
+crosses stdio. Complete messages serialize, and write errors have no result,
+matching native print. General boxed values, other printing conformances,
+unregistered/native static storage and debug/to-stream overloads remain
+unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-print-console
+```
+
+Evidence is retained under `build/ios/fortnite/print-console-checks`. Native
+stdout comparisons and ten normal/deterministic ASan/UBSan runs passed with
+both C++ configurations, plus _print_unlocked, generic interpolation and Any
+ownership regressions. Checks cover mixed values, signed extrema, Unicode/NUL
+separators and terminators, protected literal bounds, preserved x20/x21/x22
+and unused x8, unchanged borrowed owners and reference counts, exact limits,
+late-failure cleanup and failed stdout. Eight concurrent publishers/writers
+and two drained runtime lifetimes passed. Native inspection confirmed the
+storage header and stdio locking. The ARM64 fixture, launch probe and both
+import audits passed; nine binary/generated-C pairs and five C/ARM64 reviews
+are retained.
+
+The next missing import is Result's generic enum descriptor, `_$ss6ResultOMn`,
+at GOT cell `0x10dc9ba38`. Its indirect context symbolic reference is at
+`0x10dc7f940` in `__swift5_typeref`. Application entry remains unreached;
+Fortnite is still unplayable.
+
+`_$ss6ResultOMn` now exports Result's nominal identity and copyable generic
+signature: Success and Failure, with Failure constrained to the canonical
+Swift Error protocol. The descriptor records two payload cases, no empty
+cases and the payload-size metadata offset at word five. It shares Error's
+sealed arena and canonical Swift module; the added records need no separate
+allocation or retirement path. Cached identity remains readable by draining
+callbacks, and cold publication is rejected once retirement starts.
+
+The generic bit remains set. Direct/indirect symbolic lookup rejects this
+generic descriptor before invoking it as a nongeneric accessor. An explicit
+access attempt diagnoses unsupported Result specialization without reading
+its generic arguments. Complete Result metadata, value witnesses, reflection,
+and newer invertible-protocol trailers remain unsupported. Native comparisons
+check the stable copyable signature separately from those newer trailers;
+their format is described in Swift's [ABI declarations](https://github.com/swiftlang/swift/blob/main/include/swift/ABI/MetadataValues.h).
+
+```sh
+v run tests/ios/native-checks.v build-result-nominal
+```
+
+Evidence is retained under `build/ios/fortnite/result-nominal-checks`. Native
+signature comparisons and ten normal/deterministic ASan/UBSan runs passed
+with both C++ configurations, including Error ownership, Optional metadata
+and mangled-state regressions. Checks cover eight cold readers, both Error
+publication orders, read-only descriptor/executable adapter permissions,
+protected direct/indirect symbolic spans and unused generic arguments,
+explicit specialization diagnostics and two drained/unmapped lifetimes
+with callback access. The ARM64 fixture, launch probe and both import audits
+passed; nine binary/generated-C pairs and five C/ARM64 reviews are retained.
+
+The next missing import is UInt64's descriptor, `_$ss6UInt64VMn`, at GOT cell
+`0x10dc9ba40`. Its indirect context symbolic reference is at `0x10dc7fed8`
+in `__swift5_typeref`. Application entry remains unreached; Fortnite is still
+unplayable.
+
+UInt64 now exports canonical metadata (`_$ss6UInt64VN`), its nominal descriptor
+(`_$ss6UInt64VMn`) and a complete metadata accessor (`_$ss6UInt64VMa`). UInt64
+keeps its own metadata and descriptor identity while sharing Int/Builtin.Int64's
+eight POD value witnesses, as native Swift does. Size and stride are eight bytes,
+alignment is eight, no extra inhabitants are available, and the one stored
+word has field offset zero. Copies preserve every unsigned bit, including the
+high bit and UInt64.max; single-payload enum operations use an external tag.
+
+The records share the existing sealed integer arena and canonical Swift module,
+with no new allocation or retirement path. Cached identity remains available
+to draining callbacks; cold publication is rejected after retirement starts.
+Direct and indirect symbolic references resolve to the same metadata, which
+the existing typed Array, Optional and Any paths can consume. Reflection,
+unsigned protocol conformances, arithmetic and formatting exports remain
+separate; signed integer formatting is not used for UInt64.
+
+```sh
+v run tests/ios/native-checks.v build-uint64-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/uint64-metadata-checks`. Native
+layout/value comparisons and ten normal/deterministic ASan/UBSan runs passed
+with both C++ configurations, including Int/Builtin.Int64, byte metadata and
+Optional regressions. Checks cover exact eight-byte copies/aliases, nine-byte
+single-payload enums at UInt32 boundaries, protected absent values, read-only
+guarded words, preserved x20/x21/x22 and protected unused x8. Direct/indirect
+symbolic references use protected contexts and arguments; Array/Optional/Any
+retain UInt64's identity and full bit patterns. Eight cold readers, both integer
+publication orders, sealed pages and two drained/unmapped callback lifetimes
+passed. The ARM64 fixture, launch probe and both import audits passed;
+nine binary/generated-C pairs and five C/ARM64 reviews are retained.
+
+The next missing import is Decoder's `container(keyedBy:)` dispatch entry,
+`_$ss7DecoderP9container7keyedBys22KeyedDecodingContainerVyqd__Gqd__m_tKs9CodingKeyRd__lFTj`,
+at GOT cell `0x10dc9ba48` and import stub `0x10c63afc8`. V/Mach-O/LLVM inspection
+found five actual call sites and a branch-island forwarder without executing
+application code. Application entry remains unreached; Fortnite is still
+unplayable.
+
+The Decoder dispatch entry now calls the supplied Decoder witness at byte 24
+of the witness table in `x4`. It forwards `x0` through `x8`, vector arguments,
+borrowed Self in `x20` and the incoming/returned error in `x21`. The witness
+initializes the indirect KeyedDecodingContainer result or throws its original
+error. The adapter does not inspect values, metadata, descriptors or results,
+and performs no ARC or error ownership work. It uses eight bytes in the
+existing sealed dispatch page, with no additional allocation or retirement
+path. Publication is rejected once runtime retirement starts.
+
+This implements protocol dispatch through a supplied conformance. A JSON
+decoder backend and unsupported Decoder witnesses remain separate work.
+
+```sh
+v run tests/ios/native-checks.v build-decoder-keyed-dispatch
+```
+
+Evidence is retained under `build/ios/fortnite/decoder-keyed-dispatch-checks`.
+Native slot and code-authentication measurements and eight normal/deterministic
+ASan/UBSan runs passed with both C++ configurations, including generic keyed
+decoding/encoding regressions. Two supplied witnesses are checked with
+read-only guarded table slots, protected values/types and exact eight-byte
+result spans at both page boundaries. Throwing callbacks leave the protected
+absent result untouched. Checks compare scalar/vector/indirect arguments,
+full-width returned bits, incoming/returned errors and preserved context.
+Eight publishers/callers, both publication orders, sealed pages and two
+drained/unmapped lifetimes passed. The ARM64 fixture, launch probe and both
+import audits passed; eight binary/generated-C pairs and five C/ARM64 reviews
+are retained.
+
+The next missing import is Encoder's `container(keyedBy:)` dispatch entry,
+`_$ss7EncoderP9container7keyedBys22KeyedEncodingContainerVyqd__Gqd__m_ts9CodingKeyRd__lFTj`,
+at GOT cell `0x10dc9ba50` and import stub `0x10c63afd4`. V/Mach-O/LLVM inspection
+found five actual call sites and a branch-island forwarder without executing
+application code. Application entry remains unreached; Fortnite is still
+unplayable.
+
+The Encoder dispatch entry now forwards to the supplied Encoder witness at
+byte 24 of `x4`, passing method/generic arguments in `x0` through `x4`, the
+indirect KeyedEncodingContainer result in `x8` and borrowed Self in `x20`.
+The nonthrowing witness initializes the result and preserves the caller's
+`x21` context. Native uses `x5`/`x6` as scratch rather than method arguments.
+
+Encoder shares Decoder's existing unsigned ARM64 adapter and sealed entry
+address. Both exports use the same generated code and allocation/retirement
+path. The adapter performs no ARC or result ownership work; publication is
+rejected once retirement starts. JSON encoding and unsupported Encoder
+witnesses remain separate work.
+
+```sh
+v run tests/ios/native-checks.v build-encoder-keyed-dispatch
+```
+
+Evidence is retained under `build/ios/fortnite/encoder-keyed-dispatch-checks`.
+Native slot/code-authentication measurements and eight normal/deterministic
+ASan/UBSan runs passed with both C++ configurations, including Decoder dispatch
+and generic keyed encoding regressions. Checks cover two supplied witnesses,
+read-only guarded slots, protected Self/types, exact eight-byte initialized
+results at both page boundaries, full-width bits, forwarded arguments and
+preserved nonthrowing `x21`/`x22`. Eight publishers/callers, both Encoder-first
+and Decoder-first publication, the identical sealed entry and two drained
+and unmapped lifetimes passed. The ARM64 fixture, launch probe and both import
+audits passed; eight binary/generated-C pairs and five C/ARM64 reviews are
+retained.
+
+The next missing import is CodingKey's default `description` getter,
+`_$ss9CodingKeyPsE11descriptionSSvg`, at GOT cell `0x10dc9ba58` and import stub
+`0x10c63afe0`. V/Mach-O/LLVM inspection found five tail-call wrappers and a
+branch-island forwarder without executing application code. Application entry
+remains unreached; Fortnite is still unplayable.
+
+CodingKey's default `description` now calls the supplied `intValue` getter at
+witness byte 40, then `stringValue` at byte 24, with borrowed Self in `x20`
+and Self metadata/conformance in `x0`/`x1`. It returns an owned String of the
+native form `CodingKeys(stringValue: "key", intValue: nil)`. String bytes,
+including quotes, backslashes, Unicode and embedded NULs, are copied verbatim;
+optional integers use signed decimal text. Getter results are released on
+success and checked failures, and no registry lock spans a witness callback.
+The adapter shares the existing sealed dispatch page and retirement path.
+
+Type names support canonical Int/Bool/_MergeError and readable, file-backed
+nongeneric struct/enum metadata. Nested names are unqualified; class, generic
+and foreign metadata names remain unsupported. Static inspection of Fortnite's
+five wrappers found four nongeneric `CodingKeys` enums and one generic enum.
+That generic consumer still requires metadata/type-name support. The complete
+description is bounded to one MiB, including its name and punctuation.
+
+```sh
+v run tests/ios/native-checks.v build-coding-key-description
+```
+
+Evidence is retained under `build/ios/fortnite/coding-key-description-checks`.
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including Encoder dispatch and integer-description regressions. Native and
+compatibility checks cover getter order, exact text and signed limits,
+read-only guarded Self/table spans, owned results, cleanup after invalid UTF-8
+or excessive output, reentrant getters, eight publishers/callers and two
+drained/unmapped lifetimes. The ARM64 fixture, launch probe and both import
+audits passed; eight binary/generated-C pairs and five C/ARM64 reviews are
+retained. The first guest attempt exposed a test assumption about immediate
+allocator address reuse; the corrected fixture passed without an implementation
+change, and the failed serial log is retained.
+
+The next missing import is CodingKey's default `debugDescription` getter,
+`_$ss9CodingKeyPsE16debugDescriptionSSvg`, at GOT cell `0x10dc9ba60` and stub
+`0x10c63afec`. Static V/Mach-O/LLVM inspection found five tail-call wrappers
+and a branch-island forwarder. Application entry remains unreached; Fortnite
+is still unplayable.
+
+CodingKey's default `debugDescription` now forwards to the supplied inherited
+CustomStringConvertible table at byte 16 of the CodingKey witness, then its
+`description` getter at byte 8. It preserves Self metadata in `x0`, borrowed
+Self in `x20`, the nonthrowing `x21` context and the owned String result in
+`x0`/`x1`. The inherited getter supplies all formatting; a custom description
+is returned unchanged. The three-instruction adapter shares the existing
+sealed dispatch page and retirement path and performs no ARC work.
+
+This dispatch does not inspect type metadata or key properties. The bounded
+type-name support in CodingKey's default `description` still applies when
+that implementation is the inherited getter; generic CodingKeys metadata
+remains separate work.
+
+```sh
+v run tests/ios/native-checks.v build-coding-key-debug-description
+```
+
+Evidence is retained under
+`build/ios/fortnite/coding-key-debug-description-checks`. Native slot and code
+authentication measurements and eight normal/deterministic ASan/UBSan runs
+passed with both C++ configurations, including CodingKey and integer-description
+regressions. Checks cover two supplied getters, exact full-width results,
+protected Self/metadata and read-only eight-byte table slots at both page
+boundaries. Native and compatibility checks preserve `x20`/`x21`/`x22`, forward
+owned Int descriptions through the inherited table and release results after
+use. Eight publishers/callers, both publication orders, sealed pages and two
+drained/unmapped lifetimes passed. The ARM64 fixture, launch probe and both
+import audits passed; eight binary/generated-C pairs and five C/ARM64 reviews
+are retained.
+
+The next missing import is Optional's conditional Encodable conformance,
+`_$sxSgSEsSERzlMc`, at GOT cell `0x10dc9ba68`. Static V/Mach-O/LLVM inspection
+found its descriptor load at `0x1000730ac`, followed by `swift_getWitnessTable`
+and an Array Encodable witness lookup before generic keyed encoding. No
+application code was executed. Application entry remains unreached; Fortnite
+is still unplayable.
+
+Optional's conditional Encodable conformance, `_$sxSgSEsSERzlMc`, now has a
+native-layout declaration and canonical specialized witnesses. Each table owns
+its sealed allocation and borrows one Wrapped:Encodable witness in the private
+word preceding the table. Cache hits use Optional metadata identity without
+rereading expired instantiation arguments. Registered Optional identities are
+checked before metadata access; the existing complete, copyable inline Wrapped
+profile and 24-byte Optional buffer bound still apply.
+
+The encoding witness obtains an owned single-value container before copying
+the Optional. Nil calls `encodeNil`; some moves the copied Wrapped payload into
+temporary storage and calls generic `encode` with its metadata and Encodable
+witness. The payload is destroyed before the container on success, throw and
+checked dispatch failures. The original owned Swift error is transferred
+unchanged, and the incoming `x21` context survives the nonthrowing container
+getter. Borrowed Encoder boxes are supported; mutable boxed containers and
+unsupported Wrapped layouts fail explicitly. Specialized tables and declaration
+pages retire before Optional metadata after users and callbacks drain.
+
+```sh
+v run tests/ios/native-checks.v build-optional-encoding
+```
+
+Evidence is retained under `build/ios/fortnite/optional-encoding-checks`.
+Native comparisons cover 48 Int/String/Date some/nil cases with inline and
+boxed borrowed Encoders, success/throw and protected boundary placement.
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including Array encoding and Optional metadata regressions. The metadata
+regression's obsolete assertion that this export was absent was updated; its
+initial failure log is retained. Checks cover nested conditional witnesses,
+expired argument cache hits, exact String retains/releases, reentrant callbacks,
+eight cold publishers/workers, sealed pages and two drained/unmapped lifetimes.
+The ARM64 fixture, launch probe and both import audits passed; eight
+binary/generated-C pairs and five C/ARM64 reviews are retained.
+
+The next missing import is Optional's conditional Decodable conformance,
+`_$sxSgSesSeRzlMc`, at GOT cell `0x10dc9ba70`. Static V/Mach-O/LLVM inspection
+found its descriptor load at `0x100073250`, followed by Optional and Array
+Decodable witness lookups before generic keyed decoding. No application code
+was executed. Application entry remains unreached; Fortnite is still unplayable.
+
+Optional's conditional Decodable conformance, `_$sxSgSesSeRzlMc`, now uses a
+native-layout declaration and canonical specialized tables with one private
+borrowed Wrapped:Decodable witness. Registered Optional metadata identities
+are checked before dereferencing them, and cache hits do not reread expired
+instantiation arguments. The existing bounded inline Wrapped profile applies.
+
+The initializer consumes Decoder and obtains an owned single-value container.
+It tests the low bit of `decodeNil`; otherwise generic `decode` initializes a
+temporary Wrapped value, which moves into Optional.some. The container is
+destroyed before publishing the result, and Decoder is consumed afterward.
+Getter and decode errors transfer the original owned error without writing
+the caller's output. Invalid output alignment or bounds destroys the temporary
+Optional before consuming Decoder. Container calls borrow Self, so inline and
+shared boxed Decoders and containers are supported. The incoming Swift error
+context reaches the getter; its successful result supplies the cleared context
+for decoding even if `decodeNil` clobbers `x21`.
+
+```sh
+v run tests/ios/native-checks.v build-optional-decoding
+```
+
+Evidence is retained under `build/ios/fortnite/optional-decoding-checks`.
+Native comparisons cover 288 Int/String/Date cases across nil and some,
+inline and shared Decoder/container boxes, protected boundary placement,
+getter throws and payload throws. Eight normal/deterministic ASan/UBSan runs
+passed with both C++ configurations, including Array decoding and Optional
+metadata regressions. Checks cover exact String ownership, destruction before
+result publication, unwritten failure output, `decodeNil` low-bit handling,
+expired argument cache hits, nested conditional witnesses, reentrant callbacks,
+eight cold publishers/workers and two drained/unmapped lifetimes. The initial
+guest build caught a typo in the adapted fixture's `/proc/self/maps` reader;
+the corrected fixture passed, and the failed build log is retained. The ARM64
+fixture, launch probe and both import audits passed; eight binary/generated-C
+pairs and five C/ARM64 reviews are retained.
+
+The next missing import is `_swift_allocError`, at GOT cell `0x10dc9baa8` and
+stub `0x10c63eb08`. Static V/Mach-O/LLVM inspection found six direct calls and
+the branch-island forwarder at `0x107c28724`. Consumers supply value metadata
+and an Error witness, then use the returned owner in `x0` and payload address
+in `x1`. Generic Swift error allocation remains unsupported. No application
+code was executed; application entry remains unreached and Fortnite is still
+unplayable.
+
+`_swift_allocError` now returns an opaque owner and aligned payload address in
+`x0`/`x1`. A null source leaves payload construction to the caller; otherwise
+the supplied value is copied or taken through its value witnesses. The existing
+complete-value layout checks bound payloads to 64 KiB and alignment 256. Value
+metadata and the supplied Error conformance remain borrowed for the box's lifetime.
+The payload must be initialized before the final release.
+
+Generic boxes use the existing native Swift heap registry and ARC states.
+Error retain/release and Error existential copy/assignment witnesses distinguish
+these boxes from toll-free NSError/CFError owners. Final release marks the owner
+as deinitializing, calls its payload destructor outside the registry lock, then
+removes and frees both allocation records. Initializer callbacks also run outside
+that lock. `_swift_getErrorValue` borrows the payload, metadata and supplied
+Error witness directly and leaves scratch untouched, including absent or guarded
+scratch. CFError extraction keeps its existing scratch representation. The
+private box metadata retires only after error owners and callbacks drain.
+
+```sh
+v run tests/ios/native-checks.v build-error-allocation
+```
+
+Generic error-to-NSError bridging, lazy domain/code/userInfo caches, Error dynamic
+casts and arbitrary application class payload metadata remain separate work.
+
+Evidence is retained under `build/ios/fortnite/error-allocation-checks`.
+Native comparisons cover 54 uninitialized/copy/take cases over Int, String,
+empty `_MergeError` and custom owned values through 64 KiB/alignment 256.
+Checks cover protected source and scratch, exact initializer/destructor calls,
+payload retains/releases, borrowed extraction, Error existential assignments,
+eight cold allocation workers, shared-owner ARC and reentrant callbacks, with
+two drained/unmapped lifetimes. Eight normal/deterministic ASan/UBSan runs
+passed with both C++ configurations, including existing CFError ownership and
+extraction regressions. The ARM64 fixture, launch probe and both import audits
+passed; eight binary/generated-C pairs and five C/ARM64 reviews are retained.
+
+The next missing import is `_swift_allocateGenericValueMetadata`, at GOT cell
+`0x10dc9bab8` and stub `0x10c63eb20`. Static V/Mach-O/LLVM inspection found four
+allocation wrappers and the branch-island forwarder at `0x107c28d34`. The
+wrappers place eight or sixteen in `w3` before tail-calling the allocator.
+General generic value metadata allocation remains unsupported. No application
+code was executed; application entry remains unreached and Fortnite is still
+unplayable.
+
+`_swift_allocateGenericValueMetadata` now implements the ordinary four-argument
+allocation ABI for version-zero generic struct and enum contexts. It creates a
+fresh, writable metadata record with the borrowed value-witness pattern, kind,
+descriptor and key argument words. A partial extra-data pattern has a zeroed
+prefix and copied suffix; argument installation follows that copy and takes
+precedence where they overlap. Instantiation and completion callbacks are not
+invoked, and incomplete witnesses and argument pointees are not dereferenced.
+This follows the allocation phase in the
+[Swift runtime](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Metadata.cpp).
+
+The supported subset bounds extra storage to 64 KiB and parameter, requirement
+and key-argument counts to 64 each. Direct and indirect relative witness
+references are checked for alignment and address overflow, as are argument and
+partial-pattern spans. Generic packs, older extra arguments, newer pattern flags,
+class metadata, metadata uniquing and completion remain separate work. The
+allocator does not report a Complete metadata response or make an incomplete
+value layout usable. Fresh mappings remain writable for their owning completion
+machinery, and retire only after all metadata users drain at runtime shutdown.
+
+```sh
+v run tests/ios/native-checks.v build-generic-value-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/generic-value-metadata-checks`.
+Native comparisons cover fresh struct/enum allocation, zero to 64 borrowed key
+arguments, direct/indirect guarded witnesses, 64 KiB extra storage, signed
+relative references in both directions, partial patterns and overlapping
+arguments. Tests exercise read-only descriptors and argument vectors, protected
+span ends, unused guarded inputs, writable output, rejected layouts, eight cold
+workers and two drained/unmapped lifetimes. Eight normal/deterministic ASan/UBSan
+runs passed with both C++ configurations, including existing error allocation
+and Optional metadata regressions. The ARM64 fixture, launch probe and both
+import audits passed; eight binary/generated-C pairs and five C/ARM64 reviews
+are retained.
+
+Static V/Mach-O inspection confirmed all four app descriptors and their
+instantiation patterns: two enums requesting eight extra bytes, and two structs
+requesting sixteen, including partial field-offset patterns. The next missing
+import is `_swift_arrayInitWithCopy`, at GOT cell `0x10dc9bac8` and stub
+`0x10c63eb38`. LLVM inspection found seven direct callers and the branch-island
+forwarder at `0x107c28930`; the calls supply destination, source, element count
+and value metadata in `x0` through `x3`. General runtime array initialization
+remains separate work. No application code was executed; application entry
+remains unreached and Fortnite is still unplayable.
+
+`_swift_arrayInitWithCopy` now implements the ordinary C, void-returning entry
+for disjoint initialized source and uninitialized destination buffers. Zero
+elements returns without reading any pointer or metadata in an active runtime.
+For complete copyable values, POD copying includes all stride padding;
+non-POD copying calls `initializeWithCopy` in forward element order and leaves
+padding untouched. Copy callbacks run without a registry lock and may reenter
+runtime symbol lookup. The caller retains ownership of source and metadata,
+and owns every initialized destination value after the call.
+
+The implementation reuses the existing complete value-metadata checks, with
+value size bounded to 64 KiB and alignment to 256. Counts and total stride
+storage are limited to 1,048,576 elements and 1 MiB, respectively. Invalid
+layouts, noncopyable values, unaligned or overflowing spans, overlapping
+nonempty buffers and invalid non-POD copy entries reject before writes or
+callbacks. Non-POD span checks cover the last value's size without requiring
+its trailing padding to be readable. This entry allocates no Array owner,
+changes no source or storage counts, and adds no runtime arena or registry.
+Take and assignment runtime entries remain separate work.
+
+```sh
+v run tests/ios/native-checks.v build-array-init-copy
+```
+
+Evidence is retained under `build/ios/fortnite/array-init-copy-checks`.
+Native comparisons cover Int, String, empty `_MergeError`, Date and custom
+POD/owned values, zero/one/many counts, 64 KiB values, alignment 256 and 1 MiB
+spans. Checks verify exact copy order and retains, source preservation, POD
+padding versus witness copies, protected source and destination boundaries,
+zero-count guarded inputs, rejected layouts and overlap, unlocked reentrant
+callbacks, eight workers and two drained lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including existing array storage and generic value metadata regressions. The
+ARM64 fixture, launch probe and both import audits passed. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews are retained; generated C
+confirms no allocation in the new checked copy path.
+
+The next missing import is `_swift_arrayInitWithTakeBackToFront`, at GOT cell
+`0x10dc9bad0` and stub `0x10c63eb44`. Static V/Mach-O/LLVM inspection found six
+direct callers and the branch-island forwarder at `0x107c28934`, with destination,
+source, element count and metadata supplied in `x0` through `x3`. Backward take
+initialization remains unsupported. No application code was executed;
+application entry remains unreached and Fortnite is still unplayable.
+
+`_swift_arrayInitWithTakeBackToFront` now implements the ordinary C,
+void-returning backward take entry. For zero elements it reads no input pointers
+or metadata in an active runtime. Complete bitwise-takable values, including
+non-POD and noncopyable values, transfer through `memmove`, including stride
+padding. This handles either overlap direction and identical pointers without
+copy, take or ARC callbacks. Non-bitwise values invoke `initializeWithTake`
+from the last element to the first, outside the runtime registry lock.
+
+The caller must destroy only the initialized destination values: source
+ownership has been consumed, even when its bytes remain unchanged. Metadata
+stays borrowed and no Array owner, storage count, arena or registry is created.
+The existing complete-value bounds apply: 64 KiB value size, alignment 256,
+1,048,576 elements and 1 MiB total stride storage. Non-bitwise buffers may be
+disjoint or overlap by whole-element shifts to the right; other overlapping
+arrangements reject before callbacks or writes. Their final value's padding
+need not be accessible. Invalid layouts, spans and take entries also reject
+before writes. Forward take and assignment runtime entries remain separate work.
+
+```sh
+v run tests/ios/native-checks.v build-array-take-back
+```
+
+Evidence is retained under `build/ios/fortnite/array-take-back-checks`.
+Native comparisons cover Int, String, empty `_MergeError`, Date and custom
+POD/non-POD/noncopyable values through 64 KiB/alignment 256 and 1 MiB spans.
+Checks cover separate buffers, whole-element overlap, bitwise left shifts and
+self-aliases, exact ownership transfer without extra retains, reverse take
+order, consumed source prefixes, protected buffers and padding, zero-count
+guarded inputs, rejected overlap and spans, reentrant callbacks, eight workers
+and two drained lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including existing copy initialization and array storage regressions. The ARM64
+fixture, launch probe and both import audits passed. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews are retained; generated C
+confirms no allocation in the new checked take path.
+
+The next missing import is `_swift_arrayInitWithTakeFrontToBack`, at GOT cell
+`0x10dc9bad8` and stub `0x10c63eb50`. Static V/Mach-O/LLVM inspection found six
+direct callers and the branch-island forwarder at `0x107c28978`, supplying
+destination, source, element count and metadata in `x0` through `x3`. Forward
+take initialization remains unsupported. No application code was executed;
+application entry remains unreached and Fortnite is still unplayable.
+
+`_swift_arrayInitWithTakeFrontToBack` now implements the ordinary C,
+void-returning forward take entry. An active runtime returns for zero elements
+without reading source, destination or metadata. Complete bitwise-takable
+values, including non-POD and noncopyable values, transfer through `memmove`
+with stride padding, either overlap direction and identical pointers. This
+path invokes no copy, take or ARC callback. Non-bitwise values invoke
+`initializeWithTake` from the first element to the last, outside the metadata
+registry lock.
+
+Source ownership is consumed; the caller must destroy only the initialized
+destination values, even if source bytes remain unchanged. Metadata stays
+borrowed and no Array owner, storage count, arena or registry is created.
+Complete-value limits remain 64 KiB value size, alignment 256, 1,048,576
+elements and 1 MiB total stride storage. Non-bitwise buffers may be disjoint
+or overlap by whole-element shifts to the left; other overlapping arrangements
+reject before callbacks or writes. The final value's padding need not be
+accessible for witness moves. Invalid layouts, spans and take entries reject
+before writes. Assignment runtime entries remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-array-take-front
+```
+
+Evidence is retained under `build/ios/fortnite/array-take-front-checks`.
+Native comparisons cover Int, String, empty `_MergeError`, Date and custom
+POD/non-POD/noncopyable values through 64 KiB/alignment 256 and 1 MiB spans.
+Checks cover separate buffers, whole-element overlap, bitwise right shifts and
+self-aliases, exact ownership transfer without extra retains, ascending take
+order, consumed source suffixes, guarded buffers and padding, zero-count
+guarded inputs, rejected overlap and spans, reentrant callbacks, eight workers
+and two drained lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including existing backward take and copy initialization regressions. The
+ARM64 fixture, launch probe and both import audits passed. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews are retained; generated C
+confirms no allocation in the new checked forward take path.
+
+The next missing import is `_swift_beginAccess`, at GOT cell `0x10dc9bae0`
+and stub `0x10c63eb5c`. Static V/Mach-O/LLVM inspection found 21 direct callers
+and the branch-island forwarder at `0x107c28ab4`. Dynamic access tracking remains
+unsupported. No application code was executed; application entry remains
+unreached and Fortnite is still unplayable.
+
+`_swift_beginAccess` and `_swift_endAccess` now implement bounded synchronous
+Swift access scopes through their ordinary C, void-returning entries. Flags
+0/1 check an instantaneous read/modification against the current thread's
+tracked scopes and write only a zero Pointer word to scratch. Flags 32/33
+also track the scope using the caller's three-word Pointer, diagnostic PC,
+and tagged next-pointer record. A null diagnostic PC uses the caller's return
+address. The identity pointer is compared without reading its payload.
+
+Nested reads of the same identity are allowed; any simultaneous modification
+on that thread fails explicitly. Different threads have independent sets.
+End supports both stack order and removal from the middle of the chain,
+preserving the removed record's bytes while updating the live predecessor.
+An untracked end reads only its zero Pointer word. Scratch remains borrowed
+and must stay valid for the scope; no record, value owner or registry entry
+is allocated per access.
+
+The profile supports at most 4,096 tracked scopes per thread. Unsupported
+flags, null identities, invalid or overlapping scratch, active scratch reuse,
+foreign/double endings, retired runtimes and current Swift task contexts
+reject explicitly. Task-local migration and the debugger's global disable
+switch remain unsupported. One runtime-owned TLS key is created at startup;
+all scopes must drain before it is deleted at shutdown. A thread exiting
+with tracked scopes also fails explicitly.
+
+```sh
+v run tests/ios/native-checks.v build-swift-access
+```
+
+Evidence is retained under `build/ios/fortnite/swift-access-checks`, including
+the [Swift 5.10 runtime reference](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Exclusivity.cpp)
+and ABI declarations. Native comparisons cover exact scratch fields and
+writes, read nesting, fatal read/write conflicts in separate processes,
+non-LIFO removal, readonly ending records, guarded identity and scratch,
+diagnostic PCs and eight concurrently active threads. Compatibility checks
+also cover rejected inputs before writes, the 4,096-scope limit, undrained
+shutdown, current-task rejection, scratch reuse and two drained lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including forward array take and task-switch regressions. The ARM64 fixture,
+launch probe and both import audits passed. Eight compressed binary/generated-C
+pairs and five C/ARM64 reviews are retained; generated C confirms no per-access
+allocation and lock release on every checked failure.
+
+Static inspection traced the begin entry through GOT cell `0x10dc9bae0`, stub
+`0x10c63eb5c`, 21 direct callers and the island at `0x107c28ab4`. The paired end
+uses cell `0x10dc9bb28` and stub `0x10c63ebc8`; its seven consumer/forwarder sites
+include a returned function address and four direct calls.
+
+The next missing import is `_swift_checkMetadataState`, at GOT cell
+`0x10dc9bb00` and stub `0x10c63eb8c`. Static V/Mach-O/LLVM inspection found two
+direct callers and the branch-island forwarder at `0x107c28d2c`. Metadata-state
+checking remains unsupported. No application code was executed; application
+entry remains unreached and Fortnite is still unplayable.
+
+`_swift_checkMetadataState` now supports a bounded complete-type profile.
+Its two arguments are the metadata request and borrowed type metadata; the
+two-word result preserves that exact metadata identity and reports Complete
+(state zero). Complete, NonTransitiveComplete, LayoutComplete and Abstract
+requests are accepted with or without the nonblocking bit. The request does
+not weaken the reported state or copy its nonblocking flag into the response.
+
+Supported types include function, existential, metatype, Objective-C wrapper
+and existential-metatype metadata, the empty tuple, and version-zero
+nongeneric struct/enum metadata whose descriptor specifies
+NoMetadataInitialization. Only the kind/header and descriptor flags are read;
+value witnesses, generic arguments, accessor code and payloads are untouched.
+The runtime's published Array, Optional, Dictionary, Set, keyed-container,
+ArraySlice and iterator specializations are recognized by exact cached
+identity under the runtime lock.
+
+A usable value witness table does not establish transitive completion.
+Fresh `swift_allocateGenericValueMetadata` allocations are rejected by their
+allocation identity before their headers are read. External generic metadata,
+classes, nonempty tuples, singleton/foreign initialization, unsupported request
+bits and retired runtimes fail explicitly. This profile does not wait on
+private Swift caches or run completion callbacks. Metadata and descriptors
+remain borrowed; workers must drain before their owner or runtime retires.
+The check creates no arena, owner, cache entry or per-call allocation.
+
+```sh
+v run tests/ios/native-checks.v build-metadata-state
+```
+
+Evidence is retained under `build/ios/fortnite/metadata-state-checks`, including
+the [Swift 5.10 metadata runtime reference](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Metadata.cpp)
+and ABI declarations. Native comparisons cover all eight request forms,
+canonical and generic metadata, minimal readonly headers at both protected
+page boundaries, the exact x0/x1 result, preserved x20/x21/x22 and an inaccessible
+indirect-result pointer. Compatibility checks also cover four-byte borrowed
+descriptor flags, rejected deferred initialization and unknown generics,
+protected raw allocations, exact cached iterator identities, eight concurrent
+readers and two drained lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations plus
+generic-value allocation and mangled-state lookup regressions. The ARM64 fixture,
+launch probe and both import audits passed with separate joined logs. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested artifacts
+and allocation-free checked paths.
+
+Static V/Mach-O/LLVM inspection traced the required import through GOT cell
+`0x10dc9bb00`, stub `0x10c63eb8c`, two direct callers and the branch-island
+forwarder at `0x107c28d2c`. Both callers request blocking Complete metadata for
+their keyed-container key type after obtaining Abstract metadata from its
+accessor. Static inspection executes no application code.
+
+The next missing import is `_swift_deallocPartialClassInstance`, at GOT cell
+`0x10dc9bb18` and stub `0x10c63ebb0`. Static inspection found two direct callers
+and the branch-island forwarder at `0x107c29358`. Partial-class-instance
+deallocation remains unsupported. Application entry remains unreached and
+Fortnite is still unplayable.
+
+`_swift_deallocPartialClassInstance` now implements bounded constructor-failure
+cleanup through its four-argument C, void-returning entry: object, cleanup
+boundary metadata, allocated size and alignment mask. Nil is a no-op without
+reading the other arguments or requiring a live runtime.
+
+For a registered ordinary Objective-C object, the entry releases one reference
+and ignores the boundary metadata and allocation layout, matching native Swift's
+pure-ObjC fast path. Shared objects survive until their last release; registered
+immutable placeholders remain untouched. Weak slots, associated references and
+custom deallocation use the existing Objective-C ownership path. Deallocation
+callbacks execute after the registry lock is released and may reenter runtime
+lookup or wait for another thread.
+
+For a registered native Swift class allocation, this profile requires the
+cleanup boundary to equal the allocated class, an exact size/alignment match,
+native reference counting, a zero instance address point and a unique live
+owner without side tables. That allocation is reclaimed without invoking its
+deallocating destructor, superclass or ivar destroyers. The failed initializer
+remains responsible for any values it initialized in its own class.
+
+Superclass-boundary cleanup, Swift/ObjC hierarchy traversal, native shared or
+deinitializing owners, private heap contexts, tagged/unknown pointers, invalid
+layouts and retired nonnull calls fail explicitly before ownership changes.
+Metadata stays borrowed; no new arena, owner or per-call allocation is created.
+This does not implement general Swift superclass ivar cleanup or ownership
+transitions between Swift and Objective-C classes.
+
+```sh
+v run tests/ios/native-checks.v build-partial-class
+```
+
+Evidence is retained under `build/ios/fortnite/partial-class-checks`, including
+the [Swift 5.10 heap runtime reference](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/HeapObject.cpp),
+class-metadata layout and ABI declarations. Native comparisons cover nil,
+shared CF ownership, ignored unreadable metadata and invalid ObjC layouts,
+custom Objective-C deallocation, forty native class layouts across two metadata
+positions, guarded superclass/destructor/ivar fields, x20/x21/x22 preservation
+and eight workers. Compatibility checks also cover rejected native ownership
+and layouts without mutation, protected immutable placeholders, weak and
+associated-object cleanup, unlocked reentrant deallocation and two drained
+lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including native heap and object-type regressions. The ARM64 fixture, launch
+probe and both import audits passed. Eight compressed binary/generated-C pairs
+and five C/ARM64 reviews retain the tested artifacts, allocation-free checked
+paths and lock release before Objective-C callbacks.
+
+Static V/Mach-O/LLVM inspection traces the import through GOT cell
+`0x10dc9bb18`, stub `0x10c63ebb0`, two direct callers and the branch-island
+forwarder at `0x107c29358`. The callers supply an object, a previously queried
+type, size 12 and alignment mask 7; native's pure-ObjC path ignores those layout
+arguments. Static inspection executes no application code.
+
+The next missing import is `_swift_getEnumCaseMultiPayload`, at GOT cell
+`0x10dc9bb40` and stub `0x10c63ebec`. Static inspection found two direct callers
+and the branch-island forwarder at `0x107c2891c`. General multi-payload enum
+case lookup remains unsupported. Application entry remains unreached and
+Fortnite is still unplayable.
+
+`_swift_getEnumCaseMultiPayload` now supports bounded case lookup for enums
+with an explicit payload-size metadata word and a trailing discriminator.
+Its ordinary C entry takes value and enum metadata pointers and returns the
+UInt32 case index in w0. The value, metadata, descriptor and layout witnesses
+remain borrowed and immutable for the call.
+
+The profile accepts version-zero enum descriptors with two or more payload
+cases, payload-size word offsets 2 through 255, payloads up to 1 MiB and zero
+through four trailing tag bytes. The enum witnesses must have an initialized
+layout, a valid alignment/stride and enum operations. Generic arguments,
+reflection names, the descriptor's empty-case count and witness callbacks are
+not read or invoked; this lookup does not instantiate or complete metadata.
+
+Tag bytes are read little-endian without requiring aligned value storage.
+A payload-case tag returns without inspecting its payload. An empty-case tag
+combines the leading zero to four payload bytes with the tag, matching native
+UInt32 arithmetic and wrap. For payloads of four bytes or more, only the leading
+four bytes contribute to the empty-case index. Zero tag bytes select case zero
+without reading the value pointer. Remaining payload bytes and stride padding
+are untouched; no copying, destruction, reference counting or writes occur.
+
+Missing payload-size words, single-payload or other metadata kinds, incomplete
+layouts, oversized payloads/tags, invalid pointer forms, overflowing spans and
+retired runtimes fail explicitly. Fixed layouts that encode cases in spare bits
+remain unsupported.
+As with the native helper, decoding does not validate the resulting case index
+against an empty-case count. Owners and runtime users must drain before the
+borrowed spans retire. No arena, specialization or per-call allocation is made.
+
+```sh
+v run tests/ios/native-checks.v build-enum-case-multi
+```
+
+Evidence is retained under `build/ios/fortnite/enum-case-multi-checks`, including
+the [Swift 5.10 enum runtime reference](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Enum.cpp),
+byte-load helpers, metadata layouts and ABI declarations. Native comparisons
+cover exact matrix hashes across payload sizes, all five tag widths, 24-bit
+payload-case counts and UInt32 transitions. Readonly descriptors, metadata,
+witness layouts and values sit at protected boundaries; unused payload pages,
+generic context trailers and witness callbacks are inaccessible. Raw ARM64
+calls also preserve x20/x21/x22 with an inaccessible indirect-result pointer.
+Compatibility checks assert the native matrix hash `dc421a95655debe5` on both
+hosts and guests, reject unsupported layouts, and cover eight concurrent readers
+and two drained lifetimes without allocating a metadata cache entry or value owner.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including Optional metadata and generic-value allocation regressions. The ARM64
+fixture asserted the same native matrix hash in both lifetimes; the launch
+probe and both import audits passed. Eight compressed binary/generated-C pairs
+and five C/ARM64 reviews retain the tested artifacts and allocation-free paths.
+
+Static V/Mach-O/LLVM inspection traces the required import through GOT cell
+`0x10dc9bb40`, stub `0x10c63ebec`, two direct callers and the branch-island
+forwarder at `0x107c2891c`. Each caller supplies value and metadata pointers
+and compares the returned w0 with case one. Static inspection executes no
+application code.
+
+The next missing import is `_swift_getEnumTagSinglePayloadGeneric`, at GOT cell
+`0x10dc9bb48` and stub `0x10c63ebf8`. Static inspection found the branch-island
+forwarder at `0x107c284c0` and another forwarder at `0x100065650` that supplies
+a callback address. General single-payload tag lookup with an app-supplied
+extra-inhabitant callback remains unsupported. Application entry remains
+unreached and Fortnite is still unplayable.
+
+`_swift_getEnumTagSinglePayloadGeneric` now supports bounded generic
+single-payload enum tag lookup. The entry takes a value pointer, UInt32 empty-case
+count, payload metadata and an app callback in x0/w1/x2/x3, returning a UInt32 in
+w0. Its scalar SwiftCC arguments and callback use the same ARM64 registers as
+the corresponding C function types; no indirect result or Swift self argument
+is required.
+
+The supported profile borrows an initialized payload VWT layout with a size up
+to 1 MiB and valid alignment/stride. Only the metadata's preceding VWT pointer,
+size, stride, flags and extra-inhabitant count are read. The metadata kind,
+descriptor, generic arguments and VWT function pointers stay opaque; the helper
+does not instantiate or complete metadata. Zero through four trailing tag bytes
+and the leading zero through four payload bytes are decoded little-endian,
+including native UInt32 rounding and overflow. Remaining payload storage and
+stride padding are untouched.
+
+A nonzero trailing tag returns its decoded case without invoking the callback.
+Otherwise, a payload with extra inhabitants invokes the supplied callback with
+the original value pointer, the payload's total extra-inhabitant count and its
+metadata. This also happens when the requested empty-case count is zero. The
+callback's UInt32 result is returned unchanged, without clamping it to the number
+of empty cases. With no extra inhabitants and no nonzero trailing tag, the
+helper returns zero. An unused callback is never inspected or invoked, and a
+zero-width tag does not read the value pointer.
+
+The layout lock is released before calling borrowed app code. Callbacks may
+perform runtime lookups and nested tag queries; owners and runtime users must
+drain before retiring the borrowed value, metadata or callback. Incomplete or
+oversized layouts, invalid alignment/stride, invalid required pointer forms,
+overflowing read spans and retired runtimes fail explicitly. No metadata cache,
+per-call allocation, value write, copying, destruction or reference counting is
+performed by the helper. Callback behavior remains the application's responsibility.
+
+```sh
+v run tests/ios/native-checks.v build-enum-tag-single
+```
+
+Evidence is retained under `build/ios/fortnite/enum-tag-single-checks`, including
+the [Swift 5.10 enum runtime](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Enum.cpp)
+and its ABI declarations and tag-width calculation. Native and compatibility
+matrices match hash `163855d6a05abae5`, asserted on both hosts and Linux guests.
+The matrix covers zero to 1 MiB payloads, UInt32 case/extra-inhabitant boundaries,
+all tag widths, arbitrary callback returns, protected metadata/VWT/value ends,
+inaccessible unused callbacks and payloads, and preserved x20/x21/x22. Eight
+workers exercise concurrent callbacks that re-enter through runtime lookup and
+nested tag decoding, across two drained runtime lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including Optional metadata and generic-value allocation regressions. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested artifacts,
+allocation-free paths and callback invocation outside the layout lock.
+
+Static inspection traces the implemented import through GOT cell `0x10dc9bb48`,
+stub `0x10c63ebf8`, branch island `0x107c284c0` and tail forwarder `0x100065650`.
+The forwarder supplies the app callback at `0x100065654` in x3. No application
+code is executed by this inspection.
+
+The next missing import is `_swift_getGenericMetadata`, at GOT cell
+`0x10dc9bb50`, stub `0x10c63ec04` and branch island `0x107c28d3c`. Its caller at
+`0x1000737e8` assembles three generic arguments on the stack and forwards the
+descriptor in x2. General generic metadata lookup remains unsupported.
+Application entry remains unreached and Fortnite is still unplayable.
+
+`_swift_getGenericMetadata` now supports bounded generic struct/enum metadata
+lookup for patterns that produce complete metadata directly. Its scalar SwiftCC
+entry takes request, argument vector and descriptor in x0/x1/x2 and returns the
+metadata/Complete pair in x0/x1. The pattern's ordinary C instantiator receives
+the original descriptor, argument vector and pattern pointers.
+
+The supported signature is a version-zero generic value descriptor with zero
+through 64 type parameters, all of them key arguments, and no requirements or
+old extra arguments. Each type key must already be complete according to the
+supported metadata-state profile. Class contexts, packs, constrained signatures,
+witness-table equivalence and newer descriptor extensions remain unsupported.
+The pattern must have a null completion function and the matching value metadata
+kind. Deferred completion, dependency scheduling and allocation cycles require
+separate support; a usable VWT alone does not establish transitive completeness.
+
+An owned cache holds up to 64 descriptor/type-key combinations. Equal argument
+values in different vectors select the same specialization; different descriptors
+or type keys select different entries. The instantiator runs once for each new
+key, outside the runtime registry lock. Other callers wait on that entry's mutex,
+also outside the registry lock, then receive the same complete result. This
+includes nonblocking requests, which must still wait for allocation to finish.
+All eight supported metadata request forms return state zero for this profile.
+Callbacks can perform runtime lookup and instantiate another supported key;
+same-thread recursive allocation of the current key fails explicitly.
+
+Before publication, the result must have the matching value kind, descriptor and
+generic arguments, plus an initialized VWT with valid alignment/stride and size
+up to 1 MiB. Malformed results are recorded as failed entries and never returned
+or instantiated again. Cache exhaustion rejects new keys while keeping existing
+entries usable. Unsupported requests, signatures, patterns, type keys and numeric
+pointer forms fail before instantiation.
+
+Descriptors, patterns, arguments and returned metadata remain borrowed. The cache
+does not overwrite the descriptor's private cache storage, retain type arguments,
+take ownership of callback results, or invoke value witnesses, completion or ARC.
+One mapping holds the cache and mutex storage; successful lookups allocate no V
+heap objects. Cached complete results are recognized by `_swift_checkMetadataState`,
+including results created by the otherwise incomplete generic-value allocator.
+Teardown requires all users to drain, destroys each cache mutex and unmaps cache
+storage before metadata providers retire. Borrowed metadata stays with its owner.
+
+```sh
+v run tests/ios/native-checks.v build-generic-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/generic-metadata-checks`, including
+the [Swift 5.10 generic metadata runtime](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Metadata.cpp)
+and metadata/ABI declarations. Native comparisons cover both value kinds,
+zero/one/three/64 type keys, all request forms, exact response registers,
+argument-vector identity independence and one instantiation across eight readers.
+Readonly descriptors, patterns and argument vectors sit at protected boundaries;
+raw ARM64 callers preserve x20/x21/x22 with an inaccessible indirect-result pointer.
+Compatibility checks also cover runtime lookup from another thread during a
+callback, nested instantiation, recursive-allocation rejection, malformed results,
+the 64-entry limit, readonly borrowed results and two drained/unmapped lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including metadata-state and generic-value allocation regressions. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested cache,
+allocation, locking and teardown paths.
+
+Static inspection traces this required import through GOT cell `0x10dc9bb50`,
+stub `0x10c63ec04`, branch island `0x107c28d3c` and caller `0x1000737e8`.
+The caller assembles three generic arguments on the stack and forwards the
+descriptor in x2. No application code is executed by the inspection.
+
+The next missing import is `_swift_getInitializedObjCClass`, at GOT cell
+`0x10dc9bb58`, stub `0x10c63ec10` and branch island `0x107c284ac`. Static
+inspection found 18 consumer/forwarder sites, including calls with Foundation
+class imports and app class addresses. Swift-mediated Objective-C class
+initialization remains unsupported. Application entry remains unreached and
+Fortnite is still unplayable.
+
+`_swift_getInitializedObjCClass` now supports registered ordinary Objective-C
+classes. Its ordinary C entry takes one class pointer in x0 and returns that
+same pointer in x0. Nil returns nil even outside the runtime lifetime, without
+inspecting class storage.
+
+The helper uses the existing Objective-C lifecycle to initialize superclasses
+before subclasses, once for each class. Inherited initializers receive the
+subclass as their receiver; same-thread recursive initialization uses the
+lifecycle's recursive serialization. After initialization, the helper looks up
+the inherited or overridden `+self` method and releases its lookup lock before
+calling it. This dispatch happens on every call, including for initialized
+classes. Its result is ignored, so an override returning another object or nil
+does not change the class returned by the helper. No `+class` message is sent.
+
+Only registered, non-metaclass class identities with bounded ordinary class
+ancestry and known metaclasses are accepted. Registration is checked before
+reading borrowed class headers. Unknown classes, unregistered dynamic pairs,
+Swift wrapper metadata, classes requiring Swift realization, cyclic ancestry
+and retired runtimes fail explicitly. Realization of Swift classes and arbitrary
+unregistered image metadata remain unsupported.
+
+The entry creates no Swift wrapper or metadata cache and performs no ARC,
+object allocation or class-header writes. Class storage and method implementations
+remain borrowed; callers must drain before classes, their implementations or
+the runtime retire. Initialization retains the existing Objective-C lifecycle's
+serialization rules. The helper adds no lock or arena requiring separate teardown.
+
+```sh
+v run tests/ios/native-checks.v build-initialized-objc-class
+```
+
+Evidence is retained under `build/ios/fortnite/initialized-objc-class-checks`,
+including the [Swift 5.10 implementation](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/SwiftObject.mm)
+and ABI declarations. Native comparisons cover exact scalar C registers,
+superclass ordering, inherited/overridden initialization, recursive entry,
+per-call `+self`, ignored inaccessible return values and absence of `+class`
+dispatch. Eight concurrent readers initialize a cold subclass once. Raw ARM64
+calls preserve x20/x21/x22 with an inaccessible indirect-result pointer.
+Compatibility checks additionally cover runtime lookup from a `+self` callback
+on another thread, rejected class forms and states, builtin Foundation classes,
+a readonly 40-byte borrowed class header at a protected boundary, unchanged
+borrowed storage after shutdown and two drained runtime lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including object-type and partial-class deallocation regressions. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested artifacts,
+borrowed lifetimes and allocation-free runtime paths.
+
+Static inspection traces this required import through GOT cell `0x10dc9bb58`,
+stub `0x10c63ec10`, branch island `0x107c284ac` and 18 consumer/forwarder sites.
+Callers include imported Foundation classes and app class addresses; the call at
+`0x10003cee4`, for example, uses the NSUserDefaults class import. No application
+code is executed by the inspection.
+
+`_swift_getObjCClassFromMetadata` now converts bounded Swift metadata to a
+borrowed Objective-C class pointer. Its ordinary C entry accepts metadata in
+x0 and returns the class in x0. Nil returns nil even outside the runtime
+lifetime, matching native Swift's preserved historical behavior.
+
+An Objective-C wrapper has kind `0x305` and a class pointer at offset eight.
+Both canonical runtime wrappers and caller-owned 16-byte wrappers are accepted
+when their payload names a registered ordinary class. Unknown payloads,
+metaclasses and unregistered dynamic classes fail before payload storage is
+dereferenced. A Swift class instead returns its own address: its first word
+must be zero or above the enumerated-kind limit `0x7ff`, and its class-data
+word at offset 32 must carry the Swift type-metadata bit. This path also
+accepts borrowed artificial class prefixes without a nominal descriptor.
+
+Callers provide immutable readable metadata spans: eight bytes for the kind,
+16 for a wrapper or 40 for a Swift class prefix. Alignment and address overflow,
+unsupported kinds, pure Objective-C class inputs and retired runtimes are
+checked explicitly. The conversion reads no value witnesses, nominal
+descriptor or superclass chain. It performs no initialization, realization,
+Objective-C message dispatch, ARC, allocation, cache publication or metadata
+writes. Conversion alone does not add Swift class allocation or realization
+support. Metadata and class storage remain borrowed; callers must drain before
+either storage or the runtime retires.
+
+```sh
+v run tests/ios/native-checks.v build-objc-class-from-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/objc-class-from-metadata-checks`,
+including the [Swift 5.10 implementation](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Metadata.cpp)
+and metadata/ABI declarations. Native comparisons cover canonical and borrowed
+wrappers, genuine Swift array-storage class metadata, zero/isa class kinds,
+exact readonly wrapper and class-prefix boundaries, nil and eight concurrent
+readers. Raw ARM64 calls preserve x20/x21/x22 with an inaccessible x8 result
+pointer. Cold classes have forbidden `+initialize`, `+self` and `+class`
+callbacks to check that conversion sends no messages. Compatibility checks
+also cover rejected forms and states, unchanged borrowed storage after shutdown
+and two drained runtime lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including object-type and partial-class deallocation regressions. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight
+compressed binary/generated-C pairs and five C/ARM64 reviews retain the tested
+artifacts and allocation-free conversion paths.
+
+Static inspection traces this required import through GOT cell `0x10dc9bb60`,
+stub `0x10c63ec1c`, branch island `0x107c28e2c` and caller `0x1015be5d0`.
+The caller moves its metadata context from x20 to x0 and passes the returned
+class to `_objc_allocWithZone`. No application code is executed by inspection.
+
+`_swift_getOpaqueTypeConformance2` now supports opaque descriptors whose selected
+underlying argument is a standalone symbolic C accessor. The ARM64 SwiftCC
+entry takes the original argument vector, descriptor and index in x0/x1/x2
+and returns a borrowed pointer in x0. The index uses its low 32 bits. The
+accessor receives exactly the original vector pointer, including nil, and its
+result is returned unchanged, including nil.
+
+Descriptors may have the ordinary nongeneric or generic layout. The helper
+uses the generic header's parameter and requirement counts to find the
+underlying argument table, including four-byte parameter padding. It accepts
+up to 64 parameters, 64 requirements, 128 key arguments and 64 underlying
+entries. Only the selected relative entry is resolved. The selected name may
+have up to 64 leading `0xff` alignment bytes, followed by `0x09`, a signed
+relative 32-bit accessor reference and an immediate null terminator. Unaligned
+reference fields and embedded zero bytes are handled with byte loads.
+
+The caller provides immutable readable descriptor/name spans and live accessor
+code. The helper reads no parent context, generic parameter/requirement bodies,
+unselected expressions, argument-vector contents or witness-table contents.
+It performs no generic substitution or conformance discovery; the supplied
+accessor owns that work. Other mangled expressions, trailing padding, packs,
+unsupported descriptor flags/versions, excessive counts, invalid indices,
+null/overflowing references, misalignment and retired runtimes fail explicitly
+before any callback. Other opaque-type lookup forms remain unsupported.
+
+Runtime validation releases its lock before parsing or calling the accessor.
+The entry creates no arena or cache, performs no allocation or ARC, and writes
+no caller storage. All storage remains borrowed; callers must drain before
+descriptor, name, code, result storage or runtime retirement.
+
+```sh
+v run tests/ios/native-checks.v build-opaque-conformance
+```
+
+Evidence is retained under `build/ios/fortnite/opaque-conformance-checks`,
+including [Swift 5.10 lookup and accessor dispatch](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/MetadataLookup.cpp),
+generic-layout declarations and mangling/parser sources. Native comparisons
+cover scalar registers, index wrapping, original vector identity, zero and
+inaccessible results, padded and unaligned names, descriptor counts through
+64, exact readonly boundaries, selected-entry isolation and eight readers.
+A separate native probe checks that trailing padding prevents accessor
+execution. Compatibility checks add malformed-input rejection before callbacks,
+registry lookup from another thread during a callback, unchanged borrowed
+storage after shutdown and two drained runtime lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including mangled-state lookup and witness-table regressions. The ARM64 fixture,
+launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested artifacts
+and allocation-free runtime paths.
+
+Static inspection traces this import through GOT cell `0x10dc9bb78`, stub
+`0x10c63ec40`, branch island `0x107c28eec` and caller `0x1015c1030`. That caller
+selects index one of descriptor `0x10dc806a8`: one parameter, one requirement,
+two key arguments and two underlying entries. Its selected name at
+`0x10dc7fdfe` encodes a leading padding byte and a direct accessor reference to
+`0x1015c1004`. That thunk forwards x0 unchanged to a witness accessor and
+returns its scalar pointer. No application code is executed by inspection.
+
+`_swift_getSingletonMetadata` now supports bounded in-place initialization of
+version-zero nongeneric struct and enum metadata. Its ARM64 SwiftCC entry takes
+a request and descriptor in x0/x1 and returns metadata/state in x0/x1. The
+eight supported Complete, NonTransitiveComplete, LayoutComplete and Abstract
+request forms include their nonblocking variants.
+
+The descriptor's singleton-initialization record supplies signed relative
+pointers to an initially zero 16-byte cache, writable metadata and completion
+code. The helper calls the completer once with the metadata, a writable zeroed
+four-word context and a null pattern. A nil dependency plus a valid completed
+value layout publishes the original metadata pointer with release ordering in
+the public cache word. The private cache word is left unchanged. Published
+results are recognized by `_swift_checkMetadataState` through the existing
+complete-cache identity checks.
+
+While a completer runs, nonblocking requests and requests already satisfied by
+the allocated state return Abstract or LayoutComplete without waiting. Other
+threads can wait for completion without holding the runtime registry lock.
+Same-thread satisfied requests can reenter; recursive blocking completion fails
+explicitly. Callback code can resolve symbols or initialize another descriptor
+without the outer registry lock. A reported dependency or invalid result rejects
+the entry without publishing it, and later calls do not repeat that callback.
+Dependency resumption and standalone deferred metadata-state queries remain
+unsupported.
+
+Singleton and generic metadata share the existing arena, user accounting and
+64-entry limit, including rejected entries. The generic path uses the same
+arena allocator and keeps its own descriptor/type-key matching. Quiescent
+teardown destroys the entry mutexes and unmaps only that arena. Descriptor,
+metadata, witnesses, public cache and callback storage remain borrowed; callers
+must drain before retirement or freeing those spans. The entry performs no ARC
+or hidden V heap allocations; cold use may allocate the bounded shared arena.
+
+Unsupported descriptor versions/flags, generics, classes and relocation
+patterns fail before callbacks. Struct field counts are limited to 64, with
+bounded field-offset-vector positions. Pointer alignment/relative bounds,
+metadata kind/descriptor identity and completed witness layout are checked.
+Nonempty foreign cache words, cache aliasing, capacity exhaustion, malformed
+completion results and retired runtimes fail explicitly. The helper does not
+implement class realization or general metadata dependency graphs.
+
+```sh
+v run tests/ios/native-checks.v build-singleton-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/singleton-metadata-checks`, with
+the [Swift 5.10 singleton implementation](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Metadata.cpp)
+and ABI declarations. Native comparisons cover both value kinds, all eight
+cold/warm requests, completion context and pattern, partial states while a
+callback is blocked, one completion across eight readers and raw register
+preservation. Compatibility checks add mixed generic/singleton caching,
+metadata-state recognition, nested and registry reentry, recursive rejection,
+failed-result isolation, capacity bounds, readonly descriptor/finished-metadata
+boundaries and two drained lifetimes with the shared arena unmapped.
+
+Eight normal/deterministic ASan/UBSan runs passed with both C++ configurations,
+including generic metadata and metadata-state regressions. The ARM64 fixture,
+launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested artifacts,
+shared allocation/retirement paths and borrowed metadata lifetimes.
+
+Static inspection traces the required import through GOT cell `0x10dc9bb80`,
+stub `0x10c63ec4c`, branch island `0x107c284c8` and three consumer/forwarder
+sites. Caller `0x100065780` selects struct descriptor `0x10dc80294`, with four
+fields and an in-place singleton record. Caller `0x100073c18` selects class
+descriptor `0x10dc80568`; that class-initialization path remains unsupported.
+No application code is executed by inspection.
+
+`_swift_getTupleTypeMetadata` now constructs bounded unlabelled inline tuple
+metadata. The SwiftCC entry accepts request, flags/count, ordered element
+vector, labels and proposed witnesses in `x0` through `x4`, returning metadata
+and Complete state in `x0`/`x1`. All eight supported metadata request modes
+return complete records. Empty tuples use canonical Void metadata without
+reading the element, label or proposed-witness pointers.
+
+Nonempty tuples accept up to 64 complete child types whose combined layout fits
+the 24-byte, eight-aligned Swift value buffer. Layout rounds each element offset
+to its alignment, keeps interior padding, computes final stride and combines
+POD/extra-inhabitant properties. POD witnesses copy Size bytes; non-POD copy,
+assignment, take and destruction compose child witnesses in element order.
+Buffer copying uses the inline value address. Enum witnesses select the child
+with the most extra inhabitants, favoring the first on ties, and implement the
+native UInt32 discriminator-width and wrapping rules.
+
+The registry lock protects a 64-entry canonical cache keyed by ordered child
+identities and arity. Each cold entry owns one anonymous page, sealed readonly
+before publication; warm lookups allocate nothing. Exact cache identities are
+recognized by metadata-state checks. Value callbacks run without holding the
+registry lock. Child metadata, witness tables and callback code remain borrowed
+and immutable for the entire lifetime. Shutdown requires drained users and
+destroyed values, then unmaps every owned tuple page before child metadata is
+retired. Generated-C review found no hidden V heap allocations on these paths.
+
+Labels, nonconstant-label flags, proposed witnesses, larger or more aligned
+values, noncopyable/non-bitwise-takable children, deferred child completion,
+unknown witness flags and cache exhaustion fail explicitly. This does not
+implement boxed tuple buffers or general metadata dependency resolution.
+
+```sh
+v run tests/ios/native-checks.v build-tuple-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/tuple-metadata-checks`, including
+the [Swift 5.10 tuple implementation](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/Metadata.cpp)
+and ABI layouts. Native comparisons cover scalar register passing, all eight
+request modes, padded element layouts, POD copying, composed foreign String
+ownership across copy/assignment/take/destruction, Bool/String extra inhabitants
+and enum count transitions. Compatibility checks also cover canonical results
+across eight readers, metadata-state recognition, 64 zero-sized elements,
+invalid/inaccessible inputs, capacity and two drained/unmapped lifetimes.
+
+Eight normal/deterministic ASan/UBSan runs passed across both C++ configurations,
+with generic-metadata and metadata-state regressions. The ARM64 tuple fixture,
+launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested artifacts
+and allocation/retirement paths.
+
+Static inspection traces this required import through GOT cell `0x10dc9bb88`,
+stub `0x10c63ec58`, branch island `0x107c28ed0` and caller `0x1015c040c`.
+The caller forwards an element count/vector with a complete request and null
+labels/proposed witnesses. Inspection does not establish that its runtime
+element types fit the supported subset, and executes no application code.
+
+`_swift_getTypeByMangledNameInContext2` now resolves the established bounded
+mangled-type subset through the shared parser and metadata caches. Its SwiftCC
+entry receives name address, byte length, context descriptor and generic
+argument vector in `x0` through `x3`, returning one metadata pointer in `x0`.
+It checks the runtime lifetime before inspecting caller storage. Native traces
+confirm that symbolic nominal accessors receive request `0xff` (Abstract);
+the compatibility path requires their returned metadata to be Complete.
+
+The [Swift 5.10 version-2 entry](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/MetadataLookup.cpp#L2224-L2251)
+uses the signed context-descriptor ABI on arm64e. The runner targets plain ARM64
+and preserves its unsigned loaded descriptor identities. It does not add
+arm64e execution or a second name-resolution engine. String, Int, Void, nested
+Arrays, known generic substitutions, Objective-C names and supported direct or
+indirect symbolic references retain their existing canonical metadata identity.
+Unsupported expressions and contexts still fail explicitly; this is not a
+general Swift demangler or arbitrary generic-instantiation implementation.
+
+Names are bounded byte spans, including embedded symbolic-reference zeros.
+The parser validates supported syntax before calling accessors, limits name
+length to 1 MiB and Array nesting to 64, and leaves unused generic inputs
+untouched. Accessors run without the registry lock. Names, descriptors, generic
+arguments and callbacks remain borrowed and live until readers drain; returned
+metadata retains the ownership of the existing caches. The new entry owns no
+arena. The shared nominal-kind check now uses a fixed array, removing a V
+allocation on each successful symbolic lookup. Existing boxed literal-error
+diagnostics remain confined to rejection paths in the reviewed generated C.
+
+```sh
+v run tests/ios/native-checks.v build-context2
+```
+
+Evidence is retained under `build/ios/fortnite/context2-checks`, including native
+version-2 comparisons, ABI declarations and runtime sources. Tests cover raw
+scalar calls with inaccessible `x8`, preserved `x20`/`x21`/`x22`, canonical
+builtins/Arrays/Objective-C metadata, generic Array substitution, direct and
+indirect nominal references, native Abstract-request traces, protected span
+ends and ignored inputs, malformed syntax before callbacks, incomplete accessor
+responses, unlocked reentry, eight readers and two drained runtime lifetimes.
+Eight normal/deterministic ASan/UBSan runs passed across both C++ configurations,
+including legacy mangled and metadata-state lookup regressions. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight
+compressed binary/generated-C pairs and five C/ARM64 reviews retain the tested
+entry, shared parser/accessor paths and lifetime checks.
+
+Static inspection traces this required import through GOT cell `0x10dc9bb98`,
+stub `0x10c63ec70`, branch island `0x107c28e64` and caller `0x1015be9a0`.
+The caller decodes a relative mangled-name address and length, passes null
+context/generic arguments and caches the returned metadata pointer. Inspection
+executes no application code and does not establish support for every name
+that helper may resolve.
+
+`_swift_getTypeByMangledNameInContextInMetadataState2` now resolves the shared
+bounded mangled-type subset through the existing metadata-state lookup engine.
+Its SwiftCC entry receives request, name address, byte length, context descriptor
+and generic argument vector in `x0` through `x4`, returning one metadata pointer
+in `x0`. Native comparisons cover requests `0`, `0x3f`, `0xff`, `0x100`, `0x13f`
+and `0x1ff`: Complete, LayoutComplete and Abstract, with their nonblocking forms.
+All supported requests use synchronous resolution and request `0xff` from
+nominal accessors; this subset requires their responses to be Complete.
+
+As in the [Swift 5.10 version-2 metadata-state entry](https://github.com/swiftlang/swift/blob/swift-5.10-RELEASE/stdlib/public/runtime/MetadataLookup.cpp#L2284-L2295),
+the versioned context uses the signed descriptor ABI on arm64e. This plain-ARM64
+runner preserves its loaded unsigned descriptor identities. Request/lifetime
+validation precedes caller-storage reads. Parsing, canonical metadata caches,
+generic substitution limits, complete-response checks and unlocked accessor
+calls remain shared with the existing engine. The entry owns no arena or cache;
+caller storage remains borrowed until readers drain. Other request states,
+unsupported expressions/contexts and deferred accessor responses fail explicitly.
+
+```sh
+v run tests/ios/native-checks.v build-mangled-state2
+```
+
+Evidence is retained under `build/ios/fortnite/mangled-state2-checks`. Native
+comparisons verify the five-scalar pointer-result ABI, all six request forms,
+Abstract accessor traces, canonical String/Int/Void/nested Arrays and generic
+Array substitution. Tests also cover direct/indirect symbolic class/struct/enum
+accessors, readonly names/descriptors, protected span ends and unused inputs,
+inaccessible `x8`, preserved `x20`/`x21`/`x22`, request/syntax rejection before
+callbacks, incomplete responses, unlocked reentry, eight readers and two drained
+runtime lifetimes. Eight normal/deterministic ASan/UBSan runs passed across both
+C++ configurations, including context2 and legacy metadata-state regressions.
+The ARM64 fixture, launch probe and both import audits passed their checks.
+Eight compressed binary/generated-C pairs and five C/ARM64 reviews retain the
+tested entry and shared request/parser/accessor paths. Existing boxed literal
+diagnostics occur only on rejection paths in the reviewed generated C.
+
+Static inspection traces this required import through GOT cell `0x10dc9bba0`,
+stub `0x10c63ec7c`, branch island `0x107c28ee0` and caller `0x1015c0660`.
+It passes request `0xff`, a relative name/length pair and null context/generic
+arguments, then caches the returned metadata pointer. Inspection executes no
+application code and does not establish support for every possible name.
+
+`_swift_initStaticObject` now initializes caller-owned static object storage.
+Its SwiftCC entry takes metadata and an object address in `x0`/`x1` and returns
+the object in `x0`. The caller supplies an aligned writable once word immediately
+before the 16-byte object header and keeps the storage alive until runtime users
+drain. The first initialization publishes metadata and the native immortal
+refcount header; later calls preserve the winning metadata and payload.
+Completed compatible storage can be registered again across runtime lifetimes.
+
+A fixed registry holds up to 1,024 borrowed objects. Registry membership grants
+immortal retain/release, bridge and unknown-object ARC behavior without reading
+the caller's header. Header-shaped values alone grant no ARC provenance.
+Invalid tokens, exhausted capacity, owned-object collisions and retired runtimes
+fail explicitly. Shutdown clears only the registry, without reading, modifying,
+destroying or freeing caller storage. This plain-ARM64 implementation stores
+unsigned metadata identities; native arm64e comparisons account for metadata PAC.
+
+```sh
+v run tests/ios/native-checks.v build-static-object
+```
+
+Evidence is retained under `build/ios/fortnite/static-object-checks`. Native
+comparisons verify the two-scalar pointer-result ABI, preserved `x20`/`x21`,
+first-winner metadata, the exact immortal header, payload guards and repeated ARC.
+Tests cover opaque nil/protected metadata, eight concurrent callers, completed
+tokens, registry limits, fake immortals, guarded header boundaries, rejected heap
+deallocation and inaccessible borrowed storage during retirement across two
+drained lifetimes. Eight normal/deterministic ASan/UBSan runs passed across both
+C++ configurations, including stack-object and heap-object regressions. The
+ARM64 fixture, launch probe and both import audits passed their checks. Eight
+compressed binary/generated-C pairs and five C/ARM64 reviews retain the tested
+entry and allocation-free initialization, ARC provenance and retirement paths.
+
+Static inspection traces this required import through GOT cell `0x10dc9bbb8`,
+stub `0x10c63eca0` and branch island `0x107c28a70`. Inspected callers
+`0x10006ef94` and `0x10006f050` retain the returned object and use it in
+string-switch lookup. Inspection executes no application code.
+
+`_swift_initStructMetadata` now initializes mutable Swift 5 struct layouts through
+the five-scalar, void-result C ABI. It accepts up to 64 fields and a layout of up
+to 1 MiB, uses field sizes to reuse tail padding, computes alignment and stride,
+combines supported value flags and extra inhabitants, and publishes UInt32 field
+offsets. Already-correct offsets can reside in read-only image storage.
+
+Inline POD layouts receive copy witnesses; supported non-POD layouts preserve
+their inherited callbacks, with a bitwise take callback where appropriate.
+Metadata, witnesses and field storage remain borrowed. Initialization allocates
+no runtime objects and adds no shutdown ownership; callers must drain runtime
+users before retiring that storage. Immutable witness-table cloning, out-of-line
+POD layouts and newer noncopyable layout traits remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-struct-metadata
+```
+
+Evidence is retained under `build/ios/fortnite/struct-metadata-checks`. Native
+comparisons verify the void five-scalar ABI, preserved `x20`/`x21`, layout flags,
+tail padding, offsets, callbacks and scalar enum extra inhabitants. Guarded tests
+cover malformed inputs, retained callback validation, read-only offsets, 512
+repeated initializations and inaccessible borrowed storage across two drained
+lifetimes. Eight normal/deterministic ASan/UBSan runs passed across both C++
+configurations, including singleton and tuple regressions. The ARM64 fixture,
+launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested paths.
+
+Static inspection traces this required import through GOT cell `0x10dc9bbc0`,
+stub `0x10c63ecac` and branch island `0x107c284cc`. Inspected caller
+`0x1000657f8` passes metadata, layout flags, four field layouts and a field-offset
+vector. A synthetic fixture covers that four-field layout shape; inspection
+executes no application code.
+
+`_swift_isEscapingClosureAtFileLocation` now checks borrowed Swift closure
+headers without registering them for ARC or changing their reference counts.
+Nil and unique inline closures return false; nonunique and immortal closures
+write the appropriate `withoutActuallyEscaping` or Objective-C noescape
+diagnostic and return true. The caller decides whether to trap. The six-scalar
+C ABI uses explicit signed 32-bit filename length, line and column arguments;
+diagnostics print the line and column as unsigned values, matching Swift.
+Filenames are bounded by the supplied length and stop at an embedded NUL.
+
+Stack closures and read-only heap headers work without reading metadata.
+Side-table and deinitializing headers remain unsupported and are rejected;
+host debugger crash annotations and backtraces are unavailable. No allocation,
+ownership or shutdown cleanup is added to the query path.
+
+```sh
+v run tests/ios/native-checks.v build-escaping-closure
+```
+
+Evidence is retained under `build/ios/fortnite/escaping-closure-checks`. Native
+Swift comparisons cover both diagnostic modes, nil, inline uniqueness,
+immortality, protected metadata, read-only page-end headers, bounded filenames,
+the boolean return and preserved `x20`/`x21`. Tests also cover eight concurrent
+stack-closure workers, malformed arguments, unsupported headers and two empty
+runtime lifetimes. Eight normal/deterministic ASan/UBSan runs passed across both
+C++ configurations, including stack and heap regressions. Generated C checks
+verify the 32-bit arguments and allocation-free implementation. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight
+compressed binary/generated-C pairs and five C/ARM64 reviews retain the tested
+paths.
+
+Static inspection traces this required import through GOT cell `0x10dc9bbc8`,
+stub `0x10c63ecb8` and branch island `0x107c28624`. Inspected caller
+`0x100066e50` checks its boolean result after synchronous dispatch. This
+inspection executes no application code.
+
+`_swift_isaMask` now resolves as imported data from Swift Core. Its address
+points to one aligned, statically initialized 64-bit cell containing
+`0xfffffffffffffff8`. Vinix stores raw, aligned class pointers in object headers;
+the mask preserves all guest address bits and clears only the three alignment
+bits. The cell's address and value remain stable before runtime startup and
+across shutdown/restart, without allocation or ownership changes.
+
+```sh
+v run tests/ios/native-checks.v build-isa-mask
+```
+
+Evidence is retained under `build/ios/fortnite/isa-mask-checks`. The native
+comparison loads Swift's exported mask through a GOT cell and checks the decoded
+Objective-C class against `object_getClass`. The Vinix fixture covers synthetic
+full-width addresses, real Objective-C and Swift heap headers, borrowed Swift
+stack objects, virtual dispatch through `x20`, eight concurrent readers and two
+empty runtime lifetimes. Eight normal/deterministic ASan/UBSan runs passed across
+both C++ configurations, including stack and heap regressions. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight
+compressed binary/generated-C pairs and five C/ARM64 reviews retain the tested
+paths.
+
+Static inspection identifies GOT cell `0x10dc9bbd8` and five consumers, including
+`0x100064f78`, which load the mask, apply it to an object's first word and
+dispatch through the resulting metadata. This inspection executes no
+application code.
+
+`_swift_lookUpClassMethod` now resolves from Swift Core using its ordinary
+three-argument C ABI. Lookup identifies the method's vtable slot from a borrowed
+class descriptor and reads the entry from the dynamic class metadata, preserving
+inherited overrides. The supported layout is initialized, immutable class
+metadata with a version-zero, nongeneric descriptor, a vtable and no resilient
+superclass or initialization trailer. Unsupported profiles, invalid bounds,
+unrelated or cyclic ancestry and retired runtimes are rejected. Lookup does not
+invoke methods or metadata accessors, allocate, or change ownership. Callers must
+drain readers before unmapping the borrowed metadata and descriptor.
+
+```sh
+v run tests/ios/native-checks.v build-class-method
+```
+
+Evidence is retained under `build/ios/fortnite/class-method-checks`. Native Swift
+comparisons cover all six measured Fortnite descriptor shapes, direct and
+inherited overridden slots, null entries, exact guarded read-only allocations,
+eight concurrent readers and ARM64 register preservation. The Vinix fixture
+also checks unsupported layouts, bounds, ancestry and two drained runtime
+lifetimes. Eight normal/deterministic ASan/UBSan runs passed across both C++
+configurations, including stack and heap regressions. The ARM64 fixture, launch
+probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs and five C/ARM64 reviews retain the tested paths.
+
+Static inspection traces GOT cell `0x10dc9bbe0` through stub `0x10c63ecd0` and
+branch island `0x107c284b0` to six lookup thunks. Their descriptor vtables contain
+one, three or four methods, with offsets measured from each metadata address
+point. This inspection executes no application code.
+
+`_swift_makeBoxUnique` now resolves from Swift Core. Unique boxes preserve their
+owner and payload without writing to the value buffer. Shared boxes allocate a
+generic box, initialize its payload through the value's copy witness, publish the
+new owner and release the old one. The ARM64 result returns the owner and payload
+in `x0` and `x1`. Compiler-local and generic boxes are supported for registered
+heap storage and copyable values up to 64 KiB with alignment up to 256 bytes.
+Value metadata and witnesses remain borrowed and immutable through teardown.
+
+Generic descriptors are cached per value type in read-only mappings. A shared
+executable destructor thunk invokes the exact value destructor and deallocates
+the box with its original size and alignment. Witness callbacks run outside the
+registry lock. Any's buffer operations accept these cached generic boxes with
+the exact value type and layout. Shutdown requires drained owners and readers
+before retiring the descriptor cache and code mapping.
+
+```sh
+v run tests/ios/native-checks.v build-box-unique
+```
+
+Evidence is retained under `build/ios/fortnite/box-unique-checks`. Native Swift
+comparisons cover 36 guarded unique/shared cases with Int, String, Void and
+owned custom values through the supported size and alignment limits. Checks
+cover a read-only unique buffer, inaccessible `x8`, saved ARM64 registers,
+canonical metadata reuse and exact copy/destruction counts. The Vinix fixture
+also covers Any interoperability, eight cold workers with reentrant callbacks,
+bounded invalid-input rejection and two drained, unmapped runtime lifetimes.
+Ten normal/deterministic ASan/UBSan runs passed across both C++ configurations
+and heap, error-allocation and Any regressions. The ARM64 fixture, launch probe
+and both import audits passed their checks. Nine compressed binary/generated-C
+pairs and five C/ARM64 reviews retain the tested paths.
+
+Static inspection traces GOT cell `0x10dc9bbe8` through stub `0x10c63ecdc` and
+branch island `0x107c284b4` to caller `0x100064fe0`. The caller derives the
+alignment mask from the value witness flags and uses the payload returned in
+`x1`. This inspection executes no application code.
+
+`_swift_setDeallocating` now resolves from Swift Core with its one-argument,
+void-returning C ABI. It consumes the unique strong reference and marks the
+object as deinitializing. Borrowed frame headers initialized by
+`_swift_initStackObject` transition without allocation or registration;
+registered heap objects also update their tracked deinitializing state. The
+caller still destroys stored properties and deallocates heap storage afterward.
+This operation neither reads metadata nor invokes a destructor.
+
+The caller must supply a live writable header with exclusive access. Supported
+inline reference counts are the stack profile with two unowned references and
+the registered heap profile with one. Invalid, shared, already deinitializing
+and side-table states are rejected without changing the header; managed
+buffer, string, array and task owners cannot take the borrowed-frame path.
+
+```sh
+v run tests/ios/native-checks.v build-set-deallocating
+```
+
+Evidence is retained under `build/ios/fortnite/set-deallocating-checks`. Native
+Swift comparisons cover exact header/property preservation, inaccessible
+metadata, a header at a guarded page end, manual heap deallocation and ARM64
+register preservation. The Vinix fixture also checks eight private frame
+workers, invalid transitions and two drained runtime lifetimes. Ten
+normal/deterministic ASan/UBSan runs passed across both C++ configurations and
+heap, stack and box copy-on-write regressions. The ARM64 fixture, launch probe
+and both import audits passed their checks. Nine compressed binary/generated-C
+pairs retain the tested paths.
+
+Static inspection traces GOT cell `0x10dc9bc10` through stub `0x10c63ed18` and
+branch island `0x107c283a0` to four callers: `0x10003adc4`, `0x10003bb80`,
+`0x10003c154` and `0x10003d54c`. These paths initialize a stack object, mark it
+deinitializing, then destroy its array elements. This inspection executes no
+application code.
+
+`_swift_storeEnumTagMultiPayload` now resolves from Swift Core with its
+three-argument, void-returning C ABI: value in `x0`, enum metadata in `x1` and
+case index in `w2`. It shares the initialized multi-payload enum layout checks
+with `_swift_getEnumCaseMultiPayload`. Supported borrowed metadata describes
+two or more payload cases, a payload of up to 1 MiB and zero to four tag bytes.
+Payload cases preserve the payload; empty cases encode their index in the
+payload and clear its remaining bytes. Tags use Swift's UInt32 wrapping and
+truncation rules. This operation allocates no storage and invokes no value
+witnesses, callbacks or ARC operations.
+
+The caller supplies live initialized metadata and exclusive access to writable
+value storage. Zero-width payload tags touch no value bytes, and payload-case
+stores touch only the tag bytes. Metadata must remain mapped until all callers
+have drained. Invalid layouts and retired runtime states are rejected before
+any value write.
+
+```sh
+v run tests/ios/native-checks.v build-enum-store-multi
+```
+
+Evidence is retained under `build/ios/fortnite/enum-store-multi-checks`. Native
+Swift comparisons cover exact bytes, payload clearing, UInt32 boundaries,
+guarded unaligned values and read-only borrowed metadata. The ARM64 ABI probe
+checks the low `w2` argument and register preservation. Host and guest matrices
+agree on hash `4de1ab0a58ec5ee5`; eight concurrent writers and two drained
+runtime lifetimes also pass. Eight normal/deterministic ASan/UBSan runs passed
+across both C++ configurations and multi-payload and single-payload reader
+regressions. The ARM64 fixture, launch probe and both import audits passed
+their checks. Eight compressed binary/generated-C pairs retain the tested paths.
+
+Static inspection traces GOT cell `0x10dc9bc30` through stub `0x10c63ed48` and
+branch island `0x107c28918` to caller `0x100069bec`. The caller passes its value
+and metadata in `x0` and `x1`, sets `w2` to payload case zero and later calls
+`_swift_getEnumCaseMultiPayload`. This inspection executes no application code.
+
+`_swift_storeEnumTagSinglePayloadGeneric` now resolves from Swift Core with five
+scalar SwiftCC arguments: value in `x0`, case index in `w1`, empty-case count in
+`w2`, payload metadata in `x3` and the extra-inhabitant callback in `x4`. It
+shares the single-payload reader's borrowed value-witness layout checks and
+supports payloads up to 1 MiB with zero to four tag bytes. Payload case zero
+clears the tag while preserving the payload. Extra-inhabitant cases clear the
+tag before invoking the callback with value, case index, extra-inhabitant count
+and metadata in `x0/w1/w2/x3`. Other empty cases encode their UInt32 index in
+the payload, clear its remaining bytes and write the tag.
+
+The caller supplies live initialized metadata, exclusive access to writable
+value storage and a compatible callback when used. Zero-width tags and
+zero-sized payloads touch no corresponding value bytes. The layout lock is
+released before entering the callback, which can reenter the runtime. The
+writer allocates no storage and performs no ARC operations. Invalid layouts,
+callback addresses and retired runtime states are rejected before value writes.
+
+```sh
+v run tests/ios/native-checks.v build-enum-store-single
+```
+
+Evidence is retained under `build/ios/fortnite/enum-store-single-checks`. Native
+Swift comparisons cover exact bytes, UInt32 boundaries, guarded unaligned
+values, read-only borrowed metadata, tag clearing before callbacks and payload
+tail clearing. The ARM64 ABI probe checks all five arguments, low UInt32
+arguments and register preservation on return. Host and guest matrices agree
+on hash `a923b8b4fd5af3a5`; eight reentrant workers and two drained runtime
+lifetimes also pass. Eight normal/deterministic ASan/UBSan runs passed across
+both C++ configurations and multi-payload writer and single-payload reader
+regressions. The ARM64 fixture, launch probe and both import audits passed
+their checks. Eight compressed binary/generated-C pairs retain the tested paths.
+
+Static inspection traces GOT cell `0x10dc9bc38` through stub `0x10c63ed54` and
+branch island `0x107c284c4` to thunk `0x1000656d8`. The thunk sets `x4` to
+extra-inhabitant callback `0x1000656dc` and tail-calls the generic writer. The
+callback handles a `0x7fffffff` extra-inhabitant count and stores the case index
+minus one in the payload. This inspection executes no application code.
+
+`_swift_unexpectedError` now resolves from Swift Core. It consumes the error in
+`x0`, with the filename pointer/count, ASCII bit and line in `x1` through `x4`.
+Registered CFError values use the runtime's bounded concrete error description
+and report the failed `try!` expression with its source location. Other error
+values receive an explicit unsupported-reflection diagnostic without reading
+their opaque storage. The entry always traps, including when stderr is closed;
+it never returns to the caller. General Swift error reflection remains absent.
+
+```sh
+v run tests/ios/native-checks.v build-unexpected-error
+```
+
+Evidence is retained under `build/ios/fortnite/unexpected-error-checks`. Native
+Swift comparisons cover exact CFError diagnostics, protected non-terminated,
+Unicode, empty and embedded-NUL filenames, both ASCII bits, line boundaries,
+closed stderr and the actual trap. Eight cold publishers and two drained,
+unmapped runtime lifetimes pass, including consumed error and temporary String
+cleanup and protected opaque error rejection. Eight normal/deterministic
+ASan/UBSan runs passed across both C++ configurations and assertion/description
+regressions. The ARM64 fixture, launch probe and both import audits passed
+their checks. Eight compressed binary/generated-C pairs retain the tested paths;
+984 source/toolchain/runtime input hashes remained unchanged through validation.
+
+Static inspection traces GOT cell `0x10dc9bc40` through stub `0x10c63ed90` and
+branch island `0x107c28714` to caller `0x1000678f4`. The caller moves its error
+from `x21` into `x0`, supplies a 36-byte ASCII filename and line 6805, and places
+`brk #1` immediately after the call. This inspection executes no application code.
+
+All nine Swift Core `swift_unknownObjectWeak*` exports now resolve. Initialization,
+assignment, copy, move, retained load/take and destruction operate on an opaque
+eight-byte cell. Registered Swift heap objects, buffers, strings, arrays and tasks,
+Objective-C objects and supported immortal objects participate in zeroing weak
+references. Final release and explicit destruction clear every registered copy
+before calling user destructors or freeing the owner. Retained loads synchronize
+with final release and cannot resurrect an Objective-C object whose count reached
+zero. Unsupported ownership domains and forged nonzero cells fail without reading
+an unregistered owner header.
+
+Cells must remain writable and live until explicitly destroyed or consumed; callers
+must serialize operations on the same cell. This implements the exported API's
+observable behavior for supported owners, without adopting Apple's internal weak
+side-table representation. Borrowed stack objects, Blocks, dispatch and logging
+handles and pool-owned objects remain unsupported as weak referents.
+
+```sh
+v run tests/ios/native-checks.v build-swift-unknown-weak
+```
+
+Evidence is retained under `build/ios/fortnite/swift-unknown-weak-checks`. Native
+Swift comparisons cover all nine exports, native Swift and Objective-C owners,
+cross-domain assignment, copy independence, retained loads and takes, zeroed global
+cells and guarded eight-byte storage. Concurrent readers race final release in both
+ownership domains. Compatibility checks also cover supplied Objective-C storage,
+Swift heap deallocation, task destruction, reentrant destructor reads, invalid
+owners and two drained runtime lifetimes. Eight normal/deterministic ASan/UBSan
+runs passed across the weak-reference, heap, deallocation and supplied-storage
+fixtures. The ARM64 fixture, launch probe and both import audits passed their
+checks. Eight compressed binary/generated-C pairs retain the tested paths;
+988 source/toolchain/runtime input hashes remained unchanged through validation.
+
+Static inspection traces GOT cell `0x10dc9bc58` through stub `0x10c63edb4` and
+branch island `0x107c28d70` to tail caller `0x100074684` for
+`_swift_unknownObjectWeakCopyAssign`. This inspection executes no application code.
+
+`_swift_updateClassMetadata2` now resolves from Swift Core for already registered,
+nongeneric formal root classes using SwiftObject and layout algorithm `0x100`.
+It computes up to 64 field offsets from Swift type layouts, uses field size
+rather than stride, and publishes the instance size, alignment mask, UInt64
+field-offset vector and exported Objective-C offset cells. Its five-argument C entry returns
+a nil metadata dependency in `x0`; the compatibility entry also clears `x1`.
+Native Swift leaves the dependency state unspecified when `x0` is nil.
+
+The runtime copies the ivar list only when a field's size changes. Only those
+entries lose their type encoding and receive a new size and alignment; unchanged
+entries preserve their image data. The registry reflects the completed layout
+without running `+initialize`. Validation precedes every mutation, and first
+completion rejects initialized classes or classes with live instances. Identical
+repeat calls support read-only image storage and concurrent callers. The runtime
+owns and frees only its copied list; image metadata and offset cells stay borrowed.
+Superclass resolution, resilient and generic classes, and realization of Swift
+classes from loaded images remain unsupported.
+
+```sh
+v run tests/ios/native-checks.v build-class-update
+```
+
+Evidence is retained under `build/ios/fortnite/class-update-checks`. Native Swift
+comparisons cover zero and 64 fields, empty fields, tail padding, large alignment,
+existing instance starts, selective ivar copying, UInt64 writes and preserved
+callee-saved registers. Compatibility checks cover rejection before writes, live
+layouts, 512 concurrent repeat calls, read-only unchanged storage and two runtime
+lifetimes with image pages inaccessible during cleanup. Eight normal/deterministic
+ASan/UBSan runs passed across the class-update, struct-metadata, initialized-class
+and supplied-storage fixtures. The ARM64 fixture, launch probe and both import
+audits passed their checks. Eight compressed binary/generated-C pairs retain the
+tested paths; 991 source/toolchain/runtime input hashes remained unchanged.
+
+Static inspection traces GOT cell `0x10dc9bc80` through stub `0x10c63edf0` and
+branch island `0x107c28d5c` to caller `0x100073c74`. The caller supplies algorithm
+`0x100`, two type-layout pointers for URL and NativeObject, and an offset vector
+at metadata plus 80 bytes. This inspection executes no application code; the
+launch probe has not reached this metadata update in Fortnite.
+
+All nine native Swift `swift_weak*` exports now resolve from Swift Core. They
+share the unknown-object weak registry and zeroing hooks, while accepting only
+registered native Swift owners and supported native immortal objects. Native
+operations validate both an existing destination and its new referent before
+mutation; Objective-C owners, classes, tagged pointers and unregistered pointers
+are rejected without reading their object headers. Native and unknown-object
+operations can copy, move, load and destroy each other's cells for native owners.
+Both families preserve self copy/take assignment, matching native Swift.
+
+The existing fixture exercises both families:
+
+```sh
+v run tests/ios/native-checks.v build-swift-unknown-weak
+```
+
+Evidence is retained under `build/ios/fortnite/swift-weak-checks`. Native Swift
+comparisons cover all eighteen exports, destination returns, self assignment,
+retained loads, native/unknown-object interoperability, immortal storage and
+concurrent final release. Compatibility checks also cover rejection before
+mutation, guarded pointers, destructor reentry, explicit teardown and two drained
+runtime lifetimes. Eight normal/deterministic ASan/UBSan runs passed across the
+weak-reference, heap, deallocating-state and supplied-storage fixtures. The ARM64
+fixture, launch probe and both import audits passed their checks. Eight compressed
+binary/generated-C pairs retain the tested paths; 989 source/toolchain/runtime
+input hashes remained unchanged through validation.
+
+Static inspection traces `_swift_weakInit` from GOT cell `0x10dc9bc88` through
+stub `0x10c63edfc` and branch island `0x107c28b94` to caller `0x100072628`.
+The caller supplies an eight-byte stack cell and the owner returned by an earlier
+call. This inspection executes no application code; the launch probe has not
+reached this weak-reference initialization in Fortnite.
+
+`_swift_willThrow` now resolves from Swift Core. It implements native Swift's
+default debugger notification when no handler is installed: return normally,
+preserve the context in `x20` and borrowed error in `x21`, and leave ownership
+unchanged. It does not inspect the error, unwind the stack or initialize the
+runtime. The separate handler data slot, handler-installation SPI and typed
+throw notification remain unsupported.
+
+The existing error ARC fixture also exercises this notification:
+
+```sh
+v run tests/ios/native-checks.v build-swift-error
+```
+
+Evidence is retained under `build/ios/fortnite/will-throw-checks`. Native Swift
+comparisons cover borrowed ownership, inaccessible error and ordinary argument
+pointers, preserved `x20`/`x21`, stack alignment and eight concurrent workers.
+Compatibility checks also exercise calls before initialization and after teardown
+across two drained runtime lifetimes. Eight normal/deterministic ASan/UBSan runs
+passed across the error ARC/throw notification, error-value, error-allocation and
+unexpected-error fixtures.
+
+The ARM64 guest error fixture passed, and the launch probe and both import audits
+confirmed the next linking failure. All 990 pinned source, toolchain and runtime
+inputs remained unchanged throughout validation. Eight archived binary/generated-C
+pairs and four retained guest serial logs passed their SHA256 checks.
+
+Static inspection traces `_swift_willThrow` from GOT cell `0x10dc9bc98`
+through stub `0x10c63ee14` and branch island `0x107c28728`. Caller
+`0x100068484` supplies a boxed Swift `_MergeError` in `x21`, then retains and
+releases that owner explicitly. Thirteen consumer/forwarder sites were checked.
+This inspection executes no application code; the launch probe has not reached
+this throw notification in Fortnite.
+
+`_$sSo17OS_dispatch_queueC8DispatchE10AttributesVMa` now resolves from Swift
+Dispatch. The `OS_dispatch_queue.Attributes` accessor returns complete UInt64
+POD8 metadata with a distinct nominal descriptor nested in Dispatch's extension
+of the imported queue class. It shares the existing ownership-free value
+witnesses and sealed accessor/data arena, without adding heap or ARC ownership.
+The separate `VN` metadata export, directly exported constructors and attribute
+constant getters remain unsupported. The descriptor and SetAlgebra conformance
+are described below.
+
+The existing Dispatch flags fixture exercises both nominal types:
+
+```sh
+v run tests/ios/native-checks.v build-swift-dispatch-flags
+```
+
+Evidence is retained under `build/ios/fortnite/dispatch-attributes-checks`.
+Native Swift comparisons cover metadata layout, the nested extension context,
+completion state, preserved `x20`/`x21`, exact value-witness operations and all
+attribute bits. Compatibility checks also cover sealed pages, eight-worker
+canonical publication, rejected unsupported exports and two unmapped runtime
+teardowns. Eight normal/deterministic ASan/UBSan runs passed across the
+attributes/flags, QoS, algebra and async fixtures. The ARM64 fixture, launch
+probe and both import audits passed their checks. All 989 pinned source,
+toolchain and runtime inputs remained unchanged; eight archived
+binary/generated-C pairs and four retained guest serial logs passed SHA256
+verification.
+
+Static inspection traces the accessor from GOT cell `0x10dc9bcc8` through
+stub `0x10c63adb8` and branch island `0x107c28b1c` to caller `0x1000722bc`.
+The caller requests complete metadata, reads the size slot at value-witness
+table plus 64 bytes and rounds it to a 16-byte stack allocation. Three
+consumer/forwarder sites were checked. This inspection executes no application
+code; the launch probe has not reached this accessor in Fortnite.
+
+`_$sSo17OS_dispatch_queueC8DispatchE10AttributesVMn` now exports the same
+canonical type descriptor referenced by the Attributes accessor's metadata.
+Native Swift comparisons check Ma/Mn identity and indirect symbolic lookup;
+compatibility checks also cover eight concurrent workers beginning with either
+nominal type's accessor or descriptor, Dispatch-only resolution and rejection
+before initialization and after two runtime teardowns. The export reuses the
+existing sealed metadata arena without adding allocation or ownership.
+
+Evidence is retained under
+`build/ios/fortnite/dispatch-attributes-descriptor-checks`. Eight
+normal/deterministic ASan/UBSan runs passed across the attributes/flags, QoS,
+algebra and async fixtures. The ARM64 fixture, launch probe and both import
+audits passed their checks. All 988 pinned source, toolchain and runtime inputs
+remained unchanged; eight archived binary/generated-C pairs and four retained
+guest serial logs passed SHA256 verification.
+
+Static inspection traces Fortnite's required descriptor import to GOT cell
+`0x10dc9bcd0`, referenced by the indirect context symbolic reference at
+`0x10dc7fb31` in `__TEXT,__swift5_typeref`. This inspection executes no
+application code.
+
+`_$sSo17OS_dispatch_queueC8DispatchE10AttributesVs10SetAlgebraACMc` now
+exports the Attributes SetAlgebra conformance. Its SetAlgebra, Equatable and
+array-literal witness tables retain distinct nominal descriptors and associated
+Self metadata while sharing Flags' ownership-free scalar operations and canonical
+protocol descriptors. Literal and generic Array constructors combine the bits
+and consume exactly one source reference. They validate the exact nominal type,
+registered Array storage and Sequence witness identity before reading a foreign
+source or changing the output. The records, tables and literal bridge fit in the
+existing sealed arena without adding allocation or ownership.
+
+The algebra fixture compares both nominal types with native Swift:
+
+```sh
+v run tests/ios/native-checks.v build-swift-dispatch-algebra
+```
+
+Native comparisons cover the scalar/equality witnesses, zero, overlapping and
+high bits, optional payload/tag guards, preserved `x20`/`x21`, associated Self
+metadata and literal/direct/forwarded Array constructors. Compatibility checks
+also reject protected foreign and cross-nominal inputs without consuming their
+owners or modifying output, exercise eight-worker canonical publication and
+verify two unmapped runtime teardowns.
+
+Evidence is retained under
+`build/ios/fortnite/dispatch-attributes-algebra-checks`. Eight
+normal/deterministic ASan/UBSan runs passed across the algebra, attributes/flags,
+QoS and async fixtures. The ARM64 algebra fixture, launch probe and both import
+audits passed their checks. All 988 pinned source, toolchain and runtime inputs
+remained unchanged; eight archived binary/generated-C pairs and four retained
+guest serial logs passed SHA256 verification.
+
+Static inspection traces the required conformance import to GOT cell
+`0x10dc9bcd8`, loaded at `0x1000723d8` in Fortnite's queue setup code. The
+consumer supplies the conformance record to a witness lookup helper and uses the
+result for a generic constructor. This inspection executes no application code;
+the launch probe has not reached this conformance in Fortnite.
+
+`_$sSo17OS_dispatch_queueC8DispatchE20AutoreleaseFrequencyO7inherityA2EmFWC`
+now exports `DispatchQueue.AutoreleaseFrequency.inherit` as a canonical,
+aligned, read-only UInt32 zero in the existing sealed Dispatch data page. Native
+Swift comparisons distinguish the four-byte exported case discriminator from
+the enum's one-byte payload and verify tag injection. The export adds no
+allocation or ownership.
+
+`_$sSo17OS_dispatch_queueC8DispatchE20AutoreleaseFrequencyOMa`
+now returns canonical, complete `DispatchQueue.AutoreleaseFrequency` metadata.
+The three-case enum has one-byte POD storage and 253 extra inhabitants. Its
+value witnesses copy exactly one byte, inject/read case tags and encode
+single-payload enum tags, including native width boundaries and UInt32 wrapping.
+The descriptor shares the existing Dispatch queue extension context. Accessor
+code and metadata occupy the existing sealed executable/read-only arena, with
+no new allocation or ownership. Reflection data, the descriptor export and the
+`workItem`/`never` discriminator exports remain unsupported.
+
+The attributes/flags fixture compares the enum metadata and witnesses with native
+Swift, including all 256 byte representations, protected payload boundaries,
+unused metadata, accessor result/register guards and indirect symbolic lookup.
+It also checks guarded ARM64 four-byte discriminator reads/stores, concurrent
+reads, accessor/descriptor/constant-first canonical publication, Dispatch-only
+resolution, unsupported exports and rejection before initialization and after
+two unmapped runtime teardowns:
+
+```sh
+v run tests/ios/native-checks.v build-swift-dispatch-flags
+```
+
+Evidence is retained under
+`build/ios/fortnite/dispatch-autorelease-metadata-checks`. Eight normal/deterministic
+ASan/UBSan runs passed across the attributes/flags, QoS, algebra and async
+fixtures. The ARM64 fixture, launch probe and both import audits passed their
+checks. All 992 pinned source, toolchain and runtime inputs remained unchanged;
+eight archived binary/generated-C pairs and four retained guest serial logs
+passed SHA256 verification.
+
+Static inspection traces the metadata accessor through GOT cell `0x10dc9bce8`
+to the call at `0x100072294`. The caller reads the value-witness table and size
+to allocate enum storage on its stack. It then loads the case discriminator
+from GOT cell `0x10dc9bce0` at `0x100072448` and invokes the tag injection
+witness at value-witness table plus 104 bytes. This inspection executes no
+application code; the launch probe has not reached this consumer in Fortnite.
+
+`_$sSo17OS_dispatch_queueC8DispatchE4sync7executexxyKXE_tKlF`
+now implements generic, throwing `DispatchQueue.sync(execute:)`. The ARM64
+bridge supplies the borrowed queue in `x20`, closure context in `x20` during
+the callback, indirect result storage in `x8` and owned thrown errors in `x21`.
+Successful calls preserve the caller's incoming `x21`. The existing synchronous
+scheduler retains the queue, preserves serial ordering and queue-specific
+context, and calls the closure without holding runtime locks. Background
+submissions to queues targeting the main queue complete when the main thread
+drains its work.
+
+The result uses bounded, aligned stack storage and complete value witnesses.
+Success copies the initialized temporary, destroys the original and takes the
+copy into the caller's output, matching native Swift's result staging. Throws
+return the owned error without destroying uninitialized result storage or
+touching caller output. Unsupported layouts, missing witnesses and inactive
+queues are rejected; this does not add arbitrary Swift type support. The two
+bridges fit in the existing sealed Dispatch executable arena.
+
+The fixture compares Int, Void, String and a four-word tuple with native Swift,
+including result/error ownership, untouched throwing outputs, protected Void
+output, preserved registers, serial ordering, queue-specific context and nested
+calls. Compatibility checks also cover exact copy/destroy/take counts, null
+closure context, background-to-main completion, concurrent symbol publication,
+malformed layouts and two unmapped runtime teardowns:
+
+```sh
+v run tests/ios/native-checks.v build-swift-dispatch-sync
+```
+
+Evidence is retained under `build/ios/fortnite/dispatch-sync-checks`.
+Eight normal/deterministic ASan/UBSan runs passed across the sync, QoS,
+algebra and async fixtures. The ARM64 fixture, launch probe and both import
+audits passed their checks. All 994 pinned source, toolchain and runtime inputs
+remained unchanged; eight archived binary/generated-C pairs and four retained
+guest serial logs passed SHA256 verification. All four owned VMs and their
+temporary RAM disk were retired.
+
+Static inspection traces the import through GOT cell `0x10dc9bcf8`, stub
+`0x10c63addc` and forwarder `0x107c28558` to the call at `0x100066bc0`.
+The caller supplies a closure with stack captures, generic Result metadata and
+32 bytes of indirect output, then checks `x21` for a thrown error. This
+inspection executes no application code; it does not establish that Fortnite
+has reached this consumer.
+
+`_$sSo17OS_dispatch_queueC8DispatchE5label3qos10attributes20autoreleaseFrequency6targetABSS_AC0D3QoSVAbCE10AttributesVAbCE011AutoreleaseI0OABSgtcfC`
+now implements the allocating `DispatchQueue` initializer for supported UTF-8
+labels, `.unspecified` QoS with zero relative priority, empty attributes (a
+serial queue), `.inherit` autorelease frequency and a nil or registered active
+target. The ARM64 bridge consumes the String in `x0`/`x1` and optional target
+in `x5`, reads the borrowed QoS, attributes and enum storage through `x2`–`x4`,
+and preserves `x20`/`x21`. The unused metatype in `x20` is never dereferenced.
+Unsupported String representations, options, targets and inactive runtime
+lifetimes are rejected before consuming the inputs.
+
+The returned owned queue has an independently copied C label, including native
+Swift's truncation at the first embedded NUL. Its target remains retained until
+the child queue is released. Submissions use the existing serial scheduler and
+inherit queue-specific context through the target chain; callbacks and symbol
+resolution run without holding runtime locks.
+
+The fixture compares the allocating ABI with Apple's runtime, including empty,
+Unicode, heap and embedded-NUL labels, consumed String/target ownership, target
+finalization, serial ordering, inherited context and preserved registers. It
+also checks read-only option storage at protected page boundaries, unsupported
+input rejection without consuming owners, concurrent symbol publication and
+two complete runtime retirements with unmapped executable arenas:
+
+```sh
+v run tests/ios/native-checks.v build-swift-dispatch-initializer
+```
+
+Evidence is retained under `build/ios/fortnite/dispatch-initializer-checks`.
+The initializer, QoS, algebra and async fixtures passed normal and deterministic
+host runs under ASan/UBSan. The ARM64 initializer fixture, launch probe and both
+import audits completed, with the launch failure recorded below. All 995 pinned
+source, toolchain and runtime inputs remained unchanged. Eight archived binary
+and generated-C pairs and four retained guest serial logs passed SHA256 checks;
+all four temporary VMs and their RAM disk were retired.
+
+Static inspection traces the import through GOT cell `0x10dc9bd08`, stub
+`0x10c63adf4` and forwarder `0x107c28b8c` to the call at `0x100072478`.
+The caller supplies the three option storage pointers and a nil target, then
+moves the returned queue into `x20`. This inspection executes no application
+code and does not establish that Fortnite has reached this consumer.
+
+`_$sytWV` now exports Void's existing value-witness table directly. Its address
+matches the pointer in the `_$sytN` full-metadata header. The compatibility
+exports share one sealed page and drained runtime lifetime.
+
+The Void fixture resolves the native and compatibility data exports and calls
+every witness through the exported table. It checks both read-only extents,
+zero-size values at null and protected addresses, exact enum tag widths,
+`Array<Void>` and nested ownership, concurrent table-first and metadata-first
+publication, rejected names/libraries, and two drained/unmapped lifetimes:
+
+```sh
+v run tests/ios/native-checks.v build-swift-void
+```
+
+Evidence is retained under `build/ios/fortnite/void-witness-checks`. The Void,
+Array and Dispatch sync fixtures passed normal and deterministic ASan/UBSan
+host runs. The ARM64 Void fixture, launch probe and both import audits completed.
+Two obsolete unsupported-import assertions in the Void and Array fixtures were
+removed; both failed attempts and their immutable input manifests are preserved.
+Final verification checked all 1,042 source, toolchain and runtime hashes, seven
+archived binary/generated-C pairs and four retained serial logs. All four
+temporary VMs and their RAM disk were retired.
+
+Static inspection finds two required `_$sytWV` fixups in `__DATA_CONST,__const`,
+at `0x10dc9d5c8` and `0x10e09d9e0`. They supply the preceding witness-table
+pointers for the empty `DMAConstants` enum and `UEView` struct metadata. The
+accessor at `0x10003e034` returns the `DMAConstants` metadata address. This
+inspection executes no application code.
+
+`_swift_deletedMethodError` now resolves to a no-argument fatal handler. Like
+Apple's runtime, it writes `Fatal error: Call of deleted method` to stderr and
+terminates with SIGABRT. Closing stderr does not alter termination. It ignores
+method arguments and allocates no assertion entry or runtime-owned storage.
+
+The dedicated fixture compares the native and compatibility diagnostics and
+signals, poisons argument registers with null, opaque and protected addresses,
+checks a returning positive control, closed stderr, exact name/library scoping,
+eight concurrent resolvers and stable resolution across two drained runtimes:
+
+```sh
+v run tests/ios/native-checks.v build-swift-deleted-method
+```
+
+Evidence is retained under `build/ios/fortnite/deleted-method-checks`. The
+deleted-method, assertion and unexpected-error fixtures passed normal and
+deterministic ASan/UBSan host runs. The ARM64 deleted-method fixture passed;
+the launch probe and both import audits completed with the linking failure
+recorded below. All 1,045 pinned source, toolchain and runtime inputs remained
+unchanged. Seven archived binary/generated-C pairs and four retained serial
+logs passed SHA256 verification. All four temporary VMs and their RAM disk
+were retired.
+
+Static inspection finds twelve required `_swift_deletedMethodError` function
+pointer fixups in constant tables and class metadata, with no direct call stub.
+Eager binding needs the symbol before these slots are called. This inspection
+executes no application code.
+
+`_$ss12CaseIterableMp` now exports the canonical Swift `CaseIterable`
+declaration. Its two generic constraints preserve `Self == AllCases.Element`
+and `AllCases: Collection`, including symbolic references back to the same
+protocol and the existing Collection identity. The four resilient aliases
+identify the witness-table base, associated conformance, associated type and
+static getter requirement. The `AllCases` default remains `Array<Self>`;
+its conformance accessor accepts existing Array metadata and returns the
+canonical Array:Collection table. The getter has no default implementation.
+The descriptor page is read-only, the adapter page is read/execute, and both
+retire after workers drain and before their borrowed declaration dependencies.
+
+The fixture compares the graph, relative references, aliases and default
+accessor with Apple's runtime. It also checks canonical Array tables for
+multiple element types, sealed page permissions, concurrent publication,
+rejected names/libraries and two drained/unmapped lifetimes:
+
+```sh
+v run tests/ios/native-checks.v build-swift-case-iterable
+```
+
+Evidence is retained in `build/ios/fortnite/case-iterable-checks-v2`. The
+CaseIterable, protocol and Array/Sequence fixtures passed normal and
+deterministic ASan/UBSan host runs. The ARM64 CaseIterable fixture passed;
+the launch probe and both import audits completed. All 1,048 pinned source,
+toolchain and runtime inputs remained unchanged. Seven archived binary/generated-C
+pairs and four retained serial logs passed SHA256 verification. All four
+temporary VMs and their RAM disk were retired. The initial native page-permission
+assertion failure remains preserved in `build/ios/fortnite/case-iterable-checks`,
+including its original manifest, exact source copies, logs and scratch archive.
+
+Static inspection of the executable with SHA256
+`6aae5109d316864fb67bea6a92046c347edbb04dc2a104c6666713da989cd373`
+finds four required data fixups at `0x10dc9e480` through `0x10dc9e498`: the
+protocol descriptor and three resilient requirement aliases. The `TimePeriod`
+enum's conformance at `0x10d234468` has flags `0x30000`, a null witness pattern
+and three resilient witness entries referring to those aliases. This change
+supplies the declaration and associated defaults; synthesis of arbitrary
+generic/resilient conformance tables remains unsupported. The inspection
+executes no application code.
+
+`_$ss28CustomDebugStringConvertibleMp` now exports the canonical Swift
+`CustomDebugStringConvertible` declaration. It has one instance
+`debugDescription` getter, with no generic signature requirements, associated
+types or default getter implementation. Its resilient witness-table base and
+getter aliases identify the measured offsets within the same declaration.
+The page is read-only and retires after workers drain, before Array releases
+the borrowed Swift module descriptor.
+
+The fixture compares the descriptor and aliases with Apple's runtime and checks
+page permissions, concurrent descriptor/alias/dependency-first resolution,
+rejection without allocation and two drained/unmapped lifetimes:
+
+```sh
+v run tests/ios/native-checks.v build-swift-custom-debug
+```
+
+Evidence is retained in `build/ios/fortnite/custom-debug-checks`. The
+CustomDebugStringConvertible, protocol and CaseIterable fixtures passed normal
+and deterministic ASan/UBSan host runs. The ARM64 CustomDebugStringConvertible
+fixture passed; the launch probe and both import audits completed. All 1,064
+pinned source, toolchain and runtime inputs remained unchanged. Seven archived
+binary/generated-C pairs and four retained serial logs passed SHA256 verification.
+All four temporary VMs and their RAM disk were retired. The initial static
+helper's incorrect single-cell assertion and its original source, binary, log
+and failure status remain preserved and hash-verified in the same directory.
+
+Static inspection of the executable identified above finds four data fixups
+for the descriptor and four for its getter alias. Five `CodingKeys`
+conformances refer to the descriptor cells; each has a null witness pattern
+and a resilient getter entry. Generic/resilient conformance-table synthesis
+remains unsupported. This inspection executes no application code.
+
+`_$ss9CodingKeyMp` now exports the canonical Swift `CodingKey` declaration.
+Its two generic signature requirements identify the existing public
+`CustomDebugStringConvertible` and `CustomStringConvertible` declarations.
+The six protocol requirements describe those inherited witness tables,
+`stringValue`, `intValue` and their failable initializers. All six default
+implementation fields are null, matching Apple's runtime. The witness-table
+base, inherited-protocol and four requirement aliases point into the same
+96-byte declaration. Both keyed container nominal descriptors now reference
+this public declaration instead of private copies.
+
+The fixture compares the native graph and all eight aliases, checks the full
+read-only page and both keyed container constraints, and exercises concurrent
+descriptor/alias/dependency/nominal-first lookup. Rejected lookups allocate no
+declaration storage. Two runtime lifetimes drain and unmap the declaration and
+its dependencies; keyed containers retire before CodingKey, which retires
+before its borrowed protocol and Swift module pages.
+
+```sh
+v run tests/ios/native-checks.v build-swift-coding-key-protocol
+```
+
+Evidence is retained in `build/ios/fortnite/coding-key-checks`. The CodingKey,
+keyed decoding and encoding container nominal, and CustomDebugStringConvertible
+fixtures passed eight normal and deterministic ASan/UBSan host runs. The ARM64
+CodingKey fixture passed; the launch probe and both import audits completed.
+All 1,085 pinned source, toolchain and runtime inputs remained unchanged.
+Eight archived binary/generated-C pairs and four retained serial logs passed
+SHA256 verification. All four temporary VMs and their RAM disk were retired.
+Four initial setup/static helper failures and their 18 manifest artifact
+hashes remain preserved and verified in the same directory.
+
+Static inspection of the same executable finds seven required CodingKey
+declaration imports, each with four data fixups. Five `CodingKeys` conformances
+have flags `0x30000`, a null witness pattern and six resilient witness entries
+referring to these aliases. Their generic/resilient conformance tables still
+require runtime synthesis. The four existing keyed-container dispatch and
+description getter function imports are separate from these declarations.
+This inspection executes no application code.
+
+The existing Swift `Sequence` declaration now exports its six method
+requirement aliases, from `makeIterator` through
+`withContiguousStorageIfAvailable`. They identify the records at descriptor
+offsets 72 through 112 in the same read-only declaration used by Array's
+conformance. All six requirement discriminators match Apple's runtime,
+including the previously missing high bits on the last three records.
+`makeIterator` has no default implementation. Apple's five other default
+witnesses remain unsupported for generic conformance synthesis; the existing
+Array tables explicitly supply all six executable operations.
+
+Checked publication rejects nil and retired runtimes before allocating or
+borrowing dependencies. Concurrent descriptor, requirement and dependency
+lookups share the same declaration. Collection retires before the Array
+Sequence records, which retire before their borrowed Array module page.
+The fixture compares the native graph and aliases, checks the full read-only
+page, exercises eight-worker publication and cached retirement rejection,
+and drains two runtime lifetimes with all six declaration/dependency pages
+unmapped. Existing Array/Sequence fixtures cover the executable operations.
+
+```sh
+v run tests/ios/native-checks.v build-swift-sequence-requirement
+```
+
+Evidence is retained in `build/ios/fortnite/sequence-requirement-checks`.
+The new fixture and existing Array/Sequence fixtures passed six normal and
+deterministic ASan/UBSan host runs. The ARM64 fixture passed; the launch probe
+and both import audits completed. All 1,097 pinned source, toolchain and runtime
+inputs remained unchanged. Seven archived binary/generated-C pairs and four
+retained serial logs passed SHA256 verification. All four temporary VMs and
+their RAM disk were retired. Five initial setup failure causes and their 26
+manifest artifact hashes remain preserved and verified in the same directory.
+
+Static inspection of the same executable finds ten required Sequence
+declaration imports with one data fixup each in `__DATA_CONST,__const`.
+Six are the new method aliases. The `RingBuffer` conformance at
+`0x10d234e48` has flags `0x30000`, a null witness pattern and nine resilient
+witness entries referring to these declaration cells. Generic/resilient
+conformance-table synthesis remains unsupported. The inspection detects no
+call stubs or direct code references for these aliases and executes no
+application code.
+
+Foundation's `LocalizedError` declaration now supplies its seven public
+descriptor aliases, including its inherited `Error` requirement and four
+optional String getters. Its native requirement flags, tagged indirect
+reference to the canonical `Error` descriptor, and Foundation module parent
+match Apple's runtime. The four private default witnesses return nil in
+`x0`/`x1`, ignore all inputs and leave indirect output untouched. They remain
+distinct from the four existing exported protocol-extension defaults.
+
+The descriptor occupies a read-only page and its default witnesses a separate
+read/execute page. Checked publication rejects nil and retired runtimes before
+borrowing dependencies or returning cached storage. The declaration retires
+before both its Foundation module parent and the inherited `Error` descriptor.
+URL now shares this canonical Foundation module with Date instead of declaring
+a second module descriptor. Its metadata layout and value witnesses are unchanged.
+
+```sh
+v run tests/ios/native-checks.v build-swift-localized-error-protocol
+```
+
+Evidence is retained in `build/ios/fortnite/localized-error-protocol-checks-v2`,
+with the original failed attempt in `localized-error-protocol-checks` beside it.
+The new fixture and existing LocalizedError, Error and URL metadata fixtures
+passed eight normal and deterministic ASan/UBSan host runs. The ARM64 fixture,
+launch probe and both import audits completed. All 1,078 pinned source,
+toolchain and runtime inputs remained unchanged. Eight binary/generated-C
+pairs, four host dSYM archives and four guest serial logs passed verification.
+All four temporary VMs and both attempts' RAM scratch were retired. Three
+original failure causes, 19 provenance artifact hashes and 1,004 source copies
+from the failed snapshot remain preserved and verified.
+
+Static inspection of the same executable finds six required declaration
+imports with one data fixup each in `__DATA_CONST,__const`. The nested
+`FirebaseCoreInternal.RingBuffer.Error` enum's conformance at `0x10d234f68`
+has flags `0x30000`, a null witness pattern and five resilient witness entries
+referring to these cells. Its four getter witnesses lead through branch
+thunks to the existing protocol-extension imports. Generic/resilient
+conformance-table synthesis remains unsupported. This inspection executes no
+application code.
+
+SwiftUI's `View` protocol now exports its eight public declaration aliases:
+the descriptor, requirement base, `Body: View` conformance, associated `Body`
+type and four method requirements. The exports share the existing read-only
+declaration used by Never's concrete conformance and the opacity modifier's
+Body constraint, including the `Body: View` symbolic signature. Resolution uses
+the existing opacity/Never arena and creates no owned values. Other standalone
+SwiftUI declarations retain their existing layouts.
+
+The three private graph-default thunks now point to the existing distinct
+make-view, make-list and list-count diagnostics. Apple's native defaults also
+use private thunks leading to the public protocol-extension methods; the
+private symbols are not exported. Graph execution remains unsupported and
+stops before reading caller inputs or writing indirect output. The shared
+arena remains available while callbacks drain and retires with its existing
+opacity/Never metadata.
+
+```sh
+v run tests/ios/native-checks.v build-swiftui-view-protocol
+```
+
+Evidence is retained in `build/ios/fortnite/view-protocol-checks`. The new
+fixture and existing opacity, Never View and View defaults fixtures passed
+eight normal and deterministic ASan/UBSan host runs. The ARM64 fixture passed;
+the launch probe and both import audits completed. All 1,078 listed inputs
+remained unchanged. Eight binary/generated-C pairs, four host dSYM archives,
+21 native/static evidence hashes and four guest serial logs passed
+verification. All four temporary VMs, their scratch storage and the owned RAM
+disk were retired.
+
+Static inspection of the same executable finds seven required View declaration
+imports and 44 data fixups in `__DATA_CONST,__const`, including 38 references to
+the descriptor. `LaunchSwift.SwiftUIView` and `LaunchSwift.UEView` each have a
+`View` conformance with flags `0x30000`, a null witness pattern and six resilient
+witness entries. Both generic witness controls require instantiation. Generic
+and resilient conformance-table synthesis remains unsupported. The inspection
+finds no declaration call stubs or direct code references and executes no
+application code.
+
+SwiftUI's `UIViewRepresentable` declaration now exports its 16 public aliases,
+including the inherited View requirement, two associated types and 11 method
+requirements. Its three signature constraints preserve `Self: View`,
+`Self.Body == Never` and `Self.UIViewType: UIKit.UIView`, sharing the canonical
+View and Never descriptors. Coordinator's default is the mangled Void type,
+not an executable default for `makeCoordinator`. The declaration extends the
+existing sealed opacity/Never arena without another allocation or lifetime.
+
+The private defaults include a synchronous `_resetUIView` callback that calls
+the destroy closure once with its Swift context in `x20`, preserving the
+caller's self and frame. The four empty defaults share one private thunk;
+sizing returns nil and layout initializes its indirect result. The
+identified-tree default retains its explicit unsupported diagnostic. Private
+defaults remain distinct from the public protocol-extension exports. Apple's
+installed Catalyst SwiftUI framework supplies the native declaration evidence;
+the ordinary macOS framework does not export this UIKit protocol. Inspection
+does not execute native defaults or application code.
+
+```sh
+v run tests/ios/native-checks.v build-swiftui-uiview-representable
+```
+
+Evidence is retained in `build/ios/fortnite/uiview-representable-checks-v2`.
+The new declaration and existing View protocol, opacity and Never fixtures
+passed eight normal and deterministic ASan/UBSan host runs. The ARM64 fixture
+passed; the launch probe and both import audits completed. All 19,204 listed
+inputs remained unchanged. Eight binary/generated-C pairs, four host dSYM
+archives, 41 native/static evidence hashes and four guest serial logs passed
+verification. All four temporary VMs, their scratch storage and the owned RAM
+disk were retired.
+
+The original failed ARM64 fixture is preserved in
+`uiview-representable-checks`, with its allocation diagnostic in
+`uiview-representable-diagnostic` beside it. Its permission parser kept
+temporary strings under `-gc none`; the corrected fixture reads
+`/proc/self/maps` once per graph and frees the snapshot. After 1,000 reads,
+the diagnostic measured a 176 KiB decrease in `MemFree` with the corrected
+parser, compared with 97,536 KiB with the original parser. The stress still runs
+128 lookups per reader with eight concurrent readers.
+
+Static inspection finds 14 strong declaration imports with 14 data fixups in
+`__DATA_CONST,__const`, including one descriptor reference. `LaunchSwift.UEView`
+has a conformance at `0x10d3596c8` with flags `0x30000`, a null witness pattern,
+13 resilient witnesses and an instantiation-required generic witness control.
+It supplies no reset witness, making the protocol's default relevant to
+resilient evolution. The inspection finds no declaration call stubs or direct
+code references. Generic and resilient conformance-table synthesis remains
+unsupported.
+
+That launch probe stopped at CoreMedia's
+`_kCMFormatDescriptionColorPrimaries_P3_D65` constant.
+
+CoreMedia now exports the four remaining color-string globals imported by this
+executable: P3 D65, DCI P3, BT.2020 color primaries and the BT.2020 YCbCr matrix.
+Their exact values are `P3_D65`, `DCI_P3` and `ITU_R_2020`; the two BT.2020 cells
+share one CFString, matching Apple's runtime. The existing sealed arena now has
+eleven pointer cells and ten immutable strings. Existing cell indices, framework
+scoping and retirement after autorelease teardown are preserved.
+
+Native CoreMedia measurements verify read-only cells and strings, CFString type,
+exact UTF-8 text and stable identity through 256 balanced retain/release pairs
+per constant. Static inspection confirms all four imports are required in the
+same executable. Evidence is retained in
+`build/ios/fortnite/coremedia-p3-checks/native`.
+
+```sh
+v run tests/ios/native-checks.v build-media-format
+```
+
+The expanded media-format fixture passed normal and deterministic ASan/UBSan
+host runs and the ARM64 guest. It checks all eleven globals, exact UTF-8 text,
+CFString equality and ownership, shared BT.2020 identity, eight concurrent cold
+readers, read-only sealing and two drained, unmapped runtimes. P3 strings also
+survive the format description's deep extension snapshot.
+
+Evidence is retained in `build/ios/fortnite/coremedia-p3-checks`. The launch
+probe and both import audits completed, and all 19,151 listed inputs remained
+unchanged. Five binary/generated-C pairs, the host dSYM, 20 native/static
+evidence files and four guest serial/configuration pairs passed verification.
+All four temporary VMs, their scratch storage and the owned RAM disk were
+retired.
+
+That launch probe stopped at CoreFoundation's `_OBJC_CLASS_$_NSConstantArray`.
+
+CoreFoundation now exports `NSConstantArray` with Apple's twenty-four-byte
+`isa/count/objects` layout, `NSArray` superclass and native ivar offsets/types.
+The loader validates all `__objc_arrayobj` and `__objc_dictobj` records before
+publishing either collection family. Its separate owned metadata borrows image
+members without changing mapped records or member arrays. Nested arrays and
+dictionaries, empty arrays and static class members are supported; malformed
+records and disposable members are rejected before publication.
+
+Constant arrays support CF array reads, Objective-C indexing, first/last object,
+range extraction, batched fast enumeration, CF equality/hash, immortal immutable
+copies and independent mutable copies. Mutation and explicit destruction of
+image storage are rejected. Autorelease owners drain before collection metadata
+retires, without releasing borrowed members.
+
+Native measurements verify the record layout, range ABI, copies, enumeration
+and member ownership against Apple's runtime. Static inspection finds six
+constant arrays in the Fortnite executable: eleven members, comprising nine
+CFStrings and two nested-array references. EOSSDK has three constant
+dictionaries and no constant arrays; MarketplaceKitWrapper has neither. Native
+and static evidence is retained in
+`build/ios/fortnite/constant-array-checks/native`.
+
+The constant-array and existing dictionary fixtures passed normal and
+deterministic macOS ASan+UBSan runs and an ARM64 guest. Both platforms rebased,
+sealed read-only, registered and retired the six actual Fortnite arrays and
+three EOSSDK dictionaries without executing app code. Synthetic cases cover
+mixed nested collections, exact range writes, independent mutable copies,
+eight concurrent registrars, malformed-record rejection before publication,
+unchanged mapped bytes and two fully drained runtime lifetimes.
+
+Evidence is retained in `build/ios/fortnite/constant-array-checks`. The launch
+probe and both import audits completed with all 19,169 listed inputs unchanged.
+Seven binary/generated-C pairs, two host dSYMs, 33 native/static evidence files
+and four guest serial/configuration pairs passed verification. All four
+temporary VMs, their scratch storage and the owned RAM disk were retired.
+
+That launch probe stopped at Foundation's
+`_OBJC_CLASS_$_NSConstantIntegerNumber`.
+
+Foundation now exports `NSConstantIntegerNumber` with Apple's twenty-four-byte
+`isa/encoding/value` layout, `NSNumber` superclass and native ivar offsets/types.
+The loader validates all `__objc_intobj`, `__objc_arrayobj` and `__objc_dictobj`
+records before publishing any of their metadata. Image bytes stay borrowed and
+unchanged; separately allocated numeric metadata has an immortal image lifetime.
+Collections can contain these numbers without retaining or releasing the
+borrowed records.
+
+Integer records support all eleven scalar integer encodings, signed and
+unsigned accessors, ARM64 float/double returns, exact-width `getValue:` writes,
+source encoding pointer identity, CF number identity, numeric equality/hash,
+immutable copies and width-aware descriptions and JSON output. Native checks
+show that full-width getters and floating conversions use the signed value
+field, while text formatting follows the source encoding; only `Q` makes
+negative stored bits unsigned for numeric equality. Vinix preserves equal-number
+hash consistency even for noncanonical narrow unsigned records where Apple's
+opaque hashes differ. Unsupported encodings, mismatched destination sizes,
+`isEqualToNumber:nil`, initialization, mutation and explicit destruction of
+image storage are rejected.
+
+Static inspection finds two integer records in the exact Fortnite executable:
+encoding `I` with value `0x42475241` and encoding `i` with value `1`. EOSSDK and
+MarketplaceKitWrapper contain no integer records. Native layout, conversion,
+ownership, description, JSON and static-image measurements are retained in
+`build/ios/fortnite/constant-integer-checks/native`; the native nil-comparison
+checks are in `build/ios/fortnite/constant-integer-nil-native`.
+
+The integer, array and dictionary fixtures passed six normal/deterministic
+macOS ASan+UBSan executions and the ARM64 guest. Both platforms rebased, sealed
+read-only, registered and retired the two actual Fortnite integers, six arrays
+and three EOSSDK dictionaries without executing app code. Synthetic cases cover
+signed boundaries, all eleven encodings, noncanonical raw bits, exact ABI and
+destination writes, numeric collection members, eight concurrent registrars,
+atomic malformed-record rejection and two fully drained runtime lifetimes.
+
+Evidence is retained in `build/ios/fortnite/constant-integer-checks`. The launch
+probe and both import audits completed with all 20,197 listed inputs unchanged.
+Nine binary/generated-C pairs, three host dSYMs, sealed native evidence and four
+guest serial/configuration sets passed verification. All four temporary VMs,
+their scratch storage and the owned RAM disk were retired.
+
+The integer launch probe stopped at Foundation's `_OBJC_CLASS_$_NSURLSession`,
+before application entry.
+
+```sh
+v run tests/ios/native-checks.v build-objc-constant-integer
+```
+
+V now supplies the public base `NSURLSession` class with the measured 160-byte
+record, superclass, ivars and supported method encodings. Direct allocation,
+initialization and `new` produce a base session with nil delegate and
+configuration. Repeated initialization preserves its state. Immutable copies
+retain the same session. `sessionDescription` copies its NSString input;
+`delegateQueue` lazily creates one serial NSOperationQueue per session. Both
+getters retain and autorelease their results, and destruction releases the
+session's owned description and queue even after an isa replacement.
+
+Property access and lazy publication use the runtime lock. Queue construction,
+description copying and retiring references run outside that lock so replaced
+initializers, copy methods and deallocation callbacks can reenter the runtime.
+The allocation retains its ownership metadata independently of its current
+class, including when its 160 bytes belong to a caller.
+
+Shared and configured sessions, tasks, mutable copies, lifecycle callbacks,
+coding and custom subclass construction remain explicit unsupported paths.
+The base class does not provide networking or operation scheduling. Native
+Foundation measurements show that both invalidation methods crash on a plain
+base session; Vinix rejects those calls instead of treating them as completed
+work. The exact Fortnite executable imports this class and also uses shared
+and configured session factories, task creation, task enumeration and
+invalidation, which still require implementation.
+
+The base session and existing session-constant fixtures passed four macOS
+ASan+UBSan executions and both ARM64 guest runs. Tests compare supported APIs
+against Apple Foundation and exercise concurrent property access, callback
+reentry, caller-supplied storage, isa replacement, shutdown and nineteen
+explicit rejection cases. That launch probe stopped at Foundation's
+`_OBJC_CLASS_$_NSSortDescriptor`, before application entry. Fortnite remains
+unplayable.
+
+Evidence is retained in `build/ios/fortnite/url-session-checks`: seven archived
+binary/generated-C pairs, two host dSYMs, 63 sealed native/static artifacts
+and four guest serial/configuration sets passed verification. All 19,212
+original inputs outside the measurement helper remained unchanged. Its source
+and binary were corrected to compare exact symbol tokens; the earlier prefix
+match failure and original hashes are preserved. All temporary VMs, scratch
+storage and the owned RAM disk were retired.
+
+```sh
+v run tests/ios/native-checks.v build-url-session
+```
+
+V now supplies Foundation's public base `NSSortDescriptor`, including its
+measured 40-byte record, four ivars and typed constructor, property, copy,
+reverse and comparison methods. Descriptors copy their NSString keys and
+comparator blocks. Copies retain the same immutable descriptor; reversed
+descriptors own their shared key and block independently. An empty key becomes
+nil, an explicit nil selector becomes `compare:`, and reversing a default
+zero-state descriptor produces an ascending descriptor using `compare:`.
+
+Comparison extracts both key-path values before handling identity and nil
+ordering. Descending comparison negates the signed result without swapping
+the callback arguments. Extracted values, inputs and the descriptor stay alive
+across application callbacks, which run outside the runtime lock. Destruction
+releases owned keys and blocks even after an isa replacement or when the
+record belongs to caller-supplied storage.
+
+Key paths currently support dictionary traversal, `self` on other objects,
+and explicit application `valueForKeyPath:` methods. Dictionary `self` means
+its dictionary entry. Automatic NSObject KVC, collection operators, collection
+sorting, additional Foundation comparison selectors, coding, mutable copies,
+equality, descriptions, reverse-null ordering and custom subclass construction
+remain unsupported. Designated reinitialization and nil comparator blocks are
+rejected explicitly; plain `init` preserves existing state. Static inspection
+of the exact Fortnite executable finds two descriptor class loads, both near
+the `filePath` key, plus `initWithKey:ascending:` and
+`sortedArrayUsingDescriptors:` selectors. Resolving the class does not supply
+those broader KVC and sorting dependencies.
+
+The descriptor fixture passed two macOS ASan+UBSan runs, with ordinary and
+deterministic Swift hashing, and the ARM64 guest run. It compares the supported
+APIs against Apple Foundation and covers callback reentry, source-releasing
+key copies during reversal, concurrent readers, caller-supplied storage, isa
+replacement, drained runtime shutdown and eighteen explicit rejection cases.
+The initial native fixture run caught an eager access to uninitialized Vinix
+block metadata; that failed attempt is preserved separately from the corrected
+runs.
+
+That corrected launch probe resolved `NSSortDescriptor` and stopped at
+`_OBJC_CLASS_$_NSRegularExpression`, before application entry. Fortnite remains
+unplayable.
+
+`build/ios/fortnite/sort-descriptor-checks/proof.log` verifies 20,394 unchanged
+listed source, toolchain and runtime inputs, 97 sealed native/static evidence
+files, both sanitizer runs, five binary/generated-C archive pairs and the host
+dSYM. The fixture, launch probe and both import audits completed as four
+sequential ARM64 guest phases. Serial/configuration hashes are retained; VM
+payloads and scratch storage were retired, and the owned RAM disk was detached.
+The input manifest covers the categories listed in its provenance rather than
+the full host dynamic runtime closure. ASan leak detection was disabled.
+
+```sh
+v run tests/ios/native-checks.v build-sort-descriptor
+```
+
+V now supplies Foundation's public base `NSRegularExpression`, its measured
+40-byte record and four ivars, typed compilation and query methods, escaping,
+and immutable match-result objects. Patterns are copied; regex and result
+copies retain the same object. Invalid supported syntax returns Cocoa error
+2048 and consumes the initializer's receiver. Successful initialization leaves
+the caller's NSError slot unchanged. Results retain their regex and own their
+capture ranges, including after autorelease-pool drainage or an isa replacement.
+Application pattern-copy callbacks run outside the runtime lock.
+
+The pure V engine supports scalar literals, character classes, alternation,
+capturing and noncapturing groups, greedy and lazy repetition, anchors and
+single-digit backreferences. Query ranges and capture offsets use UTF-16 code
+units; unmatched captures use NSNotFound with zero length. Compile options
+cover ASCII case folding, ICU-style comments, literal patterns, dot-all,
+multiline anchors and Unix line endings. Matching supports the default and
+anchored options, including Apple's empty-match enumeration behavior. Static
+inspection of the exact Fortnite executable finds five nearby regex class-load
+sites and patterns for currency codes, authorization URLs, identifiers and
+topic paths; these patterns are included in the shared fixture. Proximity in
+the binary does not establish that those paths executed.
+
+ASCII shorthand classes and case folding require entirely ASCII patterns and
+subjects. Unicode properties and word boundaries, named groups, lookaround,
+inline flags, possessive repetition, class set operations and ambiguous
+multi-digit backreferences are explicitly unsupported. Surrogate-interior
+ranges, unsupported options and operations, designated reinitialization and
+custom subclass construction also fail explicitly. Replacement, block
+enumeration, coding and named capture lookup remain unimplemented. Result
+objects use private Vinix storage rather than claiming Apple's concrete
+class-cluster layouts.
+
+The supported profile bounds patterns to 4,096 bytes, subjects to 65,536 bytes,
+captures to 32 and returned matches to 4,096. Parser, bytecode, nesting,
+repetition and backtracking limits, plus per-search and whole-query work
+budgets, bound resource use and reject larger workloads explicitly.
+
+The shared fixture passes against Apple Foundation and the Vinix runtime with
+40 matching vectors and four invalid-pattern cases, including incomplete
+octal escapes and literal digit escapes inside character classes. Both macOS
+ASan+UBSan runs pass, with ordinary and deterministic Swift hashing; the ARM64
+guest fixture also passes. Runtime checks cover callback reentry, eight
+concurrent readers, copied mutable patterns, result ownership after pool
+drainage, guarded caller storage, 64 isa
+replacements, two drained runtimes and 28 explicit rejection cases. Independent
+source and generated-C review found no unresolved lifetime issue.
+
+The first sanitizer attempt caught an empty-string escaping crash. Its exact
+sources and failed artifacts remain under `failed-attempt-1`; the successful
+empty-string correction was then superseded by the final native escape-rule
+corrections and preserved under `superseded-attempt-2`. Final host results use
+the corrected sources and refreshed native evidence.
+
+The final launch probe resolves `NSRegularExpression` and stops at
+`_OBJC_CLASS_$_NSMutableString`, before application entry. Fortnite remains
+unplayable.
+
+`build/ios/fortnite/regular-expression-checks/proof.log` verifies 21,878 unchanged
+listed inputs, 203 sealed native evidence files with preserved failed-attempt
+statuses, both sanitizer runs, five binary/generated-C archive pairs and the
+host dSYM. The fixture, launch probe and both import audits completed as four
+sequential ARM64 guest phases. Serial/configuration hashes are retained; VM
+payloads and scratch storage were retired, and the owned RAM disk was detached.
+The input manifest covers the categories listed in its provenance rather than
+the full host dynamic runtime closure. ASan leak detection was disabled.
+
+```sh
+v run tests/ios/native-checks.v build-regular-expression
+```
+
+V now supplies Foundation's public base `NSMutableString`, its measured
+eight-byte instance with `NSString` as superclass, typed constructors and
+UTF-16 range mutation methods. Allocation metadata owns the UTF-8 buffer;
+capacity is advisory. Input bytes are copied, including embedded NULs, and
+self-append, insertion, replacement and assignment preserve their source
+bytes until the edit completes. Copies of mutable strings own independent
+snapshots. Constructors and copies stabilize borrowed bytes before allocation
+callbacks run, and callbacks run outside the runtime lock. Mutable strings are
+excluded from Swift's borrowed shared-UTF8 representation, including after an
+isa replacement.
+
+The profile supports `init`, `new`, empty and capacity factories, string and
+UTF-8 constructors, UTF-8 or strict ASCII byte initialization, the five basic
+mutators, self-aliasing descriptions, string equality, append-to-new-string,
+byte and UTF-16 lengths, and copy/mutable-copy methods with or without a zone.
+Buffers and requested capacities are bounded to 16 MiB. Malformed UTF-8
+initialization returns nil; Apple's C-string initializer has
+allocation-dependent behavior for malformed
+input, so that nil result is a Vinix policy rather than a shared assertion.
+Non-ASCII input using the ASCII encoding fails explicitly; Apple's measured
+high-byte Latin-1 interpretation is outside this profile.
+
+Surrogate-interior ranges, unsupported encodings, formatted or no-copy
+construction, coding, search replacement, transforms, designated
+reinitialization, custom subclass construction and CoreFoundation diagnostic
+descriptions fail explicitly. Caller-owned instances require only eight bytes;
+their backing buffers use the existing object teardown path. Foundation
+mutable access still requires caller synchronization, and a borrowed
+`UTF8String` pointer expires on the next mutation.
+
+The shared constructor, mutation and copy fixture passes against Apple
+Foundation and the Vinix runtime. Both macOS ASan+UBSan runs pass with ordinary
+and deterministic Swift hashing; the ARM64 guest fixture also passes.
+Runtime checks cover allocation callbacks that mutate borrowed inputs,
+independent copies after pool drainage, embedded NULs, guarded caller storage,
+weak cleanup, 64 isa replacements, two drained
+runtimes and 25 explicit rejection cases. Independent source and generated-C
+lifetime review found no unresolved issue. The first host attempts exposed a
+native malformed-C-string assertion and missing `description` dispatch; their
+sources, logs and artifacts are preserved with the final evidence.
+
+The final launch probe resolves `NSMutableString` and stops at
+`_OBJC_CLASS_$_NSURLSessionConfiguration`, before application entry. Fortnite
+remains unplayable.
+
+`build/ios/fortnite/mutable-string-checks/proof-final.log` verifies 21,663
+unchanged listed inputs, 136 sealed native evidence files, 1,023 sealed failed
+preflight artifacts, both sanitizer runs, five binary/generated-C archive
+pairs and the host dSYM. The fixture, launch probe and two import audits ran
+as four sequential ARM64 guest phases. Serial/configuration hashes remain;
+VM payloads and scratch storage were retired, and the owned RAM disk was
+detached. A preserved proof-only failure incorrectly required an Apple-only
+marker in the Linux guest; correcting that assertion changed no runtime or
+guest artifacts. The input manifest covers the categories listed in its
+provenance rather than the full host dynamic runtime closure. ASan leak
+detection was disabled.
+
+```sh
+v run tests/ios/native-checks.v build-mutable-string
+```
+
+V now supplies Foundation's public base `NSURLSessionConfiguration`, its
+measured 560-byte instance, 131 ivars and typed accessors for 23 properties.
+Allocation initializes the measured connection-limit record; `init` preserves
+existing settings. Scalar accessors preserve the measured Boolean, integer and
+double ABI, including signed 32-bit truncation for the connection limit and
+unsigned 32-bit returns for the legacy TLS protocol properties. Finite negative
+timeouts are accepted; rejecting nonfinite values is a Vinix policy.
+
+The five object properties copy strings, dictionaries and protocol arrays.
+Mutable inputs produce snapshots; configuration copies own independent records
+and retain their stored immutable values. Collections require at most 1,024
+owned entries. Setters pin their receiver across copy callbacks, and copying
+captures the source before allocation callbacks can mutate or release it.
+Callbacks and retired-reference releases run outside the runtime lock.
+Allocation provenance keeps cleanup correct after isa replacement and for
+caller-owned storage; failed constructors also retire their property owners.
+
+Default, ephemeral and background factories, cookie/cache/credential stores,
+modern TLS properties, proxy configurations, extended background idle mode,
+coding, mutable copies, custom subclass construction, descriptions, equality
+and hashing fail explicitly. Configured `NSURLSession` and networking remain
+unsupported. Inspection of the preserved Fortnite executable found 17 direct
+configuration-class consumers, using factories outside this base profile;
+resolving the class import does not implement those call paths.
+
+The shared fixture passes against Apple Foundation. Both macOS ASan+UBSan
+runs pass with ordinary and deterministic Swift hashing, and the ARM64 guest
+fixture passes. Checks cover all 46 property method encodings, copied owners
+after pool drainage, guarded caller storage, callback mutation and last-owner
+release, failed constructors, 64 isa
+replacements, two drained runtimes and 29 explicit rejection cases.
+Independent source and final generated-C lifetime review found no unresolved
+issue in this profile.
+
+Local evidence is recorded in
+`build/ios/fortnite/session-configuration-checks/proof.log`: 31 sealed native
+and static evidence files, 19,241 unchanged source/toolchain/runtime inputs,
+five archived binary/generated-C pairs and four sequential ARM64 guest phases.
+The first preflight's live-count assertion exposed undrained fixture
+autorelease pools; its generated C, sanitizer binary, dSYM and log are
+preserved alongside the passing final runs. Host leak detection was disabled.
+The input manifest covers the declared inputs, not the full host dynamic
+runtime closure. Guest serial/config hashes remain available after VM
+artifacts were retired and the owned RAM disk detached.
+
+That increment's launch probe resolves `NSURLSessionConfiguration` and stops at
+`_OBJC_CLASS_$_NSRecursiveLock`, before application entry. Fortnite remains
+unplayable.
+
+```sh
+v run tests/ios/native-checks.v build-session-configuration
+```
+
+V now supplies the public base `NSRecursiveLock`, its measured 104-byte ARM64
+record and `_priv` ivar, and the seven typed instance methods for initialization,
+names, locking, unlocking, trying a lock and locking before a date. The preserved
+Fortnite executable uses this class in `AFSDKOperation`: cancellation calls state
+accessors while holding the same lock, so those methods require recursion.
+
+The implementation uses a native mutex as a state gate and a condition variable
+for contenders. Ownership and recursion depth are separate from that gate;
+waiting releases it, and final unlock wakes contenders to recheck ownership.
+Finite NSDate deadlines use the wall clock. Free or recursively owned locks
+acquire immediately even with past or nil deadlines. Names copy NSString inputs;
+first initialization clears any name set before init. Getters retain and
+autorelease their result so a concurrent setter cannot free it during return.
+
+Receiver pins protect blocking calls and name-copy callbacks. Allocation
+provenance controls cleanup after isa replacement and in supplied storage.
+Explicit destruction rejects held locks or active calls, without relying on
+host-specific behavior when destroying a busy pthread mutex. Reinitialization,
+foreign-thread unlocks, custom subclass construction, invalid names or dates,
+nonfinite/out-of-range deadlines, copying, coding and descriptions fail
+explicitly. Native Foundation is used as a behavioral reference; these rejection
+rules are Vinix's bounded profile.
+
+The shared fixture passes against Apple Foundation and in the ARM64 Vinix
+guest. Both macOS ASan+UBSan runs pass with ordinary and deterministic Swift
+hashing. Checks cover recursive ownership, foreign try-locks, timed waits and
+handoff, copied-name callbacks
+that release the receiver's last caller-owned reference, failed constructors,
+guarded supplied storage, 64 isa replacements, two drained runtimes and 23
+explicit rejection cases. Independent source and final generated-C lifetime
+review found no unresolved issue in this profile. Host leak detection was
+disabled.
+
+Local evidence is recorded in
+`build/ios/fortnite/recursive-lock-checks/proof.log`: 32 sealed native/static
+evidence files, 19,287 unchanged declared source/toolchain/runtime inputs, five
+archived binary/generated-C pairs, one host dSYM and four sequential ARM64 guest
+phases. Compile-preflight failures and the first ARM64 build's incompatible
+timed-wait pointer diagnostic are preserved, together with the preceding passing
+host runs and review. An explicit pointer cast fixed the ARM64 build; the final
+source was then revalidated. The input manifest covers declared inputs, not the
+full host dynamic runtime closure. VM serial/config hashes remain available;
+owned VM artifacts were retired and the RAM disk detached.
+
+That increment's launch probe resolves `NSRecursiveLock` and stops at
+`_OBJC_CLASS_$_NSInvocationOperation`, before application entry. Fortnite remains
+unplayable.
+
+```sh
+v run tests/ios/native-checks.v build-recursive-lock
+```
+
+V now supplies `NSOperation` and its `NSInvocationOperation` subclass, with
+measured 248/264-byte ARM64 instance sizes, superclass links, ivar metadata and
+typed synchronous methods. Apple Foundation confirms that default invocation
+operation initialization consumes its receiver and returns nil; base operation
+initialization returns self, clears a preinit name and preserves cancellation.
+The initialized private records remain opaque: owned sidecars hold Vinix's state.
+
+The target initializer accepts explicitly typed methods with a void or object
+return and either zero arguments or one object argument. Zero-argument methods
+ignore the supplied object. Targets and used arguments remain owned until
+operation disposal. Dispatch supports both application IMPs and framework
+builtins and rechecks method encodings before delivery. Direct `main` calls can
+repeat, including after cancellation, without finishing the operation. `start`
+executes synchronously, exposes executing state during its callback, then marks
+the operation finished; cancellation before start skips the callback. Starting
+an already finished operation does nothing. `result` returns nil before finish
+and borrows the retained object result afterward. Names copy NSString inputs.
+
+Receiver pins cover target calls, name copying and releases. Cleanup follows
+allocation provenance after isa changes or supplied-storage construction;
+dispatch rejects class changes incompatible with that provenance, and explicit
+destruction rejects active calls. Missing targets, selectors or target methods
+clear a preset name, return nil and consume the initializer's receiver.
+Unsupported method signatures, retained-result method families, overlapping
+execution, reinitialization, custom operation subclass construction and
+unavailable exception paths fail explicitly. General NSInvocation objects,
+invocation inspection, dependencies, completion blocks, waiting, queue scheduling,
+priorities, coding and copying remain outside this profile.
+
+The preserved Fortnite consumer creates an invocation operation for
+`AFSDKBuffer.didFinishOperations` (`v16@0:8`), adds dependencies and enqueues it.
+Its `AFSDKOperation` work items also subclass NSOperation. Those dependency,
+subclass and scheduler paths still need implementation; direct execution checks
+do not establish that this application workflow works.
+
+The shared fixture passes against Apple Foundation and in the ARM64 Vinix
+guest. Both macOS ASan+UBSan runs pass with ordinary and deterministic Swift
+hashing. Checks cover callback receiver pins, target/argument/result ownership,
+copied names, failed construction, guarded supplied storage, 64 isa replacements,
+two drained runtimes and 39 explicit rejection cases. Independent source and
+exact generated-C lifetime/ABI review found no unresolved issue within this
+profile. Host leak detection was disabled.
+
+Local evidence is recorded in
+`build/ios/fortnite/invocation-operation-checks/proof.log`: 183 sealed
+native/static evidence files, 19,881 unchanged declared source/toolchain/runtime
+inputs, five archived binary/generated-C pairs, one host dSYM and four sequential
+ARM64 guest phases. Earlier compile, helper and fixture failures are preserved
+and verified alongside their corrections. The input manifest covers declared
+inputs, not the full host dynamic runtime closure. VM serial/config hashes remain
+available; owned VM artifacts were retired and the RAM disk detached.
+
+That increment's launch probe stops at `_OBJC_CLASS_$_NSKeyedArchiver`, before
+application entry. Fortnite remains unplayable.
+
+```sh
+v run tests/ios/native-checks.v build-invocation-operation
+```
+
+V now supplies the `NSKeyedArchiver` class factories
+`archivedDataWithRootObject:` and
+`archivedDataWithRootObject:requiringSecureCoding:error:`, plus the measured
+`NSCoder` superclass and 136-byte archiver instance metadata. The factories emit
+binary keyed archives with a UID object table, class descriptors and the standard
+`$archiver`, `$version`, `$objects` and `$top` envelope. Successful calls leave a
+preexisting NSError output untouched.
+
+The bounded profile accepts nil, strings, numbers, data, dates, null, arrays and
+string-keyed dictionaries, including their supported mutable variants and image
+constant containers. Shared references preserve identity. Both secure-coding
+settings accept the same closed set of built-in classes. Strings use ASCII or
+UTF-16 binary plist records; signed integers, full-width unsigned integers and
+floating values retain their numeric meaning. Single-precision numbers may be
+widened to double precision. Mutable values retain their Foundation class chains.
+
+The writer snapshots known storage while holding the runtime lock, then builds
+the NSData result outside it. A retained root protects the graph across result
+construction callbacks. Temporary node buffers, identity tables and output
+storage are explicitly freed. Allocation provenance rejects objects whose isa
+no longer matches their original storage. Cycles, custom coding, custom class
+factories, raw CF collection callbacks, non-string dictionary keys, invalid UTF-8,
+instance coders and archive file APIs fail explicitly. Concurrent mutation of
+the input graph is outside this profile. Limits are 64 levels of nesting,
+65,536 plist nodes and archive object-table entries, and 16 MiB of charged
+snapshot storage or serialized output. These rejection rules are Vinix's
+profile, not Foundation's general archive behavior.
+
+Fortnite's first preserved consumer archives an AppsFlyer dictionary for
+NSUserDefaults. Other consumers archive arrays of strings and a property-list
+dictionary. Custom Firebase/GoogleTransport coding still needs implementation;
+resolving this class does not establish that those application workflows work.
+
+The shared corpus covers 33 graphs through all three factory modes and passes in
+the ARM64 Vinix guest. Both macOS ASan+UBSan runs pass with ordinary and
+deterministic Swift hashing, and Apple Foundation decodes all 99 archives produced
+by the host runtime.
+Checks cover scalar bits, embedded NUL,
+Unicode, mutable class chains, UID identity, wide references and offsets, the
+nesting boundary, independent snapshots, CFDate and result-construction callbacks.
+The fixture verifies the sole cached NSNull owner before shutdown and zero live
+objects after each of two runtime shutdowns. All 42 explicit rejection cases pass.
+Independent source and exact generated-C review found no unresolved ownership,
+locking, ABI or format issue within this profile. Host leak detection was disabled.
+
+Local evidence is recorded in
+`build/ios/fortnite/keyed-archiver-checks/proof.log`: 214 sealed native/static
+evidence files, 20,549 declared source/toolchain/runtime inputs, five archived
+binary/generated-C pairs, one host dSYM and four sequential ARM64 guest phases.
+Earlier compile, tooling and host failures are preserved with their frozen
+sources and verified alongside the corrections. The manifest covers declared
+inputs, not the full host dynamic runtime closure.
+The final proof also verifies the guest serial/configuration hashes, retired
+owned VMs, empty scratch directories and detached owned RAM disk.
+
+The writer's launch probe stopped at `_OBJC_CLASS_$_NSKeyedUnarchiver`, before
+application entry. The reader below continues from that blocker.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-archiver
+```
+
+V also supplies the `NSKeyedUnarchiver` class and its four in-memory factories:
+`unarchiveObjectWithData:`, `unarchiveTopLevelObjectWithData:error:`,
+`unarchivedObjectOfClass:fromData:error:` and
+`unarchivedObjectOfClasses:fromData:error:`. Measured Apple metadata gives the
+class an `NSCoder` superclass, 144-byte instance size and 17 ivars. Instance
+construction remains outside the supported profile.
+
+The reader accepts binary archives from the bounded writer and Apple Foundation
+for strings, numbers, data, dates, null, arrays and string-keyed dictionaries,
+including the supported mutable records. It keeps binary-plist references
+separate from archive UIDs, preserves shared object identity and validates the
+entire reachable graph before constructing Foundation objects. Class-restricted
+decoding accepts a class record when its class or a superclass appears in the
+supplied set. Primitive plist strings, numbers and data bypass that check,
+matching measured Foundation behavior. An allowed container class alone does
+not authorize other class records nested inside it. Dictionary keys copy mutable
+string records, so mutating a shared value cannot change the key.
+
+Successful decoding leaves NSError outputs untouched. An archived nil root
+returns nil, with `NSCocoaErrorDomain` code 4865 for error-bearing factories.
+Malformed binary input returns nil; the top-level legacy factory clears its
+error output, while the modern class-restricted factories report code 4864.
+Supported graph validation failures return nil, with an NSError for error-bearing
+factories. Error outputs may be null. Nil input data and nil allowed-class sets
+follow those same rules; the single-class factory requires a class.
+
+The reader retains and copies known NSData storage under the runtime lock, then
+parses, validates and constructs outside it. No archive invokes application
+coding methods or supplies a runtime class lookup. Each decoded UID has an
+owned temporary reference; containers and the returned root retain their own
+references before temporary storage is freed. Construction failure releases
+partial graphs. NSNull cache publication checks successful allocation and runs
+constructors outside the runtime lock.
+
+This remains a strict binary-only profile: XML archives, custom coding and class
+mapping, replacement objects, cycles, raw CF storage, file/stream APIs and
+instance coders are unsupported. The envelope and builtin class chains are
+validated more strictly than Foundation. Limits remain 16 MiB of input and
+charged parsed storage, 65,536 plist nodes and archive objects, and 64 nesting
+levels, including paths through shared references. Concurrent input mutation
+and concurrent runtime shutdown are outside the profile.
+
+The preserved AppsFlyer consumers request NSNull, NSString, NSNumber and
+NSDictionary and require a dictionary root. A later C++ consumer requests an
+NSArray of strings. Those builtin graph shapes fit this profile; custom
+AFSDK/Firebase coding and GoogleUtilities instance-coder fallback remain
+unsupported. Import resolution alone does not show those consumers executed.
+
+The shared checks cover 33 graphs from captured Apple archives and freshly
+written archives through all four factories: 264 graph/source/factory cases on
+both Apple Foundation and Vinix. The host ASan+UBSan runs pass with ordinary and
+deterministic Swift hashing. Checks cover scalar bits, Unicode and embedded NUL,
+mutable records, shared identity, copied dictionary keys, recursive allowlists,
+NSError output rules and retained result lifetime. Runtime-only checks add
+compact integers, 30 malformed/cycle/depth archives, constructor callbacks that
+retire the input, partial graph allocation failure and 39 explicit rejections.
+Each of two runtime cycles verifies the sole cached NSNull owner before shutdown
+and zero live objects after it. The ARM64 guest passes the same fixture. Host
+leak detection was disabled.
+
+The independent generated-C review reports no unresolved ownership, locking or
+ABI issue within this profile. Evidence is preserved under
+`build/ios/fortnite/keyed-unarchiver-checks`: the final proof verifies 21,411
+unchanged source/toolchain/runtime inputs, 629 sealed native/static evidence
+files, five binary/generated-C archive pairs and the host dSYM. It also verifies
+both preserved failed host fixture attempts, the superseded native seals,
+four ARM64 phases, guest serial/configuration hashes, retired owned VMs, empty
+scratch directories and the detached owned RAM disk. The native evidence keeps
+11 expected historical nonzero statuses for unsupported or malformed cases.
+These hashes cover declared inputs, not the full host dynamic runtime closure.
+
+After this increment the launch probe stopped at `_OBJC_CLASS_$_NSInvocation`,
+before application entry.
+
+```sh
+v run tests/ios/native-checks.v build-keyed-unarchiver
+```
+
+V now supplies `NSInvocation` and `NSMethodSignature`, with measured Apple
+instance sizes of 64 and 32 bytes and their nine and three ivar metadata records.
+Their factories copy signature encodings and retain the signature used by an
+invocation. Default `new` and `init` return nil; raw allocation remains releasable.
+NSObject supplies typed `methodSignatureForSelector:` and class-side
+`instanceMethodSignatureForSelector:` lookup, including inherited methods.
+
+The bounded signature parser preserves type qualifiers, quoted object names,
+block annotations and pointee encodings. Numeric frame sizes and argument offsets
+do not control dispatch. Supported value types are integers, booleans, floats,
+doubles, objects, blocks, classes, selectors, C strings and pointers. Apple treats
+the legacy `l`/`L` encoding as four bytes even on ARM64. The register profile has
+up to eight general-purpose arguments, including self and selector, and eight
+floating-point arguments. Foundation reports a 224-byte frame for supported
+signatures with arguments, and zero for a return-only signature. Encodings are
+limited to 512 bytes and 16 arguments. Aggregate values, stack arguments,
+forwarding, custom subclasses, coding, copy, signature equality/hashing and
+owned-result method families remain unsupported and fail explicitly. Variadic
+methods are outside the profile; Objective-C type encodings do not identify them.
+
+Invocation argument and return access copies exactly the declared width. Index
+zero and one alias the target and selector; index minus one aliases the return
+buffer. Initial nonvoid return storage is zero, and invoking a nil target
+preserves the stored return value. `invokeWithTarget:` replaces the stored target.
+`retainArguments` retains object values and copies blocks and C strings, including
+return values. Matching Foundation, replaced retained values stay owned until
+invocation destruction; each invocation permits at most 4,096 owned values and
+each copied C string is limited to 1 MiB. Plain pointer pointees remain borrowed.
+
+A sealed ARM64 bridge loads both argument register banks and captures scalar
+returns. Dispatch revalidates typed method metadata before calling application
+code outside the runtime lock. An active call pins the invocation and signature;
+the invoked receiver also stays retained through the call. Writers reject
+overlapping or reentrant mutation, while callbacks can read state. Construction
+failure rolls back owned storage. Disposal follows construction provenance after
+`object_setClass`, clears caller-supplied object bytes and releases retained
+values outside the runtime lock. Concurrent runtime shutdown is unsupported.
+
+The captured Fortnite consumers fit this profile: AppsFlyer passes a migration
+integer and completion block or reads a tracking-authorization integer result;
+GoogleUtilities invokes notification callbacks with two objects and an optional
+completion block. No inspected consumer passes aggregate or stack arguments.
+Import resolution does not establish that these consumers have executed.
+
+The same shared fixture passes on Apple Foundation and the compatibility runtime.
+It covers copied type buffers, 19 scalar layouts, exact-width argument and return
+buffers, index minus one, nil targets, typed method lookup, mixed integer/float
+calls and all eight general-purpose plus eight floating-point argument slots at
+once. Ownership checks exercise both orders of `retainArguments`, replaced
+target/object/return values, borrowed slots, C-string copies and block copy/dispose
+helpers. Runtime checks add joined-worker lock reentry, receiver/signature pins,
+constructor failure, guarded caller storage and repeated cleanup after isa
+replacement. Forty-two child cases check explicit rejection of unsupported
+encodings, stack arguments, spoofed storage, invalid buffers and indices,
+incompatible methods, ownership limits and active-call destruction/mutation.
+The host fixture passes ASan+UBSan with ordinary and deterministic Swift hashing;
+host leak detection was disabled. Independent review of the exact generated C
+found no unresolved ownership, locking or ABI issue within the supported profile.
+The ARM64 guest passes the same runtime fixture and all 42 rejection cases.
+
+Evidence is preserved under `build/ios/fortnite/invocation-checks`. The final proof
+verifies 19,681 unchanged source/toolchain/runtime inputs, 391 sealed native
+artifacts, five binary/generated-C archive pairs and the host dSYM. It verifies
+both sanitizer runs, all four ARM64 phases, guest serial/configuration hashes,
+preserved preflight failures, retired owned VMs, empty scratch directories and
+the detached owned RAM disk. Native evidence retains 22 expected historical
+nonzero statuses. These hashes cover declared inputs, not the full host dynamic
+runtime closure.
+
+The invocation increment's launch probe stopped at
+`_OBJC_CLASS_$_NSDateFormatter`, before application entry.
+
+```sh
+v run tests/ios/native-checks.v build-invocation
+```
+
+V supplies `NSFormatter` and a bounded `NSDateFormatter`. Their measured Apple
+instance sizes are 8 and 56 bytes; the latter inherits from `NSFormatter` and
+exposes its six measured ivar metadata records. Formatting state stays in owned
+sidecar storage. The supported patterns are the four observed at selected
+Fortnite call sites:
+`yyyy-MM-dd_HHmmssZ`, `yyyy-MM-dd HH:mm:ss`,
+`yyyy-MM-dd'T'HH:mm:ss.SSS` and `yyyy-MM-dd`.
+AppsFlyer uses the first three with `en_US_POSIX`, including a UTC formatter;
+Swift constructs the date-only formatter with POSIX locale and GMT zero.
+Firebase parses its context-manager local-time start/end strings with the second
+pattern. Resolving these imports does not establish execution of those callers
+or Swift JSONEncoder's formatted-date strategy.
+
+The profile supports `new`, `init`, independent copies, copied mutable format
+strings, nil settings, default scalar options, date/string conversion and
+`stringForObjectValue:`. Raw allocation supports default getters and `init`;
+setters before initialization fail explicitly. Repeated initialization preserves
+settings. `setDateStyle:0` and `setTimeStyle:0` clear a custom pattern. Explicit
+locale constructors accept `en_US_POSIX`, `en_US` and `en_GB`; formatting also
+validates the implicit current locale against that English-only set. Fixed
+time zones use the existing nearest-minute identity, and the new named-zone
+factories accept `UTC` and `GMT`. A nil time zone selects libc's local calendar
+rules for conversion. Returning an implicit local time-zone object remains
+unsupported.
+
+Gregorian dates run from 1582-10-15 through year 9999. Formatting rounds to the
+nearest millisecond, with exact half milliseconds rounding toward positive
+infinity, before extracting fields. Local historical offsets can include seconds.
+Parsing validates calendar fields, rejects nonexistent local times and selects
+standard time in a daylight-saving overlap. The bounded ASCII grammar accepts
+four-digit years, one/two-digit separated fields, outer spaces/tabs and one to
+nine fraction digits, truncated to milliseconds. Compact time fields require
+two digits each, and parsed zones accept `Z` or canonical `+HHmm`/`-HHmm`.
+Parsing accepts at most 128 UTF-8 bytes. Inputs require built-in
+`NSString`/`NSMutableString` objects and initialized built-in `NSDate` objects.
+Malformed or out-of-profile strings return nil. Other patterns, localized styles,
+calendars, custom subclasses, coding and non-default scalar settings fail
+explicitly; this is not a general ICU implementation.
+
+Immutable settings are published under the runtime lock and released outside it.
+Getter results remain retained until their autorelease pool drains. Active calls
+pin the formatter, and copies retain a consistent settings snapshot before any
+allocation callback. Constructors, default-locale cache construction and old
+setting destruction run without the runtime lock. Disposal retires owned state
+without freeing caller-supplied bytes, including after isa replacement.
+Concurrent runtime shutdown is outside the profile.
+
+The shared fixture passes on Apple Foundation and the compatibility runtime.
+It checks metadata, all four consumer patterns, local/fixed zones, parsing,
+fractional rounding, initializer state and independent copy lifetimes. Runtime
+checks add constructor rollback, callbacks releasing borrowed input, eight
+concurrent first-locale publishers, joined-worker copy snapshots, guarded caller
+storage, 32 isa replacements, 192 concurrent round trips and two drained runtimes.
+Forty-five child cases check explicit rejection of unsupported behavior and
+invalid storage. The host passes ASan+UBSan with ordinary and deterministic Swift
+hashing; host leak detection was disabled. Two independent reviews of the exact
+generated C found no unresolved ownership, locking or ABI issue in this profile.
+The ARM64 guest passes the same runtime fixture and all 45 rejection cases.
+
+Evidence is preserved under `build/ios/fortnite/date-formatter-checks`. The final
+proof verifies 20,705 unchanged source/toolchain/runtime inputs, 297 sealed native
+artifacts, five binary/generated-C archive pairs and the host dSYM. It verifies
+both sanitizer runs, all four ARM64 phases, guest serial/configuration hashes,
+preserved preflight and failed host/ARM build attempts, retired owned VMs, empty
+scratch directories and the detached owned RAM disk. Native evidence retains six
+expected historical nonzero statuses. These hashes cover declared inputs, not
+the full host dynamic runtime closure.
+
+The date-formatter increment's launch probe stopped at
+`_OBJC_CLASS_$_NSPredicate`, before application entry.
+
+```sh
+v run tests/ios/native-checks.v build-date-formatter
+```
+
+V supplies a bounded `NSPredicate` with Apple's measured 16-byte public instance
+layout and ivar/type metadata. Selected Fortnite callers use `SELF == %@` to
+filter interface-orientation strings, `TRUEPREDICATE` to construct a CloudKit
+query, and block predicates for AppsFlyer null removal and captured media-type
+filtering. These observations come from static caller inspection; they do not
+establish execution of the callers or CloudKit support.
+
+The profile supports true/false factories, the exact formats `TRUEPREDICATE`,
+`FALSEPREDICATE` and `SELF == %@`, object evaluation, independent comparison/block
+copies, and ordered immutable/mutable array filtering. Darwin variadic object
+arguments come from the original stack pointer; the explicit `arguments:` and
+`argumentArray:` factories also accept the bounded forms. Equality retains its
+operand, including mutable strings, and uses the input object's `isEqual:`
+implementation. Nil and `NSNull` compare as null values. Blocks are copied on
+construction, receive the object and substitution dictionary, and return their
+low-byte Objective-C BOOL. A nil substitution dictionary is forwarded unchanged.
+Copies retain the same heap block without rerunning its copy helper. True/false
+predicates have cache-owned singleton lifetimes.
+
+Owned sidecars distinguish predicate kinds without exposing Foundation's private
+concrete subclasses. Allocation and initialization of the abstract public base
+are supported; evaluating or copying an abstract predicate fails explicitly.
+Other predicate grammar, substitution rewriting, predicate-format serialization,
+coding, custom subclasses and mutable copies remain unsupported. Built-in object
+arrays accept at most 65,536 entries. Filtering snapshots and retains inputs,
+pins the source and predicate through callbacks, and publishes mutable results
+after evaluation. Mutation during a callback fails explicitly. Application
+evaluation/equality methods, block helpers and allocation callbacks run outside
+the runtime lock. Owned storage is checked against its allocation class, and
+disposal retires sidecars even after isa replacement. Concurrent runtime shutdown
+is outside the profile.
+
+The shared V fixture passes against Apple's runtime and under host ASan/UBSan
+with ordinary and deterministic Swift hashing. It checks metadata, Darwin stack
+varargs, retained mutable operands, copied block helpers, noncanonical BOOL
+returns, ordered filtering, callback ownership and lock reentry, constructor
+rollback, guarded caller storage, isa replacement and read-only image arrays.
+Two fresh runtime cycles drain their object and weak-reference registries, and
+43 child cases require explicit rejection without sanitizer diagnostics.
+Independent review of the exact generated C covers the new allocations,
+callback lifetimes and cleanup paths. Host leak detection is disabled.
+The ARM64 guest passes the predicate fixture and all 43 rejection cases. Probe
+and both import-audit guests complete with Fortnite's expected process exit 1.
+
+Evidence under `build/ios/fortnite/predicate-checks` pins 19,947 declared
+source/toolchain/runtime inputs and 218 native/static artifacts, including 14
+expected historical nonzero statuses. It preserves preflight and superseded-host
+attempts, the independent C review, sanitizer logs, binary/generated-C archives
+and all four guests' serial/configuration hashes. The final proof verifies these
+inputs, retired VM hashes, empty owned scratch directories and the detached RAM
+disk. These pins do not cover the full host dynamic runtime closure.
+
+The predicate increment's launch probe stopped at
+`_OBJC_CLASS_$_NSMutableIndexSet`, before application entry.
+
+```sh
+v run tests/ios/native-checks.v build-predicate
+```
+
+V supplies bounded `NSIndexSet` and `NSMutableIndexSet` implementations with
+Apple's measured 32-byte instance layouts, superclass relationship and ivar/type
+metadata. Static inspection of this Fortnite executable finds AppsFlyer's
+`+recursivelyRemoveNullsFromArray:` creating two mutable index sets, adding
+positions from a block and selecting array elements with `objectsAtIndexes:`.
+That caller also requires `NSArray enumerateObjectsUsingBlock:`, which remains
+unsupported. The inspection establishes a consumer, not execution of that path.
+
+The profile supports empty, single-index and range factories/initializers;
+sorted unique indices; count, membership, first/last and four neighbor queries;
+single-index/range insertion and removal; clearing; immutable/mutable copies;
+and ordered `objectsAtIndexes:` selections on built-in object arrays. An immutable
+copy retains its identity, while copies of mutable sets and mutable copies own
+independent snapshots. Array selection retains only the selected elements and
+returns an autoreleased immutable array in ascending index order.
+Source object arrays are limited to 65,536 elements.
+
+Sets contain at most 65,536 indices in the domain `0..0x7ffffffffffffffe`.
+`NSNotFound` is `0x7fffffffffffffff`. Empty ranges accept any location; nonempty
+ranges must stay within the supported domain. Membership of an out-of-domain
+index is false and removing that single index is a no-op. Neighbor queries at
+or above `NSNotFound` fail explicitly. This bounded profile rejects Apple's
+measured wrapping behavior at unsigned extremes. Raw allocated sets require
+initialization, and repeated initialization fails explicitly. Coding, equality,
+hashing, descriptions, bulk set operations, index shifts, block enumeration,
+filtering and custom subclasses remain unsupported.
+
+Owned sidecars hold index storage without relying on Foundation's private class
+cluster representation. Copying snapshots integers before destination allocation;
+selection snapshots retained elements. Application constructors run outside the
+runtime lock and may release the source and index set. Publication validates
+fresh destination storage, and failed constructors retire owned state. Storage
+checks use the allocation class; changing isa does not grant access to a sidecar
+or prevent its disposal. Caller-supplied object bytes remain caller-owned.
+Concurrent runtime shutdown is outside the profile.
+
+The shared V fixture passes against Apple Foundation and under host ASan+UBSan
+with ordinary and deterministic Swift hashing. It checks metadata, range ABI,
+sorted uniqueness, independent copies, ordered array selection and retained
+element lifetimes. Runtime checks add joined-worker constructors releasing both
+inputs, constructor rollback, guarded caller storage, 32 isa replacements,
+read-only image arrays and two drained runtime cycles. All 35 child cases require
+explicit rejection without sanitizer diagnostics. Host leak detection is
+disabled. Two independent reviews of the exact generated C found no lifetime
+issues. The ARM64 guest passes the same fixture and all 35 rejection cases.
+Probe and both import-audit guests complete with Fortnite's expected process
+exit 1 before application entry.
+
+Evidence under `build/ios/fortnite/index-set-checks` pins 19,544 declared
+source/toolchain/runtime inputs and 278 native/static artifacts, including 23
+preserved historical nonzero statuses. The final proof verifies both sanitizer
+runs, five binary/generated-C archive pairs, the host dSYM, all four ARM64 phases
+and their serial/configuration hashes. Owned VM payloads are retired, scratch
+directories are empty and the owned RAM disk is detached. These pins do not
+cover the full host dynamic runtime closure.
+
+The index-set increment's launch probe stopped at
+`_OBJC_CLASS_$_NSURLQueryItem`, before application entry.
+
+```sh
+v run tests/ios/native-checks.v build-index-set
+```
+
+V supplies bounded `NSURLQueryItem` support with Apple's measured public
+24-byte instance layout and `_name`/`_value` ivar metadata. Static inspection of
+this Fortnite executable finds AppsFlyer constructing items with
+`initWithName:value:` and reading `name`/`value`; Firebase callers also use
+`queryItemWithName:value:`. These callers additionally require `NSURLComponents`
+`queryItems`/`setQueryItems:`, which remain unsupported. The inspection does not
+establish execution of those paths.
+
+The profile supports the factory, designated and default initializers, getters,
+and `copy`/`copyWithZone:nil`. Nil names become empty strings; nil values remain
+distinct from empty strings. Both strings are copied, preserving Unicode,
+embedded NUL and query punctuation without URL escaping. Copies are distinct
+owned items, matching the measured Foundation behavior. Inputs are limited to
+65,536 UTF-8 bytes each and must be built-in immutable strings, initialized
+mutable strings or validated image string constants. Raw items require
+initialization. Reinitialization, custom subclasses and string implementations,
+nonzero copy zones, mutation, coding, equality, hashing and descriptions fail
+explicitly. These limits do not claim that Apple rejects the same operations.
+
+Both input byte snapshots precede allocation callbacks. Copying also snapshots
+before destination allocation, allowing constructors to release the source.
+Initialization pins its receiver across string constructors and validates its
+allocation class and storage again before publication. Explicit destruction
+during initialization and callbacks consuming the receiver's last external
+reference are rejected. Failed constructors retire temporary strings and
+receiver ownership for allocated objects; failed designated initialization on
+caller-owned storage is rejected before consuming its receiver. Destruction
+releases the two owned strings even after an isa change and clears public ivar
+slots. Caller-owned storage requires explicit `objc_destructInstance`, which
+preserves its allocation; final `objc_release` does not support caller storage.
+Concurrent runtime shutdown is outside the profile.
+
+```sh
+v run tests/ios/native-checks.v build-url-query-item
+```
+
+The shared Foundation fixture checks public metadata, default construction,
+nil/empty values, literal UTF-8 and embedded NUL, the input byte boundary,
+mutable input snapshots, distinct copies and retained getter lifetimes. Runtime
+checks add image constants, joined-worker constructors releasing inputs or copy
+sources, failed item/string constructors, guarded caller storage, 32 isa-change
+disposal paths, two drained runtime cycles and 31 explicit rejection cases.
+The host fixture passes with ASan+UBSan in normal and deterministic Swift hashing
+modes; leak detection is disabled. Explicit object/live/weak counts return to
+zero after each runtime cycle.
+
+Two independent lifetime reviews cover the final generated C. The evidence
+under `build/ios/fortnite/query-item-checks` pins 19,387 source, toolchain,
+runtime and review inputs, and verifies 94 native/static artifacts including six
+retained historical or unsupported nonzero statuses. The final proof verifies
+both sanitizer runs, five binary/generated-C archive pairs, the host dSYM and
+all four ARM64 phases with serial/configuration hashes. Owned VM payloads are
+retired, scratch directories are empty and the owned RAM disk is detached.
+These pins do not cover the full host dynamic runtime closure.
+
+The query-item increment's ARM64 fixture passes. Its Fortnite launch probe resolves
+`NSURLQueryItem` and stops at `_OBJC_CLASS_$_NSMutableCharacterSet`, before
+application entry; the process still exits 1.
+
+V supplies bounded `NSCharacterSet` and `NSMutableCharacterSet` support with
+Apple's measured public eight-byte instance layouts and superclass relationship.
+Static callers build Firebase library-name/API-key validation sets by adding
+`-_` or `-_.` to alphanumeric sets, then copying, inverting, taking unions or
+checking supersets. Another caller removes URL punctuation from a mutable copy of
+the query-allowed set. This inspection identifies dependencies; it does not
+establish that those paths execute. NSString splitting, trimming and percent
+encoding remain separate APIs.
+
+The profile supports empty construction, string factories, `characterIsMember:`,
+`longCharacterIsMember:`, `isSupersetOfSet:`, copies, mutable copies, inverted
+sets, and mutable string addition/removal and union. The eight predefined sets
+are alphanumeric, decimal digits, whitespace, illegal, control, and URL query,
+host and path allowed characters. Their tables were measured over all
+1,114,112 code points on macOS 26.5 (25F71), arm64, and follow that Foundation
+version. `tests/ios/character-set-data.v` regenerates the tables, checks
+immutable/mutable factory membership equality, and records bitmap hashes.
+The URL factories return immutable sets even when called on the mutable class;
+the other supported mutable-class factories return mutable sets.
+
+Each set owns a bitmap covering all 17 Unicode planes. String inputs must be
+validated built-in strings or image constants, contain only BMP characters and
+occupy at most 65,536 UTF-8 bytes; embedded NUL is preserved. Native direct-CF
+and Objective-C measurements found mixed BMP/supplementary strings truncating
+supplementary values on this Foundation build. Supplementary string inputs
+therefore fail explicitly, including before any mutation. Predefined sets,
+membership, inversion, copying and union retain supplementary-plane bits.
+Long membership outside U+000000..U+10FFFF fails explicitly.
+
+Factories and copies snapshot their bitmap before allocation callbacks, so a
+constructor can release the input string or source set without leaving a
+borrowed reference. Immutable copies retain identity; copies of mutable sets
+produce immutable snapshots, and mutable copies own independent mutable
+bitmaps. Sidecar disposal follows allocation provenance after isa changes.
+Caller-owned eight-byte storage requires explicit `objc_destructInstance`;
+generic final release does not preserve caller storage. Raw sets require
+initialization. Reinitialization, invalid or nil arguments, custom subclasses,
+nonzero copy zones, immutable mutation, range/bitmap construction, intersection,
+in-place inversion, unlisted predefined sets, coding, equality, hashing and
+descriptions fail explicitly. These bounds do not claim equivalent Apple
+rejection behavior. Concurrent runtime shutdown remains outside the profile.
+
+```sh
+v run tests/ios/native-checks.v build-character-set
+```
+
+The shared Foundation fixture checks both public classes' metadata, empty
+construction, BMP/NUL strings, the input byte boundary, predefined membership,
+copy/inversion/union isolation and retained lifetimes. Runtime checks compare
+every predefined bitmap bit against the native hashes, then exercise image
+constants, joined-worker constructors releasing inputs or sources, constructor
+rollback with weak-reference clearing, guarded caller storage, 32 isa-change
+disposal paths, two drained runtime cycles and 38 explicit rejection cases.
+The host fixture passes with ASan+UBSan in normal and deterministic Swift hashing
+modes; leak detection is disabled. Object/live/weak counts return to zero after
+each runtime cycle.
+
+Two independent lifetime reviews cover the final generated C. The evidence
+under `build/ios/fortnite/character-set-checks` pins 19,458 source, toolchain,
+runtime and review inputs, and verifies 153 native/static artifacts including
+21 retained historical or unsupported nonzero statuses. Initial reviewer-tool
+compile failures are also retained; both final review helpers pass. The final
+proof verifies both sanitizer runs, five binary/generated-C archive pairs,
+the host dSYM and all four ARM64 phases with serial/configuration hashes.
+Owned VMs are retired, scratch directories are empty and the owned RAM disk
+is detached. These pins do not cover the full host dynamic runtime closure.
+
+The ARM64 character-set fixture passes, including all 38 rejection cases.
+Fortnite's launch probe resolves `NSMutableCharacterSet` and stops at
+`_OBJC_CLASS_$_NSScanner`, before application entry; the process still exits 1.
+
+V supplies bounded `NSScanner` support with Apple's measured public eight-byte
+instance layout, no public ivars and `NSObject` superclass. Five static main-image
+class-reference consumers include Firebase App ID validation, PLCrashReporter
+OS-version parsing and a stripped plist-delimiter parser. They use integer,
+hexadecimal, string, up-to-string and decimal-character-set scans, nil skip sets
+and `isAtEnd`. No selected class references were found in EOSSDK or
+MarketplaceKitWrapper. This inspection identifies dependencies; it does not
+establish that these paths execute.
+
+The profile supports `scannerWithString:`, `initWithString:`, default `init`/`new`,
+`string`, UTF-16 `scanLocation`, `caseSensitive`, copied `charactersToBeSkipped`,
+nil locale, `isAtEnd` and distinct copies preserving the properties and cursor.
+Numeric scans include signed integer/int/long-long and hexadecimal int/long-long.
+They consume overflow digits and saturate at the destination's limit; signed
+scans honor configured skips after the sign. Text scans include string,
+up-to-string, characters-from-set and up-to-characters-from-set variants.
+Failed scans preserve the original cursor and output bytes. Null outputs are
+accepted; successful string outputs are autoreleased and leave the previous
+output object alive. An empty string pattern fails for `scanString:` but consumes
+the remaining suffix for `scanUpToString:`.
+
+Construction copies validated built-in or image-constant strings of at most
+65,536 UTF-8 bytes, including embedded NUL and supplementary scalars. Cursor
+coordinates count UTF-16 units. Numeric and string-pattern scans require the
+entire source to be ASCII; string patterns must also be ASCII. Foundation
+matches canonical Unicode equivalents even with case sensitivity enabled,
+so literal Unicode matching would be incorrect. Character-set scans support
+BMP sources. Skipping uses Unicode scalar membership, including supplementary
+planes, and the default whitespace/newline bitmap matches this Mac's Foundation
+measurement. `initWithString:nil` constructs an empty string with default skips;
+default `init`/`new` instead have nil string and skip-set properties.
+Copying a default scanner normalizes its nil string to an empty string while
+preserving nil skips, matching the measured Foundation behavior.
+
+Input, copy and getter snapshots are owned before Objective-C allocation can
+invoke constructors. A successful text scan commits its cursor and owns its
+result bytes before allocating the output string; callbacks can reenter or
+release the scanner without leaving borrowed sidecar storage. String and skip
+getters return immutable value snapshots; getter identity is outside the profile.
+Skip setters copy built-in character-set bitmaps. Disposal follows allocation
+provenance after isa changes. Caller-owned eight-byte storage requires explicit
+`objc_destructInstance`; generic final release does not preserve caller storage.
+
+Raw scanners require initialization. Reinitialization, nil scan arguments,
+invalid string/set provenance, custom subclasses, nonzero copy zones,
+non-nil locales, out-of-range or surrogate-splitting locations, non-ASCII numeric
+or string-pattern scans, character-set scans of supplementary source text,
+floating-point scans, mutable copies, coding, equality, hashing and descriptions
+fail explicitly. These bounds do not claim equivalent Apple rejection behavior.
+Concurrent runtime shutdown remains outside the profile.
+
+```sh
+v run tests/ios/native-checks.v build-scanner
+```
+
+The shared Foundation fixture checks public metadata, default and nil-input
+construction, copied input and skip sets, UTF-16 cursor positions, integer
+overflow and output widths, text-result lifetimes and the sequences found in
+the static consumers. Runtime checks add image constants, guarded caller
+storage, isa-change disposal, constructors releasing or reentering receivers,
+allocation rollback and 45 explicit rejection cases. Two drained runtime cycles
+return object/live/weak counts to zero.
+
+The host fixture passes with ASan+UBSan in normal and deterministic Swift
+hashing modes, including all 45 rejection cases; leak detection is disabled.
+Two independent lifetime reviews cover the exact final generated C, with
+successful review helpers and retained full function excerpts. Evidence under
+`build/ios/fortnite/scanner-checks` pins 19,485 source, toolchain, runtime and
+review inputs and verifies 175 sealed native/static artifacts, including
+14 retained historical or unsupported nonzero statuses. The final proof verifies
+five binary/generated-C archive pairs, the host dSYM and all four ARM64 phases
+with serial/configuration hashes. Owned VMs are retired, scratch directories
+are empty and the owned RAM disk is detached. These pins do not cover the full
+host dynamic runtime closure.
+
+The ARM64 scanner fixture passes, including all 45 rejection cases. Fortnite's
+launch probe resolves `NSScanner` and stops at `_OBJC_CLASS_$_NSUserActivity`,
+before application entry; the process still exits 1.
+
+V supplies bounded `NSUserActivity` continuation payloads with Apple's measured
+32-byte public layout, `NSObject` superclass and three opaque object ivars at
+offsets 8, 16 and 24. One selected main-image class-reference consumer,
+`FIRMessaging handleIncomingLinkIfNeededFromMessage:`, constructs a browsing
+activity, sets its webpage URL and passes it to the application's continuation
+handler. AppsFlyer and the iOS delegate also read the type and URLs of incoming
+activities. No selected class references were found in EOSSDK or
+MarketplaceKitWrapper. This static inspection identifies dependencies without
+establishing that those paths execute.
+
+The profile supports `initWithActivityType:`, `activityType`, `webpageURL`,
+`setWebpageURL:` and the initially nil `referrerURL`. Construction snapshots a
+nonempty explicit type from validated built-in or image-constant strings of at
+most 65,536 UTF-8 bytes, including embedded NUL and supplementary scalars.
+Mutable strings are copied before application string constructors can run.
+Nil and empty types select bundle-dependent default construction on this Mac's
+Foundation; that path is outside this profile.
+
+The webpage URL starts nil and accepts nil to clear it. Non-nil values must be
+live initialized built-in `NSURL` objects with an HTTP or HTTPS scheme, compared
+without case sensitivity. Copying these immutable URLs retains their identity,
+matching Foundation. URL construction keeps its existing absolute HTTP URL
+bounds. No network load starts. Type and URL getters retain and autorelease the
+result so it survives release of its owning activity until pool drainage.
+
+The initializer pins its receiver across string constructors, commits owned
+property references only after revalidation, and rolls back failed string
+construction. Replacing a URL releases its old value outside the runtime lock,
+allowing deallocation callbacks to reenter. Disposal follows allocation
+provenance after isa changes. Caller-owned 32-byte storage requires explicit
+`objc_destructInstance`. The three opaque Foundation ivars remain reserved.
+
+Raw activities require initialization. Default construction, reinitialization,
+invalid type or URL provenance, non-HTTP(S) webpage URLs, custom subclasses,
+opaque ivar writes, copying, coding, equality, hashing, descriptions and all
+publication, Handoff, saved-activity and continuation-stream operations fail
+explicitly. Setting a referrer URL, delegates or other activity properties is
+also outside this selected profile. These bounds do not claim equivalent Apple
+rejection behavior. Concurrent runtime shutdown remains outside the profile.
+
+```sh
+v run tests/ios/native-checks.v build-user-activity
+```
+
+The shared fixture compares layout, method encodings, copied type bytes, nil
+defaults, HTTP(S) URL replacement and getter ownership with native Foundation.
+Native payload survival after pool drainage depends on timing, so immediate
+payload destruction is asserted only for Vinix. Both implementations must keep
+getter results alive across the activity's last release while the getter pool
+remains active. Runtime checks also cover joined-worker constructor input
+release, initializer rollback, URL destructor reentry, guarded caller storage,
+changed-isa disposal and 48 explicit rejection cases. Two fully drained runtime
+cycles return object/live/weak counts to zero.
+
+The host fixture passes with ASan+UBSan in normal and deterministic Swift
+hashing modes, including all 48 rejection cases; leak detection is disabled.
+Two independent lifetime reviews cover the exact final generated C. Evidence
+under `build/ios/fortnite/user-activity-checks` pins 19,738 source, toolchain,
+runtime and review inputs and verifies 343 sealed native artifacts,
+including 37 retained historical or unsupported nonzero statuses. These pins do
+not cover the full host dynamic runtime closure.
+
+The final proof verifies five binary/generated-C archive pairs, the host dSYM
+and all four ARM64 phases with serial/configuration hashes. Owned VMs are
+retired, scratch directories are empty and the owned RAM disk is detached.
+
+The ARM64 user activity fixture passes, including all 48 rejection cases.
+Fortnite's launch probe resolves `NSUserActivity` and stops at
+`_OBJC_CLASS_$_NSNotificationQueue`, before application entry; the process still
+exits 1.
+
+V supplies a bounded main-thread `NSNotificationQueue` with Apple's measured
+32-byte public layout, `NSObject` superclass and three opaque object ivars at
+offsets 8, 16 and 24. The selected main-image consumer,
+`FIRMessaging setAPNSToken:type:`, creates a notification named
+`com.firebase.iid.notif.apns-token`, with a copied token as its sender and an
+`APNSTokenType` number in its userInfo. It obtains `defaultQueue` and uses the
+short enqueue overload with `NSPostASAP` (2). The selected EOSSDK and
+MarketplaceKitWrapper scans found no queue consumer. Static inspection does
+not establish that this path executes or identify a matching observer.
+
+The profile supports `defaultQueue`, `init`, `initWithNotificationCenter:`,
+both enqueue overloads and `dequeueNotificationsMatching:coalesceMask:`.
+`NSPostASAP` defers delivery until the desktop event loop finishes its current
+command. `NSPostNow` (3) posts synchronously after removing matching pending
+notifications. A nil designated center suppresses delivery, matching
+Foundation; default construction retains the existing default center.
+
+Coalescing masks 0 through 3 mean none, name, sender identity, or both. The
+short overload uses both, retaining the first matching pending notification.
+Unique notifications preserve FIFO order. Dequeue releases matching pending
+notifications; a nil filter only matches nil senders under mask 2. A queue
+remains retained by the scheduler until its next checkpoint, even after
+dequeue empties it. Delivery detaches a ready batch before invoking observers,
+so callbacks can enqueue or dequeue pending work without cancelling that
+batch. Callback-enqueued work is delivered by the checkpoint before it returns.
+
+Names must be validated immutable built-in or image-constant strings of at
+most 65,536 UTF-8 bytes. Pending entries retain their notifications and snapshot
+name bytes; notifications retain sender and userInfo identity. The scheduler,
+delivery pin and retained center protect callbacks that release the caller's
+last queue reference. Shutdown cancels pending work and releases queue caches
+before retiring notification observers and centers.
+
+Background run loops, idle posting, non-nil mode arrays, custom queue or center
+subclasses, reinitialization, opaque ivar writes, copying, coding, equality,
+hashing and descriptions fail explicitly. The profile bounds pending work to
+4,096 notifications per queue, 256 scheduled queues and 4,096 deliveries per
+checkpoint. Recursive checkpoint drainage and queue construction are rejected.
+These bounds do not claim equivalent Apple rejection behavior. Concurrent
+runtime shutdown remains outside the profile.
+
+```sh
+v run tests/ios/native-checks.v build-notification-queue
+```
+
+The shared fixture compares layout, method encodings, FIFO delivery, coalescing,
+nil filters and centers, pending ownership and callback batch behavior with
+native Foundation. Runtime checks also cover unlocked constructor and removal
+callbacks, failed construction, guarded caller storage, changed-isa disposal,
+native method precedence and 49 explicit rejection cases. Repeated runtime
+cycles drain all objects, including pending work cancelled during shutdown.
+
+The host fixture passes with ASan+UBSan in normal and deterministic Swift
+hashing modes, including all 49 rejection cases; leak detection is disabled.
+Two independent lifetime reviews cover the exact final generated C.
+The reviewed callback path uses native Objective-C method implementations.
+The existing framework-dispatch callback fallback still leaves a register frame
+allocated.
+
+Evidence under `build/ios/fortnite/notification-queue-checks` pins 20,922 source,
+toolchain, runtime and review inputs and verifies 371 sealed native artifacts,
+including 13 retained historical or unsupported nonzero statuses. These pins do
+not cover the full host dynamic runtime closure.
+
+All four ARM64 phases pass: the shared fixture, Fortnite's launch probe, the
+C++/GLES/Text import audit and the static C++ import audit. The proof retains
+five binary/generated-C archive pairs, the host dSYM and four guest serial/config
+pairs. Owned guest VMs, scratch files and the RAM disk are retired. That probe
+resolved `NSNotificationQueue` and stopped at `_OBJC_CLASS_$_NSCalendar`, attributed
+to CoreFoundation, before application entry; the process exited 1.
+
+Objective-C `NSCalendar` and `NSDateComponents` now have a bounded Foundation
+profile. Selected Fortnite disassembly contains two direct calendar consumers:
+Firebase extracts year, month, day, hour, minute and second with mask 252;
+Unreal constructs ISO 8601 dates in GMT zero and extracts their local components.
+Both pass components to `UNCalendarNotificationTrigger`. The selected EOSSDK
+and MarketplaceKitWrapper scans found no direct class reference. These scans
+establish static call sites, not execution or complete framework coverage.
+
+Both public classes expose an eight-byte instance with `NSObject` as their
+superclass and no own ivars. Sidecars hold mutable settings and fourteen signed
+component fields; undefined fields retain Foundation's `NSIntegerMax` sentinel.
+Gregorian and ISO 8601 construction, current-calendar snapshots, independent
+copying, week settings, YMDHMS extraction and full extraction in an explicit
+time zone are implemented. `NSDateComponents` copies its calendar and retains
+its immutable time zone; copying components independently copies that calendar.
+Nil time-zone assignments preserve a calendar's existing zone.
+
+Current and autoupdating calendars are fresh snapshots of the configured local
+zone and supported English locale (`en_US`, `en_US_POSIX` or `en_GB`). This does
+not implement live preference updates; locale and zone configuration must stay
+fixed during the runtime lifetime. Local conversion uses libc zone rules,
+selects the first instant in a daylight-saving overlap and moves forward through
+a gap. Local-zone objects support calendar conversion, copying, GMT-offset and
+DST-flag queries; named-zone metadata and use as fixed-zone formatter or Swift
+values fail explicitly. Explicit fixed zones must be whole-minute offsets
+within the existing time-zone bound of plus or minus eighteen hours.
+
+Date construction normalizes bounded YMDHMS values, defaults missing time fields
+to zero and accepts a component time-zone override. The input year must be
+1600 through 9998. Extraction inputs and normalized construction whole seconds
+must be in `[-12212488800, 253402236000)`. Construction then adds nanoseconds
+using `NSDate` floating-point precision; rounding can reach the excluded upper
+boundary. Extraction also requires civil years 1583 through 9999, avoiding
+Apple's 1582 Gregorian cutover. Week-based construction, non-AD eras, true leap
+months, other extraction masks, custom subclasses, reinitialization, coding,
+locale mutation, mutable copying, equality, hashing and descriptions fail
+explicitly. Component magnitudes and nanoseconds also have explicit bounds.
+These limits describe this implementation, not Apple's rejection behavior.
+
+```sh
+VINIX_IOS_CHECK_NAME=ns-calendar-checks v run tests/ios/native-checks.v build-calendar
+```
+
+The shared fixture passes against Apple Foundation in Europe/Moscow and
+America/New_York. It covers public layout and method encodings, all fourteen
+component fields, five fixed offsets, accepted boundaries, fractional seconds,
+normalization, local DST transitions and independent copies. Runtime checks
+also cover constructor callbacks and failures, guarded caller storage,
+changed-isa disposal, native method precedence and two drained lifetimes.
+The frozen host fixture passes ASan+UBSan in normal and deterministic Swift
+hashing modes, including 41 explicit rejection cases per run; leak detection
+is disabled. Two independent reviews cover the exact final generated C.
+
+Separate arithmetic comparisons match Foundation's week-of-month,
+week-of-year and year-for-week-of-year values in 537,040 cases over fifteen
+selected years and 71,540 boundary cases in years 1583 and 9999. Both audits
+use GMT zero, both identifiers and all 49 first-weekday/minimum-days settings;
+they test the copied arithmetic rather than every runtime pathway. The retained
+1582 audit reports 7,644 mismatches, motivating the final civil-year limit.
+
+Evidence under `build/ios/fortnite/ns-calendar-checks` pins 20,232 source,
+toolchain, runtime and review inputs. It retains 98 final native artifacts and
+a separate 366-artifact prior native evidence tree, including eight historical
+nonzero statuses. The pins do not cover the full host dynamic runtime closure.
+The independent arithmetic evidence records one absent historical sealer
+executable; its retained source, status and analyzer results do not establish
+verification of that missing executable.
+
+All four ARM64 phases pass: the shared calendar fixture, Fortnite's launch
+probe, the C++/GLES/Text import audit and the static C++ import audit. The proof
+retains five binary/generated-C archive pairs, the host dSYM and four guest
+serial/config pairs. Owned guest VMs, scratch files and the RAM disk are retired.
+That calendar launch probe resolves both calendar classes and stops at
+`_OBJC_CLASS_$_UNCalendarNotificationTrigger`, attributed to UserNotifications,
+before application entry; the process exits 1.
+
+V now provides bounded `UNCalendarNotificationTrigger` construction and
+inspection, with `UNNotificationTrigger` as its superclass. Native Apple
+measurements establish 24-byte and 16-byte public instances, respectively,
+with `_dateComponents` at offset 16 and `_repeats` at offset 8.
+
+`triggerWithDateMatchingComponents:repeats:` independently copies initialized
+built-in `NSDateComponents`, including its calendar, before invoking native
+trigger constructors. Empty and partial date patterns are accepted. The
+`dateComponents` getter returns the same borrowed, mutable stored object on
+each call; subsequent input mutations do not affect it. `repeats` uses the
+ARM64 BOOL low bit. `copy` and `copyWithZone:nil` retain the trigger itself.
+Default construction, custom subclasses, invalid or uninitialized inputs,
+changed-isa access, non-nil copy zones, coding, mutable copying, equality,
+hashing and descriptions fail explicitly. Scheduling and `nextTriggerDate`
+remain unsupported. Native method implementations retain dispatch precedence.
+
+```sh
+VINIX_IOS_CHECK_NAME=un-calendar-checks v run tests/ios/native-checks.v build-calendar-trigger
+```
+
+The shared fixture passes against Apple Foundation and UserNotifications on
+the Mac host with ASan+UBSan, in normal and deterministic Swift hashing modes;
+leak detection is disabled. It checks layout, encodings, BOOL behavior,
+snapshots, getter identity, copying and weak ownership. Runtime checks cover
+reentrant constructor success and failure, failed component copying, guarded
+caller storage, changed-isa cleanup, native method precedence, 21 explicit
+rejection cases and two drained lifetimes. A source and generated-C lifetime
+self-review records balanced input pins, copied-component ownership and
+constructor-failure cleanup; it is not an independent review.
+
+Evidence under `build/ios/fortnite/un-calendar-checks` retains the generated C,
+binaries, logs and four guest serial/configuration pairs. The focused ARM64
+guest passes both the existing calendar fixture and the new trigger fixture;
+this does not establish full regression success. Fortnite's new launch probe
+resolves the trigger and stops at `_OBJC_CLASS_$_UNNotificationRequest`,
+attributed to UserNotifications, before application entry, with process exit
+status 1. Both import audits complete without executing app code and report
+the counts below. The evidence manifest hashes selected source and artifact
+inputs; it does not seal the full toolchain or host dynamic runtime closure.
+
+V now provides bounded `UNNotificationRequest` construction and inspection.
+Native Apple measurements establish its 40-byte layout, with `_content` at
+offset 8, `_trigger` at 16, `_destinations` at 24 and `_identifier` at 32.
+The factory accepts a non-nil built-in UTF8 string identifier of at most
+65,536 bytes, nil content and an optional initialized built-in
+`UNCalendarNotificationTrigger`. It snapshots identifier bytes independently
+and retains the trigger with its original identity. Empty, non-ASCII and
+embedded-NUL identifiers are supported. Getters borrow the stored objects;
+`copy` and `copyWithZone:nil` retain the request itself. Default construction,
+custom subclasses, invalid or uninitialized inputs, changed-isa access,
+non-nil content, other trigger types, non-nil copy zones, coding, equality,
+hashing, descriptions and private destination APIs fail explicitly. Native
+method implementations retain dispatch precedence.
+
+```sh
+VINIX_IOS_CHECK_NAME=un-request-checks v run tests/ios/native-checks.v build-notification-request
+```
+
+The shared fixture passes against Apple Foundation and UserNotifications on
+the Mac host with ASan+UBSan, in normal and deterministic Swift hashing modes;
+leak detection is disabled. It checks layout, encodings, identifier snapshots,
+trigger identity, copying and weak ownership. Runtime checks cover reentrant
+success and failure at both string and request constructors, guarded caller
+storage, changed-isa cleanup, native method precedence, 28 explicit rejection
+cases and two drained lifetimes. A source and generated-C lifetime self-review
+records snapshot ownership, retained-trigger cleanup and constructor-failure
+paths; it is not an independent review.
+
+Evidence under `build/ios/fortnite/un-request-checks` retains generated C,
+binaries, logs and four guest serial/configuration pairs. The focused ARM64
+guest passes the calendar, calendar-trigger and notification-request fixtures;
+this does not establish full Swift or regression success. Fortnite's new
+launch probe resolves the request class and stops at
+`_OBJC_CLASS_$_UNUserNotificationCenter`, attributed to UserNotifications,
+before application entry, with process exit status 1. Inspected Fortnite
+request factories supply non-nil content, which was unsupported at that
+milestone; resolving the class did not establish those calls worked. Both
+import audits completed without executing app code. The evidence manifest
+hashes selected source and artifact inputs; it does not seal the full toolchain
+or host dynamic runtime closure.
+
+V now provides bounded `UNUserNotificationCenter` inspection. Native Apple
+measurements establish its 40-byte NSObject layout and four ivars: a zeroing
+weak delegate at offset 8, bundle identifier at 16, queue at 24 and private
+delegate at 32. `currentNotificationCenter` caches one owned instance;
+`delegate` protects the returned object until the caller's autorelease pool
+drains, and `setDelegate:` registers weak storage. Constructors run outside
+the runtime lock; failed construction can be retried, while overlapping first
+construction fails explicitly. Cached access works from other threads.
+`supportsContentExtensions` returns false on both class and instance, reflecting
+the bounded implementation. Default construction, custom subclasses, copying,
+coding, permission requests, categories, settings, scheduling, delivery,
+badges, topics and private services fail explicitly. No notification service
+callbacks are simulated. Native method implementations retain precedence.
+
+The shared fixture passes against Apple UserNotifications and the V runtime
+with ASan+UBSan, in normal and deterministic Swift hashing modes; leak
+detection is disabled. It checks layout, encodings, singleton lifetime, weak
+delegate replacement and getter lifetime. Runtime checks cover constructor
+lock handoff and failure/retry, cached access from worker threads, guarded
+caller storage, changed-isa cleanup, native overrides, 31 explicit rejection
+cases and two drained lifetimes. The focused ARM64 guest passes calendar,
+calendar-trigger, notification-request and notification-center fixtures.
+This does not establish full regression or Swift success.
+
+The center-only Fortnite probe resolves the center class and stops at
+`_OBJC_CLASS_$_UNMutableNotificationContent`, attributed to UserNotifications,
+before application entry, with process exit status 1. Those audits did not
+execute app code. Complete guest media, firmware state, source snapshots,
+generated C, binaries and logs are retained in a sealed bundle outside Git at
+`/Users/alex/Library/Caches/vinix-ios/un-center-20261024`.
+The tracked [notification-center report](../tests/ios/notification-center-report.md)
+records the source revision, manifest checksum, reproduction commands and
+evidence checker controls. Compressed archive creation failed on a full disk;
+the complete bundle remains intact. Selected build inputs are hashed; the full
+compiler header and host dynamic-library closures are not independently sealed.
+
+V now provides bounded `UNNotificationContent` and
+`UNMutableNotificationContent`, including immutable content snapshots in
+`UNNotificationRequest`. Apple measurements establish their 296-byte layout,
+method encodings, defaults and nil normalization. Nine string properties,
+empty attachments and user-info collections, summary counts, interruption
+levels and relevance scores are supported. String behavior follows the native
+measurements: `launchImageName` and `subtitle` retain mutable inputs, their
+getters return immutable snapshots, and content copies freeze those values.
+Other string setters take immutable snapshots. Non-nil badges, critical sounds,
+nonempty collections, custom subclasses, coding, providers and private service
+operations remain explicit failures. Notification delivery remains absent.
+
+The shared content fixture passes against Apple UserNotifications and the V
+runtime with ASan+UBSan, normally and with deterministic Swift hashing; leak
+detection is disabled. It checks native layout, encodings, copy classes, UTF-8,
+nil normalization, scalar bounds and request ownership. Runtime checks cover
+reentrant constructors and failures, caller storage, changed-isa cleanup,
+associated copies, native overrides, 28 rejection cases and two drained
+lifetimes. The focused ARM64 guest passes all five calendar and notification
+fixtures, including their 41/21/28/31/28 rejection cases. This does not establish
+full regression or Swift success.
+
+The content-only Fortnite probe resolves mutable notification content and stops at
+`_OBJC_CLASS_$_UNNotificationSound` in UserNotifications, before application
+entry, with process exit status 1. The
+[notification-content report](../tests/ios/notification-content-report.md)
+records the committed source revision, complete external evidence bundle,
+archive and checksums.
+
+V now provides bounded ordinary `UNNotificationSound` values. Native Apple
+measurements establish the 104-byte NSObject layout, 15 ivars and method
+encodings. `defaultSound` and `soundNamed:` produce immutable values; named
+sounds snapshot UTF-8 input, and copies retain the same sound. Notification
+content and request snapshots retain these values. Nil names are supported.
+Critical alerts, ringtones, playback, coding and custom subclasses remain
+explicit failures; notification delivery is absent.
+
+The shared sound fixture passes against Apple UserNotifications and the V
+runtime under ASan+UBSan, normally and with deterministic Swift hashing; leak
+detection is disabled. Runtime checks include constructor lock handoff and
+failure, caller storage, changed-isa cleanup, associated copies, native
+overrides, 33 rejection cases and two drained lifetimes. All nine ARM64 fixtures
+and runners build, and the focused guest passes all six calendar and
+notification fixtures. This does not establish full regression or Swift success.
+
+The sound milestone's Fortnite probe resolved the sound class and stopped at
+`_OBJC_CLASS_$_UNNotificationAttachment` in UserNotifications, before application
+entry, with process exit status 1. The
+[notification-sound report](../tests/ios/notification-sound-report.md) records
+the source revision, complete external archive, checksums and verification.
+
+The attachment milestone adds bounded `UNNotificationAttachment` values with
+Apple's measured 64-byte layout. The designated initializer snapshots identifier
+and type strings, retains a live built-in file or HTTP URL and accepts nil
+options. Immutable copies retain the same attachment. Public factories, file
+import, options, security scopes, coding and custom subclasses remain explicit
+failures; notification delivery is absent.
+
+The shared attachment fixture passes against Apple UserNotifications and the V
+runtime under ASan+UBSan, normally and with deterministic Swift hashing. All ten
+ARM64 fixtures and runners build, and the focused guest passes all seven
+calendar and notification fixtures, including 39 attachment rejection cases.
+That milestone's Fortnite probe resolved the attachment class and stopped at
+`_OBJC_CLASS_$_NSCache` in CoreFoundation during linking, before application
+entry. The [notification-attachment report](../tests/ios/notification-attachment-report.md)
+records the source revision, complete external archive, checksums and verification.
+
+The cache milestone adds bounded `NSCache` storage with Apple's measured 48-byte
+layout, copied names, retained keys and values, equality lookup, removal and
+thread-safe count/cost eviction. Limits are enforced strictly in FIFO order,
+with a hard ceiling of 4096 entries; Apple's limits are advisory. Nonzero
+delegates, discardable contents, coding and custom subclasses remain explicit
+failures.
+
+The shared cache fixture passes against Apple Foundation and the V runtime
+under ASan+UBSan, normally and with deterministic Swift hashing. All eleven
+ARM64 fixtures and runners build, and the focused guest passes all eight cache,
+calendar and notification fixtures, including 31 cache rejection cases. That
+milestone's Fortnite probe resolved `NSCache` and stopped at
+`_OBJC_CLASS_$_CTTelephonyNetworkInfo` in CoreTelephony during linking, before
+application entry. The [cache report](../tests/ios/cache-report.md) records the
+source revision, complete external archive, checksums and verification.
+
+The telephony milestone adds `CTTelephonyNetworkInfo` with Apple's measured
+40-byte layout, a zeroing weak delegate and copied notifier blocks. It reports
+no cellular service: carrier and radio values are nil, and service maps are
+empty immutable dictionaries. It emits no service-change events. Coding,
+copying, custom subclasses and unsupported private APIs fail explicitly.
+
+The shared telephony fixture passes against Apple CoreTelephony and the V
+runtime under ASan+UBSan, normally and with deterministic Swift hashing. All
+twelve ARM64 fixtures and runners build, and the focused guest passes all nine
+telephony, cache, calendar and notification fixtures, including 19 telephony
+rejection cases. That milestone's Fortnite probe resolved the telephony class
+and stopped at `_OBJC_CLASS_$_NSURLCredential` during linking, before application
+entry. The [telephony report](../tests/ios/telephony-report.md) records the source
+revision, complete external archive, checksums and verification.
+
+The credential milestone adds password `NSURLCredential` values with Apple's
+measured 16-byte layout, immutable username/password snapshots, persistence and
+retained self copies. Nil and empty passwords remain distinct; UTF-8, embedded
+NUL bytes and persistence values outside the documented enum are preserved.
+Each string is bounded to 65,536 bytes. Identity and certificates return nil.
+Custom subclasses, plain initialization, coding, trust/identity credentials and
+unsupported private APIs fail explicitly.
+
+The shared credential fixture passes against Apple Foundation and the V
+runtime under ASan+UBSan, normally and with deterministic Swift hashing. All
+thirteen ARM64 fixtures and runners build, and the focused guest passes all ten
+credential, telephony, cache, calendar and notification fixtures, including 35
+credential rejection cases. That milestone's Fortnite probe resolved the credential
+class and stopped at `_OBJC_CLASS_$_NSMapTable` during linking, before application
+entry. The [credential report](../tests/ios/credential-report.md) records the
+source revision, complete external archive, checksums and verification.
+
+The map-table milestone adds `NSMapTable` with Apple's measured 8-byte layout,
+strong and zeroing weak keys and values, object equality or pointer identity,
+and original-key retention on equal replacement. Nil keys and values are
+ignored. Storage is bounded to 4,096 entries; callbacks execute outside the
+runtime lock, with pinned receivers and retained snapshots. Custom subclasses,
+copy-in and other pointer functions, coding, copying, enumeration and unsupported
+private APIs fail explicitly.
+
+The shared map-table fixture passes against Apple Foundation and the V runtime
+under ASan+UBSan, normally and with deterministic Swift hashing. All fourteen
+ARM64 fixtures and runners build, and the focused guest passes all eleven
+map-table, credential, telephony, cache, calendar and notification fixtures,
+including 27 map-table rejection cases. That milestone's Fortnite probe resolved
+`NSMapTable` and stopped at `_OBJC_CLASS_$_NSLock` during linking, before application
+entry. The [map-table report](../tests/ios/map-table-report.md) records the source
+revision, complete external archive, checksums and verification.
+
+The lock milestone adds nonrecursive `NSLock` with Apple's measured 88-byte
+layout and seven method encodings, copied names, blocking acquisition,
+`tryLock`, deadline waits and owner-checked unlock. Waits and property-copy
+callbacks run outside the runtime lock, with pinned receivers. Custom
+subclasses, copying, coding, uninitialized use and destruction of active locks
+fail explicitly.
+
+The shared lock fixture passes against Apple Foundation and the V runtime
+under ASan+UBSan, normally and with deterministic Swift hashing. The recursive
+lock host regression also passes in both modes. All sixteen ARM64 fixtures and
+runners build, and the focused guest passes all thirteen lock, map-table,
+credential, telephony, cache, calendar and notification fixtures, including
+28 lock and 23 recursive-lock rejection cases. That milestone's Fortnite probe
+resolved `NSLock` and stopped at `_OBJC_CLASS_$_NSNumberFormatter` during linking,
+before application entry. The [lock report](../tests/ios/lock-report.md) records
+the source revision, complete external archive, checksums and verification.
+
+The number-formatter milestone adds `NSNumberFormatter` with Apple's measured
+64-byte layout and seven ivars. Its bounded English profile supports no-style
+and decimal formatting, half-even rounding, grouping, padding, exact 64-bit
+integers, strict parsing, copied locales and independent copies. Reinitializing
+resets settings and the explicit locale. Currency, percent, arbitrary locales,
+custom symbols, coding and custom subclasses fail explicitly.
+
+The shared number-formatter fixture passes against Apple Foundation and the V
+runtime under ASan+UBSan, normally and with deterministic Swift hashing. The
+date-formatter host regression passes in both modes. All eighteen ARM64 fixtures
+and runners build, and the focused guest passes all fifteen number/date
+formatter, lock, map-table, credential, telephony, cache, calendar and notification
+fixtures, including 33 number-formatter rejection cases. That milestone's Fortnite probe
+resolved `NSNumberFormatter` and stopped at `_OBJC_CLASS_$_NSBundleResourceRequest`
+during linking, before application entry.
+The [number-formatter report](../tests/ios/number-formatter-report.md) records the
+source revision, complete external archive, checksums and verification.
+
+The bundle-resource milestone adds `NSBundleResourceRequest` with Apple's
+measured 48-byte layout, five ivars and six constructor/property encodings. Its
+bounded profile supports shallow tag-set copies, retained string members and
+the main bundle, explicit nil bundles, and a loading priority that starts at 0.5
+and clamps finite values to 0–1. Nil and empty tags remain distinct. Construction
+pins inputs before reentry and validates destination storage again before
+publishing state. Resource downloading, access/completion, progress, copying,
+coding and custom subclasses remain unsupported.
+
+The shared resource-request fixture passes against Apple Foundation and the V
+runtime under ASan+UBSan, normally and with deterministic Swift hashing. Runtime
+checks cover constructor rollback and worker reentry, shallow snapshots,
+400 concurrent priority roundtrips, guarded caller storage, 32 isa replacements,
+37 rejection cases and two balanced runtime lifetimes. All nineteen ARM64
+targets build, and all sixteen focused regression fixtures pass in the Vinix
+QEMU guest. That milestone's Fortnite probe resolved `NSBundleResourceRequest`
+and stopped at `_OBJC_CLASS_$_ASIdentifierManager` in AdSupport during linking,
+before application entry.
+
+The [bundle-resource report](../tests/ios/bundle-resource-report.md) records the
+source revision, complete external archive, checksums and verification.
+
+The next startup checkpoint satisfies Fortnite's mandatory AdSupport class
+import with tracking disabled and an all-zero advertising identifier. Advertising
+functionality is skipped. The host checks pass under ASan+UBSan in both hashing
+modes, and the ARM64 GLES runner and guest initializer build. A fresh Fortnite
+probe passes that import and stops at
+`_OBJC_CLASS_$_UINotificationFeedbackGenerator` during linking, before application
+entry. The [startup checkpoint](../tests/ios/startup-checkpoint-20261025.md)
+records the source revision and preserved evidence. The full native regression
+and focused guest fixture suite were not rerun for this checkpoint. Swift
+support, Fortnite initialization, rendering, login and gameplay remain
+unverified.
+
+The following feedback checkpoint adds `UIFeedbackGenerator`,
+`UINotificationFeedbackGenerator`, `UISelectionFeedbackGenerator` and
+`UIImpactFeedbackGenerator`. Requests succeed without hardware haptics. The
+assertion-enabled host fixture passes ASan+UBSan in both hashing modes, and the
+focused ARM64 guest fixture passes, including all five impact styles,
+floating-point intensity calls, reflection and subclass overrides. A fresh
+Fortnite probe passes these class imports and stops at
+`_OBJC_CLASS_$_NSURLSessionDownloadTask` during linking, before application
+entry. The [feedback checkpoint](../tests/ios/feedback-checkpoint-20261025.md)
+records both startup probes, runtime revisions and complete external evidence.
+Native UIKit layout parity, the broader native regression suite, Swift support,
+Fortnite initialization, rendering, login and gameplay remain unverified at
+this checkpoint.
+
+The URL session task checkpoint adds Foundation imports for `NSURLSessionTask`,
+`NSURLSessionDownloadTask`, `NSURLSessionDataTask` and `NSURLSessionUploadTask`,
+with measured hierarchy, base properties, copied descriptions, signed client
+byte expectations and float priority. Native macOS inspections, the sanitizer
+host fixture and the focused ARM64 guest fixture pass. Transfers and task
+lifecycle operations remain unsupported. A fresh Fortnite probe passes these
+class imports and stops at GameController's `_OBJC_CLASS_$_GCController` during
+linking, before application entry. The
+[task checkpoint](../tests/ios/session-task-checkpoint-20261025.md) records the
+source revision, coverage, limitations and complete external evidence.
+Advertising work remains skipped; Fortnite initialization, rendering, login
+and gameplay remain unverified.
+
+The controller discovery checkpoint adds GameController's `GCController` import,
+empty controller discovery, a nil current controller, the background-event
+monitoring flag and three immutable notification constants. Native macOS
+inspection, both sanitizer host runs and the focused ARM64 guest fixture pass.
+Physical controller profiles, construction, coding, factories and wireless
+discovery remain unsupported. A fresh Fortnite probe passes this class import
+and stops at `_OBJC_CLASS_$_GCDualShockGamepad` during linking, before application
+entry. The
+[controller checkpoint](../tests/ios/game-controller-checkpoint-20261025.md)
+records the source revision and complete external evidence. Advertising work
+remains skipped; Fortnite initialization, rendering, login and gameplay remain
+unverified.
+
+The DualShock gamepad checkpoint adds scoped class and metaclass imports for
+`GCPhysicalInputProfile`, `GCExtendedGamepad` and `GCDualShockGamepad`, with
+their superclass links and macOS-measured instance sizes. Native inspection,
+both sanitizer host runs and the focused ARM64 guest fixture pass, including
+27 explicit rejection cases for unsupported construction, copying, coding and
+touchpad access. Physical input transport and hardware events remain
+unsupported. A fresh Fortnite probe passes the DualShock import and stops at
+`_OBJC_CLASS_$_GCDualSenseGamepad` during linking, before application entry. The
+[gamepad checkpoint](../tests/ios/dualshock-gamepad-checkpoint-20261025.md)
+records the source revision and complete external evidence. Native iOS layout
+parity, Fortnite initialization, rendering, login and gameplay remain
+unverified. Advertising work remains skipped.
+
+The DualSense checkpoint adds scoped class and metaclass imports for
+`GCDualSenseGamepad`, directly under `GCExtendedGamepad`, with its
+macOS-measured 896-byte instance size. Native inspection, both sanitizer host
+runs and the focused ARM64 guest fixture pass across all four gamepad classes,
+including 36 explicit rejection cases for unsupported operations. A fresh
+Fortnite probe passes the DualSense import and stops at
+`_OBJC_CLASS_$_GCColor` during linking, before application entry. The
+[DualSense checkpoint](../tests/ios/dualsense-gamepad-checkpoint-20261025.md)
+records the source revision and complete external evidence. Physical input
+remains unsupported. Native iOS layout parity, Fortnite initialization,
+rendering, login and gameplay remain unverified. Advertising work remains
+skipped.
+
+The GCColor checkpoint adds scoped GameController class and metaclass imports,
+RGB float values, independent copies, descriptions and macOS-measured metadata.
+Native inspection, both sanitizer host runs and the focused ARM64 guest fixture
+pass, including float ABI, caller-provided storage, subclass behavior and eight
+explicit rejection cases. Coding and private preset initialization remain
+unsupported. A fresh Fortnite probe passes GCColor and stops at
+`_OBJC_CLASS_$_GCMouse` during linking, before application entry. The
+[GCColor checkpoint](../tests/ios/gc-color-checkpoint-20261025.md) records the
+source revision and complete external evidence. Native iOS layout parity,
+Fortnite initialization, rendering, login and gameplay remain unverified.
+Advertising work remains skipped.
+
+The GCMouse checkpoint adds scoped GameController class and metaclass imports,
+immutable empty mouse discovery, a nil current mouse, four notification values
+and macOS-measured metadata. Native inspection, both sanitizer host runs and
+the focused ARM64 guest fixture pass, including concurrent readers, subclass
+overrides, saved IMP calls and nine explicit rejection cases. Physical mouse
+transport, device construction and input events remain unsupported. A fresh
+Fortnite probe passes GCMouse and stops at `_OBJC_CLASS_$_AVAudioApplication`
+in AVFAudio during linking, before application entry. The
+[GCMouse checkpoint](../tests/ios/gc-mouse-checkpoint-20261025.md) records the
+source revision and complete external evidence. Native iOS layout parity,
+Fortnite initialization, rendering, login and gameplay remain unverified.
+Advertising work remains skipped.
+
+The AVAudioApplication checkpoint adds scoped AVFAudio class and metaclass
+imports, a 24-byte singleton, denied record-permission queries, synchronous
+false permission completions and an unmuted input query. Native macOS inspection,
+both sanitizer host runs and the focused ARM64 guest fixture pass, including
+concurrent readers, callback reentry, two drained runtime cycles and 19 explicit
+rejection cases. Microphone capture, permission UI, injection and mute setters
+remain unsupported. A fresh Fortnite probe passes AVAudioApplication and stops
+at `_OBJC_CLASS_$_UIStoryboard` during linking, before application entry. The
+[AVAudioApplication checkpoint](../tests/ios/audio-application-checkpoint-20261025.md)
+records the source revision and complete external evidence. Native iOS layout
+parity, Fortnite initialization, rendering, login and gameplay remain unverified.
+Advertising work remains skipped.
+
+The import audit measurements below belong to the bundle-resource milestone;
+they were not rerun for the startup, feedback, task, controller, gamepad, color,
+mouse or audio application checkpoints and do not execute app code.
 
 `run-ios --audit BINARY` now checks each bundled library's imports as well as
 the executable, without mapping or executing app code. The static C++ runner reports:
 
 | Image | Resolved | Unresolved strong | Unresolved weak |
 | --- | ---: | ---: | ---: |
-| Fortnite executable | 1,904 | 257 | 78 |
+| Fortnite executable | 2,093 | 68 | 78 |
 | EOSSDK | 661 | 3 | 16 |
 | MarketplaceKitWrapper | 179 | 0 | 20 |
-| All images | 2,744 | 260 | 114 |
+| All images | 2,933 | 71 | 114 |
 
-The C++/GLES/Text variant reports 2,758 resolved imports, 246 unresolved strong
+The C++/GLES/Text variant reports 2,947 resolved imports, 57 unresolved strong
 imports and 114 unresolved weak imports, including its native zlib/text backends.
 Both measurements include the optional SQLite backend.
 
@@ -13313,21 +19249,46 @@ v -nocache -cc clang run tests/ios/native-checks.v verify-monitor
 
 `VINIX_IOS_CHECK_NAME` selects a single output directory name under
 `build/ios/fortnite` (default `select-checks`; the timestamp/UUID verification uses
-`file-time-checks`, the audio constants use `audio-session-checks`, and
-CoreFoundation dictionaries use `cf-dictionary-checks`, supplied Objective-C
-storage uses `objc-storage-checks`, associated objects use
+`file-time-checks`, the audio constants use `audio-session-checks`,
+base URL sessions use `url-session-checks`, sort descriptors use
+`sort-descriptor-checks`, regular expressions use `regular-expression-checks`,
+mutable strings use `mutable-string-checks`, session configurations use
+`session-configuration-checks`, recursive locks use `recursive-lock-checks`,
+invocations use `invocation-checks`, invocation operations use
+`invocation-operation-checks`, date formatters use `date-formatter-checks`,
+predicates use `predicate-checks`, index sets use `index-set-checks`,
+URL query items use `url-query-item-checks`, character sets use
+`character-set-checks`, scanners use `scanner-checks`, user activities use
+`user-activity-checks`, notification queues use `notification-queue-checks`,
+Objective-C calendars use `ns-calendar-checks`, calendar notification triggers
+use `un-calendar-checks`, notification requests use `un-request-checks`,
+notification centers use `notification-center-checks`,
+keyed archives use `keyed-archiver-checks`, keyed unarchives use
+`keyed-unarchiver-checks`,
+CoreFoundation dictionaries use
+`cf-dictionary-checks`, constant integers use
+`constant-integer-checks`, constant arrays use `constant-array-checks`, supplied
+Objective-C storage uses `objc-storage-checks`,
+associated objects use
 `objc-associated-checks`, property access uses `objc-property-checks`,
 object monitors use `objc-sync-checks`, Swift strings/buffers use
 `swift-string-checks`, and String metadata/witnesses use
 `swift-metadata-checks`). Each
 mode records its own state path and guest `serial.log`
 there. Regression runs the native V select, semaphore, signal, error, sysctl,
-terminal, thread-policy, file timestamp, UUID, audio-session constant and
-CoreFoundation dictionary, supplied Objective-C storage, associated-object,
-property, object-monitor, Swift string/buffer and String metadata/witness checks before the
-existing Mach-O suite and requires the guest PASS marker.
+terminal, thread-policy, file timestamp, UUID, audio-session constant,
+URL session, session configuration, recursive lock, invocation, invocation
+operation, date formatter, predicate, index set, URL query item, character set,
+scanner, user activity, notification queue, calendar, calendar notification trigger,
+notification request, notification center, notification content, notification
+sound, notification attachment, cache, keyed archive, keyed unarchive,
+sort descriptor, regular expression, mutable string, CoreFoundation dictionary,
+constant array and constant integer, supplied Objective-C storage,
+associated-object, property, object-monitor, Swift string/buffer and String
+metadata/witness checks before the existing Mach-O suite and requires the
+guest PASS marker.
 
-`swift` runs all twenty-eight Swift ABI checks in a small, independent guest and
+`swift` runs the Swift ABI checks in a small, independent guest and
 requires `VINIX iOS SWIFT: PASS`. It does not establish full regression success.
 Probe, audit and Swift modes retire their staging copies after archiving the
 root filesystem, before constructing the boot disk, to limit host disk use.

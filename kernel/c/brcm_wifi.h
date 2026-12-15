@@ -119,6 +119,7 @@ struct bw_device {
     uint32_t reply_command;
     uint8_t request_busy, reply_ready, flow_pending, flow_open;
     uint8_t associated, keyed, mac[6], bssid[6];
+    uint8_t join_with_pmk;
     uint8_t radio_on, scan_pending;
     uint16_t scan_sync;
     int scan_error;
@@ -146,6 +147,12 @@ int bw_disconnect(struct bw_device *);
 int bw_poll(struct bw_device *, unsigned budget);
 int bw_transmit(struct bw_device *, BW_CONST uint8_t *ethernet, size_t length);
 void bw_stop(struct bw_device *);
+/* How far the last probe or start got, and three words of what it saw. */
+uint32_t vinix_bw_core_step(void);
+uint32_t vinix_bw_core_detail(uint32_t);
+/* Reach the PCIe core through the window rather than 8 KiB into BAR0. */
+void vinix_bw_core_use_window(int);
+uint32_t vinix_bw_core_ram_total(struct bw_device *);
 
 /* Bounded, host-testable parsers. NVRAM input is board-specific text; output
  * includes double NUL, padding, and the Broadcom complement length token. */

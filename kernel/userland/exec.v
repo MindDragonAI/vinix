@@ -5,9 +5,32 @@ module userland
 // What exec does the same on both architectures.
 
 import errno
+import fs
 import kbudget
 import proc
 import resource
+
+struct ExecImage {
+mut:
+	target fs.PathTarget
+	access resource.TextAccess
+}
+
+fn (mut image ExecImage) release() {
+	failure := errno.get()
+	image.access.release()
+	fs.release_path_target(image.target)
+	image.target = fs.PathTarget{}
+	errno.set(failure)
+}
+
+// Free an owned string through a synchronous stack header. Taking an
+// implicit mutable receiver can move the caller's header to the heap under
+// -manualfree even though free() does not retain it.
+fn free_exec_text(text string) {
+	mut owned := unsafe { &string(C.vinix_stack_alloc(sizeof(string))) }
+	unsafe { *owned = text; owned.free() }
+}
 
 // Frees what an exec was handed, once it has failed or is about to leave for
 // good. `path` can be one of the arguments too: a script's interpreter and the
@@ -16,7 +39,7 @@ fn free_exec_arguments(path string, argv []string, envp []string) {
 	path_in_argv := argv.any(it.str == path.str)
 	unsafe {
 		if !path_in_argv {
-			path.free()
+			free_exec_text(path)
 		}
 		argv.free()
 		envp.free()
@@ -28,10 +51,22 @@ fn free_exec_arguments(path string, argv []string, envp []string) {
 // an earlier call had left -- ENOENT once, EPERM after -- for a program it
 // could not read. Only a segment that could not be mapped keeps the errno
 // the mapping set.
+struct ExecErrorScratch {
+mut:
+	value IError
+}
+
 fn exec_format_error(err IError) ?&proc.Process {
 	if !err.msg().starts_with('elf: unable to map') {
 		errno.set(errno.enoexec)
 	}
+	// ELF error messages are borrowed literals; the returned interface box
+	// belongs to this final consumer.
+	// Casting an allocation directly to &IError boxes the pointer itself,
+	// retaining that box and its interface header. Cast the concrete wrapper
+	// instead, then borrow its stack-resident interface to release the error.
+	mut owned := unsafe { &ExecErrorScratch(C.vinix_stack_alloc(sizeof(ExecErrorScratch))) }
+	unsafe { owned.value = err; owned.value.free() }
 	return none
 }
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Alexander Medvednikov
 // Freestanding ARM init policies. Syscalls own no retained V allocations;
 // argument/status/signal/time records are fixed globals or stack storage.
 @[translated]
@@ -84,9 +85,6 @@ fn spawn_program(arguments &&char, fallback &&char, own_group bool, status &i32,
 fn executable_available(path &char) bool {
  unsafe { fd := call(56,u64(i64(-100)),u64(path),0,0,0); if fd < 0 { return false }; call(57,u64(fd),0,0,0,0); return true }
 }
-fn gpu_available() bool {
- unsafe { fd := call(56,u64(i64(-100)),u64(c'/dev/dri/renderD128'),2,0,0); if fd < 0 { return false }; call(57,u64(fd),0,0,0,0); return true }
-}
 fn start_helper(path &char, audit bool) {
  unsafe {
   arguments := [&char(path), &char(nil)]!
@@ -103,6 +101,15 @@ fn restore_boot_volumes() {
   mut status := i32(0)
   child := spawn_program(&arguments[0], &&char(nil), false, &status, &vinit_environment[0], false)
   if child < 0 || status != 0 { init_print(c'init: volume restore failed; continuing to the recovery desktop or shell\n') }
+ }
+}
+fn prepare_desktop_readiness() {
+ unsafe {
+  if !executable_available(c'/usr/libexec/vinix-diagnostics-boot') { return }
+  arguments := [&char(c'/usr/libexec/vinix-diagnostics-boot'), &char(c'--prepare-first-frame'), &char(nil)]!
+  mut status := i32(0)
+  child := spawn_program(&arguments[0], &&char(nil), false, &status, &vinit_environment[0], false)
+  if child < 0 || status != 0 { init_print(c'init: could not prepare installed desktop readiness\n') }
  }
 }
 fn reap_exited_children() { unsafe { mut status := i32(0); for call(260,u64(i64(-1)),u64(&status),1,0,0) > 0 { continue } } }
@@ -133,7 +140,18 @@ fn prepare_desktop_boot() {
  }
 }
 fn prepare_hosted_x11_storage() {
- unsafe { at := u64(i64(-100)); call(34,at,u64(c'/run/vinix-hosted-x11'),0o700,0,0); if call(40,u64(c'/dev/null'),u64(c'/run/vinix-hosted-x11'),u64(c'tmpfs'),0,0) < 0 { init_print(c'init: hosted X11 scratch mount unavailable; using /tmp\n'); return }; fd := call(56,at,u64(c'/run/vinix-hosted-x11/.tmpfs-ready'),0x41,0o600,0); if fd >= 0 { call(57,u64(fd),0,0,0,0) } }
+ unsafe {
+  at := u64(i64(-100))
+  // Create the root-owned sticky transport before an ordinary session starts.
+  // Existing nodes are unchanged; each display host validates them before use.
+  mask := call(166,0,0,0,0,0)
+  call(34,at,u64(c'/tmp/.X11-unix'),0o1777,0,0)
+  call(166,u64(mask),0,0,0,0)
+  call(34,at,u64(c'/run/vinix-hosted-x11'),0o700,0,0)
+  if call(40,u64(c'/dev/null'),u64(c'/run/vinix-hosted-x11'),u64(c'tmpfs'),0,0) < 0 { init_print(c'init: hosted X11 scratch mount unavailable; using private /run storage\n'); return }
+  fd := call(56,at,u64(c'/run/vinix-hosted-x11/.tmpfs-ready'),0x41,0o600,0)
+  if fd >= 0 { call(57,u64(fd),0,0,0,0) }
+ }
 }
 fn prepare_environment() {
  unsafe { vinit_environment[0] = c'PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'; vinit_environment[1] = c'HOME=/root'; vinit_environment[2] = c'TERM=linux'; vinit_environment[3] = c'PS1=vinix# '; vinit_environment[4] = c'USER=root'; vinit_environment[5] = c'LOGNAME=root'; vinit_environment[6] = c'SHELL=/bin/zsh'; vinit_environment[7] = c'LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules'; vinit_environment[8] = c'LIBGL_DRIVERS_PATH=/usr/lib/xorg/modules/dri:/usr/lib/dri'; vinit_environment[9] = c'XDG_RUNTIME_DIR=/run/user/0'; vinit_environment[10] = c'XDG_CONFIG_HOME=/root/.config'; vinit_environment[11] = c'XDG_CACHE_HOME=/root/.cache'; vinit_environment[12] = c'SSL_CA_CERT_FILE=/etc/ssl/certs/ca-certificates.crt'; vinit_environment[13] = c'VINIX_SYSTEM_SESSION=1'; vinit_environment[14] = nil }
@@ -141,15 +159,18 @@ fn prepare_environment() {
 @[export: 'vinix_init_desktop']
 pub fn desktop_start() {
  unsafe {
-  desktop := [&char(c'/usr/bin/vinix-desktop'),&char(nil)]!
-  gpu := [&char(c'/usr/bin/vinix-desktop-gpu'),&char(nil)]!
+  desktop := [&char(c'/usr/sbin/vinix-session'),&char(c'graphical'),&char(c'--desktop'),&char(c'/usr/bin/vinix-desktop'),&char(nil)]!
   hyprland := [&char(c'/usr/bin/start-hyprland-vinix'),&char(nil)]!
   shell := [&char(c'/bin/zsh'),&char(c'-l'),&char(nil)]!
   mut status := i32(0)
   prepare_environment(); prepare_desktop_boot(); prepare_hosted_x11_storage(); install_power_signals()
   restore_boot_volumes()
   if requested_power != 0 { apply_power_request() }
+  prepare_desktop_readiness()
+  if requested_power != 0 { apply_power_request() }
   start_helper(c'/usr/libexec/vinix-security-audit-supervise',true)
+  start_helper(c'/usr/sbin/vinix-security-events',false)
+  start_helper(c'/usr/libexec/vinix-diagnostics-boot',false)
   start_helper(c'/usr/bin/vinix-files-sync',false)
   start_helper(c'/usr/libexec/vinix-version-check',false)
   if C.vinit_wifi_enabled() != 0 {
@@ -163,13 +184,15 @@ pub fn desktop_start() {
    init_print(c'\nVinix: starting Hyprland\n'); spawn_program(&hyprland[0],&&char(nil),true,&status,&vinit_environment[0],false)
    if requested_power != 0 { apply_power_request() }; init_print(c'init: Hyprland exited; starting the native recovery desktop\n')
   }
+  // A desktop with no first frame after 45 s gets a thread dump on the console.
+  start_helper(c'/usr/libexec/vinix-desktop-watchdog',false)
   for {
-   mut selected := &desktop[0]; mut fallback := &&char(nil)
+   // One desktop for every machine: it draws with gfx, so no GPU-specific
+   // executable is chosen, and a stale vinix-desktop-gpu on a carried disk is ignored.
    if requested_power != 0 { apply_power_request() }
-   if gpu_available() && !executable_available(c'/run/vinix-desktop-development') { selected = &gpu[0]; fallback = &desktop[0]; init_print(c'\nVinix: starting the GPU-enabled desktop\n') }
-   else { init_print(c'\nVinix: starting the desktop\n') }
+   init_print(c'\nVinix: starting the desktop\n')
    status = 0
-   mut child := spawn_program(selected,fallback,true,&status,&vinit_environment[0],voidptr(selected) == voidptr(&gpu[0]))
+   mut child := spawn_program(&desktop[0],&&char(nil),true,&status,&vinit_environment[0],false)
    if requested_power != 0 { apply_power_request() }
    if requested_reload != 0 { requested_reload = 0; init_print(c'init: desktop reload requested; starting the new binary\n'); stop_desktop_group(child); requested_reload = 0; continue }
    if child < 0 || status == 127 << 8 {

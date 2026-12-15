@@ -18,6 +18,12 @@
  * fragmentation header on both 64-bit targets. */
 #define IPV6_FRAG_COPYHEADER 1
 #define LWIP_ARP 1
+/* Preserve paired A/AAAA DNS queries while resolving a cold ARP neighbor.
+ * The default retains only the last packet. Bound both per-neighbor and
+ * aggregate storage; lwIP releases it on resolution, expiry or removal. */
+#define ARP_QUEUEING 1
+#define ARP_QUEUE_LEN 3
+#define MEMP_NUM_ARP_QUEUE 30
 #define LWIP_ETHERNET 1
 #define LWIP_ICMP 1
 #define LWIP_RAW 1
@@ -54,7 +60,9 @@
 #define PBUF_POOL_SIZE 512
 #define PBUF_POOL_BUFSIZE 1700
 #define TCP_MSS 1460
-#define TCP_WND (16 * TCP_MSS)
+/* Use almost the full unscaled receive window to keep downloads moving
+ * across higher-latency links. The pbuf pool still bounds aggregate use. */
+#define TCP_WND (44 * TCP_MSS)
 #define TCP_SND_BUF (16 * TCP_MSS)
 #define TCP_SND_QUEUELEN 128
 
@@ -62,6 +70,16 @@
 #define DNS_MAX_SERVERS 3
 #define LWIP_DHCP_MAX_DNS_SERVERS DNS_MAX_SERVERS
 #define LWIP_DHCP_GET_NTP_SRV 0
+
+/* Set DHCP reply policy before lwIP builds the UDP checksum. */
+#include <stdint.h>
+#ifdef __vinix__
+struct dhcp;
+struct dhcp_msg;
+void vinix_lwip_dhcp_outgoing(struct dhcp *, struct dhcp_msg *, uint8_t);
+#define LWIP_HOOK_DHCP_APPEND_OPTIONS(netif, dhcp, state, msg, type, length) \
+    vinix_lwip_dhcp_outgoing((dhcp), (msg), (type))
+#endif
 
 #define LWIP_HAVE_LOOPIF 1
 #define LWIP_NETIF_LOOPBACK 1
@@ -71,7 +89,6 @@
 
 /* Initial sequence numbers as RFC 6528 has them, keyed by a secret, rather
  * than lwIP's sum of the ticks since boot: see inet/net_random.v. */
-#include <stdint.h>
 #ifdef VINIX_V_RUNTIME
 #define VINIX_LWIP_CONST
 #else

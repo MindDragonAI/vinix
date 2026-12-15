@@ -59,7 +59,7 @@ fn init_null() {
 	devnull.stat.size = 0
 	devnull.stat.blocks = 0
 	devnull.stat.blksize = 4096
-	devnull.stat.rdev = resource.create_dev_id()
+	devnull.stat.rdev = resource.linux_dev_null
 	devnull.stat.mode = 0o666 | stat.ifchr
 
 	fs.devtmpfs_add_device(devnull, 'null')
@@ -116,7 +116,7 @@ fn init_zero() {
 	devzero.stat.size = 0
 	devzero.stat.blocks = 0
 	devzero.stat.blksize = 4096
-	devzero.stat.rdev = resource.create_dev_id()
+	devzero.stat.rdev = resource.linux_dev_zero
 	devzero.stat.mode = 0o666 | stat.ifchr
 
 	devzero.can_mmap = true
@@ -176,7 +176,7 @@ fn init_full() {
 	devfull.stat.size = 0
 	devfull.stat.blocks = 0
 	devfull.stat.blksize = 4096
-	devfull.stat.rdev = resource.create_dev_id()
+	devfull.stat.rdev = resource.linux_dev_full
 	devfull.stat.mode = 0o666 | stat.ifchr
 
 	devfull.can_mmap = true

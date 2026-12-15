@@ -32,12 +32,19 @@ uploads are disabled in project command environments.
 | --- | --- |
 | C / C++ | Compile with symbols, create/join a thread, use collections (C++), write and read back a file, execute the resulting binary. |
 | V | Compile the project with the installed native C compiler, use an array, write/read a file and execute the exact binary. |
+| V modules | Discover and run tests in an application and its local library with `v test`, then build and execute that application. |
 | Rust / Cargo | Compile or build offline, run a thread, use a vector, write/read a file and execute the exact binary. |
 | Go | Build, communicate with a goroutine through a channel, write/read a file and execute the exact binary. |
+| Go modules | Resolve a versioned requirement using a local replacement, run vet and uncached tests for both modules, and build and execute the application with unchanged module manifests. |
 | Java | Record JDK/JAR versions, compile, create an executable JAR with fixed entry timestamps, run it, join a thread and write/read a file. |
-| JavaScript / TypeScript | Run Node file/crypto checks; compile strict typed code with tsc and execute its JavaScript. |
+| JavaScript / TypeScript | Run Node file/crypto checks, compile strict typed code with tsc, and execute the resulting JavaScript with a file readback. |
 | GNU make / CMake / Ninja | Build and execute the same C thread/file project through each build system. |
-| npm | Pack a local dependency, install its archive offline with scripts disabled, and resolve it from the real Node project. |
+| GNU Autoconf | Generate `configure` with Autoconf and GNU m4, probe the C compiler and headers, then build and run the configured project with GNU Make. |
+| Lua | Run a local-module project from source, compile both files with `luac`, and rerun from bytecode with the same readback. |
+| Perl | Check a local-module project with `perl -c`, run two test files through `prove` and read back the project and test outputs. |
+| Ruby / Rake | Check a local-module project, run a Rake file task with a native zlib round trip, and verify that an incremental invocation reuses the file. |
+| PHP / Composer | Resolve and copy a local path dependency offline, autoload it in a PHP project with a zlib round trip, and reinstall from the unchanged lockfile. |
+| npm | Pack a local dependency, install its archive offline with scripts disabled, and resolve it from a Node project that writes and reads the dependency's result. |
 | GDB | Compile a child with symbols, break at main, run, obtain a source-level backtrace and continue to the success marker. No attach to another user's process or permission override. |
 | SQLite | Commit and roll back transactions, reopen the database, check integrity and validate the retained row. |
 | HTTP | Start a pinned BusyBox server on an unprivileged loopback port; refuse missing/wrong credentials and traversal, serve GET/HEAD requests, execute an authenticated V CGI application, and retire the owned server group. |
@@ -59,6 +66,9 @@ invokes the selected native C compiler and executes the resulting binary;
 compiler startup alone cannot pass it. Host V invocations retain their host
 target settings.
 
+The [V module gate](../../tests/development/v-module.md) runs both test files
+through the public test runner before compiling and executing the application.
+
 The [V guest controller](../../tests/development/README.md) can stage a prepared
 native musl GCC SDK and run the C/C++ projects as UID/GID 1000. Supplying a
 prepared native V root and BusyBox adds the V compile/run project. It preserves
@@ -69,7 +79,8 @@ qualify the complete catalog or IDE workflows.
 
 The guest controller also accepts a separate prepared reference prefix through
 `VINIX_DEVELOPMENT_REFERENCE_SDK`, with an explicit comma-separated
-`VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from `make,cmake,ninja,sqlite,node,go,java,http`.
+`VINIX_DEVELOPMENT_REFERENCE_PROFILES` selection from
+`make,make-pkgconfig,autoconf,cmake,ninja,sqlite,node,typescript,npm,rust,cargo,go,go-module,java,lua,perl,ruby,php,fortran,ctags,http`.
 Its [reference-mode instructions](../../tests/development/README.md) describe the
 flat prefix, required tool entries and native runtime closure. Each selected
 workflow runs twice as UID/GID 1000 through a pinned build plan. The controller
@@ -77,9 +88,34 @@ checks the exact plan, SDK/runtime and executable hashes, executed project argv,
 native reports and matching project artifacts. Startup/version checks cannot
 replace a project. AArch64 has passed GNU make, CMake, Samurai/Ninja and SQLite;
 x86_64 has passed SQLite. AArch64 has also passed Go 1.23.9 native compilation
-and execution with identical artifacts in both fresh workspaces. The remaining
-reference-mode profiles are supported test gates awaiting native qualification,
-alongside the wider catalog.
+and execution with identical artifacts in both fresh workspaces. Lua source
+and bytecode execution with a local module passed on both architectures.
+[Native Lua qualification](../../tests/development/lua.md#8-december-2026-qualification)
+
+The [native Perl profile](../../tests/development/perl.md) stages the matching
+signed Perl and `perl-utils` packages, binds `prove` to the pinned interpreter
+and checks the results of six offline tests across two fresh workspaces.
+
+The [native Ruby profile](../../tests/development/ruby.md) runs a local module
+and a Rake build with the signed Alpine interpreter, standard library and
+task runner. The qualifier verifies the task output and its incremental reuse.
+
+The [native PHP profile](../../tests/development/php.md) uses the signed Alpine
+interpreter, extensions and Composer. The project verifies PSR-4 autoloading,
+exact zlib and file readback, and a fresh dependency install from the lockfile.
+
+The [native GNU Fortran profile](../../tests/development/fortran.md) compiles
+a Fortran module and links a separate program against it. It checks that the
+ELF requires the packaged runtime and verifies the program's numerical readback.
+
+The [native Universal Ctags profile](../../tests/development/ctags.md) indexes
+local C definitions in JSON Lines and vi-compatible formats. The qualifier
+checks exact symbol locations and looks up a definition with packaged `readtags`.
+
+The [native Autoconf profile](../../tests/development/autoconf.md) adds the
+signed GNU Autoconf and GNU m4 packages to the Make/compiler and Perl inputs.
+It checks the generated configuration script, header, Makefile and executable
+across both workspaces.
 
 [stage-cmake.v](stage-cmake.v) prepares the CMake reference prefix from existing
 compiler/Ninja/shell and developer-package inputs. It records the base closure,
@@ -93,9 +129,28 @@ compiler/runtime tuple; other CMake platform/project workflows remain separate.
 from an existing overlay without running its package builder. The relative
 compiler alias lets Go discover its pinned standard library in the reference
 prefix. Its native AArch64 gate validates the version, full SDK/runtime pins,
-actual trimmed compile argv and exact executed artifact hash. This covers the
-pure-Go reference project; x86 Go, cgo, wider modules and network/server projects
-remain open.
+actual trimmed compile argv and exact executed artifact hash. Select
+`go-module` to also verify the dependency graph and both modules' vet and
+test commands with a fresh cache, local toolchain and read-only module
+resolution. The [native Go module gate](../../tests/development/go-module.md)
+records the reproduction commands and qualification results.
+
+[stage-node.v](stage-node.v) imports a native musl Node.js installation and
+its npm and TypeScript packages. The native profiles use `node --jitless` for
+the tool scripts and project programs, retaining Vinix's default executable
+memory policy. The guest controller pins the Node executable, both tool
+scripts and their SDK closure, and checks compiled JavaScript, offline npm
+package archive/lock/install artifacts and `42` readbacks across two fresh
+workspaces. All three profiles passed on both architectures. The AArch64
+kernel's CPU-frequency sysfs fix resolved an install-time libuv abort. See
+the [native JavaScript gate](../../tests/development/node.md).
+
+[stage-rust.v](stage-rust.v) imports a prepared Alpine Rust, Cargo and GNU
+linker closure. The native profiles compile and execute a threaded Rust
+program and use Cargo to resolve, lock, build and test a local dependency
+offline. The controller checks the exact command sequence and pins both the
+linker and the resulting executables. See the
+[native Rust and Cargo gate](../../tests/development/rust.md).
 
 [stage-java.v](stage-java.v) imports an existing native OpenJDK installation,
 its ELF runtime dependencies and the supplied overlay's standard Java trust

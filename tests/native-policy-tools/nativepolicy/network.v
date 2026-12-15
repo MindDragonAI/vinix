@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module nativepolicy
 
 import hosttest
@@ -9,7 +10,14 @@ pub fn network_core(destination string) ! {
 	defer { retire(work) }
 	write(work + '/core.v', read(root() + '/kernel/netcore/core.v')!
 		.replace('fn C.printf_panic(&char, ...) i32\n', '').replace('C.printf_panic(', 'C.printf('))!
+	for file in ['raw.v', 'echo.v', 'dhcp_trace.v'] {
+		os.cp(root() + '/kernel/netcore/' + file, work + '/' + file)!
+	}
 	os.cp(root() + '/kernel/netcore/assert_amd64.v', work + '/assert.v')!
+	fixture := root() + '/tests/native-policy-tools/netcorefixture'
+	os.cp(fixture + '/runtime.v', work + '/host_runtime.v')!
+	os.mkdir(work + '/livepatch')!
+	os.cp(fixture + '/livepatch/inactive.v', work + '/livepatch/inactive.v')!
 	write(work + '/v.mod', "Module {name: 'net_test'}\n")!
 	generate_project(work, destination, '', false, []string{})!
 }

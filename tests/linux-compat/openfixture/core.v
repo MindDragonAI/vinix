@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module openfixture
 
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 struct How { mut: flags u64 mode u64 resolve u64 extra u64 }
-struct C.stat { st_mode u32 }
+struct C.stat { st_dev u64 st_ino u64 st_mode u32 }
 fn C.__errno_location() &i32
 fn C.syscall(isize, ...) isize
 fn C.close(i32) i32
 fn C.open(&char, i32, ...) i32
+fn C.openat(i32, &char, i32, ...) i32
+fn C.readlink(&char, &char, usize) isize
+fn C.strcmp(&char, &char) i32
 fn C.mkdir(&char, u32) i32
 fn C.symlink(&char, &char) i32
 fn C.fstat(i32, &C.stat) i32
@@ -45,6 +50,95 @@ fn open_at_result(dirfd i32, path &char, how voidptr, size usize, expected i32) 
 		if result >= 0 { C.close(i32(result)) }
 		if !valid { C.printf(c'LINUX OPEN FAIL: dirfd=%d path=%s result=%ld errno=%d expected=%d\n', dirfd, path, result, actual_errno, expected) }
 		return valid
+	}
+}
+
+fn beneath_existing(reference bool) bool {
+	unsafe {
+		if C.mkdir(c'/tmp/open-beneath', 0o700) != 0
+			|| C.mkdir(c'/tmp/open-beneath/child', 0o700) != 0
+			|| C.mkdir(c'/tmp/open-beneath/mount', 0o700) != 0
+			|| C.mount(c'tmpfs', c'/tmp/open-beneath/mount', c'tmpfs', 0, nil) != 0
+			|| C.symlink(c'value', c'/tmp/open-beneath/link') != 0 {
+			return false
+		}
+		value := C.open(c'/tmp/open-beneath/value', C.O_RDWR | C.O_CREAT | C.O_EXCL, 0o600)
+		if value < 0 { return false }
+		C.close(value)
+		dir := C.open(c'/tmp/open-beneath', C.O_PATH | C.O_DIRECTORY)
+		if dir < 0 { return false }
+		defer { C.close(dir) }
+		mut how := How{flags: u64(C.O_CLOEXEC), resolve: 0x0f}
+		if !open_at_result(dir, c'value', &how, 24, 0)
+			|| !open_at_result(dir, c'child/../value', &how, 24, 0)
+			|| !open_at_result(dir, c'child/../', &how, 24, 0)
+			|| !open_at_result(dir, c'/tmp/open-beneath/value', &how, 24, C.EXDEV)
+			|| !open_at_result(dir, c'..', &how, 24, C.EXDEV)
+			|| !open_at_result(dir, c'child/../../open-beneath/value', &how, 24, C.EXDEV)
+			|| !open_at_result(dir, c'mount', &how, 24, C.EXDEV)
+			|| !open_at_result(dir, c'absent', &how, 24, C.ENOENT)
+			|| !open_at_result(dir, c'link', &how, 24, C.ELOOP) {
+			return false
+		}
+		how.flags = u64(C.O_WRONLY | C.O_CLOEXEC)
+		if !open_at_result(dir, c'value', &how, 24, 0) { return false }
+		how.flags = u64(C.O_PATH | C.O_NOFOLLOW)
+		if !open_at_result(dir, c'link', &how, 24, 0) { return false }
+		if !reference {
+			how.resolve = 0x0b
+			if !open_at_result(dir, c'value', &how, 24, C.EOPNOTSUPP) { return false }
+			how.resolve = 0x0f
+			how.flags = u64(C.O_WRONLY | C.O_CREAT)
+			how.mode = 0o600
+			if !open_at_result(dir, c'absent', &how, 24, C.EOPNOTSUPP)
+				|| C.access(c'/tmp/open-beneath/absent', C.F_OK) != -1
+				|| *C.__errno_location() != C.ENOENT {
+				return false
+			}
+		}
+		C.puts(c'LINUX OPEN BENEATH: PASS')
+		return true
+	}
+}
+
+fn beneath_proc_aliases() bool {
+	unsafe {
+		proc := C.open(c'/proc', C.O_PATH | C.O_DIRECTORY)
+		if proc < 0 { return false }
+		defer { C.close(proc) }
+		mut how := How{flags: u64(C.O_PATH | C.O_NOFOLLOW | C.O_CLOEXEC), resolve: 0x0b}
+		// Confirm the runtime's exact open reaches the calling thread's own directory.
+		mut thread_link := [64]char{}
+		if C.readlink(c'/proc/thread-self', &thread_link[0], thread_link.len - 1) <= 0 { return false }
+		mut expected_path := [72]char{}
+		C.snprintf(&expected_path[0], expected_path.len, c'%s/fd/', &thread_link[0])
+		opened := i32(C.syscall(isize(C.SYS_openat2), isize(proc), c'thread-self/fd/', &how, isize(24)))
+		expected := C.openat(proc, &expected_path[0], C.O_PATH | C.O_DIRECTORY)
+		defer {
+			if opened >= 0 { C.close(opened) }
+			if expected >= 0 { C.close(expected) }
+		}
+		mut actual_stat := C.stat{}
+		mut expected_stat := C.stat{}
+		if opened < 0 || expected < 0 || C.fstat(opened, &actual_stat) != 0
+			|| C.fstat(expected, &expected_stat) != 0 || actual_stat.st_dev != expected_stat.st_dev
+			|| actual_stat.st_ino != expected_stat.st_ino {
+			C.puts(c'LINUX OPEN FAIL: proc thread-self directory identity')
+			return false
+		}
+		if !open_at_result(proc, c'self/fd/', &how, 24, 0)
+			|| !open_at_result(proc, c'thread-self/fd/../../../../', &how, 24, 0)
+			|| !open_at_result(proc, c'thread-self/fd/../../../../../', &how, 24, C.EXDEV)
+			|| !open_at_result(proc, c'self/exe', &how, 24, 0) {
+			return false
+		}
+		how.flags = u64(C.O_PATH | C.O_CLOEXEC)
+		if !open_at_result(proc, c'self', &how, 24, 0)
+			|| !open_at_result(proc, c'self/exe', &how, 24, C.ELOOP) { return false }
+		how.resolve = 0x0f
+		if !open_at_result(proc, c'thread-self/fd/', &how, 24, C.ELOOP) { return false }
+		C.puts(c'LINUX OPEN PROC BENEATH: PASS')
+		return true
 	}
 }
 
@@ -285,9 +379,64 @@ fn invalid_directory_creation() bool {
 	}
 }
 
-@[export: 'main']
-pub fn run() i32 {
+// O_PATH names a node without opening it: the fixture, as init, has no
+// controlling terminal, so opening /dev/tty fails with ENXIO but an O_PATH
+// descriptor for it (as bubblewrap takes to bind it) does not.
+fn path_without_open() bool {
 	unsafe {
+		errno_ptr := C.__errno_location()
+		*errno_ptr = 0
+		opened := C.open(c'/dev/tty', C.O_RDWR)
+		refused := opened == -1 && *errno_ptr == C.ENXIO
+		if opened >= 0 { C.close(opened) }
+		path := C.open(c'/dev/tty', C.O_PATH)
+		if path >= 0 { C.close(path) }
+		if !refused || path < 0 {
+			C.printf(c'LINUX OPEN FAIL: /dev/tty open=%d O_PATH=%d errno=%d\n', opened, path, *errno_ptr)
+			return false
+		}
+		return true
+	}
+}
+
+// RESOLVE_IN_ROOT: the descriptor is the root of the walk. An absolute path,
+// `..` and an absolute link stay inside it; a magic link may lead anywhere
+// and is refused (EXDEV), as Linux refuses it in a scoped lookup.
+fn in_root() bool {
+	unsafe {
+		root := C.open(c'/tmp/linux-open-dir', C.O_PATH | C.O_DIRECTORY)
+		slash := C.open(c'/', C.O_PATH | C.O_DIRECTORY)
+		inside := C.open(c'/tmp/linux-open-dir/in-root-file', C.O_CREAT | C.O_WRONLY, u32(0o600))
+		outside := C.open(c'/tmp/linux-open-in-root-outside', C.O_CREAT | C.O_WRONLY, u32(0o600))
+		if root < 0 || slash < 0 || inside < 0 || outside < 0 { return false }
+		C.close(inside)
+		C.close(outside)
+		defer {
+			C.close(root)
+			C.close(slash)
+		}
+		how := How{resolve: 0x10}
+		return open_at_result(root, c'/in-root-file', &how, 24, 0)
+			&& open_at_result(root, c'../../../in-root-file', &how, 24, 0)
+			&& open_at_result(root, c'../linux-open-in-root-outside', &how, 24, C.ENOENT)
+			&& open_at_result(root, c'/tmp/linux-open-in-root-outside', &how, 24, C.ENOENT)
+			&& open_at_result(root, c'link/linux-open-in-root-outside', &how, 24, C.ENOENT)
+			&& open_at_result(root, c'outside', &how, 24, C.ENOENT)
+			&& open_at_result(slash, c'tmp/linux-open-in-root-outside', &how, 24, 0)
+			&& open_at_result(slash, c'proc/self/exe', &how, 24, C.EXDEV)
+	}
+}
+
+@[export: 'main']
+pub fn run(argc i32, argv &&char) i32 {
+	unsafe {
+		if argc > 1 && C.strcmp(argv[1], c'--reference') == 0 {
+			if !beneath_existing(true) || !beneath_proc_aliases() { return 1 }
+			C.puts(c'LINUX OPEN SUMMARY: confined ordinary paths and procfs aliases passed')
+			C.puts(c'LINUX OPEN REFERENCE: PASS')
+			C.fflush(nil)
+			for { C.pause() }
+		}
 		fd := C.open(c'/tmp/linux-open-target', C.O_CREAT | C.O_RDWR, u32(0o600))
 		if fd < 0 { C.puts(c'LINUX OPEN FAIL: create'); return 1 }
 		C.close(fd)
@@ -326,10 +475,13 @@ pub fn run() i32 {
 		if !open_result(c'/tmp/linux-open-target', &how, 24, C.EINVAL) { return 1 }
 		how.resolve = 0x18
 		if !open_result(c'/tmp/linux-open-target', &how, 24, C.EINVAL) { return 1 }
-		for constraint in [u64(8), 16, 32, 9, 10, 20, 38]! {
+		// Unconfined BENEATH combinations and cache-only lookup are refused.
+		for constraint in [u64(8), 32, 9, 10, 12, 38]! {
 			how.resolve = constraint
 			if !open_result(c'/tmp/linux-open-dir/link/linux-open-target', &how, 24, C.EOPNOTSUPP) { return 1 }
 		}
+		if !in_root() || !path_without_open() || !beneath_existing(false)
+			|| !beneath_proc_aliases() { return 1 }
 		C.puts(c'LINUX OPEN: PASS'); C.fflush(nil)
 		for { C.pause() }
 	}

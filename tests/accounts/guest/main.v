@@ -16,6 +16,23 @@ module main
 import os
 
 fn main() {
+	if os.args.len == 3 && os.args[1] == 'managed-dns-lookup' { exit(managed_dns_lookup(os.args[2])) }
+	if os.args.len == 3 && os.args[1] == 'managed-dns-wire-denial' { exit(managed_dns_wire_denial(os.args[2])) }
+	if os.args.len >= 5 && os.args[1] == 'managed-hosts-wire-denial' { exit(managed_hosts_wire_denial(os.args[2..])) }
+	if os.args.len == 3 && os.args[1] == 'gateway-ioctl-denial' { exit(gateway_ioctl_denial(os.args[2])) }
+	if os.args.len == 3 && os.args[1] == 'gateway-wire-denial' { exit(gateway_wire_denial(os.args[2])) }
+	if os.args.len == 3 && os.args[1] == 'profile-ioctl-denial' { exit(profile_ioctl_denial(os.args[2] == 'namespace')) }
+	if os.args.len == 3 && os.args[1] == 'profile-wire-denial' { exit(profile_wire_denial(os.args[2])) }
+	if os.args.len == 2 && os.args[1] == 'ipv4-apply-journal-denial' { exit(ipv4_apply_journal_denied()) }
+	if os.args.len == 3 && os.args[1] == 'trial-confirm-wire-denial' { exit(trial_wire_denial('confirm', os.args[2])) }
+	if os.args.len == 3 && os.args[1] == 'trial-cancel-wire-denial' { exit(trial_wire_denial('cancel', os.args[2])) }
+	if os.args.len == 2 && os.args[1] == 'trial-status-wire-denial' { exit(trial_wire_denial('trial-status')) }
+	if os.args.len == 2 && os.args[1] == 'trial-status-json-wire-denial' { exit(trial_wire_denial('trial-status-json')) }
+	if os.args.len == 2 && os.args[1] == 'trial-status-export-wire-denial' { exit(trial_wire_denial('trial-status-export')) }
+	if os.args.len == 2 && os.args[1] == 'service-admin-worker' {
+		service_admin_worker()
+		return
+	}
 	if os.args.len == 3 && os.args[1] == 'package-index-case' {
 		mut test := new_test()
 		qualify_package_index_case(mut test, os.args[2].int()) or { eprintln(err); exit(89) }
@@ -52,6 +69,12 @@ fn main() {
 	if os.args.len > 1 && os.args[1] == 'probe' {
 		exit(run_probe(os.args[2..]))
 	}
+	if os.args.len > 1 && os.args[1] == 'sudo-probe' {
+		exit(sudo_probe())
+	}
+	if os.args.len > 1 && os.args[1] == 'sudo-wire-denial' {
+		exit(sudo_wire_denial())
+	}
 	if os.args.len > 1 && os.args[1] == '-l' {
 		// Started as someone's login shell.
 		exit(run_probe(['ids']))
@@ -65,6 +88,16 @@ fn main() {
 	os.chmod('/root', 0o700) or {}
 	match name {
 		'accounts' { scenario_accounts(mut t) }
+		'account-inventory' { scenario_account_inventory(mut t) }
+		'admin' { scenario_admin(mut t) }
+		'update-status' { scenario_update_status(mut t) }
+		'service-admin' { scenario_service_admin(mut t) }
+		'managed-hosts' { scenario_managed_hosts(mut t) }
+		'managed-dns' { scenario_managed_dns(mut t) }
+		'managed-gateway' { scenario_managed_gateway(mut t) }
+		'managed-ipv4-profile' { scenario_managed_ipv4_profile(mut t) }
+		'managed-ipv4-trial' { scenario_managed_ipv4_trial(mut t) }
+		'managed-ipv4-cancel' { scenario_managed_ipv4_cancel(mut t) }
 		'packages' { scenario_packages(mut t) }
 		'packages-enforced' { scenario_packages_enforced(mut t) }
 		'packages-linux' { scenario_packages_linux(mut t) }
@@ -88,7 +121,20 @@ fn main() {
 		'packages-crash-staged', 'packages-crash-published', 'packages-crash-activated' {
 			scenario_package_recovery(mut t)
 		}
+		'refresh-cut-fetched', 'refresh-cut-history', 'refresh-cut-catalog' {
+			scenario_package_refresh_recovery(mut t)
+		}
+		'enrollment-cut-history', 'enrollment-cut-configuration' {
+			scenario_package_enrollment_recovery(mut t)
+		}
+		'revocation-cut-reviewed', 'revocation-cut-configuration' {
+			scenario_package_revocation_recovery(mut t)
+		}
+		'policy-cut-reviewed', 'policy-cut-configuration' {
+			scenario_package_policy_recovery(mut t)
+		}
 		'elevation' { scenario_elevation(mut t) }
+		'sudo' { scenario_sudo(mut t) }
 		'unprivileged' { scenario_unprivileged(mut t) }
 		'seat' { scenario_seat(mut t) }
 		'sessions' { scenario_sessions(mut t) }

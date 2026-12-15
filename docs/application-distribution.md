@@ -7,6 +7,12 @@ installs the service, sandbox launcher, Software process link and XDG registrati
 directory. It preserves existing configuration; a fresh image enrolls no keys
 unless its builder supplies an explicit reviewed release configuration.
 
+The read-only [`vinix-package capabilities` query](../tools/packages/CAPABILITIES.md)
+reports accepted package, application SDK, native window and deployment interface
+versions without configuration or package-state access. Host decoder, allocation,
+sanitizer and actual CLI checks pass, with both target CLI builds retained.
+Interface support does not establish runtime availability or publisher trust.
+
 Release image staging accepts `--config FILE` or `VINIX_PACKAGE_IMAGE_CONFIG` to
 seed the normal repository keys, policy and launch account before first boot.
 It captures and validates the input before compiling, checks new publisher keys,
@@ -44,6 +50,41 @@ hashes and retained trust, accounts, package state and user data. Test boot medi
 still supplies the kernel; graphical sessions, autonomous firmware boot and
 broader catalog/runtime/device acceptance remain separate gates.
 
+The [ordinary-account session check](../tests/packages/software-session-check.md)
+boots the production compositor with account-derived home and child identity,
+inherited console access and private readiness. Both targets exercise its real
+broker and external framebuffer sockets, frame acknowledgements and separation
+from a second ordinary account. The
+[installed graphical Software check](../tests/packages/software-graphical-check.md)
+uses visible Software controls and administrator approval to install signed
+Counter, save its private data and reopen it after an installed-root reboot.
+It retains framebuffer screenshots and exact state/ownership evidence. The
+[installed graphical maintenance check](../tests/packages/software-maintenance-native-check.md)
+adds signed refresh, update, rollback, uninstall and cache-only reinstall through
+visible controls and separate administrator approvals on both architectures.
+Two boots preserve private data; independent complete proposals leave activation
+and approvals unchanged. Retained proof binds screenshots, every frozen compositor
+input and guest shutdowns, with 50 altered-proof refusals per target. Production
+catalog migration, foreign runtimes and
+broader device/crash acceptance remain release gates.
+
+Normal desktop init now starts the [graphical session manager](accounts.md#the-session-manager),
+which runs exclusive registration when needed, an ordinary greeter and the
+authenticated ordinary desktop. The [paired graphical login fixture](../tests/graphical-login/check.md)
+drives real registration, wrong-password refusal, switching, same-session resume,
+logout and fresh login with retained home data.
+
+The [production-init Software check](../tests/normal-init-software/check.md)
+joins the installed workflow on both architectures. The real ARM PID 1 and x86
+production init script install an ext2 root, start registration and the greeter,
+and supervise the authenticated ordinary desktop. Visible Software controls and
+separate password approvals install, uninstall and reinstall signed Counter.
+Two cold boots preserve exact accounts, trust, package state and private data;
+both terminate through real desktop shutdown. The retained evidence includes
+30 screenshots and 32 altered-proof refusals per target. Autonomous firmware
+boot, other root/volume configurations and broader catalog/device acceptance
+remain separate gates.
+
 Release staging also accepts `--repositories DIRECTORY` or
 `VINIX_PACKAGE_IMAGE_REPOSITORIES` for a complete signed offline bundle. It
 captures reviewed publisher exports before compilation and publishes them at the
@@ -65,12 +106,15 @@ deployment lock for normal reviewed offline installation. This adds a concrete
 catalog admission gate; production publisher/catalog migration and real graphical
 runtime acceptance remain open. See [qualification](../tests/packages/image-applications-check.md).
 
-Desktop builds can carry that advertised set in a reviewed format-1 deployment
-root manifest selected by `VINIX_PACKAGE_IMAGE_APPLICATIONS` or direct
-`--applications FILE`. The stager resolves those exact captured requirements
-before compiling or publishing, reports their source digest, and refuses exact
-format-2 locks rather than dropping their pins. The native desktop cache tracks
-the selection and contents. See [file/cache qualification](../tests/packages/image-requirements-check.md).
+Desktop builds can carry that advertised set in a format-1 root manifest or a
+reviewed format-2 deployment lock selected by `VINIX_PACKAGE_IMAGE_APPLICATIONS`
+or `--applications FILE`. The stager reports the exact source digest and checks
+the complete set before compiling or publishing. Format-2 inputs retain their
+approved pins and minimum signed sequences. For a paired ISO build, `_AARCH64`
+and `_X86_64` settings can select a different configuration, bundle and lock for
+each target. The AArch64 desktop caches track the effective selection and contents.
+See [the image contract](../tools/packages/SDK.md#release-image-configuration)
+and [file/cache qualification](../tests/packages/image-requirements-check.md).
 
 Preflight can explicitly export its exact resolved deployment with
 `--export-deployment NEW_FILE`. The canonical lock is saved atomically to a new
@@ -88,6 +132,27 @@ compilation, publishes it after matching trust/bundle publication, and preserves
 existing identical declarations. Check reports expose its path, action, byte
 count and digest. See [the contract](../tools/packages/SDK.md#declare-release-applications-in-an-image)
 and [qualification](../tests/packages/image-catalog-check.md).
+
+When a protected declaration specifies a nonempty application set for the
+running architecture, an ordinary account's first desktop start
+offers **Review release applications** or **Skip for now**, including images
+without the legacy `pkg` tool. Review opens Software's read-only proposal for
+the complete declared set, which can include removals. Applying it still needs
+confirmation and administrator approval. The choice is saved in that account's
+home. The choice persists across reboot. Images with a missing or empty
+declaration keep the legacy app picker. Malformed or unreadable declarations
+leave setup pending and the desktop logs the reason. A corrected declaration
+can be reviewed on the next login. The first-login prompt supports both the
+locked declaration and the older format that lists application IDs.
+
+The [native first-run check](../tests/packages/software-first-run-native-check.md)
+boots both targets without legacy registration or `pkg`, drives the real
+first-run card and proposal, verifies that review leaves package state and the
+approval audit unchanged, and applies the signed Counter set only after separate
+confirmation and password approval. A second installed-root boot retains the
+private Review choice and application data without repeating the card. Host
+checks separately exercise saved Skip, all six translations and failed choice
+publication.
 
 **Deployment → Check release apps** compares the installed generation with the
 image's declaration using the existing read-only deployment audit. Ordinary
@@ -213,6 +278,22 @@ targets and storage failures return diagnostics before a caller reports success.
 See [durability qualification](../tests/packages/durability-check.md), including
 ext2 interruption/recovery at the staged, published and activated checkpoints.
 
+The [Neovim profile](../tools/packages/SDK.md#neovim-terminal-publisher-profile)
+adds the real 0.12.5 editor and its complete installed runtime as signed isolated
+packages for both hosts. [Native qualification](../tests/packages/neovim-check.md)
+checks ordinary-user PTY input, resize and exact saves, live generation leases
+through removal/reinstall, signed runtime update/rollback and offline cached
+reopening with retained data. Each target also refuses twelve altered evidence
+cases. The static Lua/LPeg/Vimscript build includes tree-sitter core but no
+grammar DSOs, LuaJIT, external providers or language servers. When the protected
+target release declaration selects `org.neovim.editor` as an explicit locked
+root, [setup acquisition](../tests/packages/signed-legacy-routing-check.md)
+opens Software's read-only signed release review. Explicit installers and stale
+legacy requests recheck this route before execution; invalid declarations or
+failed review delivery refuse fallback. Confirmation and administrator approval
+remain required. Production publisher selection and other legacy applications
+remain release work.
+
 This application store is separate from the Alpine `pkg`/`apk` system layer.
 Existing Alpine ports and special downloads still use that frontend and its
 persistence rules. They do **not** acquire these rollback guarantees. Release
@@ -236,8 +317,8 @@ password prompt starts no authorized transaction. Once approved, a transaction
 keeps its normal lock/journal lifetime even if its client disconnects; a missing
 completion receipt instructs the caller to check installed state before retrying.
 Application launches, private-data operations and publisher tools stay outside
-this administrative interface. Full ordinary-user graphical login/application
-launch qualification remains a separate release gate.
+this administrative interface. The production-init check above qualifies the
+ordinary login and signed native example; broader application coverage remains open.
 
 Ordinary-account application launches now use a separate fixed `packages-launch`
 action when account memberships need stripping. It asks for no password and
@@ -246,8 +327,8 @@ CLI after the checked isolated identity transition. Existing standard streams
 travel as descriptors, preserving native-window input/output and terminal I/O.
 The completion supervisor also drops privileges. Package trust, policy, payload
 and generation-lease admission repeat as the ordinary user. See
-[launch qualification](../tests/packages/isolated-launch-check.md); a full graphical
-login/display workflow remains a release requirement.
+[launch qualification](../tests/packages/isolated-launch-check.md) and the joined
+production-init workflow above.
 
 The [pinned catalog builder](../tools/packages/SDK.md#build-a-pinned-application-catalog)
 assembles a complete publisher workspace atomically from reviewed prepared-root
@@ -257,6 +338,16 @@ release publisher signs and exports this workspace. Catalog assembly does not
 enroll a publisher or accept proprietary/firmware terms for consumers.
 The [catalog qualification](../tests/packages/catalog-build-check.md) covers
 canonical release reproduction, refusal/cleanup and real Linux guest execution.
+
+Both `publish` and `publish-release` now compare a present workspace
+`catalog.json` with the complete manifests before signing. Changed, missing or
+extra declarations refuse before index replacement or release-sequence
+reservation; ordinary lock-free `pack`/`pack-root` workspaces keep their behavior.
+The bounded reader refuses unsafe, replaced or malformed locks. See
+[host publication checks](../tests/packages/catalog-publication-check.md) for
+normal/production refusals, exact retry and measured ownership. This enforces
+declaration consistency; it does not authenticate human review, enroll a
+publisher or qualify application execution.
 
 The [Wine Win64 publisher profile](../tools/packages/SDK.md#wine-win64-publisher-profile)
 adds explicit application/runtime recipes for both hosts, structural PE32+
@@ -272,6 +363,42 @@ and 896 metadata cycles retain zero tracked allocations while preserving
 captured approvals, canonical locks and explicit licenses/runtime bounds.
 Both guests check metadata ownership and twelve selected complete-call cases;
 real Wine/translation and graphical execution remain separate.
+
+The [Win64 probe producer](../tests/packages/wine-pe-check.md) now builds a real
+Windows API program through V and MinGW, retaining its AMD64 PE32+ console
+executable, source/generated C, build commands and pinned input/output receipts.
+Production-mode source admission and independent malformed-output refusals are
+checked. This is local producer qualification; it does not run Wine or establish
+a hermetic compiler distribution.
+
+[Local PE receipt admission](../tests/packages/wine-pe-admission-check.md) now
+connects a produced executable to the runtime fixture's retained input pins. It
+checks exact commands/environment, complete compiler/MinGW inventories, copied
+sources and all fourteen declared outputs, including the PE header on its hashed
+bytes. Malformed and fully resealed inconsistent receipts refuse. Repeated
+host admission/refusal, ownership and descriptor checks, sanitizers and admission
+of the real producer receipt pass. This validates local artifact provenance;
+publisher authentication, redistribution authority and PE execution remain
+separate boundaries.
+
+The [V Win64 calculator probe](../tests/packages/wine-calculator-check.md)
+adds a real PE with USER32 display/button controls. Host arithmetic, fixed input
+bounds and formatting pass normal/production/sanitizer checks, including 10,000
+cycles with zero retained V allocations and a production arithmetic mutation
+refusal. The real producer receipt is admitted. Generated-C callback lifetime
+review does not qualify Wine window painting, input, resource cleanup or close;
+those target execution gates remain open.
+
+[Wine adapter host checks](../tests/packages/wine-prefix-check.md) cover private
+per-account prefix/IPC preparation, exact pinned Wine path patches and an
+AArch64 translator patch requiring separate writable/executable mappings, without
+a W+X exception. [Local source-evidence admission](../tests/packages/local-source-evidence-check.md)
+checks strict bounded metadata and exact captured artifact inventories/hashes.
+It accepts only `local-qualification-only`, incomplete source records; reference
+URLs are not fetched, and concurrent in-place writes are not frozen. These host
+checks provide no complete corresponding-source closure or redistribution
+authority. Actual Wine/translation execution and graphical catalog acceptance
+remain open.
 
 The [Apple iOS ARM64 publisher profile](../tools/packages/SDK.md#apple-ios-arm64-publisher-profile)
 adds a bounded thin-Mach-O header/map check, matching XML/binary bundle identity,
@@ -429,6 +556,12 @@ idempotent, preserves the published lock and owns its data independently of
 caller arguments. The CLI releases it after encoding; compatible runtime-only
 updates keep the application metadata unchanged. First-call JSON metadata and
 other complete publisher/catalog/release owners remain separate boundaries.
+The [ELF dependency checks](../tests/packages/elf-closure-check.md) also refuse
+SQLite and FFmpeg publication when a required packaged library is missing or
+ambiguous, dynamic metadata is malformed, loader aliases differ, or a search
+path reaches ambient files. They inspect the captured application/runtime
+inventories before publication; ABI, plugins and execution still require guest
+qualification. Real catalogs on both architectures remain byte-identical.
 The [FFmpeg ownership checks](../tests/packages/ffmpeg-owner-check.md) extend
 this to FFmpeg/FFprobe and their shared runtime. Independently closeable replies,
 templates, partial imports and canonicalization retain no tracked allocations in
@@ -504,13 +637,31 @@ vinix-package repo-revoke company
 ```
 
 Software's **Repositories** screen offers the same administration workflow.
+Select an enrolled repository and choose **Refresh selected** to fetch its
+signed index. **Go offline** uses the selected repository's local source or
+bundled copy, while **Use policy** uses the configured access policy. Refresh
+requires administrator approval and checks that the displayed URL and publisher
+key still match. Reload the list if the identity changed. Other repositories
+keep their authenticated cached indexes and must pass the current signature,
+expiry and replay checks. Use the main catalog's **Refresh** to fetch all
+configured indexes.
+
+**Browse repositories** opens a paged view of the exact ID, source URL and
+publisher key for each configured source. At 180×220 and larger, Software can
+open **Repositories** from the compact catalog, display the source and accept
+administrator approval for its **Refresh** action. The narrow catalog labels
+the entry **Sources**.
+At widths of 320 pixels or more the compact repository list also offers
+**Go offline**. Browse and refresh retain the repository form's entered values.
+
 Select an existing repository or enter its ID, HTTPS/local source URL and public
 key. **Review trust** verifies the signed catalog without enabling trust, then
 shows its publisher key, previous key/source when replacing one, architecture,
 sequence, expiry and catalog entry count. Compare the key through your trusted
 channel. Long source URLs are paged; each part must be displayed before
-confirmation becomes available. **Confirm trust** applies that exact review and
-refreshes authenticated catalogs. Applications still require installation review.
+confirmation becomes available. **Confirm trust** applies that exact review.
+Software then requests separate administrator approval to refresh the enrolled
+repository. Applications still require installation review.
 
 An admitted trust or revocation proposal also offers **Read review** in full and
 compact windows. The shared read-only reader preserves the complete current and
@@ -535,10 +686,10 @@ and final repository validation remain in place. See
 **Review revocation** and **Confirm revocation** disable an existing publisher
 without downloading metadata. If the repository list cannot be loaded, enter its
 ID to review revocation directly. Signature, expiry, stale-review and access
-failures reach the window. A refresh failure after successful enrollment clearly
-reports that trust was saved while the catalog remains unavailable; reload or
-refresh after correcting the failure. Organization policy and the launch account
-are preserved; there is no implicit privilege escalation or license acceptance.
+failures reach the window. A refresh failure after successful enrollment reports
+that trust was saved and shows the diagnostic. Use **Refresh** in the main
+catalog when other configured repositories also need current authenticated
+indexes. Enrollment preserves organization policy and the launch account.
 
 Trust reviews bind the configuration, operation and exact repository identity.
 Enrollment additionally binds retained sequence history and the exact verified
@@ -787,8 +938,11 @@ borrowed plan contract. See
 HTTPS acquisition also retires argument construction and Range-fallback messages.
 Repeated local TLS fetch, signed refresh and installation requests check parent V
 storage through reply/error retirement, with preserved trust, byte bounds,
-recovery and activation. Both native targets exercise the shared process/output
-paths; real TLS repetition is host-qualified. See
+recovery and activation. Both native targets also exercise real target
+curl/OpenSSL against a local signed repository, including certificate refusal,
+interrupted-prefix recovery, bounded retries and settled creator file
+reservations. See [native TLS qualification](../tests/packages/https-runtime-check.md)
+and
 [HTTPS request ownership](../tests/packages/https-owner-check.md).
 
 Software keeps a proposal readable when its space estimate does not fit. Its
@@ -870,9 +1024,13 @@ when the catalog presents a pending update with different metadata. The service
 continues to enforce the current installed state, trust and organization policy.
 See [qualification](../tests/packages/launch-options-check.md).
 
-Small windows retain **Back to catalog**, status and failure access; enlarge the
-window to edit arguments/grants or launch. Resizing preserves the entire draft
-and file-page selection. Escape leaves a focused field, then returns an idle
+In an idle compact Software window, **Browse catalog** selects an application.
+Return with **Back**, then use **Launch options** for the selected eligible
+installed application. Browsing itself remains read-only. Compact launch forms
+provide pages for arguments, adding and removing allowed files, working folder,
+**Run** and **Run in Terminal**, with **Back to catalog**, status and failure
+access. Resizing preserves the entire draft and file-page selection.
+Escape leaves a focused field, then returns an idle
 form to the catalog and discards its draft. Pasted Escape, Enter and other
 control bytes are rejected without editing or navigation. Running applications
 retain their close guard: Back, Escape and other form actions cannot interrupt
@@ -888,7 +1046,7 @@ browse the grants without changing the form's selection or file page. Only the
 current grant's pages are cached, so all 256 grants can be inspected without
 preparing every path at once. Back/Escape returns to the exact draft, including
 field focus and selection. Reading neither validates nor starts a command;
-return to the full form to edit or run. Active applications cannot enter the
+return to Launch options to edit or run. Active applications cannot enter the
 reader. See [launch draft reader checks](../tests/packages/software-launch-reader-check.md).
 
 Search covers names, IDs and descriptions. Info shows publisher, repository,
@@ -1556,8 +1714,24 @@ Catalog/Installed/Updates, Previous/Next package and complete **Details** at
 details. Arrow/Page keys select packages when search is unfocused. Back/Escape
 returns to catalog status and maintenance controls, retaining the query, filter
 and selected package. The full list keeps that selection visible after resizing.
-Browsing cannot launch, reload or start a package change; pending work blocks
-entry. See [compact browser qualification](../tests/packages/software-catalog-browser-check.md).
+From 320×240, the browser can start a read-only install or uninstall review
+for the selected package. **Review updates** resolves the complete installed
+set when the selection has a planned update. The compact plan supports reading
+and cancellation. Confirmation is available in the full review and retains
+the separate administrator approval. Pending work blocks browser entry.
+See [compact browser qualification](../tests/packages/software-catalog-browser-check.md).
+
+At 320×240 or larger, the idle compact catalog also offers **Deployment** and
+**Export offline**. Deployment opens the organization and release forms.
+Export offline opens the destination and scope form. Back retains the catalog
+query, filter and selected package. Each operation still requires its own
+review before approval.
+
+**Maintenance** opens Health report, Verify installed, Update all, Rollback,
+Review repairs, Clean up versions and Personal data from the same compact
+catalog. Review repairs appears when a package is installed. Back returns
+to the catalog, and the actions use the same review and approval flows as
+their full-size controls.
 
 **Read status** opens the current status or local validation diagnostic in a
 separate read-only pager. It is available from idle full-screen footers, compact
@@ -1699,7 +1873,7 @@ The environment is explicit and arguments are literal. `files` authorizes only
 supplied documents. Display/audio paths are granted only when declared. See
 [the sandbox's enforcement boundaries](../tools/sandbox/README.md).
 
-For today's root desktop, an administrator can set `launch_user` to an existing
+For a legacy root desktop, an administrator can set `launch_user` to an existing
 ordinary account in the root-owned configuration. Software shows **Launch as
 NAME**. The service starts `vinix-session run --isolated NAME` and re-executes
 itself after the session tool has verified all user/group IDs, cleared account
@@ -1726,8 +1900,23 @@ account, including their parent directories.
 
 This application session does not take the hardware seat or authenticate a
 desktop login. Direct display/input/audio device access remains denied without
-the seat, even when a package declares those permissions. Graphical runtimes
-need a separately qualified display/audio broker. Native SDK apps can instead
+the seat, even when a package declares those permissions. Display-capable foreign
+packages can use [authenticated hosted X11](../tests/wine-host/README.md) from an
+ordinary Software session. The bridge creates a fresh private authority and
+cookie, starts Xvfb with authentication, and forwards only the validated
+`DISPLAY`/`XAUTHORITY` pair through the isolated account transport. The sandbox
+grants the selected socket and authority rather than the shared socket directory.
+The actual signed package CLI retains its generation lease through natural child
+exit, including after the hosted window closes and its display server is reaped.
+Both guests qualify this CLI/bridge path. The separate
+[native Software check](../tests/software-hosted-x11/README.md) clicks a signed
+Xlib fixture's Launch control, observes actual painting and pointer repaint,
+then closes its window and verifies bridge/server reap, private-object cleanup
+and the surviving child's lease through natural exit. Both installed targets
+retain screenshots, guest shutdowns and forty altered-proof refusals each.
+The fixture preinstalls its local publisher/application and starts a direct
+ordinary session; acquisition, arbitrary foreign apps and audio remain separate
+work. Native SDK apps can instead
 declare signed `window_protocol:1` metadata and `display` permission. Software
 then runs `run-window` through the same ordinary session and renders bounded
 labels, buttons and rectangles from the application's standard output. Input is
@@ -1743,8 +1932,9 @@ Escape-to-discard editing. Software binds field/button identities to each displa
 frame and refuses a protocol differing from installed metadata. The
 [memo example](../examples/package-memo/README.md) keeps explicit Save behavior and
 ordinary-account private data; [text-entry qualification](../tests/packages/window-input-check.md)
-covers the codec, broker and both native guest workflows. Full ordinary-user desktop
-login and graphical Linux/Windows/Apple/audio runtime brokers remain release work.
+covers the codec, broker and both native guest workflows. Complete installed
+login acceptance and broader Linux/Windows/Apple/audio compatibility remain
+release work.
 
 Every admitted package process receives the
 [application-context interface](../tools/packages/SDK.md#application-context-interface):
@@ -1832,6 +2022,28 @@ machine use `repo-enroll REPOSITORY_ID file:///media/new-mirror/REPOSITORY_ID KE
 with the same ID/key, then `update`. Expiry and sequence checks still apply;
 publishers must plan suitable expiry for offline use. Indexes may advertise apps
 outside the exported closure; those requests report missing payloads.
+
+For a release bundle, open **Software → Deployment → Offline media…** and
+choose **Import with receipt…**. Enter the ISO package receipt path and its
+trusted SHA-256, then approve the import. Software reloads the offline catalog.
+**Save media lock** uses the verified deployment SHA-256 for
+that directory, including when you return to the screen in the same window.
+Once the lock is saved locally, disconnect the media and use **Review additions**
+to prepare installation from cache. [Release bundle workflow](../tools/packages/SDK.md#offline-repository-bundles-in-release-images)
+
+In Software, choose **Go offline**, then **Refresh** to authenticate a signed
+local or bundled catalog. An image can ship a bundle for its configured HTTPS
+publisher. Use **Deployment** to review the release application file, then
+confirm and approve its installation. Keep the window in offline mode while
+reviewing and applying the deployment so both operations use the same source
+policy. **Use policy** returns the window to the configured repository policy.
+This choice applies to the current Software window. Organization policy still
+applies, including any requirement to work offline.
+
+On first login, **Review release applications** can also open a refresh screen
+if the catalog is unavailable. Choose **Refresh offline** for the image bundle
+or **Refresh with policy** for the configured sources. Approving refresh
+opens the release proposal, where installation has its own confirmation.
 
 Software's **Export offline** action exports the selected catalog package,
 all explicitly installed application roots, or an organization deployment lock,
@@ -2053,6 +2265,16 @@ This also returns a size diagnostic when a stale confirmation accompanies such
 a proposal. See [apply admission qualification](../tests/packages/policy-admission-check.md) and
 [policy service lifecycle qualification](../tests/packages/policy-lifecycle-check.md).
 
+V clients can author complete policy proposals with
+`pkgprotocol.PolicyDocument.encode()`. It preserves caller list order, borrows
+the input fields and returns owned JSON with all seven settings. Format, UTF-8
+and wire limits are checked in production; the service canonicalizes and
+validates the saved proposal during review. The
+[policy writer checks](../tests/packages/policy-writer-check.md) cover normal
+and production CLI consumers, unchanged configuration/state/input bytes after
+acceptance or refusal, measured ownership, sanitizers and both target builds.
+Target execution and policy apply remain separate checks.
+
 A format-1 deployment manifest reconciles the requested roots atomically and
 selects the latest satisfiable packages in the authenticated catalog:
 
@@ -2073,6 +2295,16 @@ refusal and limits roots and locked records to 4,096 each while parsing. Sorting
 reuses owned storage, and completed documents can be closed independently of the
 input bytes. The allocation fixture covers both formats, malformed/truncated
 input and collection growth; see [decoder qualification](../tests/packages/deployment-decoder-check.md).
+
+V developers can use `pkgprotocol.DeploymentDocument.encode()` to produce either
+exact schema: format 1 omits `locked`, while format 2 retains it even when empty.
+It borrows caller fields and returns owned JSON without a trailing newline.
+Wire/UTF-8/size checks remain enabled in production; IDs, versions, closure,
+authenticated provenance, policy and confirmation remain service decisions.
+The [wire API qualification](../tools/packages/DEPLOYMENT.md) covers both build
+modes, measured ownership, sanitizers, actual CLI acceptance/refusal without
+configuration or package-state changes, and both target consumer builds. It is
+a host API/build check, with no target-guest execution claim.
 
 Snapshot construction uses borrowed installed manifests until it builds the
 independent lock, and releases selection, encoding and hash scratch after use.
@@ -2304,8 +2536,8 @@ completed checkpoints passed on both targets; interruptions inside filesystem or
 device operations and physical write-cache loss remain outside this fixture.
 
 The release gate remains open: enroll a release publisher, migrate/qualify the
-advertised native/Linux/Wine/Apple catalog, integrate ordinary-user graphical
-sessions, qualify wider filesystem/device crash windows and measure wider
+advertised native/Linux/Wine/Apple catalog, qualify wider installed-system
+configurations, filesystem/device crash windows and wider
 runtime sandbox profiles. Apple packaging does not provide general macOS/AppKit
 compatibility; Windows/Linux packaging does not expand runtime API coverage.
 

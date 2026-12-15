@@ -8,7 +8,7 @@
 // Programs view, search at the bottom and a session button in the lower right.
 module main
 
-import ui2
+import ui
 
 const action_start_toggle = 'start.toggle'
 const action_start_panel = 'start.panel'
@@ -25,6 +25,8 @@ const action_start_system = 'start.system'
 const action_start_welcome = 'start.welcome'
 const action_start_shutdown = 'start.shutdown'
 const action_start_restart = 'start.restart'
+const action_start_restart_macos = 'start.restart_macos'
+const action_start_restart_vinix = 'start.restart_vinix'
 const action_start_sleep = 'start.sleep'
 const action_start_launch_prefix = 'start.launch.'
 const action_start_documents = 'start.documents'
@@ -40,7 +42,8 @@ const app_start_jump_actions = ['start.jump.0', 'start.jump.1', 'start.jump.2', 
 	'start.jump.25', 'start.jump.26', 'start.jump.27', 'start.jump.28', 'start.jump.29', 'start.jump.30',
 	'start.jump.31', 'start.jump.32', 'start.jump.33',
 	'start.jump.34', 'start.jump.35', 'start.jump.36',
-	'start.jump.37', 'start.jump.38', 'start.jump.39', 'start.jump.40', 'start.jump.41', 'start.jump.42', 'start.jump.43', 'start.jump.44', 'start.jump.45', 'start.jump.46', 'start.jump.47', 'start.jump.48']
+	'start.jump.37', 'start.jump.38', 'start.jump.39', 'start.jump.40', 'start.jump.41', 'start.jump.42', 'start.jump.43', 'start.jump.44', 'start.jump.45', 'start.jump.46', 'start.jump.47', 'start.jump.48',
+	'start.jump.49', 'start.jump.50', 'start.jump.51', 'start.jump.52']
 const start_recent_item_actions = ['start.recent.0', 'start.recent.1', 'start.recent.2',
 	'start.recent.3', 'start.recent.4', 'start.recent.5', 'start.recent.6', 'start.recent.7',
 	'start.recent.8', 'start.recent.9', 'start.recent.10', 'start.recent.11']
@@ -82,10 +85,13 @@ const start_menu_power_hover = u32(0x527ba9)
 
 // Windows XP supplies its own layout and destinations in start_menu_luna.v.
 fn (d &Desktop) start_menu_luna() bool {
-	return d.theme().chrome == .luna
+	return !d.mobile_layout() && d.theme().chrome == .luna
 }
 
-fn (d &Desktop) start_menu_rect() ui2.Rect {
+fn (d &Desktop) start_menu_rect() ui.Rect {
+	if d.mobile_layout() {
+		return d.mobile_start_menu_rect()
+	}
 	luna := d.start_menu_luna()
 	mut width := if luna { luna_menu_width } else { start_menu_preferred_width }
 	if width > d.canvas.width - 2 * start_menu_margin {
@@ -102,7 +108,7 @@ fn (d &Desktop) start_menu_rect() ui2.Rect {
 	if height < 1 {
 		height = 1
 	}
-	mut x := if d.theme().dock {
+	mut x := if d.taskbar_theme().dock {
 		(d.canvas.width - width) / 2
 	} else {
 		d.taskbar_padding()
@@ -117,13 +123,16 @@ fn (d &Desktop) start_menu_rect() ui2.Rect {
 		// Windows XP's menu rises from the Start button, in the screen's corner.
 		x = 0
 	}
-	return ui2.rect(f64(x), f64(d.canvas.height - d.taskbar_height() - height), f64(width), f64(height))
+	return ui.rect(f64(x), f64(d.canvas.height - d.taskbar_height() - height), f64(width), f64(height))
 }
 
 // start_menu_pane_height is the height of the program pane: the menu less
 // its margins, or under Windows XP less its top border and footer.
 fn (d &Desktop) start_menu_pane_height() int {
 	height := int(d.start_menu_rect().height)
+	if d.mobile_layout() {
+		return height - mobile_start_footer
+	}
 	return if d.start_menu_luna() { luna_menu_pane_height(height) } else { height - 14 }
 }
 
@@ -147,10 +156,11 @@ fn (mut d Desktop) toggle_start_menu() {
 	d.close_tray_flyout()
 	d.refresh_package_apps()
 	d.start_menu_open = true
-	d.start_menu_all_apps = false
+	d.start_menu_all_apps = d.mobile_layout()
 	d.start_menu_page = 0
 	d.start_menu_searching = false
 	d.start_menu_power_open = false
+	d.start_menu_restart_open = false
 	d.set_start_menu_recent(start_recent_none)
 	d.free_start_menu_query()
 	d.start_menu_query = []u8{cap: start_menu_max_query}
@@ -169,6 +179,7 @@ fn (mut d Desktop) close_start_menu() {
 	d.start_menu_page = 0
 	d.start_menu_searching = false
 	d.start_menu_power_open = false
+	d.start_menu_restart_open = false
 	d.set_start_menu_recent(start_recent_none)
 	d.free_start_menu_query()
 	d.set_hover('')
@@ -189,7 +200,10 @@ fn (d &Desktop) start_menu_query_text() string {
 	return unsafe { tos(d.start_menu_query.data, d.start_menu_query.len) }
 }
 
-fn (mut d Desktop) start_menu_element() ui2.Element {
+fn (mut d Desktop) start_menu_element() ui.Element {
+	if d.mobile_layout() {
+		return d.mobile_start_menu_element()
+	}
 	if d.start_menu_luna() {
 		return d.luna_start_menu_element()
 	}
@@ -215,46 +229,49 @@ fn (mut d Desktop) start_menu_element() ui2.Element {
 	// Append the constructor directly. frame_child's value parameter makes
 	// V3 clone image_path, which this borrowed compositor tree never owns.
 	mut badge_children := frame_elements(1)
-	badge_children << ui2.button_with_image('', '', 'builtin:vinix', ui2.rect(0, 0, f64(badge_size), f64(badge_size)), ui2.BoxStyle{
+	badge_children << ui.button_with_image('', '', 'builtin:vinix', ui.rect(0, 0, f64(badge_size), f64(badge_size)), ui.BoxStyle{
 		transparent: true
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: 0xffffff
 	})
-	children << ui2.view('start.user.badge', ui2.rect(f64(right_x + 8), 12, f64(badge_size), f64(badge_size)), ui2.BoxStyle{
+	children << ui.view('start.user.badge', ui.rect(f64(right_x + 8), 12, f64(badge_size), f64(badge_size)), ui.BoxStyle{
 		bg: d.theme().accent
 		radius: 8
 	}, badge_children)
-	children << ui2.label('start.user.name', 'Vinix', ui2.rect(f64(right_x + 64), 22, f64(right_width - 66), 28), ui2.TextStyle{
+	children << ui.label('start.user.name', 'Vinix', ui.rect(f64(right_x + 64), 22, f64(right_width - 66), 28), ui.TextStyle{
 		color: start_menu_right_text
 		size: 15
 		bold: true
 	})
+	if desktop_managed_session {
+		children << d.start_menu_power_button(action_start_power, 'Account…', right_x, 17, right_width)
+	}
 
 	if d.start_menu_recent_app != start_recent_none {
 		d.start_menu_recent_pane(mut children, right_x, 76, right_width, height - 62 - 76 - d.start_menu_power_rise())
 	} else {
 		mut right_y := 76
-		children << d.start_menu_right_button(action_start_files, tr('app.files'), 'builtin:folder', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_files, tr('app.files'), 'builtin:toolbar_folder', right_x, right_y, right_width)
 		right_y += 37
-		children << d.start_menu_right_button(action_start_documents, tr('start.documents'), 'builtin:documents', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_documents, tr('start.documents'), 'builtin:toolbar_document', right_x, right_y, right_width)
 		right_y += 37
-		children << d.start_menu_right_button(action_start_recent, tr('start.recent_items'), 'builtin:clock', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_recent, tr('start.recent_items'), 'builtin:toolbar_clock', right_x, right_y, right_width)
 		right_y += 45
-		children << ui2.view('start.right.rule', ui2.rect(f64(right_x + 8), f64(right_y - 5), f64(right_width - 16), 1), ui2.BoxStyle{
+		children << ui.view('start.right.rule', ui.rect(f64(right_x + 8), f64(right_y - 5), f64(right_width - 16), 1), ui.BoxStyle{
 			bg: 0x6c86a5
 		}, [])
-		children << d.start_menu_right_button(action_start_settings, tr('app.settings'), 'builtin:settings', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_settings, tr('app.settings'), 'builtin:toolbar_gear', right_x, right_y, right_width)
 		right_y += 37
-		children << d.start_menu_right_button(action_start_system, tr('window.system'), 'builtin:window', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_system, tr('window.system'), 'builtin:toolbar_monitor', right_x, right_y, right_width)
 		right_y += 45
-		children << ui2.view('start.right.rule2', ui2.rect(f64(right_x + 8), f64(right_y - 5), f64(right_width - 16), 1), ui2.BoxStyle{
+		children << ui.view('start.right.rule2', ui.rect(f64(right_x + 8), f64(right_y - 5), f64(right_width - 16), 1), ui.BoxStyle{
 			bg: 0x6c86a5
 		}, [])
-		children << d.start_menu_right_button(action_start_terminal, tr('app.terminal'), 'builtin:terminal', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_terminal, tr('app.terminal'), 'builtin:toolbar_terminal', right_x, right_y, right_width)
 		right_y += 37
-		children << d.start_menu_right_button(action_start_activity, tr('app.activity_monitor'), 'builtin:activity', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_activity, tr('app.activity_monitor'), 'builtin:toolbar_activity', right_x, right_y, right_width)
 		right_y += 37
-		children << d.start_menu_right_button(action_start_welcome, tr('start.help'), 'builtin:window', right_x, right_y, right_width)
+		children << d.start_menu_right_button(action_start_welcome, tr('start.help'), 'builtin:toolbar_help', right_x, right_y, right_width)
 	}
 
 	// The session buttons stack upward from the corner: Shut down where it has
@@ -270,26 +287,66 @@ fn (mut d Desktop) start_menu_element() ui2.Element {
 		power_y -= start_menu_power_pitch
 		children << d.start_menu_power_button(action_start_sleep, tr('start.sleep'), power_x, power_y, power_width)
 	}
+	if desktop_managed_session && d.start_menu_power_open {
+		d.luna_menu_power_choices(mut children, width, height - 49)
+	}
+	if d.start_menu_restart_open {
+		d.start_menu_restart_choices(mut children, width, height - 49 - start_menu_power_pitch)
+	}
 
 	// Clickable rather than a plain view so empty space in the menu consumes a
 	// click instead of activating the window visible underneath it.
-	return ui2.clickable_view(action_start_panel, frame, ui2.BoxStyle{
+	return ui.clickable_view(action_start_panel, frame, ui.BoxStyle{
 		bg: start_menu_shell
 		radius: 8
 	}, children)
 }
 
-// One of the session buttons in the lower right corner.
-fn (d &Desktop) start_menu_power_button(action string, title string, x int, y int, width int) ui2.Element {
-	return ui2.button(action, title, ui2.rect(f64(x), f64(y), f64(width), 34), ui2.BoxStyle{
-		bg: if d.hover == action { start_menu_power_hover } else { start_menu_power }
-		radius: 5
-	}, ui2.TextStyle{
+// One of the session buttons in the lower right corner: its line glyph and
+// name on a quiet tile that lightens under the pointer.
+fn (d &Desktop) start_menu_power_button(action string, title string, x int, y int, width int) ui.Element {
+	icon := match action {
+		action_start_shutdown { 'builtin:toolbar_power' }
+		action_start_restart, action_start_restart_macos, action_start_restart_vinix { 'builtin:toolbar_restart' }
+		action_start_sleep { 'builtin:toolbar_moon' }
+		else { '' }
+	}
+	height := if d.mobile_layout() { 44 } else { 34 }
+	return ui.button_with_image(action, title, icon, ui.rect(f64(x), f64(y), f64(width), f64(height)),
+		ui.BoxStyle{
+		bg:     if d.hover == action { start_menu_power_hover } else { start_menu_power }
+		radius: 6
+	}, ui.TextStyle{
 		color: start_menu_right_text
-		size: 12
-		bold: true
-		align: .center
+		size:  12
+		align: .left
 	})
+}
+
+fn (d &Desktop) start_menu_restart_choices(mut children []ui.Element, width int, bottom int) {
+	panel_width := if width > 240 { 224 } else { width - 16 }
+	row_height := if d.mobile_layout() { 44 } else { 34 }
+	x := width - panel_width - 8
+	y := bottom - (2 * row_height + 12)
+	children << ui.clickable_view(action_start_power_panel, ui.rect(f64(x), f64(y),
+		f64(panel_width), f64(bottom - y - 4)), ui.BoxStyle{
+		bg: start_menu_shell
+		radius: 6
+	}, [])
+	children << d.start_menu_power_button(action_start_restart_macos, tr('start.restart_macos'),
+		x + 4, y + 4, panel_width - 8)
+	children << d.start_menu_power_button(action_start_restart_vinix, tr('start.restart_vinix'),
+		x + 4, y + 4 + row_height, panel_width - 8)
+}
+
+// start_menu_plain_back is the Back label without the arrow the translations
+// put before it, which the Start menu draws as a glyph. It borrows the text.
+fn start_menu_plain_back(text string) string {
+	mut start := 0
+	for start < text.len && (text[start] == `<` || text[start] == ` `) {
+		start++
+	}
+	return if start < text.len { unsafe { tos(&text.str[start], text.len - start) } } else { text }
 }
 
 // How far the session buttons above Shut down reach into the column over
@@ -298,7 +355,7 @@ fn (d &Desktop) start_menu_power_rise() int {
 	return if d.idle.sleep_available { 2 * start_menu_power_pitch } else { start_menu_power_pitch }
 }
 
-fn (mut d Desktop) start_menu_program_pane(x int, y int, width int, height int) ui2.Element {
+fn (mut d Desktop) start_menu_program_pane(x int, y int, width int, height int) ui.Element {
 	luna := d.start_menu_luna()
 	// A Windows XP row is three elements: the row, its icon and its label.
 	mut children := frame_elements(if luna { 64 } else { 24 })
@@ -307,10 +364,14 @@ fn (mut d Desktop) start_menu_program_pane(x int, y int, width int, height int) 
 		d.start_menu_filtered_programs(mut children, 8, search_y - 5, width)
 	} else if d.start_menu_all_apps {
 		back_lit := d.hover == action_start_back
-		children << ui2.button(action_start_back, tr('start.back'), ui2.rect(7, 7, f64(width - 14), 30), ui2.BoxStyle{
+		children << ui.button_with_image(action_start_back, if luna {
+			tr('start.back')
+		} else {
+			start_menu_plain_back(tr('start.back'))
+		}, if luna { '' } else { 'builtin:toolbar_back' }, ui.rect(7, 7, f64(width - 14), 30), ui.BoxStyle{
 			bg: if back_lit { d.start_menu_hover_color() } else { d.start_menu_pane_color() }
 			radius: if luna { 2 } else { 4 }
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: if luna && back_lit { luna_menu_select_text } else { start_menu_text }
 			size: 12
 			bold: true
@@ -332,7 +393,7 @@ fn (mut d Desktop) start_menu_program_pane(x int, y int, width int, height int) 
 			row_y += row_height
 		}
 		if d.start_pins.len > 0 && row_y + 8 < limit {
-			children << ui2.view('start.pins.rule', ui2.rect(f64(if luna { 32 } else { 12 }), f64(row_y + 3), f64(width - if luna { 64 } else { 24 }), 1), ui2.BoxStyle{
+			children << ui.view('start.pins.rule', ui.rect(f64(if luna { 32 } else { 12 }), f64(row_y + 3), f64(width - if luna { 64 } else { 24 }), 1), ui.BoxStyle{
 				bg: start_menu_separator
 			}, [])
 			row_y += 8
@@ -349,20 +410,23 @@ fn (mut d Desktop) start_menu_program_pane(x int, y int, width int, height int) 
 			row_y += row_height
 		}
 		all_y := search_y - 39
-		children << ui2.view('start.programs.rule', ui2.rect(f64(if luna { 32 } else { 12 }), f64(all_y - 2), f64(width - if luna { 64 } else { 24 }), 1), ui2.BoxStyle{
+		children << ui.view('start.programs.rule', ui.rect(f64(if luna { 32 } else { 12 }), f64(all_y - 2), f64(width - if luna { 64 } else { 24 }), 1), ui.BoxStyle{
 			bg: start_menu_separator
 		}, [])
 		if luna {
 			d.luna_menu_all_programs(mut children, 7, all_y + 2, width - 14, 33)
 		} else {
-			children << ui2.button(action_start_all, tr('start.all_programs'), ui2.rect(7, f64(all_y + 2), f64(width - 14), 33), ui2.BoxStyle{
-				bg: if d.hover == action_start_all { start_menu_item_hover } else { start_menu_left }
+			// The arrow is a glyph before the name, as in Windows 7, rather
+			// than the > the translations end with.
+			children << ui.button_with_image(action_start_all, luna_menu_plain(tr('start.all_programs')),
+				'builtin:toolbar_forward', ui.rect(7, f64(all_y + 2), f64(width - 14), 33), ui.BoxStyle{
+				bg:     if d.hover == action_start_all { start_menu_item_hover } else { start_menu_left }
 				radius: 4
-			}, ui2.TextStyle{
+			}, ui.TextStyle{
 				color: start_menu_text
-				size: 12
-				bold: true
-				align: .right
+				size:  12
+				bold:  true
+				align: .left
 			})
 		}
 	}
@@ -373,7 +437,7 @@ fn (mut d Desktop) start_menu_program_pane(x int, y int, width int, height int) 
 		} else {
 			tr('start.search')
 		}
-		children << ui2.button_with_image(action_start_search, search_text, 'builtin:search', ui2.rect(7, f64(search_y), f64(width - 14), f64(start_menu_search_height)), ui2.BoxStyle{
+		children << ui.button_with_image(action_start_search, search_text, 'builtin:search', ui.rect(7, f64(search_y), f64(width - 14), f64(start_menu_search_height)), ui.BoxStyle{
 			bg: if luna {
 				luna_menu_search
 			} else if d.start_menu_searching {
@@ -382,14 +446,14 @@ fn (mut d Desktop) start_menu_program_pane(x int, y int, width int, height int) 
 				start_menu_search_bg
 			}
 			radius: if luna { 2 } else { 4 }
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: if d.start_menu_query.len > 0 { start_menu_text } else { start_menu_muted }
 			size: 11
 			align: .left
 		})
 	}
 
-	return ui2.view('start.programs', ui2.rect(f64(x), f64(y), f64(width), f64(height)), ui2.BoxStyle{
+	return ui.view('start.programs', ui.rect(f64(x), f64(y), f64(width), f64(height)), ui.BoxStyle{
 		bg: d.start_menu_pane_color()
 		radius: if luna { 0 } else { 6 }
 	}, children)
@@ -415,16 +479,20 @@ struct StartMenuPage {
 	end         int
 	rows_bottom int
 	controls_y  int
+	row_height  int
+	controls_height int
 }
 
-fn start_menu_page_layout(top int, bottom int, count int, requested int) StartMenuPage {
+fn start_menu_page_layout(top int, bottom int, count int, requested int, mobile bool) StartMenuPage {
+	row_height := if mobile { 44 } else { start_menu_row_height }
+	controls_height := if mobile { 44 } else { start_menu_page_height }
 	available := if bottom > top { bottom - top } else { 0 }
-	mut capacity := available / start_menu_row_height
+	mut capacity := available / row_height
 	paged := count > capacity
 	mut rows_bottom := bottom
 	if paged {
-		rows_bottom -= start_menu_page_height + start_menu_page_gap
-		capacity = if rows_bottom > top { (rows_bottom - top) / start_menu_row_height } else { 0 }
+		rows_bottom -= controls_height + start_menu_page_gap
+		capacity = if rows_bottom > top { (rows_bottom - top) / row_height } else { 0 }
 	}
 	if capacity < 1 { capacity = 1 }
 	pages := if count > 0 { (count - 1) / capacity + 1 } else { 1 }
@@ -432,7 +500,8 @@ fn start_menu_page_layout(top int, bottom int, count int, requested int) StartMe
 	first := page * capacity
 	end := if first + capacity < count { first + capacity } else { count }
 	return StartMenuPage{ capacity: capacity, page: page, pages: pages, first: first, end: end,
-		rows_bottom: rows_bottom, controls_y: bottom - start_menu_page_height }
+		rows_bottom: rows_bottom, controls_y: bottom - controls_height, row_height: row_height,
+		controls_height: controls_height }
 }
 
 fn (d &Desktop) start_menu_result_count() int {
@@ -448,7 +517,8 @@ fn (d &Desktop) start_menu_current_page() StartMenuPage {
 	height := d.start_menu_pane_height()
 	top := if d.start_menu_query.len == 0 && d.start_menu_all_apps { 40 } else { 8 }
 	bottom := d.start_menu_search_y(height) - 5
-	return start_menu_page_layout(top, bottom, d.start_menu_result_count(), d.start_menu_page)
+	return start_menu_page_layout(top, bottom, d.start_menu_result_count(), d.start_menu_page,
+		d.mobile_layout())
 }
 
 fn (mut d Desktop) change_start_menu_page(delta int) {
@@ -462,7 +532,7 @@ fn (mut d Desktop) change_start_menu_page(delta int) {
 	d.dirty = true
 }
 
-fn (d &Desktop) start_menu_page_controls(mut children []ui2.Element, page StartMenuPage,
+fn (d &Desktop) start_menu_page_controls(mut children []ui.Element, page StartMenuPage,
 	top int, width int) {
 	if page.pages <= 1 || page.controls_y < top { return }
 	button_width := (width - 20) / 2
@@ -472,11 +542,11 @@ fn (d &Desktop) start_menu_page_controls(mut children []ui2.Element, page StartM
 		title := if slot == 0 { tr('start.previous_page') } else { tr('start.next_page') }
 		enabled := if slot == 0 { page.page > 0 } else { page.page < page.pages - 1 }
 		lit := enabled && d.hover == id
-		children << ui2.button(id, title, ui2.rect(f64(7 + slot * (button_width + 6)),
-			f64(page.controls_y), f64(button_width), f64(start_menu_page_height)), ui2.BoxStyle{
+		children << ui.button(id, title, ui.rect(f64(7 + slot * (button_width + 6)),
+			f64(page.controls_y), f64(button_width), f64(page.controls_height)), ui.BoxStyle{
 			bg: if lit { d.start_menu_hover_color() } else { d.start_menu_pane_color() }
 			radius: if d.start_menu_luna() { 2 } else { 4 }
-		}, ui2.TextStyle{ color: if !enabled {
+		}, ui.TextStyle{ color: if !enabled {
 				start_menu_muted
 			} else if lit && d.start_menu_luna() {
 				luna_menu_select_text
@@ -487,27 +557,28 @@ fn (d &Desktop) start_menu_page_controls(mut children []ui2.Element, page StartM
 	}
 }
 
-fn (mut d Desktop) start_menu_all_programs(mut children []ui2.Element, top int, bottom int, width int) {
-	page := start_menu_page_layout(top, bottom, desktop_menu_count(), d.start_menu_page)
+fn (mut d Desktop) start_menu_all_programs(mut children []ui.Element, top int, bottom int, width int) {
+	page := start_menu_page_layout(top, bottom, desktop_menu_count(), d.start_menu_page,
+		d.mobile_layout())
 	d.start_menu_page = page.page
 	mut row_y := top
 	for index in page.first .. page.end {
-		if row_y + start_menu_row_height > page.rows_bottom { break }
-		d.start_menu_program_row(mut children, index, 7, row_y, width - 14, start_menu_row_height,
+		if row_y + page.row_height > page.rows_bottom { break }
+		d.start_menu_program_row(mut children, index, 7, row_y, width - 14, page.row_height,
 			false)
-		row_y += start_menu_row_height
+		row_y += page.row_height
 	}
 	d.start_menu_page_controls(mut children, page, top, width)
 }
 
-fn (mut d Desktop) start_menu_filtered_programs(mut children []ui2.Element, top int, bottom int,
+fn (mut d Desktop) start_menu_filtered_programs(mut children []ui.Element, top int, bottom int,
 	width int) {
 	count := d.start_menu_result_count()
-	page := start_menu_page_layout(top, bottom, count, d.start_menu_page)
+	page := start_menu_page_layout(top, bottom, count, d.start_menu_page, d.mobile_layout())
 	d.start_menu_page = page.page
 	if count == 0 {
 		if bottom - top >= 36 {
-			children << ui2.label('start.no_results', tr('start.no_results'), ui2.rect(18, f64(top + 12), f64(width - 36), 24), ui2.TextStyle{
+			children << ui.label('start.no_results', tr('start.no_results'), ui.rect(18, f64(top + 12), f64(width - 36), 24), ui.TextStyle{
 				color: start_menu_muted
 				size: 12
 			})
@@ -518,25 +589,25 @@ fn (mut d Desktop) start_menu_filtered_programs(mut children []ui2.Element, top 
 	mut row_y := top
 	for index in 0 .. desktop_menu_count() {
 		if !desktop_menu_matches(index, d.start_menu_query_text()) { continue }
-		if slot >= page.end || row_y + start_menu_row_height > page.rows_bottom { break }
+		if slot >= page.end || row_y + page.row_height > page.rows_bottom { break }
 		if slot >= page.first {
-			d.start_menu_program_row(mut children, index, 7, row_y, width - 14, start_menu_row_height,
+			d.start_menu_program_row(mut children, index, 7, row_y, width - 14, page.row_height,
 				false)
-			row_y += start_menu_row_height
+			row_y += page.row_height
 		}
 		slot++
 	}
 	d.start_menu_page_controls(mut children, page, top, width)
 }
 
-fn (d &Desktop) start_menu_app_button(index int, x int, y int, width int, height int) ui2.Element {
+fn (d &Desktop) start_menu_app_button(index int, x int, y int, width int, height int) ui.Element {
 	if index >= available_apps.len { return d.package_menu_button(index, x, y, width, height) }
 	factory := &available_apps[index]
 	id := app_start_actions[index]
-	return ui2.button_with_image(id, app_title_text(factory.title), factory.icon, ui2.rect(f64(x), f64(y), f64(width), f64(height)), ui2.BoxStyle{
+	return ui.button_with_image(id, app_title_text(factory.title), factory.icon, ui.rect(f64(x), f64(y), f64(width), f64(height)), ui.BoxStyle{
 		bg: if d.hover == id { start_menu_item_hover } else { start_menu_left }
 		radius: 4
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: start_menu_text
 		size: 12
 		align: .left
@@ -545,7 +616,7 @@ fn (d &Desktop) start_menu_app_button(index int, x int, y int, width int, height
 
 // start_menu_program_row appends a program's row: one button carrying its
 // icon and its name, or Windows XP's row with the icon at its full size.
-fn (d &Desktop) start_menu_program_row(mut children []ui2.Element, index int, x int, y int, width int,
+fn (d &Desktop) start_menu_program_row(mut children []ui.Element, index int, x int, y int, width int,
 	height int, bold bool) {
 	if !d.start_menu_luna() {
 		children << d.start_menu_app_button(index, x, y, width, height)
@@ -561,8 +632,8 @@ fn (d &Desktop) start_menu_program_row(mut children []ui2.Element, index int, x 
 	if index == 1 && height == luna_menu_program_height {
 		d.luna_menu_row(mut children, app_start_actions[index], tr('start.xp.internet'), factory.icon,
 			x, y, width, height, luna_menu_program_icon, true, luna_menu_program_text)
-		children << ui2.label('', 'Mozilla Firefox', ui2.rect(f64(x + luna_menu_program_icon + 8),
-			f64(y + 21), f64(width - luna_menu_program_icon - 12), 18), ui2.TextStyle{
+		children << ui.label('', 'Mozilla Firefox', ui.rect(f64(x + luna_menu_program_icon + 8),
+			f64(y + 21), f64(width - luna_menu_program_icon - 12), 18), ui.TextStyle{
 			color: if d.hover == app_start_actions[index] { luna_menu_select_text } else { 0x808080 }
 			size: 12, lines: 1
 		})
@@ -574,7 +645,7 @@ fn (d &Desktop) start_menu_program_row(mut children []ui2.Element, index int, x 
 
 // start_menu_app_row is a program's row with, for a program that keeps a
 // history, the arrow that shows its recent items in the right column.
-fn (d &Desktop) start_menu_app_row(mut children []ui2.Element, index int, x int, y int, width int,
+fn (d &Desktop) start_menu_app_row(mut children []ui.Element, index int, x int, y int, width int,
 	height int, bold bool) {
 	d.start_menu_program_row(mut children, index, x, y, width, height, bold)
 	if index >= app_start_jump_actions.len || !jump_list_has_recent(available_apps[index].process_name) {
@@ -585,41 +656,41 @@ fn (d &Desktop) start_menu_app_row(mut children []ui2.Element, index int, x int,
 	luna := d.start_menu_luna()
 	// On a row lit in Windows XP's blue the arrow is white, as its label is.
 	row_lit := luna && (d.hover == app_start_actions[index] || d.hover == id || open)
-	children << ui2.button_with_image(id, '', 'builtin:arrow_right', ui2.rect(f64(x + width - 30),
-		f64(y + 4), 26, f64(height - 8)), ui2.BoxStyle{
+	children << ui.button_with_image(id, '', 'builtin:arrow_right', ui.rect(f64(x + width - 30),
+		f64(y + 4), 26, f64(height - 8)), ui.BoxStyle{
 		bg:          d.start_menu_hover_color()
 		radius:      if luna { 2 } else { 4 }
 		transparent: !open && d.hover != id
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: if row_lit { luna_menu_select_text } else { start_menu_muted }
 	})
 }
 
 // start_menu_recent_pane replaces the system links with a program's recent
 // items, or with every program's for Recent Items.
-fn (d &Desktop) start_menu_recent_pane(mut children []ui2.Element, x int, y int, width int,
+fn (d &Desktop) start_menu_recent_pane(mut children []ui.Element, x int, y int, width int,
 	height int) {
 	title := if d.start_menu_recent_app >= 0 && d.start_menu_recent_app < available_apps.len {
 		app_title_text(available_apps[d.start_menu_recent_app].title)
 	} else {
 		tr('start.recent_items')
 	}
-	children << ui2.button_with_image(action_start_recent_back, title, 'builtin:arrow_left', ui2.rect(f64(x),
-		f64(y), f64(width), 30), ui2.BoxStyle{
+	children << ui.button_with_image(action_start_recent_back, title, 'builtin:arrow_left', ui.rect(f64(x),
+		f64(y), f64(width), 30), ui.BoxStyle{
 		bg:     if d.hover == action_start_recent_back { start_menu_right_hover } else { start_menu_shell }
 		radius: 4
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: start_menu_right_text
 		size:  12
 		bold:  true
 		align: .left
 	})
-	children << ui2.view('start.recent.rule', ui2.rect(f64(x + 8), f64(y + 35), f64(width - 16), 1), ui2.BoxStyle{
+	children << ui.view('start.recent.rule', ui.rect(f64(x + 8), f64(y + 35), f64(width - 16), 1), ui.BoxStyle{
 		bg: 0x6c86a5
 	}, [])
 	if d.start_menu_recent_items.len == 0 {
-		children << ui2.label('start.recent.empty', tr('start.recent_empty'), ui2.rect(f64(x + 10),
-			f64(y + 44), f64(width - 20), 22), ui2.TextStyle{
+		children << ui.label('start.recent.empty', tr('start.recent_empty'), ui.rect(f64(x + 10),
+			f64(y + 44), f64(width - 20), 22), ui.TextStyle{
 			color: 0xb9c7d9
 			size:  12
 		})
@@ -684,36 +755,36 @@ fn (mut d Desktop) update_start_menu_hover() {
 	}
 }
 
-fn (d &Desktop) start_context_entries(index int) []ui2.MenuEntry {
-	mut entries := []ui2.MenuEntry{cap: 4}
-	entries << ui2.MenuEntry{
+fn (d &Desktop) start_context_entries(index int) []ui.MenuEntry {
+	mut entries := []ui.MenuEntry{cap: 4}
+	entries << ui.MenuEntry{
 		id:    start_context_open
 		title: tr('start.context.open')
 	}
 	entries << if d.start_is_pinned(index) {
-		ui2.MenuEntry{
+		ui.MenuEntry{
 			id:    start_context_unpin_start
 			title: tr('start.context.unpin_start')
 		}
 	} else {
-		ui2.MenuEntry{
+		ui.MenuEntry{
 			id:    start_context_pin_start
 			title: tr('start.context.pin_start')
 		}
 	}
 	entries << if d.taskbar_is_pinned(index) {
-		ui2.MenuEntry{
+		ui.MenuEntry{
 			id:    start_context_unpin_taskbar
 			title: tr('start.context.unpin_taskbar')
 		}
 	} else {
-		ui2.MenuEntry{
+		ui.MenuEntry{
 			id:    start_context_pin_taskbar
 			title: tr('start.context.pin_taskbar')
 		}
 	}
 	if shortcut_order_contains(d.recent_programs, index) && !d.start_is_pinned(index) {
-		entries << ui2.MenuEntry{
+		entries << ui.MenuEntry{
 			id:    start_context_forget
 			title: tr('start.context.forget')
 		}
@@ -751,11 +822,11 @@ fn (mut d Desktop) start_context_action(action string, index int) {
 }
 
 fn (d &Desktop) start_menu_right_button(id string, title string, icon string, x int, y int,
-	width int) ui2.Element {
-	return ui2.button_with_image(id, title, icon, ui2.rect(f64(x), f64(y), f64(width), 35), ui2.BoxStyle{
+	width int) ui.Element {
+	return ui.button_with_image(id, title, icon, ui.rect(f64(x), f64(y), f64(width), 35), ui.BoxStyle{
 		bg: if d.hover == id { start_menu_right_hover } else { start_menu_shell }
 		radius: 4
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: start_menu_right_text
 		size: 12
 		align: .left
@@ -834,7 +905,10 @@ fn start_menu_fold(r u32) u32 {
 // query, PageUp/PageDown browse results, Return launches the first visible
 // result and Escape dismisses the menu.
 fn (mut d Desktop) start_menu_key_input(keys string) {
-	if keys.len > 0 { d.start_menu_power_open = false }
+	if keys.len > 0 {
+		d.start_menu_power_open = false
+		d.start_menu_restart_open = false
+	}
 	for i := 0; i < keys.len; i++ {
 		if keys[i] == 0x1b && i + 3 < keys.len && keys[i + 1] == `[` && keys[i + 3] == `~`
 			&& (keys[i + 2] == `5` || keys[i + 2] == `6`) {
@@ -888,7 +962,9 @@ fn (mut d Desktop) start_menu_key_input(keys string) {
 
 fn (mut d Desktop) handle_start_action(action string) {
 	if action != action_start_power { d.start_menu_power_open = false }
+	if action != action_start_restart { d.start_menu_restart_open = false }
 	match action {
+		action_start_switch_user { d.switch_login_user() }
 		action_start_panel, action_start_search, action_start_power_panel {
 			d.start_menu_searching = action == action_start_search
 			d.dirty = true
@@ -950,8 +1026,24 @@ fn (mut d Desktop) handle_start_action(action string) {
 			d.request_power_off()
 		}
 		action_start_restart {
+			if d.idle.mac_restart {
+				d.start_menu_restart_open = !d.start_menu_restart_open
+				d.dirty = true
+			} else {
+				d.close_start_menu()
+				d.request_restart()
+			}
+		}
+		action_start_restart_macos, action_start_restart_vinix {
+			if !d.idle.mac_restart { return }
 			d.close_start_menu()
-			d.request_restart()
+			if !d.idle.restart_targets_available {
+				d.idle.notice_key = 'power.restart_targets_unavailable'
+				d.idle.notice_until = monotonic_millis() + idle_notice_ms
+				d.dirty = true
+				return
+			}
+			d.end_session(if action == action_start_restart_macos { .restart_macos } else { .restart_vinix })
 		}
 		action_start_sleep {
 			// The machine sleeps after the frame that takes the menu down, so

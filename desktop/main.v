@@ -13,6 +13,7 @@
 module main
 
 import os
+import loginchannel
 
 // What the loop asks to wait after a frame changed. Vinix wakes a sleeping
 // thread on the scheduler's timeslice, so the shortest sleep that actually
@@ -25,12 +26,10 @@ const default_frame_interval_ms = i64(16)
 // input does not inherit this latency. A terminal keystroke also makes its next
 // refresh immediate; only genuinely background output waits for the cadence.
 const default_idle_interval_ms = i64(1000)
-
-// The reload helper removes this before asking PID 1 to replace the session.
-// Recreate it only after the replacement has painted its first frame and
-// completed the startup application handshakes, so an out-of-group watchdog
-// can distinguish a responsive desktop from a process that merely exec'd.
-const desktop_session_ready_path = '/run/vinix-desktop-ready'
+const heap_trim_idle_ms = u64(5000)
+const heap_trim_interval_ms = u64(30000)
+const scanout_idle_ms = u64(5000)
+const scanout_busy_frame_ms = u64(250)
 
 struct Options {
 	framebuffer     string = '/dev/fb0'
@@ -186,6 +185,26 @@ fn main() {
 	}
 	gpu_present_startup_stage(c'application subprocess mode not requested')
 	gpu_present_startup_stage(c'desktop process selected')
+	greeter_mode := '--greeter' in all_args
+	register_only := '--register-only' in all_args
+	manager_channel := os.getenv('VINIX_SESSION_FD') != ''
+	if greeter_mode {
+		if register_only || desktop_identity.uid == 0 || desktop_identity.name != 'greeter' {
+			eprintln('vinix-desktop: the login screen requires its ordinary greeter account')
+			exit(1)
+		}
+		loginchannel.inherited() or { eprintln('vinix-desktop: ${err}'); exit(1) }
+	} else if register_only && desktop_identity.uid != 0 {
+		eprintln('vinix-desktop: initial account setup must be started by root')
+		exit(1)
+	} else if manager_channel {
+		loginchannel.inherited() or { eprintln('vinix-desktop: ${err}'); exit(1) }
+		desktop_managed_session = !register_only
+	}
+	// Installed roots can retain /run across boots. A previous compositor's
+	// marker must not make this replacement look ready before it has painted.
+	// Helpers and application subprocesses leave their compositor's marker alone.
+	desktop_unlink(desktop_session_ready_path)
 	desktop_ignore_broken_pipe()
 	gpu_present_startup_stage(c'SIGPIPE ignored')
 	desktop_install_power_signals()
@@ -193,6 +212,17 @@ fn main() {
 	gpu_present_startup_stage(c'entering command-line parser')
 	options := parse_options(all_args)
 	gpu_present_startup_stage(c'command line parsed')
+	// Before anything is opened: this may become the desktop built with Mesa.
+	gpu_present_startup_stage(c'choosing what to draw with')
+	mut preferences := desktop_load_preferences(desktop_home)
+	// The login screen and first-run setup are drawn by the CPU: they have no
+	// account yet whose home could remember a GPU that does not work.
+	desktop_select_renderer(if greeter_mode || register_only {
+		Renderer.software
+	} else {
+		preferences.settings.renderer
+	}, true)
+	desktop_log_renderer()
 
 	gpu_present_startup_stage(c'opening framebuffer')
 	mut fb := open_desktop_outputs(options.framebuffer) or {
@@ -205,14 +235,13 @@ fn main() {
 	}
 
 	gpu_present_startup_stage(c'loading preferences')
-	mut preferences := desktop_load_preferences(desktop_home)
 	set_desktop_language(preferences.settings.language)
 	gpu_present_startup_stage(c'preferences loaded')
 	scale := preferences.configure_scale(fb.width, fb.height)
 	desktop_physical_width=fb.virtual_width(); desktop_physical_height=fb.virtual_height()
 	gpu_present_startup_stage(c'display scale configured')
 	gpu_present_startup_stage(c'allocating canvas')
-	canvas := new_scaled_canvas(desktop_scaled_extent(fb.virtual_width(), scale),
+	canvas := new_screen_canvas(desktop_scaled_extent(fb.virtual_width(), scale),
 		desktop_scaled_extent(fb.virtual_height(), scale), fb.virtual_width(), fb.virtual_height(), scale)
 	gpu_present_startup_stage(c'canvas allocated')
 	gpu_present_startup_stage(c'loading fonts')
@@ -249,26 +278,37 @@ fn main() {
 		keyboard.close()
 	}
 	gpu_present_startup_stage(c'keyboard device ready')
+	if greeter_mode {
+		desktop.run_greeter(mut fb, mut pointer, mut keyboard, options.frame_interval)
+		return
+	}
 
 	// First launch is an exclusive setup mode: ordinary windows, shortcuts and
 	// the taskbar do not exist until a persistent user profile has been created.
 	gpu_present_startup_stage(c'checking user profile')
 	desktop.ensure_registered_user(mut fb, mut pointer, mut keyboard, options.frame_interval,
-		options.idle_interval)
+		options.idle_interval, register_only && manager_channel)
 	gpu_present_startup_stage(c'user profile ready')
 	if !desktop.running {
 		return
 	}
+	if register_only { return }
 	// The Desktop and Files show the user's /home/<user>/Desktop, Documents,
 	// Downloads and so on from here on.
 	desktop_use_user_home(desktop_prepare_user_home(desktop_home, desktop_users_directory))
 	_ = session_start(desktop.home)
+	$if arm64 {
+		if desktop_wifi_ctl_available() {
+			spawn reconnect_saved_wifi()
+		}
+	}
 	gpu_present_startup_stage(c'user home ready')
-	// A newly created user then chooses which optional apps to install. The
-	// install itself runs in a Terminal once the ordinary desktop is up.
+	// A new account can review the native release applications in Software;
+	// legacy optional installs run in a Terminal after the desktop is up.
 	gpu_present_startup_stage(c'checking first-run app choice')
-	launch_install_terminal := desktop.choose_first_run_apps(mut fb, mut pointer, mut keyboard,
+	first_run_action := desktop.choose_first_run_apps(mut fb, mut pointer, mut keyboard,
 		options.frame_interval, options.idle_interval)
+	launch_install_terminal := first_run_action == .install_legacy
 	gpu_present_startup_stage(c'first-run app choice ready')
 	if !desktop.running {
 		return
@@ -280,8 +320,7 @@ fn main() {
 	mut launch_default_files := false
 	if options.open.len == 0 && desktop.restore_shell_session() {
 		if launch_install_terminal { desktop.launch_titled_at_startup('Terminal') }
-		desktop_publish_session_ready()
-	} else if options.open.len == 0 {
+	} else if options.open.len == 0 && !desktop.mobile_layout() {
 		gpu_present_startup_stage(c'creating initial System window')
 		desktop.spawn('System', .system, 580, 60, 372, 232)
 		gpu_present_startup_stage(c'initial System window created')
@@ -298,6 +337,9 @@ fn main() {
 		if launch_install_terminal {
 			desktop.launch_titled_at_startup('Terminal')
 		}
+	}
+	if !launch_default_files {
+		if first_run_action == .review_release { desktop.open_first_run_release_review() }
 		desktop_publish_session_ready()
 	}
 
@@ -315,6 +357,11 @@ fn main() {
 	gpu_present_startup_stage(c'power settings taken up')
 
 	mut stats := FrameStats{}
+	mut next_heap_trim := desktop.idle.now() + heap_trim_idle_ms
+	mut next_idle_scanout := desktop.idle.now() + scanout_idle_ms
+	mut last_large_frame := u64(0)
+	mut damage := &FrameDamage{}
+	defer { unsafe { free(damage) } }
 	// Registration and the app picker drew into the same canvas; the desktop
 	// starts from a complete frame of its own, pointer backing included.
 	desktop.dirty = true
@@ -358,14 +405,7 @@ fn main() {
 		desktop.poll_framebuffer_server(mut framebuffer_server)
 		desktop.poll_apps()
 		desktop.poll_shell_services()
-		if frame_started-desktop.session.last_output_check>=2000 {
-			desktop.session.last_output_check=frame_started
-			if fb.output_geometry_changed() {
-				fb.close()
-				fb=open_desktop_outputs(options.framebuffer) or { Framebuffer{} }
-				if fb.fd>=0 { desktop.recover_display_outputs(&fb) }
-			}
-		}
+		desktop.refresh_display_outputs(mut fb, options.framebuffer, frame_started)
 		desktop.save_shell_session(false)
 		// Keep a drag's pointer-only damage separate from independent changes
 		// (a clock tick, an app frame, keyboard input, etc.). A partial compose
@@ -386,11 +426,8 @@ fn main() {
 		// Xorg, unlike a native ui2 application, needs the physical display and
 		// input devices. Stop the compositor at a frame boundary, restore the
 		// console, and reopen everything after the external application exits.
-		if desktop.pending_external != '' {
+		if command := desktop.take_external_command() {
 			titlebar_click = TitlebarClick{}
-			desktop.capture_close()
-			command := desktop.pending_external
-			desktop.pending_external = ''
 			keyboard.close()
 			pointer.close()
 			fb.close()
@@ -410,6 +447,7 @@ fn main() {
 		// frame and before layout so drawing and hit targets share one space.
 		previous_scale := desktop_current_scale()
 		desktop.apply_requested_scale()
+		desktop.apply_renderer()
 		if previous_scale!=desktop_current_scale() { desktop.capture_shell_session(); desktop.configure_display_outputs(&fb); desktop.apply_session_placements() }
 		if !preferences.save_changes(desktop.settings, previous_scale, desktop_home) {
 			eprintln('vinix-desktop: could not save desktop settings; changes may reset on restart')
@@ -422,9 +460,14 @@ fn main() {
 		desktop.poll_version_check()
 		desktop.poll_taskbar_status()
 		desktop.tick_taskbar_marquee()
+		desktop.update_screen_share_countdown(monotonic_millis())
 		// After this pass's input: how long nobody has touched the machine, and
 		// whether that turns the display off or asks for sleep.
 		desktop.idle_tick()
+		if desktop.canvas.borrowed_scanout && desktop.screen_share.phase() != .off {
+			desktop.restore_buffered_canvas()
+			desktop.dirty = true
+		}
 		other_dirty := desktop.dirty
 		// While the display is off nothing is composed or presented. Whatever
 		// changes in the meantime is repainted, whole, when it comes back on.
@@ -448,7 +491,7 @@ fn main() {
 			|| other_dirty
 		// Changes that know their area: the clock ticking, one application
 		// redrawing. See frame_damage.v.
-		mut damage := desktop.frame_damage
+		unsafe { *damage = desktop.frame_damage }
 		desktop.frame_damage = FrameDamage{}
 		if (pointer_only || damage.valid()) && !desktop.cursor_backing.box.valid {
 			// Where the pointer was last drawn is not known, so it cannot be
@@ -471,6 +514,7 @@ fn main() {
 			fb.present_damages(&desktop.canvas, old_cursor, new_cursor)
 			desktop.capture_presented(&desktop.canvas)
 			obs_capture_presented(&desktop.canvas)
+			desktop.tick_screen_share(true)
 			after_present := if options.stats { desktop_monotonic_us() } else { i64(0) }
 			sleep_to_next_frame(frame_started, options.frame_interval)
 			if options.stats {
@@ -487,14 +531,30 @@ fn main() {
 		// the same pixels. The wait is interruptible by either input descriptor;
 		// its timeout only drives application housekeeping.
 		if !desktop.dirty && !damage.valid() {
-			elapsed := monotonic_millis() - frame_started
+			desktop.tick_screen_share(false)
+			if desktop.dirty { continue }
+			idle_now := desktop.idle.now()
+			if desktop_renderer.active == .gfx
+				&& desktop.screen_share.phase() == .off && idle_now != ~u64(0)
+				&& idle_now >= next_idle_scanout && idle_now >= desktop.idle.timer.last_input_ms
+				&& idle_now - desktop.idle.timer.last_input_ms >= scanout_idle_ms {
+				fb.borrow_canvas(mut desktop.canvas)
+			}
+			if idle_now >= next_heap_trim && idle_now >= desktop.idle.timer.last_input_ms
+				&& idle_now - desktop.idle.timer.last_input_ms >= heap_trim_idle_ms {
+				prune_mapped_surfaces()
+				desktop_trim_heap()
+				next_heap_trim = idle_now + heap_trim_interval_ms
+			}
+			now := monotonic_millis()
+			elapsed := now - frame_started
 			app_interval := desktop.idle_wait_interval(options.idle_interval, options.frame_interval)
 			capture_interval := desktop.capture_idle_interval(app_interval, options.frame_interval)
 			hover_interval := desktop.taskbar_hover_idle_interval(capture_interval)
 			status_interval := desktop.taskbar_status_idle_interval(hover_interval)
 			clock_interval := desktop.taskbar_clock_idle_interval(status_interval)
 			interval := desktop.idle_wait(clock_interval)
-			wait := desktop_frame_wait_ms(elapsed, interval)
+			wait := desktop.screen_share_countdown_wait(desktop_frame_wait_ms(elapsed, interval), now)
 			desktop.wait_framebuffer_input(&framebuffer_server, pointer.fd, keyboard.fd, wait)
 			continue
 		}
@@ -503,7 +563,7 @@ fn main() {
 		// (keyboard input, a window opening, etc.), which need the whole frame.
 		partial_drag_frame := desktop.drag.kind == .move && desktop.drag_damage.valid
 			&& pointer_dirty && !background_dirty && !keyboard_dirty && !capture_dirty && !other_dirty
-		full_frame := desktop.dirty && !partial_drag_frame
+		mut full_frame := desktop.dirty && !partial_drag_frame
 		desktop.dirty = false
 		if !full_frame {
 			if partial_drag_frame {
@@ -515,6 +575,33 @@ fn main() {
 				damage.align_to_glass()
 			}
 		}
+		draw_now := desktop.idle.now()
+		recent_input := draw_now != ~u64(0) && draw_now >= desktop.idle.timer.last_input_ms
+			&& draw_now - desktop.idle.timer.last_input_ms < scanout_idle_ms
+		// A periodic app refresh can cover most of the screen even when idle.
+		// Keep the GPU canvas for interactive drawing or sustained large updates.
+		large_frame := full_frame || damage.area() > damage_area(desktop.canvas_damage()) / 4
+		busy := large_frame && last_large_frame != 0 && draw_now >= last_large_frame
+			&& draw_now - last_large_frame <= scanout_busy_frame_ms
+		if large_frame && draw_now != ~u64(0) {
+			last_large_frame = draw_now
+		}
+		if recent_input || desktop.drag.kind != .none_ || busy {
+			if draw_now != ~u64(0) {
+				next_idle_scanout = draw_now + scanout_idle_ms
+			}
+			if desktop.canvas.borrowed_scanout {
+				desktop.restore_buffered_canvas()
+				full_frame = true
+			}
+		}
+		if desktop.canvas.borrowed_scanout {
+			if !desktop.stage_scanout_frame(full_frame) {
+				desktop.restore_buffered_canvas()
+				full_frame = true
+			}
+		}
+		staged := desktop.staged_scanout.front.borrowed_scanout
 		desktop.paint_full = full_frame
 
 		if desktop.frames == 0 {
@@ -527,8 +614,12 @@ fn main() {
 		}
 		after_build := if options.stats { desktop_monotonic_us() } else { i64(0) }
 
+		mut old_cursor := DamageRect{}
+		mut new_cursor := DamageRect{}
 		if full_frame {
 			desktop.render_desktop_frame(tree, desktop.canvas_damage())
+		} else if staged {
+			old_cursor, new_cursor = desktop.compose_partial_frame(tree, mut damage, true)
 		} else {
 			desktop.render_partial_frame(tree, mut damage, true)
 		}
@@ -543,14 +634,20 @@ fn main() {
 		}
 		if full_frame {
 			fb.present(&desktop.canvas, desktop_current_scale())
+		} else if staged {
+			fb.present_staged_damage(&desktop.canvas, damage, old_cursor, new_cursor)
 		} else {
 			fb.present_frame_damage(&desktop.canvas, damage)
+		}
+		if staged {
+			desktop.finish_scanout_frame()
 		}
 		if desktop.frames == 1 {
 			gpu_present_startup_stage(c'first canvas presented')
 		}
 		desktop.capture_presented(&desktop.canvas)
 		obs_capture_presented(&desktop.canvas)
+		desktop.tick_screen_share(true)
 		after_present := if options.stats { desktop_monotonic_us() } else { i64(0) }
 		desktop.drag_damage = DamageRect{}
 
@@ -559,6 +656,7 @@ fn main() {
 		if launch_default_files {
 			launch_default_files = false
 			desktop.launch_configured_startup(launch_install_terminal)
+			if first_run_action == .review_release { desktop.open_first_run_release_review() }
 			desktop_publish_session_ready()
 		}
 
@@ -574,6 +672,7 @@ fn main() {
 
 	// Leave the console the way it was found rather than on top of a desktop
 	// that is no longer being redrawn.
+	desktop.stop_screen_share()
 	desktop.save_shell_session(true)
 	desktop.close_apps()
 	desktop.clipboard.close_request()
@@ -599,6 +698,17 @@ fn main() {
 	// Nothing above has to be undone afterwards: this does not return unless
 	// the kernel refuses, and it is keep_running for a session that was only
 	// closed rather than asked to take the machine with it.
+	if desktop_managed_session {
+		command := desktop.power.session_power_command()
+		if command != '' {
+			loginchannel.power(command) or {
+				eprintln('vinix-desktop: ${err}')
+			}
+		} else {
+			loginchannel.command(loginchannel.op_logout) or { eprintln('vinix-desktop: ${err}') }
+		}
+		return
+	}
 	desktop_power_apply(desktop.power)
 }
 
@@ -625,8 +735,20 @@ fn (mut d Desktop) pump_pointer(mut pointer PointerDevice, width int, height int
 	// by reporting an empty coordinate range. Without a device there is nothing
 	// to draw a cursor for.
 	if packet.max_x <= 0 || packet.max_y <= 0 {
-		d.pointer_present = false
+		if !d.screen_share.controlling() { d.pointer_present = false }
 		return TitlebarClick{}
+	}
+	moved := pointer.moved(packet)
+	if d.screen_share.controlling() {
+		if d.screen_share_input.wait_for_local_release {
+			// The consent button granted control on its down edge. Finish
+			// that local click before applying input from the new viewer.
+			d.screen_share_input.wait_for_local_release = packet.buttons != 0
+		} else if moved || packet.pressed != 0 || packet.scroll != 0 || packet.scroll_x != 0 {
+			d.revoke_screen_share_control()
+		} else {
+			return titlebar_click
+		}
 	}
 	d.pointer_present = true
 	// A packet that only turns the display back on is not also a move or a

@@ -60,13 +60,14 @@ fn copy_name_from_user(name charptr, len u64) ?string {
 		errno.set(errno.einval)
 		return none
 	}
-	mut incoming := [uts_name_len]char{}
-	if len > 0 && !usercopy.copy_from_user(voidptr(&incoming[0]), u64(name), len) {
+	// A stack slot: the address of a fixed-array local moved it to the heap.
+	incoming := unsafe { &char(C.vinix_stack_alloc(u64(uts_name_len))) }
+	if len > 0 && !usercopy.copy_from_user(voidptr(incoming), u64(name), len) {
 		errno.set(errno.efault)
 		return none
 	}
-	incoming[len] = char(`\0`)
-	return unsafe { cstring_to_vstring(charptr(&incoming[0])) }
+	unsafe { incoming[len] = char(`\0`) }
+	return unsafe { cstring_to_vstring(charptr(incoming)) }
 }
 
 pub fn syscall_sethostname(_ voidptr, name charptr, len u64) (u64, u64) {
@@ -79,9 +80,13 @@ pub fn syscall_sethostname(_ voidptr, name charptr, len u64) (u64, u64) {
 		ns.hostname = text
 		return 0, 0
 	}
+	// The initial namespace keeps the bytes, not the string: free the copy,
+	// as setdomainname does. (A namespace's replaced name is still kept:
+	// lockless readers may be copying it, and it changes rarely.)
 	unsafe {
 		C.memset(&hostname[0], 0, uts_name_len)
 		C.memcpy(&hostname[0], text.str, text.len)
+		text.free()
 	}
 	return 0, 0
 }
@@ -111,18 +116,24 @@ pub fn syscall_setdomainname(_ voidptr, name charptr, len u64) (u64, u64) {
 	return 0, 0
 }
 
+// Straight from the global bytes outside a namespace: hostname_text()
+// allocates there, and uname(2) left that copy behind on every call.
 pub fn copy_hostname(destination u64) {
-	text := hostname_text()
-	unsafe {
-		C.memset(voidptr(destination), 0, uts_name_len)
-		C.memcpy(voidptr(destination), text.str, text.len)
+	unsafe { C.memset(voidptr(destination), 0, uts_name_len) }
+	if uts_namespace() != unsafe { nil } || hostname[0] == 0 {
+		text := hostname_text()
+		unsafe { C.memcpy(voidptr(destination), text.str, text.len) }
+		return
 	}
+	unsafe { C.memcpy(voidptr(destination), &hostname[0], C.strlen(charptr(&hostname[0]))) }
 }
 
 pub fn copy_domainname(destination u64) {
-	text := domainname_text()
-	unsafe {
-		C.memset(voidptr(destination), 0, uts_name_len)
-		C.memcpy(voidptr(destination), text.str, text.len)
+	unsafe { C.memset(voidptr(destination), 0, uts_name_len) }
+	if uts_namespace() != unsafe { nil } {
+		text := domainname_text()
+		unsafe { C.memcpy(voidptr(destination), text.str, text.len) }
+		return
 	}
+	unsafe { C.memcpy(voidptr(destination), &domainname[0], C.strlen(charptr(&domainname[0]))) }
 }

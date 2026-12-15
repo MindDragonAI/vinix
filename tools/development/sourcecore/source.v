@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sourcecore
 
 import crypto.sha1
@@ -103,4 +104,13 @@ pub fn export(root string, commit string, prefixes []string, destination string,
 		copied++
 	}
 	if copied == 0 { return error('source selection is empty') }
+}
+
+// Export a complete immutable tree using literal top-level path selectors.
+fn export_tree(root string, commit string, destination string, accept fn (string) bool) ! {
+	if commit.len !in [40, 64] || !commit.bytes().all(it.is_hex_digit()) {
+		return error('source export needs a full commit ID')
+	}
+	names := git(root, ['ls-tree', '--name-only', '-z', commit], 1024 * 1024)!
+	export(root, commit, names.split('\x00').filter(it != ''), destination, accept)!
 }

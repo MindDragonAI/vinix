@@ -385,6 +385,29 @@ const ec_selftest_actions = [
 
 pub const scenarios = [
 	Scenario{
+		name:     'network-interfaces'
+		about:    'iproute2-style netlink receive lists an attached Ethernet interface without an IPv4 lease'
+		arches:   ['x86_64']
+		qemu:     ['-device', 'e1000,netdev=hwn0', '-netdev', 'hubport,id=hwn0,hubid=7']
+		required: ['HWTEST START network-interfaces', 'HWTEST PASS network-interfaces']
+		ending:   .poweroff
+	},
+	Scenario{
+		name:     'usb-ethernet'
+		about:    'USB CDC Ethernet over xHCI with DHCP and bidirectional TFTP'
+		arches:   ['aarch64', 'x86_64']
+		qemu:     ['-device', 'qemu-xhci,id=hwusb', '-netdev', 'user,id=hwn0,tftp={state}/tftp',
+			'-device', 'usb-net,id=hwecm,bus=hwusb.0,netdev=hwn0']
+		files:    [tftp_probe, StateFile{path: 'tftp/hwtest-probe2', text: tftp_probe.text}]
+		required: ['HWTEST START usb-ethernet', 'HWTEST PASS usb-ethernet']
+		actions:  [Action{
+			after: 'HWTEST STEP disconnect USB Ethernet'
+			qmp:   '{"execute":"device_del","arguments":{"id":"hwecm"}}'
+		}]
+		events:   ['DEVICE_DELETED']
+		ending:   .poweroff
+	},
+	Scenario{
 		name:     'net-carrier'
 		about:    'production Realtek carrier/DHCP state transitions, then a real lease and packet exchange'
 		arches:   ['x86_64']
@@ -693,6 +716,47 @@ pub const scenarios = [
 		cmdline:  'vinix.apple_smc=legacy'
 		required: ['HWTEST START apple-smc-selftest-legacy', 'HWTEST PASS apple-smc-selftest-legacy',
 			'left out by vinix.apple_smc=legacy']
+		ending:   .poweroff
+	},
+	Scenario{
+		name:     'apple-smc-rtc'
+		about:    'an outdated firmware clock is corrected from the simulated Apple hardware clock before userspace'
+		arches:   ['aarch64']
+		define:   'applesmc_selftest'
+		cmdline:  'vinix.apple_smc_sim=poweroff'
+		qemu:     ['-rtc', 'base=2001-01-01T00:00:00']
+		required: ['HWTEST START apple-smc-rtc', 'HWTEST PASS apple-smc-rtc',
+			'apple-smc: hardware clock set realtime to 1767225600']
+		ending:   .poweroff
+	},
+	Scenario{
+		name:     'apple-smc-rtc-stale-firmware'
+		about:    'the Apple hardware clock takes precedence over a plausible but incorrect firmware date'
+		arches:   ['aarch64']
+		define:   'applesmc_selftest'
+		cmdline:  'vinix.apple_smc_sim=poweroff'
+		qemu:     ['-rtc', 'base=2030-01-01T00:00:00']
+		required: ['HWTEST START apple-smc-rtc-stale-firmware',
+			'HWTEST PASS apple-smc-rtc-stale-firmware', 'apple-smc: hardware clock set realtime to 1767225600']
+		ending:   .poweroff
+	},
+	Scenario{
+		name:     'apple-smc-lid-power'
+		about:    'a simulated Apple lid and PMU: repeated suspend, masked lid wake, and power off'
+		arches:   ['aarch64']
+		define:   'applesmc_selftest'
+		cmdline:  'vinix.apple_smc_sim=poweroff'
+		required: ['HWTEST START apple-smc-lid-power', 'HWTEST PASS apple-smc-lid-power',
+			'apple-smc: simulated power-off sequence verified']
+		ending:   .poweroff
+	},
+	Scenario{
+		name:     'apple-smc-lid-off'
+		about:    'the simulated M1 Air lid with polling disabled at boot'
+		arches:   ['aarch64']
+		define:   'applesmc_selftest'
+		cmdline:  'vinix.apple_smc_sim=poweroff vinix.apple_lid=0'
+		required: ['HWTEST START apple-smc-lid-off', 'HWTEST PASS apple-smc-lid-off']
 		ending:   .poweroff
 	},
 	Scenario{
@@ -1151,6 +1215,58 @@ pub const scenarios = [
 				text: ''
 			},
 		]
+	},
+	Scenario{
+		name:     'hda-stall'
+		about:    'HD Audio write and drain timeouts with playback recovery after close'
+		arches:   ['x86_64']
+		define:   'hda_stall_test'
+		qemu:     ['-audiodev', 'none,id=hwsnd', '-device', 'intel-hda',
+			'-device', 'hda-output,audiodev=hwsnd,mixer=off']
+		required: ['HWTEST START hda-stall', 'HWTEST STEP stalled write timed out',
+			'HWTEST STEP stalled drain timed out', 'HWTEST STEP fresh stream drained', 'HWTEST PASS hda-stall']
+		ending:   .poweroff
+		timeout:  60
+	},
+	Scenario{
+		name:     'virtio-sound-stall'
+		about:    'VirtIO sound recovers its DMA queues after an unacknowledged STOP'
+		arches:   ['aarch64']
+		define:   'virtio_snd_stall'
+		qemu:     ['-audiodev', 'none,id=hwsnd', '-device',
+			'virtio-sound-device,audiodev=hwsnd,streams=1']
+		required: ['HWTEST START virtio-sound-stall', 'HWTEST STEP stalled write timed out',
+			'HWTEST STEP stalled drain timed out', 'virtio-snd: control request timed out',
+			'virtio-snd: device reset timed out',
+			'virtio-snd: reset recovered playback transport', 'HWTEST STEP fresh stream drained',
+			'HWTEST PASS virtio-sound-stall']
+		ending:   .poweroff
+		timeout:  70
+	},
+	Scenario{
+		name:     'apple-speaker-drain'
+		about:    'Apple speaker OSS drain reports inactive faults and faults during the drain tail'
+		arches:   ['aarch64']
+		define:   'apple_speaker_drain_fixture'
+		required: ['HWTEST START apple-speaker-drain',
+			'apple-speakers drain test: healthy idle and empty playback drained',
+			'apple-speakers drain test: inactive fault returned EIO',
+			'apple-speakers drain test: tail fault returned EIO and shutdown stayed latched',
+			'HWTEST PASS apple-speaker-drain']
+		ending:   .poweroff
+		timeout:  60
+	},
+	Scenario{
+		name:     'apple-speaker-write'
+		about:    'Apple speaker OSS writes commit the exact PCM prefix before a protection fault'
+		arches:   ['aarch64']
+		define:   'apple_speaker_drain_fixture'
+		required: ['HWTEST START apple-speaker-write',
+			'apple-speakers write test: exactly one ring committed before fault',
+			'apple-speakers write test: later write returned EIO with shutdown latched',
+			'HWTEST PASS apple-speaker-write']
+		ending:   .poweroff
+		timeout:  60
 	},
 	Scenario{
 		name:     'drivers-sleep'

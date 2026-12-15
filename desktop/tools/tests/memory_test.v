@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module main
 
-import ui2
+import ui
 
 #include "@VMODROOT/heap_tracker.h"
 
@@ -390,6 +390,9 @@ fn test_start_menu_search_and_redraw_release_temporary_allocations() {
 	render_and_release(mut desktop)
 	desktop.start_menu_key_input('term')
 	render_and_release(mut desktop)
+	// 'ter' also finds Color Meter, whose icon is drawn once and kept.
+	desktop.start_menu_key_input('\x7f')
+	render_and_release(mut desktop)
 	desktop.close_start_menu()
 
 	desktop.toggle_start_menu()
@@ -444,7 +447,7 @@ fn test_activity_samples_release_replaced_rows() {
 		record.name[index] = name[index]
 	}
 	monitor.apply_snapshot(&header, &record, 1)
-	assert monitor.rows[0].mem_text == '1 MB'
+	assert monitor.rows[0].mem_text == '1.0 MB'
 
 	C.vinix_heap_begin()
 	for _ in 0 .. 100 {
@@ -466,11 +469,11 @@ fn test_activity_device_layout_stays_fixed_across_compilers() {
 }
 
 fn test_remote_application_trees_release_copied_strings_and_arrays() {
-	root := ui2.screen(0x102030, [
-		ui2.clickable_view('panel', ui2.rect(0, 0, 320, 200), ui2.BoxStyle{
+	root := ui.screen(0x102030, [
+		ui.clickable_view('panel', ui.rect(0, 0, 320, 200), ui.BoxStyle{
 			bg: 0xffffff
 		}, [
-			ui2.label('title', 'Separate process', ui2.rect(8, 8, 200, 20), ui2.TextStyle{
+			ui.label('title', 'Separate process', ui.rect(8, 8, 200, 20), ui.TextStyle{
 				color: 0x111111
 				font_family: 'mono'
 			}),
@@ -506,12 +509,12 @@ fn test_remote_application_trees_release_copied_strings_and_arrays() {
 fn test_compiled_calculator_vml_releases_every_frame_allocation() {
 	mut calculator := new_calculator_app()
 	defer { calculator.close_app() }
-	warm := calculator.build(ui2.rect(0, 0, window_width, window_height))!
+	warm := calculator.build(ui.rect(0, 0, window_width, window_height))!
 	free_tree(warm)
 
 	C.vinix_heap_begin()
 	for _ in 0 .. 100 {
-		frame := calculator.build(ui2.rect(0, 0, window_width, window_height))!
+		frame := calculator.build(ui.rect(0, 0, window_width, window_height))!
 		free_tree(frame)
 	}
 	live := C.vinix_heap_end()
@@ -521,7 +524,7 @@ fn test_compiled_calculator_vml_releases_every_frame_allocation() {
 	assert live == 0, 'compiled Calculator VML retained ${live} bytes'
 }
 
-fn element_exists(root ui2.Element, id string) bool {
+fn element_exists(root ui.Element, id string) bool {
 	if root.id == id {
 		return true
 	}
@@ -531,4 +534,64 @@ fn element_exists(root ui2.Element, id string) bool {
 		}
 	}
 	return false
+}
+
+fn test_desktop_redraw_releases_default_stylesheets() {
+	mut desktop := Desktop{canvas: new_canvas(1024, 768)}
+	desktop.spawn('System', .system, 580, 60, 372, 232)
+	for _ in 0 .. 3 { free_tree(desktop.build_tree()) }
+	C.vinix_heap_begin()
+	for frame in 0 .. 40 {
+		desktop.hover = app_shortcut_actions[frame % available_apps.len]
+		free_tree(desktop.build_tree())
+	}
+	live := C.vinix_heap_end()
+	assert live == 0, 'desktop redraws retained ${live} bytes in ${C.vinix_heap_count()} allocations'
+}
+
+fn test_calculator_frames_borrow_cached_stylesheets() {
+	mut app := new_calculator_app()
+	free_tree(app.build(ui.rect(0, 0, 320, 420))!)
+	C.vinix_heap_begin()
+	for _ in 0 .. 40 {
+		free_tree(app.build(ui.rect(0, 0, 320, 420))!)
+		assert app.layout.children.len > 0
+	}
+	live := C.vinix_heap_end()
+	app.close_app()
+	assert live == 0, 'Calculator frames retained ${live} bytes'
+}
+
+fn test_unused_calculator_releases_placeholder_stylesheet() {
+	C.vinix_heap_begin()
+	mut app := new_calculator_app()
+	app.close_app()
+	unsafe { free(app) }
+	assert C.vinix_heap_end() == 0
+}
+
+fn test_catalina_push_buttons_draw_without_allocating() {
+	mut desktop := Desktop{
+		canvas: new_canvas(160, 60)
+	}
+	desktop.settings.theme = .macos
+	button := ui.Element{
+		...ui.button('memory.push', '', ui.rect(10, 10, 80, 24), ui.BoxStyle{
+			bg:     0xffffff
+			radius: 5
+		}, ui.TextStyle{})
+		native_style: true
+	}
+	disabled := ui.Element{
+		...button
+		enabled: false
+	}
+	C.vinix_heap_begin()
+	for _ in 0 .. 8 {
+		desktop.draw_catalina_button(&button, 10, 10, 80, 24)
+		desktop.draw_catalina_button(&disabled, 10, 10, 80, 24)
+	}
+	live := C.vinix_heap_end()
+	if live != 0 { print_heap_sizes('Catalina push button allocations by size') }
+	assert live == 0, 'Catalina push buttons retained ${live} bytes'
 }

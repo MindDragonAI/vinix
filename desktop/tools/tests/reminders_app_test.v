@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import os
-import ui2
+import ui
 
 fn reminders_test_home(suffix string) string {
 	path := os.join_path(os.temp_dir(), 'vinix-reminders-${os.getpid()}-${suffix}')
@@ -290,7 +291,7 @@ fn test_reminders_exclusive_filtered_text_csv_export_and_frame_build() {
 	assert app.status == 'reminders.export_exists'
 	assert os.read_file(path)! == csv
 	begin_frame_elements()
-	tree := app.build(ui2.rect(0, 0, 800, 616))!
+	tree := app.build(ui.rect(0, 0, 800, 616))!
 	free_tree(tree)
 }
 
@@ -494,7 +495,7 @@ fn test_reminders_priority_exports_csv_text_and_list_badge_with_safe_editor_geom
 	assert csv == '"Title","Due","Completed (0 or 1)","Priority"\n"Important, ""quoted""","",0,"High"\n'
 	assert text == '[ ] Important, "quoted"\tPriority: High\n'
 	begin_frame_elements()
-	tree := app.build(ui2.rect(0, 0, 800, 616))!
+	tree := app.build(ui.rect(0, 0, 800, 616))!
 	mut found_badge := false
 	for child in tree.children {
 		if child.id == 'reminders.row.0' {
@@ -506,7 +507,7 @@ fn test_reminders_priority_exports_csv_text_and_list_badge_with_safe_editor_geom
 	app.begin_edit(0)
 	for width in [480, 800, 1000]! {
 		begin_frame_elements()
-		editor := app.build(ui2.rect(0, 0, width, 616))!
+		editor := app.build(ui.rect(0, 0, width, 616))!
 		mut priorities := 0
 		mut previous_right := f64(0)
 		for child in editor.children {
@@ -796,14 +797,15 @@ fn test_reminders_sort_keyboard_focus_and_bounded_controls_do_not_overlap_rows()
 		desktop_language = language
 		for width in [480, 800, 1000]! {
 			begin_frame_elements()
-			tree := app.build(ui2.rect(0, 0, width, 616))!
+			tree := app.build(ui.rect(0, 0, width, 616))!
 			mut sorts := 0
 			mut previous_right := f64(106)
 			for child in tree.children {
 				if child.id.starts_with('reminders.sort.') {
 					assert child.frame.x >= previous_right && child.frame.width >= 80
 					assert child.frame.x + child.frame.width <= width - 14
-					assert child.frame.y == 84 && child.frame.y + child.frame.height <= 114
+					// Segments sit inside the sort control's groove, which starts at 84.
+					assert child.frame.y >= 84 && child.frame.y + child.frame.height <= 114
 					assert child.text == tr(child.id) && child.text != child.id
 					face := desktop.face_for(child.text_style)
 					assert face.text_width(child.text) <= int(child.frame.width) - 8
@@ -929,7 +931,7 @@ fn test_reminders_direction_and_sort_controls_fit_compact_tiny_frames_without_mu
 	app.handle('reminders.direction.toggle')!
 	for dimensions in [[800, 616]!, [480, 616]!, [360, 616]!, [360, 2000]!, [240, 300]!, [180, 144]!, [120, 100]!, [60, 40]!]! {
 		begin_frame_elements()
-		tree := app.build(ui2.rect(0, 0, dimensions[0], dimensions[1]))!
+		tree := app.build(ui.rect(0, 0, dimensions[0], dimensions[1]))!
 		mut directions := 0
 		mut row_bottom := f64(0)
 		for child in tree.children {

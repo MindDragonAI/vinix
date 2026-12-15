@@ -7,6 +7,7 @@ import lib
 import event
 import event.eventstruct
 import memory
+import numa
 import fs as vfs
 import fs.journal
 import pagecache
@@ -122,6 +123,12 @@ pub mut:
 	// The interface box its nodes and descriptors hold, made once and freed
 	// with it; a box per conversion was 384 bytes nothing freed.
 	box &resource_mod.Resource = unsafe { nil }
+	// In its filesystem's index of inodes with more than one name.
+	aliased bool
+}
+
+fn (this &EXT2Resource) text_access_volume() u64 {
+	return this.filesystem.text_volume_id
 }
 
 fn (mut this EXT2Resource) attribute_bits() u32 {
@@ -229,7 +236,7 @@ fn (mut this EXT2Resource) mmap(_handle voidptr, page u64, flags int) voidptr {
 	// A page that stays for as long as it is mapped, so the mapping process'
 	// to answer for, as an anonymous one is: not from the memory the kernel
 	// keeps for itself, and counted when there is none (memory/reserve.v).
-	physical := memory.pmm_alloc_user(1)
+	physical := if offset < file_size { numa.alloc_mapped_file_page() } else { memory.pmm_alloc_user(1) }
 	if physical == unsafe { nil } {
 		errno.set(errno.enomem)
 		return unsafe { nil }
@@ -247,7 +254,7 @@ fn (mut this EXT2Resource) mmap(_handle voidptr, page u64, flags int) voidptr {
 		count = if page_size < file_size - offset { page_size } else { file_size - offset }
 	}
 	if count != 0 {
-		inode.read(mut this.filesystem, voidptr(u64(physical) + higher_half), offset,
+		inode.read_kept(mut this.filesystem, voidptr(u64(physical) + higher_half), offset,
 			count) or {
 			memory.pmm_free(physical, 1)
 			return unsafe { nil }
@@ -332,6 +339,22 @@ fn (mut this EXT2Resource) append_data(handle voidptr, buf voidptr, count u64, l
 	return written
 }
 
+// Remove privileged mode bits before touching data. The journal commits the
+// mode with the mutation. On legacy ext2, publish the cleared mode as soon
+// as it reaches the block cache, even if a later step fails.
+fn (mut this EXT2Resource) clear_write_setid_locked(mut inode EXT2Inode) ? {
+	mode := vfs.mode_after_write(u32(inode.permissions), u32(inode.group_id))
+	if mode == u32(inode.permissions) { return }
+	inode.permissions = u16(mode)
+	inode.creation_time = ext2_now()
+	inode.write_entry(mut this.filesystem, u32(this.stat.ino))?
+	if this.filesystem.journal == unsafe { nil } {
+		this.stat.mode &= mode | ~u32(0o6000)
+		this.stat.ctim = time.TimeSpec{i64(inode.creation_time), 0}
+		flush_on_return()
+	}
+}
+
 // Caller holds the resource lock through policy checks and data publication.
 fn (mut this EXT2Resource) write_locked(_handle voidptr, buf voidptr, loc u64, count u64) ?i64 {
 	if this.filesystem.read_only { errno.set(errno.erofs); return none }
@@ -355,6 +378,7 @@ fn (mut this EXT2Resource) write_locked(_handle voidptr, buf voidptr, loc u64, c
 	if this.filesystem.journal != unsafe { nil } && current_inode.oss1 == truncate_pending {
 		this.filesystem.cleanup_inode(mut current_inode, u32(this.stat.ino))?
 	}
+	this.clear_write_setid_locked(mut current_inode)?
 	written := current_inode.write(mut this.filesystem, buf, u32(this.stat.ino), write_at, if this.filesystem.journal != unsafe { nil } && count > 1024 * 1024 { u64(1024 * 1024) } else { count })?
 	this.filesystem.commit_transaction()?
 	// A writer far enough ahead of the device catches up before its call
@@ -381,6 +405,7 @@ fn (mut this EXT2Resource) write_locked(_handle voidptr, buf voidptr, loc u64, c
 	}
 	this.stat.size = i64(current_inode.size())
 	this.stat.blocks = current_inode.sector_cnt
+	this.stat.mode &= u32(current_inode.permissions) | ~u32(0o6000)
 	this.stat.mtim = time.TimeSpec{i64(current_inode.mod_time), 0}
 	this.stat.ctim = time.TimeSpec{i64(current_inode.creation_time), 0}
 	return written
@@ -429,6 +454,9 @@ fn (mut this EXT2Resource) unref(handle voidptr) ? {
 		}
 	}
 
+	if this.aliased {
+		this.filesystem.forget_shared(this)
+	}
 	for mapped in this.mapped_pages {
 		memory.pmm_free(mapped.physical, 1)
 		unsafe { free(mapped) }
@@ -437,6 +465,12 @@ fn (mut this EXT2Resource) unref(handle voidptr) ? {
 	memory.free(voidptr(this.box))
 	memory.free(voidptr(this))
 	if cleanup_failed { errno.set(errno.eio); return none }
+}
+
+// A journaled orphan is recorded durably and finished by mount recovery;
+// without a journal the release itself is what frees it on disk.
+fn (this &EXT2Resource) release_changes_disk() bool {
+	return this.stat.nlink == 0 && this.filesystem.journal == unsafe { nil }
 }
 
 fn (mut this EXT2Resource) release_orphan() ? {
@@ -474,6 +508,7 @@ fn (mut this EXT2Resource) grow(handle voidptr, new_size u64) ? {
 	this.filesystem.begin_transaction()?
 	defer { this.filesystem.abort_transaction() }
 	old_size := current_inode.size()
+	this.clear_write_setid_locked(mut current_inode)?
 	if this.filesystem.journal != unsafe { nil } {
 		this.resize_journaled_locked(mut current_inode, new_size)?
 	} else { current_inode.resize(mut this.filesystem, u32(this.stat.ino), 0, new_size)? }
@@ -521,6 +556,7 @@ fn (mut this EXT2Resource) publish_size_locked(inode &EXT2Inode, old_size u64) {
 
 	this.stat.size = i64(new_size)
 	this.stat.blocks = inode.sector_cnt
+	this.stat.mode &= u32(inode.permissions) | ~u32(0o6000)
 	this.stat.mtim = time.TimeSpec{i64(inode.mod_time), 0}
 	this.stat.ctim = time.TimeSpec{i64(inode.creation_time), 0}
 }
@@ -535,6 +571,8 @@ pub mut:
 	can_mmap bool
 
 	dev_id u64
+	// All mounted views of this backend use one executable write domain.
+	text_volume_id u64
 
 	superblock &EXT2Superblock
 	root_inode &EXT2Inode
@@ -557,6 +595,10 @@ pub mut:
 	ext4 bool
 	// The filesystem as the VFS holds it, boxed once; see as_filesystem().
 	box &vfs.FileSystem = unsafe { nil }
+	// The resources of inodes with more than one name, by inode; see
+	// shared_resource().
+	aliases      map[u32]&EXT2Resource
+	aliases_lock klock.Lock
 }
 
 // as_filesystem is the filesystem as nodes hold it. Passing `this` to
@@ -568,6 +610,13 @@ fn (mut this EXT2Filesystem) as_filesystem() &vfs.FileSystem {
 	return this.box
 }
 
+// A directory's entries are read in when it is first looked in (see
+// vfs.ensure_loaded), not the whole volume at mount: that made a node, a
+// resource and its box for every file on the disk, 55 MB of the QEMU
+// desktop's 45,000 files after boot, and more for every package installed.
+// Its subdirectories are left unloaded in turn. A failure leaves the
+// directory unloaded, and what was read of it stays: the next look reads the
+// rest.
 fn (mut this EXT2Filesystem) populate(node &vfs.VFSNode) {
 	// Ext4's complete tree is built privately before mount publication.
 	if this.ext4 { return }
@@ -577,7 +626,56 @@ fn (mut this EXT2Filesystem) populate(node &vfs.VFSNode) {
 fn (mut this EXT2Filesystem) populate_checked(node &vfs.VFSNode) ? {
 	this.l.acquire()
 	defer { this.l.release() }
+	if katomic.load(&node.unloaded) == 0 {
+		return
+	}
 	this.populate_checked_locked(node)?
+	mut loaded := unsafe { node }
+	katomic.store(mut &loaded.unloaded, u32(0))
+}
+
+// The resource of an inode with more than one name, when a name of it already
+// read in has one that is not being freed; nil otherwise. Taken with a
+// reference.
+//
+// Every name of such an inode must share one resource, or a write through one
+// name would leave the other's size and mappings behind. When a whole volume
+// was read at once an index for the walk sufficed; read a directory at a time,
+// the second name can be read in long after the first, so the index lasts as
+// long as the resources in it. unref() takes a resource out before freeing
+// it, and one whose count has already reached nothing is not taken back.
+fn (mut this EXT2Filesystem) shared_resource(index u32) &EXT2Resource {
+	this.aliases_lock.acquire()
+	defer { this.aliases_lock.release() }
+	mut res := this.aliases[index] or { return unsafe { nil } }
+	for {
+		count := katomic.load(&res.refcount)
+		if count <= 0 {
+			return unsafe { nil }
+		}
+		if katomic.cas(mut &res.refcount, count, count + 1) {
+			return res
+		}
+	}
+	return unsafe { nil }
+}
+
+fn (mut this EXT2Filesystem) share_resource(index u32, mut res EXT2Resource) {
+	this.aliases_lock.acquire()
+	defer { this.aliases_lock.release() }
+	this.aliases[index] = res
+	res.aliased = true
+}
+
+// Called before the resource is freed.
+fn (mut this EXT2Filesystem) forget_shared(res &EXT2Resource) {
+	this.aliases_lock.acquire()
+	defer { this.aliases_lock.release() }
+	index := u32(res.stat.ino)
+	current := this.aliases[index] or { return }
+	if voidptr(current) == voidptr(res) {
+		this.aliases.delete(index)
+	}
 }
 
 fn (mut this EXT2Filesystem) populate_checked_locked(node &vfs.VFSNode) ? {
@@ -622,7 +720,8 @@ fn (mut this EXT2Filesystem) populate_checked_locked(node &vfs.VFSNode) ? {
 		}
 		name := unsafe { tos(&u8(name_buffer), int(dir_entry.name_length)) }
 
-		if name == '.' || name == '..' {
+		// A name already there was read in by an attempt that failed further on.
+		if name == '.' || name == '..' || name in node.children {
 			memory.free(name_buffer)
 			i += dir_entry.entry_size
 			continue
@@ -661,57 +760,51 @@ fn (mut this EXT2Filesystem) populate_checked_locked(node &vfs.VFSNode) ? {
 			else {}
 		}
 
-		mut vfs_node := vfs.create_node(this.as_filesystem(), node, name, stat.isdir(mode))
-		vfs_node.read_only = this.read_only
-		mut resource := &EXT2Resource{
-			filesystem: unsafe { this }
-			refcount: 1
-		}
-
-		// Loaded and newly created inodes must identify the same filesystem.
-		// Otherwise safe descriptor-relative operations fail after a remount.
-		resource.stat.dev = this.dev_id
-		resource.stat.mode = mode
-		resource.stat.uid = inode.user_id
-		resource.stat.gid = inode.group_id
-		resource.stat.ino = dir_entry.inode_index
-		resource.stat.size = inode.size()
-		resource.stat.nlink = inode.hard_link_cnt
-		resource.stat.blksize = this.block_size
-		resource.stat.blocks = inode.sector_cnt
-
-		resource.stat.atim = time.TimeSpec{i64(inode.access_time), 0}
-		resource.stat.ctim = time.TimeSpec{i64(inode.creation_time), 0}
-		resource.stat.mtim = time.TimeSpec{i64(inode.mod_time), 0}
-		resource.can_mmap = stat.isreg(mode)
-		resource.attr_bits = inode.flags & resource_mod.attributes_kept
-
-		vfs_node.resource = resource.boxed()
+		mut symlink_target := ''
 		if stat.islnk(mode) && inode.size32l != 0 {
 			if target := inode.fast_symlink_target(this.block_size) {
-				vfs_node.symlink_target = target
+				symlink_target = target
 			} else {
 				target_buffer := memory.calloc(u64(inode.size32l) + 1, 1)
 				if target_buffer == unsafe { nil } {
+					memory.free(name_buffer)
 					errno.set(errno.enomem)
 					return none
 				}
 				inode.read(mut this, target_buffer, 0, inode.size32l) or {
 					memory.free(target_buffer)
+					memory.free(name_buffer)
 					return none
 				}
-				vfs_node.symlink_target = unsafe {
+				symlink_target = unsafe {
 					tos(&u8(target_buffer), int(inode.size32l)).clone()
 				}
 				memory.free(target_buffer)
 			}
 		}
 
-		vfs.publish_child(vfs_node.parent, name, vfs_node)
-		if stat.isdir(mode) && name != '.' && name != '..' {
-			vfs_node.create_dotentries(node)
-			this.populate_checked_locked(vfs_node)?
+		index := dir_entry.inode_index
+		may_share := !stat.isdir(mode) && inode.hard_link_cnt > 1
+		// Asked whatever the count on the disk says now: a name read in
+		// earlier may have been unlinked since, leaving one, while what it
+		// named is still open.
+		mut res := if !stat.isdir(mode) { this.shared_resource(index) } else { unsafe { &EXT2Resource(nil) } }
+		if res == unsafe { nil } {
+			res = resource_from_inode(this, index, *inode)
+			res.stat.mode = mode
+			res.can_mmap = stat.isreg(mode)
+			if may_share { this.share_resource(index, mut res) }
 		}
+		mut vfs_node := vfs.create_node(this.as_filesystem(), node, name, stat.isdir(mode))
+		vfs_node.read_only = this.read_only
+		vfs_node.resource = res.boxed()
+		vfs_node.symlink_target = symlink_target
+		if stat.isdir(mode) {
+			vfs_node.create_dotentries(node)
+			// Read in when it is first looked in. Still unpublished: no barrier.
+			vfs_node.unloaded = 1
+		}
+		vfs.publish_child(vfs_node.parent, name, vfs_node)
 		i += dir_entry.entry_size
 	}
 
@@ -733,6 +826,7 @@ fn (mut bro EXT2Filesystem) instantiate() &vfs.FileSystem {
 		read_only: bro.read_only
 		ext4: bro.ext4
 		descriptor_size: bro.descriptor_size
+		text_volume_id: bro.text_volume_id
 	}
 
 	this.block_size = bro.block_size
@@ -831,6 +925,8 @@ fn (mut this EXT2Filesystem) mount(parent &vfs.VFSNode, name string, source &vfs
 	target.filesystem = this.as_filesystem()
 	target.resource = resource.boxed()
 
+	// Only the root's own entries; the rest is read in as it is looked in.
+	target.unloaded = 1
 	this.populate_checked(target)?
 
 	return target
@@ -853,6 +949,16 @@ fn (inode &EXT2Inode) fast_symlink_target(block_size u64) ?string {
 }
 
 fn (mut inode EXT2Inode) read(mut filesystem EXT2Filesystem, buf voidptr, off u64, cnt u64) ?i64 {
+	return inode.read_impl(mut filesystem, buf, off, cnt, false)
+}
+
+// read() into memory the caller keeps the bytes in, a mapped file page: the
+// blocks the cache does not hold are not put in it. See Cache.read_through().
+fn (mut inode EXT2Inode) read_kept(mut filesystem EXT2Filesystem, buf voidptr, off u64, cnt u64) ?i64 {
+	return inode.read_impl(mut filesystem, buf, off, cnt, true)
+}
+
+fn (mut inode EXT2Inode) read_impl(mut filesystem EXT2Filesystem, buf voidptr, off u64, cnt u64, through bool) ?i64 {
 	file_size := inode.size()
 	if off >= file_size || cnt == 0 { return 0 }
 	count := if cnt < file_size - off { cnt } else { file_size - off }
@@ -873,7 +979,11 @@ fn (mut inode EXT2Inode) read(mut filesystem EXT2Filesystem, buf voidptr, off u6
 		if block == 0 {
 			unsafe { C.memset(voidptr(u64(buf) + headway), 0, amount) }
 		} else {
-			filesystem.raw_device_read(voidptr(u64(buf) + headway), u64(block) * filesystem.block_size + offset, amount)?
+			if through {
+				filesystem.raw_device_read_through(voidptr(u64(buf) + headway), u64(block) * filesystem.block_size + offset, amount)?
+			} else {
+				filesystem.raw_device_read(voidptr(u64(buf) + headway), u64(block) * filesystem.block_size + offset, amount)?
+			}
 		}
 		headway += amount
 	}
@@ -1102,6 +1212,11 @@ fn (mut filesystem EXT2Filesystem) free_block(block u32) ?int {
 		return 0
 	}
 
+	// A freed block's cached page is dead. Drop it while the block is still
+	// marked used, so it cannot already belong to someone else; discard()
+	// takes only clean pages the block wholly covers.
+	filesystem.cache.discard(u64(block) * filesystem.block_size, filesystem.block_size)
+
 	lib.bitreset(bitmap, bitmap_index)
 
 	filesystem.raw_device_write(bitmap, bgd.block_addr_bitmap * filesystem.block_size, filesystem.block_size) or {
@@ -1243,27 +1358,17 @@ fn (mut bgd EXT2BlockGroupDescriptor) allocate_block(mut filesystem EXT2Filesyst
 	if group_start + group_blocks > filesystem.superblock.block_cnt {
 		group_blocks = u64(filesystem.superblock.block_cnt) - group_start
 	}
-	for i := u64(0); i < group_blocks; i++ {
-		if lib.bittest(bitmap, i) == false {
-			lib.bitset(bitmap, i)
-
-			filesystem.raw_device_write(bitmap, bgd.block_addr_bitmap * filesystem.block_size, filesystem.block_size) or {
-				print('ext2: unable to write bgd bitmap\n')
-				return none
-			}
-
-			bgd.unallocated_blocks--
-			if bgd.write_entry(mut filesystem, bgd_index) < 0 { return none }
-			filesystem.superblock.unallocated_blocks--
-			filesystem.write_superblock()?
-
-
-			return i
-		}
+	index := first_clear_bitmap_bit(bitmap, group_blocks)?
+	lib.bitset(bitmap, index)
+	filesystem.raw_device_write(bitmap, bgd.block_addr_bitmap * filesystem.block_size, filesystem.block_size) or {
+		print('ext2: unable to write bgd bitmap\n')
+		return none
 	}
-
-
-	return none
+	bgd.unallocated_blocks--
+	if bgd.write_entry(mut filesystem, bgd_index) < 0 { return none }
+	filesystem.superblock.unallocated_blocks--
+	filesystem.write_superblock()?
+	return index
 }
 
 fn (mut bgd EXT2BlockGroupDescriptor) allocate_inode(mut filesystem EXT2Filesystem, bgd_index u32) ?u64 {
@@ -1470,6 +1575,7 @@ fn init_volume(backing_device &vfs.VFSNode, ext4 bool) (&EXT2Filesystem, bool) {
 	}
 	if !register_mapped_writeback()
 		|| !new_filesystem.register_volume_cache() { return unsafe { nil }, false }
+	new_filesystem.text_volume_id = resource_mod.create_dev_id()
 	vfs.register_block_filesystem(kind, backing_device, new_filesystem.as_filesystem(),
 		new_filesystem.block_identity())
 	ready = true

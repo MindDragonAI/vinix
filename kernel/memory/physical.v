@@ -313,9 +313,16 @@ fn inner_alloc_range(count u64, start u64, limit u64) voidptr {
 }
 
 fn try_alloc_nozero(count u64) voidptr {
+	return try_alloc_nozero_above(count, 0)
+}
+
+fn try_alloc_nozero_above(count u64, reserve u64) voidptr {
 	pmm_lock.acquire()
 	defer {
 		pmm_lock.release()
+	}
+	if reserve != 0 && (free_pages < reserve || free_pages - reserve < count) {
+		return unsafe { nil }
 	}
 
 	last := pmm_last_used_index
@@ -409,6 +416,24 @@ pub fn pmm_alloc_fallible(count u64) voidptr {
 		}
 	}
 	return ret
+}
+
+// The budget lock may be held while other subsystems release charges. Allocate
+// directly from the PMM so this path cannot enter filesystem or slab reclaim.
+// As with other small syscall metadata, leave half of the critical reserve.
+@[export: 'vinix_kbudget_alloc_page']
+fn kbudget_alloc_page(size u64) voidptr {
+	if size > page_size { return unsafe { nil } }
+	physical := try_alloc_nozero_above(1, (user_reserve_pages() + 1) / 2)
+	if physical == unsafe { nil } { return unsafe { nil } }
+	page := voidptr(u64(physical) + higher_half)
+	unsafe { C.memset(page, 0, page_size) }
+	return page
+}
+
+@[export: 'vinix_kbudget_free_page']
+fn kbudget_free_page(page voidptr) {
+	pmm_free(voidptr(u64(page) - higher_half), 1)
 }
 
 // Allocate `count` contiguous pages whose physical base is aligned to
@@ -699,6 +724,16 @@ pub fn malloc_packed_fallible(size u64) voidptr {
 	mut slab := slab_for(size, slabs.len) or { return big_alloc_inner(size, false) }
 
 	return slab.alloc_fallible()
+}
+
+// Reservation cost for a packed heap object. Large allocations include a
+// separate metadata page even when the payload fits on a single page.
+pub fn packed_allocation_charge(size u64) u64 {
+	classes := $if xnu_zone ? { general_slab_classes } $else { slabs.len }
+	if slab := slab_for(size, classes) {
+		return slab.ent_size
+	}
+	return (lib.div_roundup(size, page_size) + 1) * page_size
 }
 
 pub fn malloc_packed(size u64) voidptr {

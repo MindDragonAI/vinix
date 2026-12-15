@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Alexander Medvednikov
 module stagehost
 
 import json2
+import i18n
 
 pub fn native_v3_source(text string) !string {
 	prefix := '// Copyright (c) '
@@ -23,7 +25,7 @@ pub fn v_string(text string) string {
 pub fn strip_main(text string, origin string) !string {
 	matches := regex(main_pattern, text, 8)!
 	if matches.len == 0 {
-		return failure(origin + ': no `fn main()` to remove; is this a ui2 example?')
+		return failure(origin + ': no `fn main()` to remove; is this a ui example?')
 	}
 	if matches.len > 1 { return failure(origin + ': more than one `fn main()`') }
 	first := matches[0].as_map()
@@ -46,7 +48,7 @@ pub fn strip_main(text string, origin string) !string {
 			body = body[..row['start']!.int()] + body[row['end']!.int()..]
 		}
 	}
-	if !body.contains('ui2.') { body = body.replace_once('\nimport ui2\n', '\nimport ui2 as _\n') }
+	if !body.contains('ui.') { body = body.replace_once('\nimport ui\n', '\nimport ui as _\n') }
 	return header + body
 }
 
@@ -76,21 +78,46 @@ pub fn stage_translations(staging string, desktop string) ! {
 	mut files := names(directory)!.filter(it.ends_with('.tr'))
 	files.sort()
 	if files.len == 0 { return failure(directory + ': no .tr translation files') }
-	mut out := [
-		'// Generated from desktop/translations/*.tr by desktop/tools/stage_app.py.',
-		'// Edit the .tr files, not this.',
-		'module main',
-		'',
-		'const desktop_translation_files = {',
-	]
+	mut catalogs := map[string]string{}
 	for name in files {
 		text := read(join([directory, name])!, 'utf-8')!
 		if text.contains('\r') { return failure(name + ': use LF line endings') }
-		out << '\t' + v_string(name) + ': ['
-		for line in text.trim_right('\n').split('\n') { out << '\t\t' + v_string(line) + ',' }
-		out << "\t].join('\\n') + '\\n'"
+		catalogs[name] = text
 	}
-	out << ['}', '']
+	tables := i18n.load_tr_map_from_files(catalogs)
+	mut out := ['// Generated from desktop/translations/*.tr.', 'module main', '']
+	mut plurals := ['']
+	for name in files {
+		code := name.all_before_last('.tr')
+		table := tables[code]
+		mut keys := table.keys()
+		keys.sort()
+		out << 'const desktop_catalog_${code} = ['
+		for key in keys {
+			text := table[key]
+			mut row := '\tDesktopTranslation{ key: ' + v_string(key) + ', text: ' +
+				v_string(text).replace('\n', '\\n')
+			if text.contains('|') {
+				forms := text.split('|')
+				row += ', plural_start: ${plurals.len}, plural_count: ${forms.len}'
+				plurals << forms
+			}
+			out << row + ' },'
+		}
+		out << [']', '']
+	}
+	out << 'const desktop_catalog_plurals = ['
+	for form in plurals {
+		out << '\t' + v_string(form).replace('\n', '\\n') + ','
+	}
+	out << [']', '']
+	out << ['fn desktop_catalog(language DesktopLanguage) []DesktopTranslation {',
+		'\treturn match language {']
+	for name in files {
+		code := name.all_before_last('.tr')
+		out << '\t\t.${code} { desktop_catalog_${code} }'
+	}
+	out << ['\t}', '}', '']
 	write(join([staging, 'translations_data.v'])!, out.join('\n'), 'utf-8')!
 }
 
@@ -150,7 +177,7 @@ pub fn stage_example(staging string, example string) ! {
 	main_path := join([example, 'main.v'])!
 	if !test('isfile', main_path)! { return failure(example + ': no main.v') }
 	text := read(main_path, '')!
-	origin := join(['third_party/ui2/examples', name, 'main.v'])!
+	origin := join(['third_party/ui/examples', name, 'main.v'])!
 	// Original open(w) truncates before strip_main can reject an example.
 	destination := join([staging, 'app_' + name + '.v'])!
 	write_after_open(destination, 'strip_main', [text, origin])!

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgadmin
 
 import crypto.sha256
@@ -46,7 +47,28 @@ pub fn validate_arguments(arguments []string) ! {
 	args := unsafe { arguments[at..] }
 	for value in args { if !printable(value) { return error('invalid administrator package argument') } }
 	command := args[0]
-	if command == 'update' && args.len == 1 { return }
+	if command == 'update' {
+		if args.len == 1 || (args.len == 2 && identifier(args[1])) { return }
+		if args.len == 3 && identifier(args[1]) && hex(args[2], 64) { return }
+		return error('administrator update takes a repository ID and optional identity fingerprint')
+	}
+	if command == 'update-media' {
+		if args.len == 2 && path(args[1]) { return }
+		if args.len == 4 && path(args[1]) && path(args[2]) && hex(args[3], 64) { return }
+		if args.len < 3 || args.len % 2 == 0 {
+			return error('administrator update-media requires an absolute media directory with optional receipt and digest, or repository ID and absolute release directory pairs')
+		}
+		mut seen := map[string]bool{}
+		defer { unsafe { seen.free() } }
+		for pair := 1; pair < args.len; pair += 2 {
+			id := args[pair]
+			if !identifier(id) || !path(args[pair + 1]) || id in seen {
+				return error('administrator update-media requires distinct repository IDs and absolute release directories')
+			}
+			seen[id] = true
+		}
+		return
+	}
 	if args.len < 2 || !hex(args[1], 64) { return error('administrator package changes require their exact review fingerprint') }
 	match command {
 		'cleanup-apply' { if args.len == 2 { return } }
@@ -59,15 +81,20 @@ pub fn validate_arguments(arguments []string) ! {
 			if args.len == 6 && args[2] == 'enroll' && identifier(args[3]) && printable(args[4]) && hex(args[5], 64) { return }
 		}
 		'deployment-apply', 'policy-apply' { if args.len == 3 && path(args[2]) { return } }
+		'deployment-add-apply' {
+			if (args.len == 3 || (args.len == 4 && hex(args[3], 64))) && path(args[2]) { return }
+		}
 		'mirror-apply' { if args.len >= 4 && path(args[2]) && args[3..].all(identifier(it)) { return } }
-		'mirror-deployment-apply' { if args.len == 4 && path(args[2]) && path(args[3]) { return } }
+		'mirror-deployment-apply' {
+			if (args.len == 4 || (args.len == 5 && hex(args[4], 64))) && path(args[2]) && path(args[3]) { return }
+		}
 		else {}
 	}
 	return error('unsupported or unreviewed administrator package operation')
 }
 
 pub fn administrative(arguments []string) bool {
-	return arguments.len > 0 && arguments[0] in ['update', 'apply', 'cleanup-apply', 'repo-apply', 'deployment-apply', 'policy-apply', 'mirror-apply', 'mirror-deployment-apply']
+	return arguments.len > 0 && arguments[0] in ['update', 'update-media', 'apply', 'cleanup-apply', 'repo-apply', 'deployment-apply', 'deployment-add-apply', 'policy-apply', 'mirror-apply', 'mirror-deployment-apply']
 }
 
 pub fn (request &Request) encode() !string {

@@ -4,8 +4,11 @@ apple/smc/smc.v conversion to interface	2
 apple/smc/smc.v struct on the heap	2
 block/verity/verity.v cast to interface	1
 block/verity/verity.v struct on the heap	1
+dev/ahci/ahci.v cast to interface	1
 dev/console/console_arm64.v cast to interface	1
 dev/fbdev/fbdev.v string interpolation	1
+dev/iwm/platform_amd64.v cast to interface	1
+dev/nvme/nvme.v cast to interface	1
 devicetree/devicetree.v array initialization	3
 drm/simple/simple.v array initialization	1
 event/event_arm64.v array initialization	1
@@ -19,6 +22,8 @@ fs/ext2/ext2.v cast to interface	1
 fs/ext2/mkfs.v array initialization	4
 fs/mknod.v cast to interface	2
 fs/mount.v array initialization	1
+fs/mqueue_mount.v cast to interface	1
+fs/mqueue_mount.v struct on the heap	1
 fs/procfs.v array initialization	1
 fs/procfs.v string concatenation	1
 fs/tmpfs.v cast to interface	1
@@ -31,6 +36,11 @@ main_amd64.v array initialization	2
 main_amd64.v string interpolation	4
 main_arm64.v array initialization	2
 memory/virtual_arm64.v string interpolation	2
+mqueue/filesystem.v array initialization	1
+mqueue/filesystem.v cast to interface	1
+mqueue/filesystem.v struct on the heap	1
+ntsync/resource.v cast to interface	1
+ntsync/resource.v struct on the heap	1
 proc/proc.v array initialization	2
 sched/sched_amd64.v array initialization	1
 sched/sched_arm64.v array initialization	1

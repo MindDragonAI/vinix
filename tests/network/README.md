@@ -18,3 +18,40 @@ Boot through `scripts/run-aarch64.sh` with that archive selected through
 `guest-tools-boot.sh` is the integration test used by the network developer
 tool image. It checks curl over local HTTP and public HTTPS, Git smart HTTPS,
 an OpenSSH TCP handshake, and live APK/XBPS repository synchronization.
+
+`ping-smoke.v` drops to UID 1000 and checks the packaged `/bin/ping` on IPv4
+and IPv6 loopback and on QEMU's IPv4 gateway. It checks that raw sockets
+still require `CAP_NET_RAW` and that echo sockets cannot send other ICMP
+types or receive each other's replies.
+
+```sh
+build-support/build-validation-guest --arch aarch64 --static \
+    --source tests/network/ping-smoke.v --output /tmp/vinix-ping-smoke
+```
+
+Boot a userland with the network-tools layer and `--guest-init=/tmp/vinix-ping-smoke`.
+Look for `PING SMOKE PASS` in the serial log.
+
+`sshd-smoke.v` checks the packaged server in a disposable Vinix guest. It
+generates host and client keys, validates the default configuration, executes
+a remote command over loopback, checks rejection without a key, allocates
+a terminal and transfers a file using SFTP. It also enables password login,
+checks a native account's password through `vinix-authd`, and checks rejection
+for a wrong password, a stopped authentication service and a locked account.
+
+```sh
+build-support/build-validation-guest --arch aarch64 --static \
+    --source tests/network/sshd-smoke.v --output /tmp/vinix-sshd-smoke
+```
+
+Use `--arch x86_64` for amd64. Boot a userland with the network-tools layer,
+selecting the test executable with `--guest-init` on aarch64 or staging it
+as `/sbin/init` on amd64. Look for `VINIX SSH SERVER: PASS` on the serial console.
+
+`window-probe.v` measures a 4 MiB TCP download from QEMU's host loopback
+gateway. Run `v run tests/network/window-probe.v` on the host. It serves two
+connections on port 55131 for a baseline and a candidate. Build the same
+source with `-d window_receiver_init` as the guest's PID 1. Use QEMU user
+networking with netdev ID `net0` and add
+`-object filter-buffer,id=latency,netdev=net0,queue=rx,interval=55000`
+to both boots. The serial log prints the byte count and elapsed time.

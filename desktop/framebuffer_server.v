@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Ordinary desktop windows for clients using only mmap and a Unix socket.
 module main
 
 import desktop.windowfb
-import ui2
+import ui
 
 struct FramebufferServer {
 mut:
@@ -13,6 +14,7 @@ mut:
 	directory string
 	serial    u64
 	key_events bool
+	message windowfb.Message
 }
 
 struct FramebufferApp {
@@ -64,14 +66,8 @@ fn (mut s FramebufferServer) close() {
 	s.directory = ''
 }
 
-fn framebuffer_title_valid(title string) bool {
-	if title.len == 0 || title.len > 128 { return false }
-	for byte in title { if byte < 32 || byte == 127 { return false } }
-	return true
-}
-
 fn (mut d Desktop) attach_framebuffer(mut s FramebufferServer, mut c windowfb.Connection, request &windowfb.Message) ! {
-	if request.kind != .create || request.value < 0 || request.value & ~windowfb.client_features != 0 || !framebuffer_title_valid(request.text()) {
+	if request.kind != .create || request.value < 0 || request.value & ~windowfb.client_features != 0 || !window_title_valid(request.text()) {
 		return error('invalid window creation request')
 	}
 	if request.value & windowfb.kitty_keyboard != 0 && !s.key_events { return error('Kitty keyboard input requires physical console events') }
@@ -99,7 +95,7 @@ fn (mut d Desktop) attach_framebuffer(mut s FramebufferServer, mut c windowfb.Co
 	mut slot := -1
 	mut app := &FramebufferApp(unsafe { nil })
 	for index in 0 .. d.apps.len {
-		mut candidate := d.apps[index]
+		mut candidate := unsafe { &d.apps[index] }
 		if mut candidate is FramebufferApp {
 			if !candidate.closed { continue }
 			slot = index
@@ -131,6 +127,10 @@ fn (mut d Desktop) attach_framebuffer(mut s FramebufferServer, mut c windowfb.Co
 	index := d.window_index(id) or { return error('could not create desktop window') }
 	d.windows[index].app_index = slot
 	d.windows[index].icon = 'builtin:window'
+	if factory_index := framebuffer_client_factory(c.fd) {
+		d.windows[index].factory_index = factory_index
+		d.windows[index].icon = available_apps[factory_index].icon
+	}
 	d.clamp_to_screen(index)
 	accepted = true
 	app.emit(.created, app.surface.width, app.surface.height, app.surface.stride, app.path)
@@ -138,6 +138,9 @@ fn (mut d Desktop) attach_framebuffer(mut s FramebufferServer, mut c windowfb.Co
 
 fn (mut d Desktop) poll_framebuffer_server(mut s FramebufferServer) {
 	if s.listener.fd < 0 { return }
+	// Receives overwrite the same buffer. Handlers use or clone its payload
+	// before the next receive.
+	request := unsafe { &s.message }
 	// Each pending handshake and each open window occupies one of 32 slots.
 	mut live := 0
 	for window in d.windows {
@@ -173,14 +176,13 @@ fn (mut d Desktop) poll_framebuffer_server(mut s FramebufferServer) {
 			s.drop_pending(slot)
 			continue
 		}
-		mut request := windowfb.Message{}
-		ready := c.receive(unsafe { &request }) or {
+		ready := c.receive(request) or {
 			unsafe { err.free() }
 			s.drop_pending(slot)
 			continue
 		}
 		if !ready { continue }
-		d.attach_framebuffer(mut s, mut c, unsafe { &request }) or {
+		d.attach_framebuffer(mut s, mut c, request) or {
 			unsafe { err.free() }
 			s.drop_pending(slot)
 			continue
@@ -195,7 +197,7 @@ fn (mut d Desktop) poll_framebuffer_server(mut s FramebufferServer) {
 			index++
 			continue
 		}
-		mut app := d.apps[slot]
+		mut app := unsafe { &d.apps[slot] }
 		if mut app is FramebufferApp {
 			app.sync_window(d.windows[index], d, mut s)
 			app.connection.flush() or {
@@ -205,8 +207,7 @@ fn (mut d Desktop) poll_framebuffer_server(mut s FramebufferServer) {
 			// Bound work per pass, including a client flooding PRESENT commands.
 			for _ in 0 .. 8 {
 				if app.failed { break }
-				mut request := windowfb.Message{}
-				ready := app.connection.receive(unsafe { &request }) or {
+				ready := app.connection.receive(request) or {
 					unsafe { err.free() }
 					app.failed = true
 					break
@@ -216,11 +217,11 @@ fn (mut d Desktop) poll_framebuffer_server(mut s FramebufferServer) {
 					app.failed = true
 					break
 				}
-				if request.kind == .set_title && request.x == 0 && request.y == 0 && request.value == 0 && framebuffer_title_valid(request.text()) {
-					previous := app.title
-					app.title = request.text().clone()
-					d.windows[index].title = app.title
-					unsafe { previous.free() }
+				if request.kind == .set_title && request.x == 0 && request.y == 0 && request.value == 0 && window_title_valid(request.text()) {
+					title := request.text().clone()
+					unsafe { app.title.free() }
+					app.title = title
+					d.windows[index].title = title
 					d.damage_window(index)
 					d.dirty = true
 					continue
@@ -235,6 +236,18 @@ fn (mut d Desktop) poll_framebuffer_server(mut s FramebufferServer) {
 					app.generation = app.offer_generation
 					app.offer = windowfb.Surface{}
 					app.offer_path = ''
+					continue
+				}
+				if request.kind == .set_maximized && request.length == 0 && request.x == 0 && request.y == 0 && request.value in [0, 1] {
+					// Apply geometry without raising or reordering the windows
+					// that this poll pass is still iterating.
+					if request.value == 1 && !d.windows[index].maximized {
+						d.maximize_window_frame(index)
+						d.dirty = true
+					} else if request.value == 0 && d.windows[index].maximized {
+						d.restore_window_frame(index)
+						d.dirty = true
+					}
 					continue
 				}
 				if request.kind != .present || request.length != 0 || request.x != 0 || request.y != 0 || request.value != app.generation {
@@ -270,7 +283,7 @@ fn (mut app FramebufferApp) emit(kind windowfb.Kind, x int, y int, value int, te
 fn (mut app FramebufferApp) sync_window(w Window, d &Desktop, mut s FramebufferServer) {
 	border := d.window_border(unsafe { &w })
 	width := w.width - 2 * border
-	height := w.height - d.theme().title_height - border
+	height := w.height - d.window_title_height(&w) - border
 	changed := width != app.content_width || height != app.content_height
 	if app.features & windowfb.resize_buffers != 0 && app.offer_path.len == 0 && (width != app.surface.width || height != app.surface.height) {
 		s.serial++
@@ -304,13 +317,13 @@ fn (mut app FramebufferApp) sync_window(w Window, d &Desktop, mut s FramebufferS
 	}
 }
 
-fn (mut app FramebufferApp) build(size ui2.Rect) !ui2.Element {
+fn (mut app FramebufferApp) build(size ui.Rect) !ui.Element {
 	if app.features & windowfb.resize_buffers != 0 {
 		// Keep retained pixels at their native size during the asynchronous
 		// handoff. The window clips them until the replacement frame arrives.
-		return ui2.screen(0, [ui2.image('', app.image, ui2.Rect{ x: size.x, y: size.y, width: f64(app.surface.width), height: f64(app.surface.height) })])
+		return ui.screen(0, [ui.image('', app.image, ui.Rect{ x: size.x, y: size.y, width: f64(app.surface.width), height: f64(app.surface.height) })])
 	}
-	return ui2.screen(0, [ui2.image('', app.image, size)])
+	return ui.screen(0, [ui.image('', app.image, size)])
 }
 
 fn (mut app FramebufferApp) handle(_ string) ! {}
@@ -383,14 +396,34 @@ fn (mut app FramebufferApp) close() {
 // Add the listener, pending handshakes and client sockets to the compositor's
 // idle poll. Frame publication therefore wakes an otherwise idle desktop.
 fn (d &Desktop) wait_framebuffer_input(s &FramebufferServer, pointer_fd int, keyboard_fd int, milliseconds i64) {
-	if milliseconds <= 0 { return }
-	mut fds := [windowfb.max_clients + 3]C.pollfd{}
+	if milliseconds <= 0 || d.screen_share.input_pending() { return }
+	mut fds := [windowfb.max_clients + 7]C.pollfd{}
 	mut count := 0
 	for fd in [pointer_fd, keyboard_fd, s.listener.fd]! {
 		if fd >= 0 {
 			fds[count] = C.pollfd{ fd: fd, events: C.POLLIN }
 			count++
 		}
+	}
+	share_fd := d.screen_share.input_fd()
+	if share_fd >= 0 {
+		fds[count] = C.pollfd{ fd: share_fd, events: d.screen_share.input_events() }
+		count++
+	}
+	file_fd := d.screen_share.file_poll_fd()
+	if file_fd >= 0 {
+		fds[count] = C.pollfd{ fd: file_fd, events: d.screen_share.file_poll_events() }
+		count++
+	}
+	upload_fd := d.screen_share.upload_poll_fd()
+	if upload_fd >= 0 {
+		fds[count] = C.pollfd{ fd: upload_fd, events: d.screen_share.upload_poll_events() }
+		count++
+	}
+	audio_fd := d.screen_share.audio_poll_fd()
+	if audio_fd >= 0 {
+		fds[count] = C.pollfd{ fd: audio_fd, events: d.screen_share.audio_poll_events() }
+		count++
 	}
 	for c in s.pending {
 		if c != unsafe { nil } {
@@ -410,6 +443,7 @@ fn (d &Desktop) wait_framebuffer_input(s &FramebufferServer, pointer_fd int, key
 			count++
 		}
 	}
-	timeout := if milliseconds > 1000 { 1000 } else { int(milliseconds) }
-	C.poll(&fds[0], usize(count), timeout)
+	limit := if share_fd >= 0 { i64(100) } else { i64(1000) }
+	timeout := int(if milliseconds > limit { limit } else { milliseconds })
+	C.poll(&fds[0], uint(count), timeout)
 }

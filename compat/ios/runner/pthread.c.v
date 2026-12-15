@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 fn C.ios_sizeof_mutex() usize
@@ -19,11 +20,8 @@ fn C.pthread_cond_broadcast(voidptr) i32
 fn C.pthread_cond_wait(voidptr, voidptr) i32
 fn C.pthread_cond_timedwait(voidptr, voidptr, voidptr) i32
 fn C.pthread_once(voidptr, voidptr) int
-$if macos {
-	fn C.pthread_self() voidptr
-} $else {
-	fn C.pthread_self() usize
-}
+// Match V's os/sync declaration; pthread_t fits in a native word on both hosts.
+fn C.pthread_self() usize
 
 fn pthread_error(result int) int {
 	if result == C.EAGAIN { return 35 }

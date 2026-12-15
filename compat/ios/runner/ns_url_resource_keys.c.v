@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 // The capacity cells use padding after the creation-date text. Keep the
@@ -9,7 +10,8 @@ fn ns_url_resource_key_cell_offset(index int) u64 {
 }
 
 // Native NSURL and CFURL share an NSString pointer cell for each resource key.
-// Exporting these keys does not implement URL resource metadata reads/writes.
+// Filesystem metadata reads and backup-exclusion writes are implemented in
+// ns_url_resource.c.v. Other writable resource keys remain outside the profile.
 fn ns_url_resource_key_symbol(symbol string) ?u64 {
 	index := match symbol {
 		'_NSURLCreationDateKey', '_kCFURLCreationDateKey' { 0 }

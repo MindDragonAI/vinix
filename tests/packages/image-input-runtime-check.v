@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import crypto.sha256
@@ -31,7 +32,13 @@ fn image_input_suite() hwhost.Suite {
 				'IMAGE INPUT CHECK preserved literal existing configuration and consumer history; no-bundle scope and zero bundle estimate PASS',
 				'IMAGE INPUT CHECK capture corruption, unrelated plans, appeared consumer state and replaced roots refuse with unchanged targets; stable capture survives source removal PASS',
 				'IMAGE INPUT CHECK CLI flag placement, literal paths, environment/explicit selection and reproducible compiler-free reports; normal staging and invalid-input refusals PASS',
+				'IMAGE INPUT CHECK both-host exact reviewed index pins, signed replacement refusal and unchanged target retry PASS',
+				'IMAGE INPUT CHECK generic and per-target index files, strict admission and explicit precedence PASS',
+				'IMAGE INPUT CHECK hosted pins bind the exact configured HTTPS origin on both targets; legacy rows and restored retry PASS',
+				'IMAGE INPUT CHECK oversized hosted pin output refuses before accessing signed exports or HTTPS origins PASS',
 				'IMAGE INPUT CHECK publish/preserve/none decisions, occupied configuration, aliased/special/shared-write/damaged bundles refuse without overwriting destinations PASS',
+				'PACKAGE IMAGE CONFIG directory replacements and late consumer state refuse before writing and restoration permits retry PASS',
+				'IMAGE BUNDLE ancestor replacement during budgeting and identical bundle replacement during verification refuse; restoration permits publication and preservation PASS',
 				'IMAGE INPUT PROCESS image-check PASS', 'IMAGE INPUT PROCESS image-repositories PASS',
 				'IMAGE INPUT PROCESS image-configuration PASS', 'IMAGE INPUT PROCESS release PASS', 'IMAGE INPUT PROCESS catalog PASS',
 				'HWTEST PASS packages-image-input'], forbidden: ['V panic:', 'HWTEST FAIL'], ending: .poweroff, timeout: 180 }]

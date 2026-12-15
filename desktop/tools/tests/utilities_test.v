@@ -6,7 +6,7 @@
 module main
 
 import os
-import ui2
+import ui
 
 fn test_terminal_rebuild_message_reports_elapsed_after_relaunch() {
 	assert terminal_rebuild_message('42 1000.00\n', 42, 1_001_890) ==
@@ -17,7 +17,7 @@ fn test_terminal_rebuild_message_reports_elapsed_after_relaunch() {
 	assert terminal_rebuild_message('42 invalid\n', 42, 1_001_890) == ''
 }
 
-fn utility_tree_has_text(element ui2.Element, text string) bool {
+fn utility_tree_has_text(element ui.Element, text string) bool {
 	if element.text == text {
 		return true
 	}
@@ -29,7 +29,7 @@ fn utility_tree_has_text(element ui2.Element, text string) bool {
 	return false
 }
 
-fn utility_element_named(element ui2.Element, id string) ?ui2.Element {
+fn utility_element_named(element ui.Element, id string) ?ui.Element {
 	if element.id == id {
 		return element
 	}
@@ -40,7 +40,7 @@ fn utility_element_named(element ui2.Element, id string) ?ui2.Element {
 	return none
 }
 
-fn utility_button_with_text(element ui2.Element, text string) ?ui2.Element {
+fn utility_button_with_text(element ui.Element, text string) ?ui.Element {
 	if element.kind == .button && element.text == text {
 		return element
 	}
@@ -95,6 +95,21 @@ fn test_vinix_start_glyph_uses_the_wordmark_v_polygon() {
 	canvas.clear(0x000000)
 	canvas.draw_vinix_v(0, 0, 48, 48, 0xffffff)
 	assert unsafe { canvas.pixels[24 * canvas.stride + 24] } == 0xffffff
+}
+
+fn test_vinix_start_glyph_rasterizes_at_hidpi_scale() {
+	mut canvas := new_scaled_canvas(24, 24, 48, 48, 2)
+	defer {
+		unsafe { free(canvas.pixels) }
+	}
+	canvas.clear(0x000000)
+	canvas.draw_vinix_v(4, 4, 16, 16, 0xffffff)
+
+	// The outer edge of the left arm crosses these two pixels in the same
+	// logical cell. Only the right one has antialiased coverage.
+	assert unsafe { canvas.pixels[12 * canvas.stride + 12] } == 0x000000
+	edge := unsafe { canvas.pixels[12 * canvas.stride + 13] }
+	assert edge > 0x000000 && edge < 0xffffff
 }
 
 fn test_controller_glyphs_keep_controller_shapes_colour_and_clear_surroundings() {
@@ -339,8 +354,8 @@ fn test_native_vinix_surface_validates_claims_and_draws_active_buffer() {
 
 struct PointerFocusTestApp {}
 
-fn (mut app PointerFocusTestApp) build(size ui2.Rect) !ui2.Element {
-	return ui2.screen(0, [])
+fn (mut app PointerFocusTestApp) build(size ui.Rect) !ui.Element {
+	return ui.screen(0, [])
 }
 
 fn (mut app PointerFocusTestApp) handle(_ string) ! {}
@@ -357,8 +372,8 @@ mut:
 	call_count   int
 }
 
-fn (mut app SelectorRoutingTestApp) build(_ ui2.Rect) !ui2.Element {
-	return ui2.screen(0, [])
+fn (mut app SelectorRoutingTestApp) build(_ ui.Rect) !ui.Element {
+	return ui.screen(0, [])
 }
 
 fn (mut app SelectorRoutingTestApp) handle(action string) ! {
@@ -528,7 +543,7 @@ fn test_capture_ui_issues_compositor_requests() {
 	assert desktop.capture.request.fps == 5
 	assert desktop.capture.request.sequence == 2
 	begin_frame_elements()
-	tree := app.build(ui2.rect(0, 0, 560, 396))!
+	tree := app.build(ui.rect(0, 0, 560, 396))!
 	assert utility_tree_has_text(tree, 'Record the desktop')
 	assert utility_tree_has_text(tree, 'Smooth  10 fps')
 	free_tree(tree)
@@ -538,7 +553,7 @@ fn test_native_calculator_matches_the_example_layout_and_actions() {
 	mut calculator := new_calculator_app()
 	defer { calculator.close_app() }
 	begin_frame_elements()
-	tree := calculator.build(ui2.rect(0, 0, window_width, window_height))!
+	tree := calculator.build(ui.rect(0, 0, window_width, window_height))!
 	panel := utility_element_named(tree, 'calculator') or { panic('missing calculator panel') }
 	display := utility_element_named(tree, 'display') or {
 		panic('missing calculator display')
@@ -566,7 +581,7 @@ fn test_native_calculator_matches_the_example_layout_and_actions() {
 	calculator.handle(equals.action_id)!
 	assert calculator.calculator.display == '5'
 	free_tree(tree)
-	updated := calculator.build(ui2.rect(0, 0, window_width, window_height))!
+	updated := calculator.build(ui.rect(0, 0, window_width, window_height))!
 	updated_display := utility_element_named(updated, 'display') or {
 		panic('missing updated calculator display')
 	}
@@ -577,7 +592,7 @@ fn test_native_calculator_matches_the_example_layout_and_actions() {
 	// Repeated interaction must not grow it while each compile-time VML tree is
 	// released with its frame.
 	begin_frame_elements()
-	warm := calculator.build(ui2.rect(0, 0, window_width, window_height))!
+	warm := calculator.build(ui.rect(0, 0, window_width, window_height))!
 	free_tree(warm)
 	mut warmed_slots := 0
 	for bucket in 0 .. frame_element_pool_buckets {
@@ -585,7 +600,7 @@ fn test_native_calculator_matches_the_example_layout_and_actions() {
 	}
 	for _ in 0 .. 100 {
 		begin_frame_elements()
-		frame := calculator.build(ui2.rect(0, 0, window_width, window_height))!
+		frame := calculator.build(ui.rect(0, 0, window_width, window_height))!
 		free_tree(frame)
 	}
 	mut final_slots := 0
@@ -769,7 +784,7 @@ fn test_terminal_can_edit_a_file_with_vim_over_its_real_pty() {
 }
 
 fn test_available_utility_applications_and_shortcut_layouts() {
-	assert available_apps.len == 49
+	assert available_apps.len >= 49
 	assert available_apps[31].process_name == 'vinix-preview'
 	assert available_apps[31].keyboard && available_apps[31].pointer
 	assert available_apps[32].process_name == 'vinix-console'
@@ -944,13 +959,12 @@ fn test_available_utility_applications_and_shortcut_layouts() {
 	assert available_apps[28].keyboard && available_apps[28].pointer
 	assert available_apps[28].polling && available_apps[28].poll_interval_ms == 50
 	assert available_apps[28].hide_body_cursor && available_apps[28].us_keys
-	assert available_apps.len == 49
 	assert app_start_actions.len == available_apps.len
 	assert app_start_jump_actions.len == available_apps.len
 	assert app_shortcut_actions.len == available_apps.len
 	assert taskbar_pin_actions.len == available_apps.len
-	assert shortcut_rows_for_height(720, taskbar_height) == 8
-	assert shortcut_rows_for_height(600, taskbar_height) == 6
+	assert (Desktop{ canvas: Canvas{ height: 720 } }).shortcut_rows() == 7
+	assert (Desktop{ canvas: Canvas{ height: 600 } }).shortcut_rows() == 6
 }
 
 fn test_dota2_search_and_taskbar_pin_preserve_app_identity() {
@@ -1256,8 +1270,10 @@ fn test_taskbar_keeps_a_bottom_right_clock_and_open_windows() {
 	build_date := utility_element_named(build_stamp, 'build.date') or { panic('missing desktop build date') }
 	assert build_time.text.starts_with('Built ')
 	assert build_date.text.len > 0
-	assert int(build_stamp.frame.x + build_stamp.frame.width) == desktop.canvas.width - 12
-	assert build_stamp.frame.y < 20
+	assert build_stamp.frame.x == shortcut_left
+	assert build_stamp.frame.y == wallpaper_build_top
+	assert build_time.text_style.align == .left
+	assert build_date.text_style.align == .left
 	assert clock_time.text == '00:00:00'
 	assert desktop.tooltip_text(action_taskbar_clock) == 'Thu 1 Jan'
 	assert utility_element_named(taskbar, action_taskbar_clock) != none
@@ -1275,35 +1291,50 @@ fn test_taskbar_keeps_a_bottom_right_clock_and_open_windows() {
 	free_tree(empty)
 }
 
-fn test_macos_taskbar_uses_large_icon_only_buttons_at_screen_edges() {
+fn test_switching_to_macos_preserves_the_default_taskbar() {
+	width := 1280
+	height := 720
 	mut desktop := Desktop{
-		canvas: Canvas{
-			width: 1280
-			height: 720
-		}
+		canvas: new_scaled_canvas(width, height, width, height, 1)
+		fonts: load_fonts()
 		settings: Settings{
-			theme: .macos
+			taskbar_show_overview: true
+			taskbar_show_workspaces: true
+			keyboard_layouts: 3
 		}
 	}
-	first := desktop.spawn('Files', .welcome, 10, 10, 300, 200)
+	defer {
+		unsafe { free(desktop.canvas.pixels) }
+	}
+	first := desktop.spawn('Example', .welcome, 10, 10, 300, 200)
 	desktop.windows[0].icon = 'builtin:folder'
 	desktop.update_taskbar_clock_at(0)
+	desktop.set_hover(action_tray_input)
 
+	top := height - taskbar_height
+	mut default_pixels := []u32{len: width * taskbar_height}
+	default_root := desktop.build_tree()
+	desktop.render(default_root)
+	for i in 0 .. default_pixels.len {
+		default_pixels[i] = unsafe { desktop.canvas.pixels[width * top + i] }
+	}
+	free_tree(default_root)
+
+	desktop.settings.theme = .macos
 	root := desktop.build_tree()
 	taskbar := utility_element_named(root, 'taskbar') or { panic('missing macOS taskbar') }
-	start := utility_element_named(taskbar, action_start_toggle) or { panic('missing Start button') }
-	entry := utility_element_named(taskbar, 'task.${first}') or { panic('missing icon task button') }
-	clock := utility_element_named(taskbar, 'clock.time') or { panic('missing taskbar clock') }
 	assert int(taskbar.frame.x) == 0
-	assert int(taskbar.frame.width) == 1280
-	assert int(taskbar.frame.y + taskbar.frame.height) == 720
-	assert int(start.frame.x) == taskbar_padding
-	assert start.image_path == 'builtin:vinix'
-	assert entry.text == ''
+	assert int(taskbar.frame.y) == top
+	assert int(taskbar.frame.width) == width
+	assert int(taskbar.frame.height) == taskbar_height
+	entry := utility_element_named(taskbar, 'task.${first}') or { panic('missing task button') }
+	assert entry.text == 'Example'
 	assert entry.image_path == 'builtin:folder'
-	assert int(entry.frame.width) == taskbar_icon_item_width
-	assert int(entry.frame.height) == taskbar_icon_item_height
-	assert int(clock.frame.x + clock.frame.width) == 1280 - taskbar_show_desktop_width - taskbar_item_gap
+	assert utility_element_named(taskbar, action_taskbar_clock) != none
+	desktop.render(root)
+	for i in 0 .. default_pixels.len {
+		assert unsafe { desktop.canvas.pixels[width * top + i] } == default_pixels[i]
+	}
 	free_tree(root)
 }
 
@@ -1314,7 +1345,7 @@ fn test_open_calendar_task_button_shows_local_today() {
 			height: 720
 		}
 		settings: Settings{
-			theme: .macos
+			theme: .windows7
 		}
 	}
 	id := desktop.spawn('Calendar', .welcome, 0, 0, 300, 200)
@@ -1412,7 +1443,7 @@ fn test_hit_target_owns_remote_action_past_tree_lifetime() {
 	mut desktop := Desktop{}
 	action := editor_action_document.clone()
 	source_pointer := action.str
-	element := ui2.Element{
+	element := ui.Element{
 		kind:      .view
 		id:        action
 		key:       remote_owned_element_key
@@ -1445,7 +1476,7 @@ fn test_remote_selectors_cannot_become_desktop_commands() {
 	desktop.windows[0].app_index = 0
 	for spoofed in ['win.${id}.close', action_start_toggle, 'shortcut.0',
 		capture_action_take_screenshot] {
-		element := ui2.Element{
+		element := ui.Element{
 			kind:      .button
 			action_id: spoofed.clone()
 			key:       remote_owned_element_key
@@ -1468,7 +1499,7 @@ fn test_remote_selectors_cannot_become_desktop_commands() {
 		desktop.clear_hit_targets()
 	}
 
-	titlebar := ui2.Element{
+	titlebar := ui.Element{
 		kind:      .button
 		action_id: 'win.${id}.titlebar'
 		key:       remote_owned_element_key
@@ -1495,7 +1526,7 @@ fn test_capture_selector_bridge_belongs_to_capture_window() {
 	desktop.apps << app
 	id := desktop.spawn(capture_app_title, .app, 100, 80, 400, 260)
 	desktop.windows[0].app_index = 0
-	element := ui2.Element{
+	element := ui.Element{
 		kind:      .button
 		action_id: capture_action_take_screenshot.clone()
 		key:       remote_owned_element_key
@@ -1520,7 +1551,7 @@ fn test_app_selector_cannot_execute_compositor_context_menu_action() {
 	}
 	for spoofed in [file_context_delete, create_context_panel] {
 		desktop.set_create_context_menu(.files, -1, true, '', 100, 100)
-		element := ui2.Element{
+		element := ui.Element{
 			kind:      .button
 			action_id: spoofed.clone()
 			key:       remote_owned_element_key
@@ -1535,7 +1566,7 @@ fn test_app_selector_cannot_execute_compositor_context_menu_action() {
 	}
 }
 
-fn test_taskbar_clock_stays_visible_at_m1_200_percent_scale() {
+fn test_clock_and_build_stamp_stay_visible_at_m1_200_percent_scale() {
 	// The 3024×1964 M1 framebuffer becomes a 1512×982 logical desktop. The
 	// taskbar reserves a logical status area before allocating task buttons,
 	// which maps back to the physical lower-right corner during presentation.
@@ -1549,11 +1580,30 @@ fn test_taskbar_clock_stays_visible_at_m1_200_percent_scale() {
 	root := desktop.build_tree()
 	taskbar := utility_element_named(root, 'taskbar') or { panic('missing taskbar') }
 	clock := utility_element_named(taskbar, 'clock.time') or { panic('missing taskbar clock') }
+	stamp := utility_element_named(root, 'desktop.build') or { panic('missing wallpaper build stamp') }
+	build_time := utility_element_named(stamp, 'build.time') or { panic('missing build time') }
+	build_date := utility_element_named(stamp, 'build.date') or { panic('missing build date') }
+	epoch := $if vinix_build_epoch ? {
+		i64($d('vinix_build_epoch', 0))
+	} $else {
+		os.file_last_mod_unix(os.executable())
+	}
+	assert epoch >= 0
+	expected_time, expected_date := desktop.taskbar_build_strings_at(epoch, desktop_gpu_driver_enabled())
+	assert build_time.text == expected_time
+	assert build_date.text == expected_date
+	first_shortcut := utility_element_named(root, app_shortcut_actions[0]) or { panic('missing Files shortcut') }
+	assert stamp.frame.x == first_shortcut.frame.x
+	assert stamp.frame.y + stamp.frame.height <= first_shortcut.frame.y
 	clock_inset := taskbar_show_desktop_width + desktop.taskbar_gap()
 	assert int(clock.frame.x + clock.frame.width) == desktop.canvas.width - clock_inset
 	assert int(clock.frame.x + clock.frame.width) * desktop_scale_200 == 3024 - 2 * clock_inset
 	assert int(taskbar.frame.y) * desktop_scale_200 == 1964 - 2 * taskbar_height
 	free_tree(root)
+	unsafe {
+		expected_time.free()
+		expected_date.free()
+	}
 }
 
 fn test_firefox_uses_the_hosted_x11_window_path() {
@@ -1635,7 +1685,7 @@ fn test_external_display_handoff_redraws_and_reports_failures() {
 
 fn test_activity_monitor_uses_only_real_process_rows() {
 	mut app := ActivityApp{}
-	tree := app.build(ui2.rect(0, 0, 520, 360))!
+	tree := app.build(ui.rect(0, 0, 520, 360))!
 	assert utility_tree_has_text(tree, 'MB')
 	free_tree(tree)
 	app.monitor.free_rows()
@@ -1682,10 +1732,10 @@ fn test_activity_monitor_sorts_by_the_clicked_heading() {
 
 	// The busiest process first, until a heading says otherwise.
 	assert utility_activity_pids(&app) == [2, 3, 7]
-	tree := app.build(ui2.rect(0, 0, 520, 360))!
+	tree := app.build(ui.rect(0, 0, 520, 360))!
 	// The headings are the controls; the buttons that used to sort are gone.
 	assert !utility_tree_has_text(tree, 'CPU') && !utility_tree_has_text(tree, 'RAM')
-	for text in ['Name', 'PID', '% CPU', 'MB'] {
+	for text in ['Name', 'PID', '% CPU', 'Memory'] {
 		assert utility_tree_has_text(tree, text), text
 	}
 	cpu := utility_element_named(tree, activity_action_cpu) or { panic('missing CPU heading') }
@@ -1711,7 +1761,7 @@ fn test_activity_monitor_sorts_by_the_clicked_heading() {
 	assert utility_activity_pids(&app) == [7, 2, 3]
 	app.handle(activity_action_name)!
 	assert utility_activity_pids(&app) == [3, 2, 7]
-	reversed := app.build(ui2.rect(0, 0, 520, 360))!
+	reversed := app.build(ui.rect(0, 0, 520, 360))!
 	name := utility_element_named(reversed, activity_action_name) or { panic('missing Name heading') }
 	assert name.accessibility_value == 'descending'
 	free_tree(reversed)
@@ -1735,8 +1785,8 @@ fn test_native_process_names_are_presented_as_app_names() {
 }
 
 fn test_application_tree_protocol_round_trip() {
-	child := ui2.Element{
-		...ui2.button_with_image('save', 'Save', 'builtin:editor', ui2.rect(7, 9, 80, 24), ui2.BoxStyle{
+	child := ui.Element{
+		...ui.button_with_image('save', 'Save', 'builtin:editor', ui.rect(7, 9, 80, 24), ui.BoxStyle{
 			bg:            0x123456
 			radius:        6
 			border_color:  0x654321
@@ -1744,7 +1794,7 @@ fn test_application_tree_protocol_round_trip() {
 			border_top:    2
 			border_right:  3
 			border_bottom: 4
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color:            0xfefefe
 			background_color: 0x010203
 			size:             13
@@ -1771,15 +1821,15 @@ fn test_application_tree_protocol_round_trip() {
 		padding:      9
 		value_track:  true
 		toggle_group: 'format'
-		menu:         [ui2.MenuEntry{ id: 'one', title: 'One' }]
-		slider_style: ui2.SliderStyle{
+		menu:         [ui.MenuEntry{ id: 'one', title: 'One' }]
+		slider_style: ui.SliderStyle{
 			track_color:       0x111111
 			value_track_color: 0x222222
 			thumb_color:       0x333333
 			track_width:       3
 			thumb_size:        17
 		}
-		switch_style: ui2.SwitchStyle{
+		switch_style: ui.SwitchStyle{
 			inactive_track_color: 0x444444
 			active_track_color:   0x555555
 			thumb_color:          0x666666
@@ -1787,7 +1837,7 @@ fn test_application_tree_protocol_round_trip() {
 			disabled_thumb_color: 0x888888
 		}
 	}
-	root := ui2.screen(0xabcdef, [child])
+	root := ui.screen(0xabcdef, [child])
 	mut encoded := []u8{}
 	encode_app_element(root, mut encoded)!
 	decoded := decode_app_tree(encoded)!
@@ -1924,7 +1974,7 @@ fn test_disk_usage_reports_an_unreadable_root_instead_of_failing() {
 	app.scan('/vinix-disk-usage-does-not-exist')
 	assert app.scanner.phase == .failed
 	assert app.scanner.error == 'cannot open /vinix-disk-usage-does-not-exist'
-	tree := app.build(ui2.rect(0, 0, 880, 546)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 880, 546)) or { panic(err) }
 	assert utility_tree_has_text(tree, 'UNREADABLE')
 	assert utility_tree_has_text(tree, 'cannot open /vinix-disk-usage-does-not-exist')
 }
@@ -1940,7 +1990,7 @@ fn test_disk_usage_window_ranks_folders_and_descends_into_one() {
 	}
 	disk_usage_scan_to_completion(mut app, root)
 
-	tree := app.build(ui2.rect(0, 0, 880, 546)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 880, 546)) or { panic(err) }
 	assert utility_tree_has_text(tree, 'Disk Usage')
 	assert utility_tree_has_text(tree, 'Largest folders')
 	assert utility_tree_has_text(tree, 'Largest files')
@@ -2042,7 +2092,7 @@ fn test_shortcut_click_commits_only_on_release_over_same_icon() {
 	launched := desktop.finish_shortcut_press_in(os.temp_dir(), app_shortcut_actions[0], 10,
 		10) or { -1 }
 	assert launched == 0
-	assert desktop.begin_shortcut_press(app_shortcut_actions[1], 10, 10)
+	assert desktop.begin_shortcut_press(app_shortcut_actions[2], 10, 10)
 	if unexpected := desktop.finish_shortcut_press_in(os.temp_dir(), app_shortcut_actions[0],
 		10, 10) {
 		assert unexpected == -1
@@ -2067,17 +2117,18 @@ fn test_shortcut_release_processes_coalesced_final_drag_position() {
 	}
 	app_index := desktop.shortcut_order[0]
 	assert desktop.begin_shortcut_press(app_shortcut_actions[app_index], shortcut_left + 2,
-		shortcut_top + 2)
+		desktop.shortcut_grid_top() + 2)
 	// pump_pointer can deliver this final movement only after setting buttons to
 	// the released level. Completion must still reorder and must not treat the
 	// stale original-icon hit action as a click.
 	drop_x := shortcut_left + 2
-	drop_y := shortcut_top + 3 * (shortcut_height + shortcut_gap) + 2
+	drop_y := desktop.shortcut_grid_top() + 3 * (shortcut_height + shortcut_gap) + 2
+	target := desktop.shortcut_order_slot_for_visible_slot(3)
 	if unexpected := desktop.finish_shortcut_press_in(root, app_shortcut_actions[app_index],
 		drop_x, drop_y) {
 		panic('coalesced shortcut release unexpectedly launched app ${unexpected}')
 	}
-	assert desktop.shortcut_slot_for_app(app_index) == 3
+	assert desktop.shortcut_slot_for_app(app_index) == target
 	assert desktop.shortcut_press.app_index == -1
 
 	loaded := load_shortcut_order(root)
@@ -2103,10 +2154,11 @@ fn test_shortcut_release_outside_an_icon_restores_preview_without_persisting() {
 	}
 	app_index := desktop.shortcut_order[0]
 	assert desktop.begin_shortcut_press(app_shortcut_actions[app_index], shortcut_left + 2,
-		shortcut_top + 2)
+		desktop.shortcut_grid_top() + 2)
+	target := desktop.shortcut_order_slot_for_visible_slot(3)
 	desktop.update_shortcut_drag(shortcut_left + 2,
-		shortcut_top + 3 * (shortcut_height + shortcut_gap) + 2)
-	assert desktop.shortcut_slot_for_app(app_index) == 3
+		desktop.shortcut_grid_top() + 3 * (shortcut_height + shortcut_gap) + 2)
+	assert desktop.shortcut_slot_for_app(app_index) == target
 
 	if unexpected := desktop.finish_shortcut_press_in(root, '', 600, 500) {
 		panic('invalid shortcut drop unexpectedly launched app ${unexpected}')

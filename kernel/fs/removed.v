@@ -1,10 +1,12 @@
 module fs
 
+import event
 import kbudget
 import katomic
 import klock
 import proc
 import resource
+import sched
 import stat
 import time
 
@@ -32,6 +34,7 @@ struct RetiredItem {
 	charge kbudget.Charge
 	resource &resource.Resource = unsafe { nil }
 	node  &VFSNode = unsafe { nil }
+	mqueue_mount &Mount = unsafe { nil }
 	// An overlay pointer removed from a still-live entry, released after grace.
 	overlay_backing &VFSNode = unsafe { nil }
 	bytes &u8      = unsafe { nil }
@@ -48,6 +51,9 @@ __global (
 	removed_lock      klock.Lock
 	removed_items     []RetiredItem
 	removed_last_reap u64
+	// Batches with a disk-changing release (see wait_queued_releases) that
+	// reap_removed() has taken off the queue and not yet dealt with.
+	removed_in_flight u32
 )
 
 // orphan_node marks a node that no name leads to any more, and retires it
@@ -59,7 +65,7 @@ fn orphan_node(mut node VFSNode, mode u32) {
 	}
 	if stat.isdir(mode) { overlay_detach_work(mut node) }
 	hold_parent(mut node)
-	if pinned(node) { return }
+	if pinned(node) && !node.retained_resource { return }
 	// CGroup.node is a permanent controller identity, also read by asynchronous
 	// accounting. Its existing mount-lifetime charge owns this directory.
 	if stat.isdir(mode) && is_cgroup_resource(node.resource) { return }
@@ -77,9 +83,15 @@ fn pinned(node &VFSNode) bool {
 		|| node.mountpoint != unsafe { nil }
 }
 
-// Called with a handle's node as the handle is freed.
+fn retain_handle_node(node voidptr) {
+	mut n := unsafe { &VFSNode(node) }
+	katomic.inc(mut &n.handles)
+}
+
+// Called when a handle or executable mapping drops its node.
 fn release_handle_node(node voidptr) {
 	mut n := unsafe { &VFSNode(node) }
+	if is_mqueue_inode(n) { node_reference_releasing(node) }
 	if !katomic.dec(mut &n.handles) && n.orphan {
 		retire_node(mut n)
 	}
@@ -128,6 +140,7 @@ fn retire(item RetiredItem) {
 	removed_items.flags |= .noslices
 	removed_items << RetiredItem{
 		node:  item.node
+		mqueue_mount: item.mqueue_mount
 		overlay_backing: item.overlay_backing
 		bytes: item.bytes
 		charge: item.charge
@@ -141,7 +154,7 @@ fn retire(item RetiredItem) {
 	removed_lock.release()
 }
 
-// Only the writeback worker reaps. Retiring can happen under VFS/resource
+// Only the maintenance thread reaps. Retiring can happen under VFS/resource
 // locks, while a final retained device release can acquire those same locks.
 // Queueing never runs such callbacks synchronously.
 pub fn reap_removed() {
@@ -161,11 +174,24 @@ pub fn reap_removed() {
 		return
 	}
 	// Taken off the front, oldest first, and dealt with outside the lock.
-	mut items := []RetiredItem{len: due} @[freed]
-	// Transfer the original owned strings. V deep-clones a string-bearing
-	// struct pushed directly from an array index, losing the original names.
-	unsafe { C.memcpy(items.data, removed_items.data, usize(due) * sizeof(RetiredItem)) }
-	removed_items.delete_many(0, due)
+	mut items := []RetiredItem{} @[freed]
+	if due == removed_items.len {
+		// Move the whole buffer when drained. Retiring and callbacks use a new
+		// queue after unlock; the detached batch owns and frees the old buffer.
+		items = unsafe { removed_items }
+		removed_items = []RetiredItem{}
+	} else {
+		items = []RetiredItem{len: due} @[freed]
+		// Transfer the original owned strings. V deep-clones a string-bearing
+		// struct pushed directly from an array index, losing the original names.
+		unsafe { C.memcpy(items.data, removed_items.data, uint(due) * sizeof(RetiredItem)) }
+		removed_items.delete_many(0, due)
+	}
+	mut disk_batch := false
+	for i in 0 .. items.len {
+		if release_changes_disk(unsafe { &items[i] }) { disk_batch = true; break }
+	}
+	if disk_batch { removed_in_flight++ }
 	removed_lock.release()
 
 	mut nodes := []voidptr{cap: due} @[freed]
@@ -179,6 +205,11 @@ pub fn reap_removed() {
 
 	mut index := 0
 	for item in items {
+		if item.mqueue_mount != unsafe { nil } {
+			mut entry := item.mqueue_mount
+			reap_mqueue_view(mut entry)
+			continue
+		}
 		if item.node == unsafe { nil } {
 			if item.overlay_backing != unsafe { nil } { overlay_release_node(item.overlay_backing) }
 			unsafe { free(item.bytes) }
@@ -196,6 +227,10 @@ pub fn reap_removed() {
 		mut node := item.node
 		in_use := running[index]
 		index++
+		if node.retained_resource {
+			reap_mqueue_child(mut node)
+			continue
+		}
 		if pinned(node) {
 			// Mounted or linked from /proc since it was retired: it
 			// stays.
@@ -244,6 +279,11 @@ pub fn reap_removed() {
 		}
 		free_node(node)
 	}
+	if disk_batch {
+		removed_lock.acquire()
+		removed_in_flight--
+		removed_lock.release()
+	}
 	unsafe {
 		items.free()
 		nodes.free()
@@ -251,10 +291,110 @@ pub fn reap_removed() {
 	}
 }
 
-// Called before a cwd/root owner drops its reference, under its own lock.
+// A bind record keeps its historical node and name, while a live mount, an
+// overlay or an open description keeps the queue itself usable. Serialize
+// the final check with bind and move, which can publish new mount references.
+fn reap_mqueue_child(mut node VFSNode) {
+	if !vfs_lock.test_and_acquire() {
+		retire(RetiredItem{node: unsafe { node }})
+		return
+	}
+	defer { vfs_lock.release() }
+	busy := mqueue_has_views(node) || mqueue_child_mounted_on(node)
+		|| katomic.load(&node.handles) != 0 || katomic.load(&node.overlay_refs) != 0
+	released := katomic.load(&node.directory_released)
+	now := time.monotonic_ns()
+	if busy || (released != 0 && (now < released || now - released < removed_grace_ns)) {
+		retire(RetiredItem{node: unsafe { node }})
+		return
+	}
+	if !pinned(node) {
+		free_node(node)
+		return
+	}
+	res := node.resource
+	node.resource = retired_mqueue_resource
+	release_resource_after_grace(res)
+}
+
+// sync(2) promises that a file removed before it is gone from the disk as
+// well. Its name's reference is dropped only after the grace period
+// (release_resource_after_grace), and on a filesystem without a journal only
+// that release frees the inode and its blocks: a sync and then a power cut
+// left them allocated with no owner. Wait for such releases already queued,
+// and for a batch being dealt with, so the flush that follows writes the
+// result. Only releases that change the disk are waited for: a removed tmpfs
+// file, or one still open, costs sync nothing. A resource release is never
+// requeued, so this waits at most one grace period and a reap interval.
+// A removed directory is released with its node, which cwd/root owners may
+// keep requeueing, so it is not waited for; nor is a file whose final
+// reference belongs to its mapped pages or a transient writeback pin. The
+// caller holds no lock.
+pub fn wait_queued_releases() {
+	start := time.monotonic_ns()
+	for releases_pending(start) {
+		mut timer := time.new_timer(time.TimeSpec{tv_nsec: 50_000_000})
+		// Ordinary signals wait for the syscall to finish, as Linux's sync
+		// does; they must not turn this into a spin. A thread told to exit
+		// stops waiting.
+		mut stopped := false
+		mut early := false
+		_ := event.await_one_masked(mut timer.event, 0) or {
+			stopped = katomic.load(&proc.current_thread().must_exit)
+			early = true
+			u64(0)
+		}
+		timer.disarm()
+		unsafe { free(timer) }
+		if stopped { return }
+		// A full listener array also ends the wait at once.
+		if early { sched.yield(true) }
+	}
+}
+
+fn releases_pending(start u64) bool {
+	removed_lock.acquire()
+	defer { removed_lock.release() }
+	if removed_in_flight != 0 { return true }
+	// Retired in time order: `at` is read under the lock.
+	for i in 0 .. removed_items.len {
+		item := unsafe { &removed_items[i] }
+		if item.at > start { break }
+		if !release_changes_disk(item) { continue }
+		// Pending if only queued references remain: each hard link's name
+		// holds its own. An open description or mapping keeps the file, and
+		// its own final release frees it, outside this wait.
+		mut res := unsafe { item.resource }
+		refs := katomic.load(&res.refcount)
+		if refs <= 1 || refs <= queued_references(item.resource) { return true }
+	}
+	return false
+}
+
+// A queued release that will free its removed file on disk once it is the
+// last reference. The batch flag ignores the count: a close may still make
+// the release final while the batch is being dealt with.
+fn release_changes_disk(item &RetiredItem) bool {
+	if item.node != unsafe { nil } || item.resource == unsafe { nil } { return false }
+	mut res := unsafe { item.resource }
+	return resource.release_changes_disk(mut res)
+}
+
+fn queued_references(res &resource.Resource) int {
+	mut count := 0
+	for i in 0 .. removed_items.len {
+		queued := unsafe { &removed_items[i] }
+		if voidptr(queued.resource) == voidptr(res) && queued.node == unsafe { nil } {
+			count++
+		}
+	}
+	return count
+}
+
+// Called before a path owner drops its last route or description.
 // Never wait on VFS/table locks here. Concurrent owners cannot move the last
 // release time backwards, and no allocation is needed on this repeated path.
-fn directory_releasing(pointer voidptr) {
+fn node_reference_releasing(pointer voidptr) {
 	if pointer == unsafe { nil } { return }
 	mut node := unsafe { &VFSNode(pointer) }
 	now := time.monotonic_ns()
@@ -274,10 +414,10 @@ fn free_node(node &VFSNode) {
 			for _, dot in node.children { unsafe { free(dot) } }
 			unsafe { node.children.free(); free(node.children) }
 		}
-		if node.directory_resource {
-			mut res := node.resource
-			resource.release_resource(mut res)
-		}
+	}
+	if node.directory_resource || node.retained_resource {
+		mut res := node.resource
+		resource.release_resource(mut res)
 	}
 	kbudget.release(node.kernel_charge)
 	inotify_forget(node)
