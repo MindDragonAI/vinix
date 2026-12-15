@@ -4,14 +4,39 @@ module fw
 
 import gpu.agx.hw
 
+pub fn g13_globals_idle_off_delay_offset(abi hw.FirmwareAbi) ?u64 {
+	return match abi {
+		.v12_3 { g13_v12_3_globals_idle_off_delay_ms_offset }
+		.v13_5_partial { g13_v13_5_globals_idle_off_delay_ms_offset }
+		else { none }
+	}
+}
+
 // Host/firmware operation guard used to keep the GPU awake while submitted
 // work is outstanding. This is an AtomicU32 in the v12.3 firmware ABI.
 pub fn g13_globals_pending_submissions_offset(abi hw.FirmwareAbi) ?u64 {
 	return match abi {
-		.v12_3 { u64(0x8904) }
-		.v13_5_partial { u64(0x8974) }
+		.v12_3 { g13_v12_3_globals_pending_submissions_offset }
+		.v13_5_partial { g13_v13_5_globals_pending_submissions_offset }
 		else { none }
 	}
+}
+
+pub fn g13_globals_pending_stamps_offset(abi hw.FirmwareAbi) ?u64 {
+	return match abi {
+		.v12_3 { g13_v12_3_globals_pending_stamps_offset }
+		.v13_5_partial { g13_v13_5_globals_pending_stamps_offset }
+		else { none }
+	}
+}
+
+pub const g13_pending_stamp_count = u32(256)
+
+@[packed]
+pub struct G13PendingStamp {
+pub mut:
+	info u32
+	wait_value u32
 }
 
 // macOS 12.3 / G13 global firmware state. Firmware mutates most of this
@@ -191,7 +216,9 @@ pub fn populate_g13_globals(mut data G13Globals, config &hw.HwConfig) bool {
 	ok = ok && g13_globals_put_u32(mut data, abi, 0x89ec, ppm_ki_dt)
 	ok = ok && g13_globals_set_t8103_shared_data(mut data, abi)
 	ok = ok && g13_globals_put_u32(mut data, abi, 0x900c, 1)
-	// fault_control remains zero (hard faults), matching the reference default.
+	// Present in both layouts, but 13.5 firmware expects it set.
+	ok = ok && g13_globals_put_u32(mut data, abi, 0x903c, u32(abi == .v13_5_partial))
+	ok = ok && g13_globals_put_u32(mut data, abi, 0x10e80, config.g13_fault_control)
 	ok = ok && g13_globals_put_u32(mut data, abi, 0x10e84, 1)
 	ok = ok && g13_globals_put_u32(mut data, abi, 0x11020, 40)
 	ok = ok && g13_globals_put_u32(mut data, abi, 0x11024, 10)

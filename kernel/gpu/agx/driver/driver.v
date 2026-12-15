@@ -17,9 +17,11 @@ import gpu.agx.file as agx_file
 import gpu.dcp
 import drm
 import drm.ioctl as drm_ioctl
+import apple.mailbox
 import apple.rtkit
 import devicetree
 import aarch64.pmgr
+import proc
 
 pub struct AgxDriver {
 pub mut:
@@ -29,6 +31,13 @@ pub mut:
 	hw_config   hw.HwConfig
 	detected    bool
 	initialized bool
+	// Paths of the sysfs entries AGX created in shared directories.
+	sysfs_entries [8]string
+	// Physical base of the GPU's first register range, the ASC: its device-tree
+	// unit address, which Linux names the platform device after.
+	unit_address u64
+mut:
+	probe_cleanup &gpu.GpuManager = unsafe { nil }
 }
 
 __global (
@@ -44,6 +53,8 @@ pub:
 	sgx_base               u64
 	sgx_size               u64
 	mailbox_base           u64
+	mailbox_receive_irq    u32
+	mailbox_send_irq       u32
 	secondary_mailbox_base u64
 	firmware_role_count    u32
 	handoff_base           u64
@@ -153,6 +164,19 @@ fn load_fdt_firmware_version(gpu_node &devicetree.DTNode, native_adt bool,
 	// firmware it is. A bring-up that stops on the ABI needs both.
 	C.kprintf(c'agx: t8103 apple,firmware-version %llu.%llu.%llu\n', u64(cfg.firmware_version[0]),
 		u64(cfg.firmware_version[1]), u64(cfg.firmware_version[2]))
+}
+
+fn g13_mailbox_irq(node &devicetree.DTNode, irq_name string) ?u32 {
+	if _ := devicetree.get_property(node, 'interrupts-extended') { return none }
+	parent := devicetree.get_u32(node, 'interrupt-parent') or { return none }
+	controller := devicetree.find_phandle(parent) or { return none }
+	aic := devicetree.find_compatible('apple,t8103-aic') or { return none }
+	if controller != aic || (devicetree.get_u32(controller, '#interrupt-cells') or { u32(0) }) != 3 {
+		return none
+	}
+	names := devicetree.get_property(node, 'interrupt-names') or { return none }
+	interrupts := devicetree.get_property(node, 'interrupts') or { return none }
+	return mailbox.decode_aic_mailbox_irq(names.data, names.len, interrupts.data, interrupts.len, irq_name)
 }
 
 fn get_platform_resources(gpu_node &devicetree.DTNode, native_adt bool,
@@ -323,6 +347,8 @@ fn get_platform_resources(gpu_node &devicetree.DTNode, native_adt bool,
 		sgx_base: sgx.base
 		sgx_size: sgx.size
 		mailbox_base: mailbox_regs[0].base
+		mailbox_receive_irq: g13_mailbox_irq(mailbox_node, 'recv-not-empty') or { u32(0) }
+		mailbox_send_irq: g13_mailbox_irq(mailbox_node, 'send-empty') or { u32(0) }
 		firmware_role_count: 1
 		handoff_base: handoff_regs[0].base
 		handoff_size: handoff_regs[0].size
@@ -467,17 +493,11 @@ fn load_t8103_performance_config(gpu_node &devicetree.DTNode, mut cfg hw.HwConfi
 		}
 		unsafe { entries.free() }
 	}
+	// Every child is a state, whatever its status: Asahi walks the table with
+	// of_get_next_child(), which does not skip disabled nodes.
 	for opp in opp_table.children {
-		if status := devicetree.get_string_list(opp, 'status') {
-			mut owned_status := status
-			disabled := owned_status.len > 0 && owned_status[0] == 'disabled'
-			unsafe { owned_status.free() }
-			if disabled {
-				continue
-			}
-		}
 		if u32(entries.len) >= hw.perf_state_capacity {
-			println('agx: t8103 has too many enabled OPPs')
+			println('agx: t8103 has too many OPPs')
 			return false
 		}
 		// A zero opp-hz or opp-microwatt is data, not a missing property, so
@@ -1011,8 +1031,20 @@ fn report_g13_internal_abi() bool {
 	return ok
 }
 
+fn (mut driver AgxDriver) retry_probe_cleanup() bool {
+	mut pending := unsafe { driver.probe_cleanup }
+	if pending == unsafe { nil } { return true }
+	if !pending.retry_g13_probe_cleanup() { return false }
+	driver.probe_cleanup = unsafe { nil }
+	return true
+}
+
 // Probe GPU from device tree and bring up all supported subsystems.
 pub fn initialise() {
+	if agx_driver_inst.initialized || !agx_driver_inst.retry_probe_cleanup()
+		|| !agx_driver_inst.stop_gpu() {
+		return
+	}
 	println('agx: Probing Apple GPU')
 
 	// Step 1: Find and identify the GPU node.
@@ -1119,6 +1151,7 @@ pub fn initialise() {
 
 	// The identity registers are valid after the gfx power domain is active.
 	// Reading the fused core mask here distinguishes the 7-core base M1 Air.
+	agx_driver_inst.unit_address = platform.asc_base
 	gpu_res := regs.new_resources(platform.asc_base, platform.asc_size, platform.secondary_asc_base, platform.secondary_asc_size, platform.firmware_role_count, platform.sgx_base, platform.sgx_size)
 	if chip_id == 0x8103 {
 		identity := gpu_res.get_g13_identity() or {
@@ -1171,64 +1204,106 @@ pub fn initialise() {
 	}
 
 	// Step 5: Init GPU (RTKit boot, firmware init)
-	if !mgr.init() {
+	receive_irq := if chip_id == 0x8103 { platform.mailbox_receive_irq } else { u32(0) }
+	send_irq := if chip_id == 0x8103 { platform.mailbox_send_irq } else { u32(0) }
+	probe := mgr.init(receive_irq, send_irq)
+	if probe != .ready {
+		if probe == .cleanup_pending { agx_driver_inst.probe_cleanup = mgr }
 		println('agx: GPU initialization failed')
 		return
 	}
 
-	agx_driver_inst.gpu = mgr
-	gpu.set_global_manager(agx_driver_inst.gpu)
+	mgr.set_file_reaper(agx_file.service_file_work)
 
-	// Step 7: Register DRM driver (name "asahi", features GEM|RENDER|COMPUTE)
-	agx_drm_driver := &drm.DrmDriver{
+	// Step 7: Register the DRM driver after firmware initialization.
+	base_m1 := chip_id == 0x8103
+	mut features := drm.driver_gem | drm.driver_render | drm.driver_compute
+	if base_m1 {
+		features |= drm.driver_syncobj_timeline
+	}
+	agx_drm_driver := drm.DrmDriver{
 		name: 'asahi'
-		desc: 'Apple AGX GPU'
-		major: 1
+		desc: if base_m1 { 'Apple AGX Graphics' } else { 'Apple AGX GPU' }
+		date: if base_m1 { '0' } else { drm.default_driver_date }
+		major: if base_m1 { 0 } else { 1 }
 		minor: 0
 		patchlevel: 0
-		features: drm.driver_gem | drm.driver_render | drm.driver_compute
+		features: features
 		ioctls: agx_file.drm_ioctls()
+		ioctl_abi: agx_file.ioctl_abi_handle
 		file_close: agx_file.release_handle
-		gem_close: agx_file.close_gem_handle
+		gem_close_request: agx_file.close_gem_request
 		gem_export: agx_file.gem_export_handler
 		gem_import: agx_file.gem_import_handler
 		mmap: agx_file.mmap_handle
+		mmap_attributes: agx_file.mmap_attributes_handle
+		mmap_admit: agx_file.admit_mmap_range_handle
+		mmap_no_expand: cfg.gpu_gen == .g13
+		mmap_retain: agx_file.retain_mmap_range_handle
+		mmap_release: agx_file.release_mmap_range_handle
+		memory_stats: agx_file.memory_stats_handle
+		sysfs_parent: if base_m1 { gpu_sysfs_path(platform.asc_base) } else { '' }
 	}
 
-	agx_driver_inst.drm_dev = drm.register_driver(agx_drm_driver) or {
-		println('agx: Failed to register DRM driver')
-		return
-	}
-
-	agx_driver_inst.initialized = true
+	if !agx_driver_inst.register_gpu(mgr, agx_drm_driver) { return }
 
 	// Step 8: Log success
 	println('agx: Apple GPU driver initialized successfully')
 	C.kprintf(c'agx: DRM device registered as card%llu\n', u64(agx_driver_inst.drm_dev.dev_id))
 }
 
+fn (mut driver AgxDriver) register_gpu(mgr &gpu.GpuManager, agx_drm_driver drm.DrmDriver) bool {
+	driver.gpu = unsafe { mgr }
+	driver.drm_dev = drm.register_driver_definition(agx_drm_driver, voidptr(mgr)) or {
+		println('agx: Failed to register DRM driver')
+		driver.stop_gpu()
+		return false
+	}
+	gpu.set_global_manager(driver.gpu)
+	proc.set_gpu_accounting_available(mgr.hw_config.gpu_gen == .g13 && mgr.hw_config.base_clock_hz != 0)
+	driver.publish_sysfs(mgr)
+	driver.publish_debugfs(mgr)
+	driver.initialized = true
+	return true
+}
+
+fn (mut driver AgxDriver) stop_gpu() bool {
+	mut mgr := unsafe { driver.gpu }
+	if mgr == unsafe { nil } { return true }
+	if !mgr.shutdown() { return false }
+	gpu.set_global_manager(unsafe { nil })
+	driver.gpu = unsafe { nil }
+	return true
+}
+
 // Tear down the GPU driver and release all resources.
 pub fn shutdown() {
-	if !agx_driver_inst.initialized {
+	if !agx_driver_inst.retry_probe_cleanup() { return }
+	if !agx_driver_inst.initialized && agx_driver_inst.gpu == unsafe { nil } {
 		return
 	}
 
 	println('agx: Shutting down Apple GPU driver')
 
-	// Unregister DRM device
+	// Remove the DRM minors and debugfs entries before removing AGX's own
+	// sysfs entries.
 	if agx_driver_inst.drm_dev != unsafe { nil } {
+		proc.set_gpu_accounting_available(false)
 		drm.unregister_device(agx_driver_inst.drm_dev)
 		agx_driver_inst.drm_dev = unsafe { nil }
 	}
+	agx_driver_inst.remove_sysfs()
 
-	// Shutdown GPU manager (stops firmware, ASC)
-	if agx_driver_inst.gpu != unsafe { nil } {
-		mut g := unsafe { agx_driver_inst.gpu }
-		g.shutdown()
-		gpu.set_global_manager(unsafe { nil })
-		agx_driver_inst.gpu = unsafe { nil }
-	}
+	if !agx_driver_inst.stop_gpu() { return }
 
 	agx_driver_inst.initialized = false
 	println('agx: GPU driver shutdown complete')
+}
+
+// Keep the DRM bookkeeping alive until all old CPUs are parked. The manager
+// closes submissions under its lock and confirms that every G13 ASC stopped.
+pub fn stop_for_warmboot() bool {
+	if !agx_driver_inst.retry_probe_cleanup() { return false }
+	mut mgr := unsafe { agx_driver_inst.gpu }
+	return mgr == unsafe { nil } || (mgr.hw_config.gpu_gen == .g13 && mgr.shutdown())
 }

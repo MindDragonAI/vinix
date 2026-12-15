@@ -7,8 +7,8 @@ TEST_DIR=${VINIX_INSTALLER_TEST_DIR:-"$ROOT/build/vinix-installer-tests"}
 V=${V:-}
 . "$ROOT/build-support/find-v.sh"
 
-[ -f "$ROOT/third_party/ui2/v.mod" ] || {
-    echo "ERROR: clone ui2 into third_party/ui2 before testing the installer." >&2
+[ -f "$ROOT/third_party/ui/v.mod" ] || {
+    echo "ERROR: clone ui into third_party/ui before testing the installer." >&2
     exit 1
 }
 
@@ -20,7 +20,7 @@ export V_C_ERROR_BUG_REPORT_DISABLED=1 V_MACOS_V3_NO_FALLBACK=1
 "$V" -nocache -cc /usr/bin/clang -path "@vlib|@vmodules|$ROOT/third_party" \
     -o "$TEST_DIR/installer-test" "$SCRIPT_DIR/installer_test.v"
 "$TEST_DIR/installer-test"
-for suite in core bridge; do
+for suite in core bridge boot branding; do
     "$V" -nocache -cc /usr/bin/clang -o "$TEST_DIR/policy-$suite" \
         "$SCRIPT_DIR/asahipolicy/${suite}_test.v"
     "$TEST_DIR/policy-$suite"

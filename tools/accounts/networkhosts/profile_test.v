@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
+module networkhosts
+
+import crypto.rand
+import os
+
+const sample_hosts = '127.0.0.1 localhost\n# kept as entered\n192.0.2.1 existing.example Alias.example   # other owner\n'
+
+fn test_managed_records_preserve_other_hosts_and_sort() ! {
+	first := plan(sample_hosts, 'Z.BUSINESS.EXAMPLE', '2001:0DB8:0:0::1')!
+	assert first.host == 'z.business.example'
+	assert first.new_address == '2001:db8::1'
+	assert first.old_address == ''
+	assert first.fingerprint.len == 64
+	second := plan(first.content, 'a.business.example', '192.0.2.123')!
+	assert second.content.starts_with(sample_hosts)
+	assert second.content.contains('192.0.2.123\ta.business.example\n2001:db8::1\tz.business.example\n')
+	updated := plan(second.content, 'A.business.example', '192.0.2.124')!
+	assert updated.old_address == '192.0.2.123'
+	assert !updated.content.contains('192.0.2.123')
+	removed := plan(updated.content, 'a.business.example', '')!
+	assert removed.content == first.content
+	assert plan(removed.content, 'z.business.example', '')!.content == sample_hosts
+}
+
+fn test_json_lists_only_managed_entries_and_reviews_keep_the_existing_fingerprint() ! {
+	assert parse(sample_hosts)!.json() == '{"version":1,"entries":[]}'
+	first := plan(sample_hosts, 'Z.BUSINESS.EXAMPLE', '2001:0DB8:0:0::1')!
+	assert first.json() == '{"version":1,"host":"z.business.example","old_address":null,"new_address":"2001:db8::1","fingerprint":"${first.fingerprint}"}'
+	assert first.text().ends_with('fingerprint\t${first.fingerprint}\n')
+	second := plan(first.content, 'a.business.example', '192.0.2.123')!
+	assert parse(second.content)!.json() == '{"version":1,"entries":[{"host":"a.business.example","address":"192.0.2.123"},{"host":"z.business.example","address":"2001:db8::1"}]}'
+	updated := plan(second.content, 'A.BUSINESS.EXAMPLE', '192.0.2.124')!
+	assert updated.json() == '{"version":1,"host":"a.business.example","old_address":"192.0.2.123","new_address":"192.0.2.124","fingerprint":"${updated.fingerprint}"}'
+	removed := plan(updated.content, 'a.business.example', '')!
+	assert removed.json() == '{"version":1,"host":"a.business.example","old_address":"192.0.2.124","new_address":null,"fingerprint":"${removed.fingerprint}"}'
+	assert removed.text().ends_with('fingerprint\t${removed.fingerprint}\n')
+}
+
+fn test_summary_counts_only_verified_entries_by_family() ! {
+	empty := '{"version":1,"managed_entries":0,"ipv4_entries":0,"ipv6_entries":0}'
+	assert parse(sample_hosts)!.summary_json() == empty
+	assert parse('${sample_hosts}${begin_marker}\n${end_marker}\n::1 tail.example\n')!.summary_json() == empty
+	first := plan(sample_hosts, 'z.business.example', '2001:db8::1')!
+	second := plan(first.content, 'a.business.example', '192.0.2.123')!
+	mapped := plan(second.content, 'mapped.example', '::ffff:192.0.2.123')!
+	profile := parse(mapped.content + '2001:db8::2 external.example\n')!
+	assert profile.summary_json() == '{"version":1,"managed_entries":3,"ipv4_entries":1,"ipv6_entries":2}'
+	assert profile.json().contains('"host":"mapped.example"')
+}
+
+fn test_profile_refuses_reserved_aliases_bad_addresses_and_corrupt_blocks() ! {
+	for host in ['unknown\nservice', '..example', 'alias.EXAMPLE', 'remote.localhost', '127.0.0.8',
+		'-bad'] {
+		if _ := plan(sample_hosts, host, '192.0.2.17') {
+			assert false, host
+		}
+	}
+	for address in ['example.net', '256.1.1.1', 'eth0::2', '1.2.3.4\t', '::1\x00x'] {
+		if _ := plan(sample_hosts, 'remote.test', address) {
+			assert false, address
+		}
+	}
+	for broken in [begin_marker, end_marker, '${begin_marker}\n::1\tname\n::1\tname\n${end_marker}\n'] {
+		if _ := plan(sample_hosts + broken, 'remote.test', '::1') {
+			assert false, broken
+		}
+	}
+}
+
+fn accepted(store Store, fingerprint string, host string, address string) bool {
+	store.apply(fingerprint, host, address) or { return false }
+	return true
+}
+
+fn test_apply_rejects_stale_or_substituted_review_and_publishes_whole_file() ! {
+	directory := os.join_path(os.temp_dir(), 'vinix-managed-hosts-test-' + rand.bytes(16)!.hex())
+	os.mkdir(directory, mode: 0o700)!
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'hosts')
+	os.write_file(path, sample_hosts)!
+	os.chmod(path, 0o644)!
+	store := Store{ directory: directory, owner: u32(os.geteuid()) }
+	change := plan(store.inspect()!, 'build.example', '192.0.2.9')!
+	assert !accepted(store, change.fingerprint, 'build.example', '192.0.2.19')
+	os.write_file(path, sample_hosts + '# written after review\n')!
+	assert !accepted(store, change.fingerprint, 'build.example', '192.0.2.9')
+	assert os.read_file(path)! == sample_hosts + '# written after review\n'
+	os.write_file(path, sample_hosts)!
+	store.apply(change.fingerprint, 'build.example', '192.0.2.9')!
+	assert os.read_file(path)! == change.content
+	assert os.lstat(path)!.mode & 0o777 == 0o644
+	remove := plan(store.inspect()!, 'build.example', '')!
+	store.apply(remove.fingerprint, 'build.example', '')!
+	assert os.read_file(path)! == sample_hosts
+	assert os.ls(directory)!.sorted() == ['.vinix-managed-hosts.lock', 'hosts']
+	os.chmod(path, 0o600)!
+	assert !accepted(store, change.fingerprint, 'build.example', '192.0.2.9')
+	assert os.lstat(path)!.mode & 0o777 == 0o600
+	if _ := store.inspect() { assert false, 'inspection accepted a private hosts file' }
+
+	outside := os.join_path(directory, 'outside')
+	os.write_file(outside, sample_hosts)!
+	os.rm(path)!
+	os.symlink(outside, path)!
+	assert !accepted(store, change.fingerprint, 'build.example', '192.0.2.9')
+	if _ := store.inspect() { assert false, 'inspection followed a hosts symlink' }
+	assert os.read_file(outside)! == sample_hosts
+	assert os.is_link(path)
+}

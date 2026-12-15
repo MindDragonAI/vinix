@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import time
-import ui2
+import ui
 import tools.packages.pkgprotocol
 
 enum SoftwareRepositoryWorker {
@@ -12,6 +13,9 @@ enum SoftwareRepositoryWorker {
 	enroll
 	revoke
 	refresh
+	targeted_refresh
+	media_import
+	media_catalog
 }
 
 fn software_repository_text(mut buffer []u8, text string) {
@@ -130,6 +134,26 @@ fn (mut a SoftwareApp) begin_repository_review(operation string) {
 	}
 }
 
+fn (a &SoftwareApp) selected_repository_refresh_id() string {
+	index := a.repository_selected
+	if index < 0 || index >= a.repository_status.repositories.len { return '' }
+	repository := a.repository_status.repositories[index]
+	if repository.id != editor_bytes_text(a.repository_id)
+		|| repository.url != editor_bytes_text(a.repository_url)
+		|| repository.public_key != editor_bytes_text(a.repository_key) { return '' }
+	return repository.id
+}
+
+fn (mut a SoftwareApp) start_repository_refresh(index int) {
+	repository := a.repository_status.repositories[index]
+	fingerprint := pkgprotocol.repository_refresh_fingerprint(repository)
+	defer { unsafe { fingerprint.free() } }
+	a.repository_focus = 0
+	a.select_all = false
+	a.start(['update', repository.id, fingerprint], false)
+	if a.worker != unsafe { nil } { a.repository_worker = .targeted_refresh }
+}
+
 fn (mut a SoftwareApp) repository_url_parts(url string, label string) {
 	mut start := 0
 	mut part := 1
@@ -171,7 +195,7 @@ fn (mut a SoftwareApp) prepare_repository_details() {
 		if review.previous_public_key != '' && review.previous_public_key != review.public_key {
 			values << 'This replaces the publisher key. Old-key applications lose launch and rollback trust.'.clone()
 		}
-		values << 'Confirming enables trust and refreshes authenticated catalogs. It does not install applications.'.clone()
+		values << 'Confirming enables trust. Refreshing this repository requires separate approval.'.clone()
 	} else {
 		values << 'Revocation disables acquisition, launch and rollback for this exact repository configuration.'.clone()
 		values << 'Installed payloads, personal data and sequence history remain. Uninstall stays available.'.clone()
@@ -237,13 +261,37 @@ fn (mut a SoftwareApp) load_repository_review() {
 		a.set_status(if review.previous_public_key != '' && review.previous_public_key != review.public_key {
 			'Confirming replaces this publisher key. Old-key apps lose launch and rollback trust. Compare the new key through your trusted channel before confirming.'
 		} else {
-			'Compare the exact publisher key through your trusted channel. Confirming enables trust and refreshes signed catalogs; it does not install applications.'
+			'Compare the exact publisher key through your trusted channel. Confirming enables trust, then asks for approval to refresh this repository.'
 		})
 	} else {
 		a.repository_summary = 'Revocation disables acquisition, launch and rollback.'.clone()
 		a.set_status('Confirming revokes this exact repository configuration. Installed payloads, personal data and sequence history remain; uninstall stays available.')
 	}
 	a.prepare_repository_details()
+}
+
+fn (mut a SoftwareApp) refresh_after_enrollment() {
+	// The accepted enrollment command ends in ID, URL and key. Bind the
+	// follow-up to these exact arguments before retiring the worker.
+	offset := a.worker.args.len - 3
+	id := a.worker.args[offset].clone()
+	fingerprint := pkgprotocol.repository_refresh_fingerprint(pkgprotocol.Repository{
+		id: id, url: a.worker.args[offset + 1], public_key: a.worker.args[offset + 2]
+	})
+	defer { unsafe { id.free(); fingerprint.free() } }
+	a.retire_worker()
+	a.clear_admin_prompt()
+	a.start(['update', id, fingerprint], false)
+	if a.worker == unsafe { nil } {
+		message := 'Repository trust was saved, but its catalog refresh could not start. ' + a.status
+		a.set_status(message)
+		unsafe { message.free() }
+		return
+	}
+	a.repository_worker = .refresh
+	a.set_status(if a.admin_prompt {
+		'Repository trust was saved. Enter your administrator password to refresh this repository.'
+	} else { 'Repository trust was saved. Refreshing this repository…' })
 }
 
 fn (mut a SoftwareApp) handle_repositories(event_id string) {
@@ -296,6 +344,7 @@ fn (mut a SoftwareApp) handle_repositories(event_id string) {
 			software_repository_text(mut a.repository_url, repository.url)
 			software_repository_text(mut a.repository_key, repository.public_key)
 			a.repository_focus = 0
+			a.select_all = false
 			return
 		}
 	}
@@ -305,6 +354,17 @@ fn (mut a SoftwareApp) handle_repositories(event_id string) {
 			a.start(['view'], true)
 		}
 		'software.repository.reload' { a.read_repositories() }
+		'software.repository.browse' {
+			a.browse_repository(if a.repository_selected >= 0 { a.repository_selected } else { 0 })
+		}
+		'software.repository.refresh' {
+			if a.selected_repository_refresh_id() == '' { return }
+			a.start_repository_refresh(a.repository_selected)
+		}
+		'software.offline' {
+			a.repository_focus = 0
+			a.toggle_offline()
+		}
 		'software.repository.new' {
 			a.repository_id.clear()
 			a.repository_url.clear()
@@ -415,7 +475,7 @@ fn (mut a SoftwareApp) repository_paste_input(input string) {
 	a.select_all = false
 }
 
-fn (mut a SoftwareApp) build_repositories(width int, height int) ui2.Element {
+fn (mut a SoftwareApp) build_repositories(width int, height int) ui.Element {
 	a.initialize_repository_fields()
 	mut children := frame_elements(64)
 	children << software_label('Software', 14, 8, 150, 28, false)
@@ -425,6 +485,10 @@ fn (mut a SoftwareApp) build_repositories(width int, height int) ui2.Element {
 		children << software_button('software.repository.back', 'Back to Software', width - 188, 8, 174)
 		children << software_button('software.repository.reload', 'Reload list', 14, 46, 150)
 		children << software_button('software.repository.new', 'New repository', 176, 46, 150)
+		if a.selected_repository_refresh_id() != '' {
+			children << software_button('software.repository.refresh', 'Refresh selected', 338, 46, 174)
+		}
+		children << a.offline_button(524, 46, 102)
 	}
 	for slot in 0 .. a.page_rows {
 		index := a.repository_scroll + slot
@@ -432,6 +496,9 @@ fn (mut a SoftwareApp) build_repositories(width int, height int) ui2.Element {
 		children << software_button(software_row_actions[slot], a.repository_status.repositories[index].id, 14, 90 + slot * 30, 236)
 	}
 	if !reviewing {
+		if a.repository_browsable() {
+			children << software_button('software.repository.browse', 'Browse repositories', 14, height - 176, 236)
+		}
 		children << software_button('software.up', 'Previous', 14, height - 138, 110)
 		children << software_button('software.down', 'Next', 136, height - 138, 110)
 		children << software_label('Repository ID', 274, 90, width - 288, 22, false)
@@ -479,5 +546,5 @@ fn (mut a SoftwareApp) build_repositories(width int, height int) ui2.Element {
 	}
 	if a.progress_seen { children << a.progress_bar(width, height) }
 	a.add_status_footer(mut children, width, height, a.progress_seen)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }

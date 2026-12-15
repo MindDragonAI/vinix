@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Emit a freestanding V module's C build artifact without the V runtime.
 module main
 
@@ -50,11 +51,11 @@ fn main() {
 		transformed << argument
 	}
 	args := hosttest.parse_arguments(transformed, [
-		hosttest.Option{'--arch', true, ['amd64', 'arm64', 'i386']},
+		hosttest.Option{'--arch', true, ['amd64', 'arm64', 'i386', 'ppc']},
 		hosttest.Option{'--define', true, []string{}},
 		hosttest.Option{'--header', true, []string{}},
 	], 2,
-		'Usage: generate_module.v SOURCE OUTPUT [--arch amd64|arm64|i386] [-d DEFINE] [--header HEADER]',
+		'Usage: generate_module.v SOURCE OUTPUT [--arch amd64|arm64|i386|ppc] [-d DEFINE] [--header HEADER]',
 		"Emit a freestanding V module's C build artifact without the V runtime.") or {
 		eprintln(err.msg())
 		exit(2)

@@ -1,3 +1,4 @@
+@[has_globals]
 module fs
 
 import proc
@@ -7,11 +8,13 @@ import errno
 import klock
 import memory
 import memory.mmap
+import numa
 import resource
 import lib
 import event.eventstruct
 import katomic
 import file
+import sched
 
 @[heap]
 struct TmpFSResource {
@@ -23,8 +26,10 @@ pub mut:
 	event    eventstruct.Event
 	status   int
 	can_mmap bool
+	mapping_id u64
 
 	storage  &u8
+	// In paged mode, the length of the remaining immutable archive prefix.
 	capacity u64
 	// The interface box every node and descriptor of it holds, made once and
 	// freed with it. Converting `this` at each use made a 384-byte box, as
@@ -32,30 +37,44 @@ pub mut:
 	box &resource.Resource = unsafe { nil }
 	// Initramfs files initially point straight into the Limine module.  The
 	// module remains reserved for the life of the kernel, so keeping that
-	// pointer avoids allocating and copying the whole root filesystem during
-	// boot.  The first operation which can modify the backing store turns it
-	// into an ordinary tmpfs allocation.
+	// pointer avoids duplicating the root filesystem at boot. In paged mode
+	// each materialized page replaces the corresponding part of that prefix.
 	storage_owned bool
+	// Set while unpacking the initramfs, before any mapping can exist.
+	archive_backed bool
 	// memfd_create(2) files take seals; nothing else does.
 	memfd bool
 	// Made by create_anonymous(), with no place in any directory: a memfd,
 	// a System V shared memory segment. Its link count says 1 all the same.
 	nameless bool
 	seals u32
-	// A file that is mapped MAP_SHARED can no longer live in one movable
-	// buffer: growing it would relocate the pages a mapping already points at.
-	// It switches to a sparse list of physical pages, which stay put once
-	// allocated. ftruncate and mmap reserve slots without backing untouched
-	// pages; Chromium creates many large shared-memory files this way.
+	// A file with mapped cache pages can no longer live in one movable
+	// buffer: growing it would relocate pages a mapping already points at.
+	// It switches to a sparse list of physical pages, which stay put until
+	// truncate revokes their mappings. Reservations need no frames for
+	// untouched pages.
 	paged bool
+	// The low bit marks a cache page that can be recreated from the archive.
 	pages []u64
-	allocated_pages u64
+	pages_after_backing u64
 	// Extended attributes, nil until one is set; see xattr.v.
 	xattrs &XAttrSet = unsafe { nil }
 	// chattr's immutable and append-only bits; see fs/attributes.v.
 	attr_bits u32
 	shared_mapping_ranges u64
+	writable_mapping_ranges u64
+	// Pagemap callers can query or edit policies without taking the data lock.
+	policy_lock klock.Lock
+	shared_policies numa.SharedPolicies
 }
+
+// Cover the resource and its interface box with room for slab rounding.
+// VFS nodes and names, sparse page metadata and file contents are charged separately.
+const tmpfs_resource_charge = u64(2) * (u64(sizeof(TmpFSResource)) + u64(sizeof(resource.Resource)))
+
+const tmpfs_archive_clean = u64(1)
+
+__global tmpfs_mapping_sequence u64
 
 fn (mut this TmpFSResource) attribute_bits() u32 {
 	return katomic.load(&this.attr_bits)
@@ -71,18 +90,50 @@ fn (mut this TmpFSResource) set_attribute_bits(bits u32) ? {
 	katomic.store(mut &this.attr_bits, bits & resource.attributes_kept)
 }
 
-// Admission counts entire shared ranges, including pages not yet faulted.
-// Conservatively exclude read-only shared aliases as well: they can otherwise
-// gain write permission later. Private ELF/COW mappings do not change the file.
+fn (mut this TmpFSResource) admit_mapping_range(_handle voidptr, _offset u64, _length u64,
+	mut request resource.MappingAdmission) bool {
+	if request.flags & mmap.map_shared == 0 { return true }
+	this.l.acquire()
+	defer { this.l.release() }
+	if this.seals & (f_seal_write | f_seal_future_write) != 0 {
+		if request.writable {
+			errno.set(errno.eperm)
+			return false
+		}
+		request.flags |= mmap.map_no_write
+	}
+	return this.retain_shared_range_locked(request.flags)
+}
+
+fn (mut this TmpFSResource) mapping_can_grow() bool {
+	return true
+}
+
+// Each global range, and any in-flight fault using it, retains the original
+// permissions. The count includes writable-capable ranges without faulted pages.
 fn (mut this TmpFSResource) retain_mapping_range(_handle voidptr, _offset u64, _length u64, flags int) bool {
 	if flags & mmap.map_shared == 0 { return true }
 	this.l.acquire()
 	defer { this.l.release() }
+	// A fault or remap can retain a previously sampled range after its last
+	// writable reference closed. A write seal prevents reviving that range.
+	if flags & mmap.map_no_write == 0 && this.seals & f_seal_write != 0
+		&& this.writable_mapping_ranges == 0 {
+		errno.set(errno.eperm)
+		return false
+	}
+	return this.retain_shared_range_locked(flags)
+}
+
+fn (mut this TmpFSResource) retain_shared_range_locked(flags int) bool {
 	if this.attr_bits & resource.attributes_kept != 0 {
 		errno.set(errno.eperm)
 		return false
 	}
 	this.shared_mapping_ranges++
+	if flags & mmap.map_no_write == 0 {
+		this.writable_mapping_ranges++
+	}
 	return true
 }
 
@@ -95,6 +146,13 @@ fn (mut this TmpFSResource) release_mapping_range(_handle voidptr, _offset u64, 
 		return
 	}
 	this.shared_mapping_ranges--
+	if flags & mmap.map_no_write == 0 {
+		if this.writable_mapping_ranges == 0 {
+			lib.kpanic(unsafe { nil }, c'tmpfs: writable mapping reference underflow')
+			return
+		}
+		this.writable_mapping_ranges--
+	}
 }
 
 // A file larger than this lives in individual pages rather than in one buffer.
@@ -123,11 +181,32 @@ const f_seal_write = u32(0x8)
 const f_seal_future_write = u32(0x10)
 const f_seal_exec = u32(0x20)
 
+fn (mut this TmpFSResource) text_access_sealed_image() bool {
+	if !this.memfd { return false }
+	this.l.acquire()
+	defer { this.l.release() }
+	// F_SEAL_EXEC can imply F_SEAL_WRITE while writable mappings survive.
+	// Once the final such reference is gone, neither admission nor retention
+	// can create another. Seals can only be added, so this result stays true.
+	image_seals := f_seal_shrink | f_seal_grow | f_seal_write
+	return this.seals & image_seals == image_seals && this.writable_mapping_ranges == 0
+}
+
+// The caller holds l so execute-bit changes and seals serialize together.
+fn (this &TmpFSResource) check_exec_seal_locked(mode u32) ? {
+	if this.seals & f_seal_exec != 0 && (this.stat.mode ^ mode) & 0o111 != 0 {
+		errno.set(errno.eperm)
+		return none
+	}
+}
+
 fn (mut this TmpFSResource) get_seals() ?u32 {
 	if !this.memfd {
 		errno.set(errno.einval)
 		return none
 	}
+	this.l.acquire()
+	defer { this.l.release() }
 	return this.seals
 }
 
@@ -144,7 +223,16 @@ fn (mut this TmpFSResource) add_seals(seals u32) ? {
 		errno.set(errno.eperm)
 		return none
 	}
+	if seals & f_seal_write != 0 && this.seals & f_seal_write == 0 && this.writable_mapping_ranges != 0 {
+		errno.set(errno.ebusy)
+		return none
+	}
 	this.seals |= seals
+	// Linux checks for busy mappings only for an explicitly requested write
+	// seal. An execute seal on an executable inode then implies four seals.
+	if seals & f_seal_exec != 0 && this.stat.mode & 0o111 != 0 {
+		this.seals |= f_seal_shrink | f_seal_grow | f_seal_write | f_seal_future_write
+	}
 }
 
 // Tmpfs metadata and file contents already live in the resource's in-memory
@@ -210,8 +298,8 @@ fn (mut this TmpFSResource) materialize_locked(min_capacity u64) bool {
 
 // tmpfs_borrow_storage installs immutable backing supplied by an initramfs
 // module.  Limine keeps executable-and-module memory reserved, and Vinix maps
-// it in the HHDM, so the bytes remain valid after boot.  Writes, truncation and
-// shared mappings transparently copy the file into owned tmpfs memory.
+// it in the HHDM, so the bytes remain valid after boot. Faults and writes can
+// materialize individual pages in owned tmpfs memory.
 pub fn tmpfs_borrow_storage(mut res resource.Resource, storage voidptr, size u64) bool {
 	if mut res is TmpFSResource {
 		res.l.acquire()
@@ -224,6 +312,7 @@ pub fn tmpfs_borrow_storage(mut res resource.Resource, storage voidptr, size u64
 		res.storage = unsafe { &u8(storage) }
 		res.capacity = size
 		res.storage_owned = false
+		res.archive_backed = size != 0
 		res.stat.size = size
 		res.stat.blocks = lib.div_roundup(size, u64(res.stat.blksize))
 		return true
@@ -255,16 +344,50 @@ fn (mut this TmpFSResource) lazy_shared_mapping() bool {
 	return true
 }
 
+fn (mut this TmpFSResource) private_mapping_cow() bool {
+	return true
+}
+
+fn (this &TmpFSResource) mapping_truncate_id() u64 {
+	return this.mapping_id
+}
+
+fn (mut this TmpFSResource) numa_policy_at(offset u64) proc.NumaPolicy {
+	this.policy_lock.acquire()
+	defer { this.policy_lock.release() }
+	return this.shared_policies.lookup(offset)
+}
+
+fn (mut this TmpFSResource) shared_policy_at(offset u64) (i32, u64) {
+	policy := this.numa_policy_at(offset)
+	return policy.mode, policy.mask
+}
+
+fn (mut this TmpFSResource) replace_shared_policy(begin u64, end u64, mode i32, mask u64) ? {
+	this.policy_lock.acquire()
+	defer { this.policy_lock.release() }
+	this.shared_policies.replace(proc.kernel_owner(), begin, end, proc.NumaPolicy{mode: mode, mask: mask})?
+}
+
 // A page of the file's. One taken for a write is file data, which leaves
 // programs their memory: the write fails with ENOSPC before it takes that.
 // One taken for a shared mapping of a file nothing names is the mapping
 // process' own memory, as an anonymous page would be, and running out is
 // that process' to answer for.
-fn tmpfs_page(file_data bool) voidptr {
-	if file_data {
-		return memory.pmm_alloc_file(1)
+fn tmpfs_page(file_data bool, preferred_node int) voidptr {
+	if preferred_node < 0 {
+		return if file_data { memory.pmm_alloc_file(1) } else { memory.pmm_alloc_user(1) }
 	}
-	return memory.pmm_alloc_user(1)
+	if file_data {
+		if !memory.file_room(1) { return unsafe { nil } }
+	} else if !memory.user_room(1) {
+		return unsafe { nil }
+	}
+	page := memory.pmm_alloc_on_node(1, preferred_node, false)
+	if !file_data && page == unsafe { nil } {
+		memory.note_exhaustion()
+	}
+	return page
 }
 
 // Whether a page a shared mapping takes is file data all the same: the file
@@ -278,11 +401,23 @@ fn (this &TmpFSResource) outlives_mappers() bool {
 	return !this.nameless && this.stat.nlink > 0
 }
 
-// Give the file discrete, immovable physical pages. Called before it is first
-// shared-mapped. The contiguous buffer, borrowed or owned, is copied across
-// page by page and then let go. `file_data` is for tmpfs_page().
+fn (mut this TmpFSResource) update_paged_blocks_locked() {
+	pages := lib.div_roundup(this.capacity, page_size) + this.pages_after_backing
+	this.stat.blocks = pages * page_size / u64(this.stat.blksize)
+}
+
+// Give the file discrete, immovable cache pages. Owned buffers are small
+// and can be copied immediately. Keep the immutable archive bytes available
+// for reads and populate only the pages accessed by faults or writes.
+// `file_data` is for tmpfs_page().
 fn (mut this TmpFSResource) ensure_paged_locked(file_data bool) bool {
 	if this.paged {
+		return true
+	}
+	if !this.storage_owned {
+		this.capacity = u64(this.stat.size)
+		this.paged = true
+		this.update_paged_blocks_locked()
 		return true
 	}
 	page_count := lib.div_roundup(u64(this.stat.size), page_size)
@@ -291,7 +426,7 @@ fn (mut this TmpFSResource) ensure_paged_locked(file_data bool) bool {
 	mut pages := []u64{cap: int(page_count)} @[freed]
 	size := u64(this.stat.size)
 	for i := u64(0); i < page_count; i++ {
-		phys := tmpfs_page(file_data)
+		phys := tmpfs_page(file_data, -1)
 		if phys == unsafe { nil } {
 			for allocated in pages {
 				memory.pmm_free(voidptr(allocated), 1)
@@ -315,8 +450,8 @@ fn (mut this TmpFSResource) ensure_paged_locked(file_data bool) bool {
 	this.storage_owned = false
 	this.pages = pages
 	this.paged = true
-	this.allocated_pages = page_count
-	this.stat.blocks = page_count * page_size / u64(this.stat.blksize)
+	this.pages_after_backing = page_count
+	this.update_paged_blocks_locked()
 	return true
 }
 
@@ -349,19 +484,54 @@ fn (mut this TmpFSResource) materialize_page_locked(index int, file_data bool) b
 	if this.pages[index] != 0 {
 		return true
 	}
-	phys := tmpfs_page(file_data)
+	offset := u64(index) * page_size
+	policy := this.numa_policy_at(offset)
+	policy_index := this.stat.ino + u64(index)
+	phys := if policy.mode == numa.mpol_default {
+		tmpfs_page(file_data, numa.weighted_task_node(policy_index))
+	} else {
+		numa.alloc_shared_policy_page(policy, policy_index, file_data)
+	}
 	if phys == unsafe { nil } {
 		return false
 	}
-	this.pages[index] = u64(phys)
-	this.allocated_pages++
-	this.stat.blocks = this.allocated_pages * page_size / u64(this.stat.blksize)
+	mut slot := u64(phys)
+	if offset < this.capacity {
+		this.copy_borrowed_locked(voidptr(u64(phys) + higher_half), offset, page_size)
+		slot |= tmpfs_archive_clean
+	} else {
+		this.pages_after_backing++
+		this.update_paged_blocks_locked()
+	}
+	this.pages[index] = slot
 	return true
 }
 
-// A truncated file keeps its pages, and they still hold what was there. Zero
-// [from, to) in whichever of them exist, so that growing the file again, by
-// ftruncate or by writing past its end, reads back zeros.
+// Read an unmaterialized span. Bytes beyond the preserved prefix are holes.
+fn (this &TmpFSResource) copy_borrowed_locked(destination voidptr, offset u64, count u64) {
+	mut copied := u64(0)
+	if offset < this.capacity {
+		available := this.capacity - offset
+		copied = if count < available { count } else { available }
+		unsafe { C.memcpy(destination, &this.storage[offset], copied) }
+	}
+	if copied < count {
+		unsafe { C.memset(voidptr(u64(destination) + copied), 0, count - copied) }
+	}
+}
+
+fn (mut this TmpFSResource) release_clean_archive_page_locked(index int) {
+	slot := this.pages[index]
+	if slot & tmpfs_archive_clean == 0 { return }
+	physical := voidptr(slot & ~tmpfs_archive_clean)
+	if memory.pmm_refcount(physical) == 1 {
+		this.pages[index] = 0
+		memory.pmm_free(physical, 1)
+	}
+}
+
+// Zero [from, to) in the pages that exist. The retained partial page can
+// contain bytes beyond EOF, including writes through a shared view.
 fn (mut this TmpFSResource) zero_pages_locked(from u64, to u64) {
 	limit := u64(this.pages.len) * page_size
 	end := if to < limit { to } else { limit }
@@ -372,7 +542,7 @@ fn (mut this TmpFSResource) zero_pages_locked(from u64, to u64) {
 		if chunk > end - at {
 			chunk = end - at
 		}
-		phys := this.pages[int(at / page_size)]
+		phys := this.pages[int(at / page_size)] & ~tmpfs_archive_clean
 		if phys != 0 {
 			unsafe { C.memset(voidptr(phys + higher_half + in_page), 0, chunk) }
 		}
@@ -389,56 +559,42 @@ fn (mut this TmpFSResource) mmap(_handle voidptr, page u64, flags int) voidptr {
 		return unsafe { nil }
 	}
 	offset := page * page_size
+	file_size := u64(this.stat.size)
+	if offset >= file_size { return resource.mapping_eof }
+	is_shared := flags & mmap.map_shared != 0
 
-	if flags & mmap.map_shared != 0 {
-		// Only pages that lie within the file are backed. A shared mapping may
-		// extend past the end -- callers routinely map a rounded-up region --
-		// and a page past the file must fault (SIGBUS) rather than make the
-		// file grow to cover it.
-		if offset >= u64(this.stat.size) {
-			return unsafe { nil }
-		}
-		file_data := this.outlives_mappers()
-		if !this.ensure_paged_locked(file_data) {
-			return unsafe { nil }
-		}
-		if !this.grow_pages_locked(page + 1)
-			|| !this.materialize_page_locked(int(page), file_data) {
-			return unsafe { nil }
-		}
-		return voidptr(this.pages[int(page)])
-	}
-
-	// The process' own copy. With none to be had the fault fails, and a
-	// process is killed for the memory: this used to stop the kernel.
-	copy_page := memory.pmm_alloc_user(1)
-	if copy_page == unsafe { nil } {
+	file_data := this.outlives_mappers()
+	if !this.ensure_paged_locked(file_data) || !this.grow_pages_locked(page + 1)
+		|| !this.materialize_page_locked(int(page), file_data) {
 		return unsafe { nil }
 	}
-	file_size := u64(this.stat.size)
-	if offset < file_size {
-		copy_size := if page_size < file_size - offset { page_size } else { file_size - offset }
-		if this.paged {
-			if page < u64(this.pages.len) && this.pages[int(page)] != 0 {
-				unsafe {
-					C.memcpy(voidptr(u64(copy_page) + higher_half),
-						voidptr(this.pages[int(page)] + higher_half), copy_size)
-				}
-			}
-		} else if this.storage != unsafe { nil } {
-			unsafe {
-				C.memcpy(voidptr(u64(copy_page) + higher_half), &this.storage[offset], copy_size)
-			}
-		}
+	index := int(page)
+	physical := voidptr(this.pages[index] & ~tmpfs_archive_clean)
+	// The inode owns the cache page. Each private shadow has a separate
+	// PMM reference, which makes the existing COW path copy on write.
+	if is_shared {
+		// An installed shared mapping can become writable without a fault.
+		this.pages[index] &= ~tmpfs_archive_clean
+	} else if !memory.pmm_retain(physical, 1) {
+		return unsafe { nil }
 	}
-
-	return copy_page
+	return physical
 }
 
-fn (mut this TmpFSResource) release_mapping(_handle voidptr, _page u64,
+fn (mut this TmpFSResource) release_mapping(_handle voidptr, page u64,
 	physical voidptr, flags int) {
-	if flags & mmap.map_shared == 0 {
+	if flags & mmap.map_shared != 0 { return }
+	if !this.archive_backed {
 		memory.pmm_free(physical, 1)
+		return
+	}
+	this.l.acquire()
+	defer { this.l.release() }
+	memory.pmm_free(physical, 1)
+	// Only the inode still holds this reproducible cache page. A shared
+	// mapping or descriptor write clears the tag before exposing changes.
+	if page < u64(this.pages.len) && this.pages[int(page)] == (u64(physical) | tmpfs_archive_clean) {
+		this.release_clean_archive_page_locked(int(page))
 	}
 }
 
@@ -476,15 +632,16 @@ fn (mut this TmpFSResource) paged_copy(buf voidptr, loc u64, count u64, to_file 
 			chunk = count - done
 		}
 		if index < this.pages.len && this.pages[index] != 0 {
-			page_addr := this.pages[index] + higher_half + in_page
+			page_addr := (this.pages[index] & ~tmpfs_archive_clean) + higher_half + in_page
 			src_or_dst := u64(buf) + done
 			if to_file {
+				this.pages[index] &= ~tmpfs_archive_clean
 				unsafe { C.memcpy(voidptr(page_addr), voidptr(src_or_dst), chunk) }
 			} else {
 				unsafe { C.memcpy(voidptr(src_or_dst), voidptr(page_addr), chunk) }
 			}
 		} else if !to_file {
-			unsafe { C.memset(voidptr(u64(buf) + done), 0, chunk) }
+			this.copy_borrowed_locked(voidptr(u64(buf) + done), absolute, chunk)
 		}
 		done += chunk
 	}
@@ -510,6 +667,14 @@ fn (mut this TmpFSResource) append_data(handle voidptr, buf voidptr, count u64, 
 	return written
 }
 
+fn (mut this TmpFSResource) clear_write_setid_locked() {
+	mode := mode_after_write(this.stat.mode, this.stat.gid)
+	if mode != this.stat.mode {
+		this.stat.mode = mode
+		this.stat.ctim = realtime_clock
+	}
+}
+
 // Caller holds the resource lock through policy checks and data publication.
 fn (mut this TmpFSResource) write_locked(_handle voidptr, buf voidptr, loc u64, count u64) ?i64 {
 	append := _handle != unsafe { nil }
@@ -533,17 +698,16 @@ fn (mut this TmpFSResource) write_locked(_handle voidptr, buf voidptr, loc u64, 
 		errno.set(errno.eperm)
 		return none
 	}
-	// By what the file holds as well as by where the write ends: a small write
-	// into a large file borrowed from the image copies it into pages too.
+	// Select page storage by the existing size and by where the write ends.
 	if !this.paged && (write_end > tmpfs_contiguous_limit
 		|| u64(this.stat.size) > tmpfs_contiguous_limit) && !this.ensure_paged_locked(true) {
 		errno.set(errno.enospc)
 		return none
 	}
+	this.clear_write_setid_locked()
 	if this.paged {
 		// A hole from a seek past EOF reads back as zero: freshly allocated
-		// pages already are, and pages kept from before a truncation are
-		// cleared.
+		// pages already are, and any existing tail bytes are cleared.
 		if write_at > u64(this.stat.size) {
 			this.zero_pages_locked(u64(this.stat.size), write_at)
 		}
@@ -551,8 +715,12 @@ fn (mut this TmpFSResource) write_locked(_handle voidptr, buf voidptr, loc u64, 
 			errno.set(errno.enospc)
 			return none
 		}
-		for index := int(write_at / page_size); index <= int((write_end - 1) / page_size); index++ {
+		first := int(write_at / page_size)
+		for index := first; index <= int((write_end - 1) / page_size); index++ {
 			if !this.materialize_page_locked(index, true) {
+				if this.archive_backed {
+					for prepared in first .. index { this.release_clean_archive_page_locked(prepared) }
+				}
 				errno.set(errno.enospc)
 				return none
 			}
@@ -614,7 +782,7 @@ fn (mut this TmpFSResource) unref(_handle voidptr) ? {
 	if this.paged {
 		for phys in this.pages {
 			if phys != 0 {
-				memory.pmm_free(voidptr(phys), 1)
+				memory.pmm_free(voidptr(phys & ~tmpfs_archive_clean), 1)
 			}
 		}
 		unsafe { this.pages.free() }
@@ -622,6 +790,7 @@ fn (mut this TmpFSResource) unref(_handle voidptr) ? {
 		memory.free(this.storage)
 	}
 	free_xattrs(this.xattrs)
+	this.shared_policies.release()
 	kbudget.release(this.kernel_charge)
 
 	unsafe {
@@ -646,27 +815,55 @@ fn (mut this TmpFSResource) unlink(_handle voidptr) ? {
 	katomic.dec(mut &this.stat.nlink)
 }
 
-fn (mut this TmpFSResource) grow(_handle voidptr, new_size u64) ? {
-	this.l.acquire()
-	defer {
+// Returns with the data lock held. If a mapper was busy, let it finish and
+// recheck size, seals and attributes before trying the untouched shrink again.
+fn (mut this TmpFSResource) lock_resize(new_size u64) ?u64 {
+	cutoff := lib.align_up(new_size, page_size)
+	for {
+		this.l.acquire()
+		old_size := u64(this.stat.size)
+		if this.attr_bits & resource.attributes_kept != 0
+			|| (new_size < old_size && this.seals & f_seal_shrink != 0)
+			|| (new_size > old_size && this.seals & f_seal_grow != 0) {
+			this.l.release()
+			errno.set(errno.eperm)
+			return none
+		}
+		if new_size >= old_size || cutoff >= old_size
+			|| mmap.try_truncate_file_mappings(voidptr(this.box), cutoff) {
+			return old_size
+		}
+		can_yield := this.l.ints
 		this.l.release()
+		if can_yield { sched.yield(true) }
 	}
-	if this.attr_bits & resource.attributes_kept != 0 {
-		errno.set(errno.eperm)
-		return none
-	}
+	return none
+}
 
-	old_size := u64(this.stat.size)
-	if (new_size < old_size && this.seals & f_seal_shrink != 0)
-		|| (new_size > old_size && this.seals & f_seal_grow != 0) {
-		errno.set(errno.eperm)
-		return none
+fn (mut this TmpFSResource) shrink_pages_locked(new_size u64) {
+	cutoff := lib.align_up(new_size, page_size)
+	this.zero_pages_locked(new_size, cutoff)
+	first := cutoff / page_size
+	backing_pages := lib.div_roundup(this.capacity, page_size)
+	if first < u64(this.pages.len) {
+		for i in int(first) .. this.pages.len {
+			physical := this.pages[i]
+			if physical == 0 { continue }
+			memory.pmm_free(voidptr(physical & ~tmpfs_archive_clean), 1)
+			if u64(i) >= backing_pages { this.pages_after_backing-- }
+		}
+		this.pages.trim(int(first))
 	}
+	if new_size < this.capacity { this.capacity = new_size }
+	this.update_paged_blocks_locked()
+}
+
+fn (mut this TmpFSResource) grow(_handle voidptr, new_size u64) ? {
+	old_size := this.lock_resize(new_size)?
+	defer { this.l.release() }
 	if new_size <= old_size {
-		// A shared-mapped file keeps its pages when truncated: another mapping
-		// may still reach them, and a regrow must show the same page, not a
-		// fresh one. An ordinary file's borrowed storage can stay borrowed and
-		// re-materialise its still-visible prefix on the next grow.
+		if this.paged && new_size < old_size { this.shrink_pages_locked(new_size) }
+		this.clear_write_setid_locked()
 		this.stat.size = new_size
 		if !this.paged {
 			this.stat.blocks = lib.div_roundup(new_size, u64(this.stat.blksize))
@@ -679,7 +876,7 @@ fn (mut this TmpFSResource) grow(_handle voidptr, new_size u64) ? {
 		return none
 	}
 	if this.paged {
-		// Pages kept past the old end still hold stale bytes; new ones are zero.
+		// Shared writes after EOF may have touched the old partial page.
 		this.zero_pages_locked(old_size, new_size)
 		if !this.grow_pages_locked(lib.div_roundup(new_size, page_size)) {
 			return none
@@ -697,18 +894,45 @@ fn (mut this TmpFSResource) grow(_handle voidptr, new_size u64) ? {
 		}
 	}
 
+	this.clear_write_setid_locked()
 	this.stat.size = new_size
 	if !this.paged {
 		this.stat.blocks = lib.div_roundup(new_size, u64(this.stat.blksize))
 	}
 }
 
+struct TmpFSMountOptions {
+	recorded bool
+	mode u32
+	uid u32
+	gid u32
+}
+
 struct TmpFS {
 pub mut:
 	dev_id        u64
 	inode_counter u64
+	// Set at creation. An inherited or bound host tmpfs keeps its original owner.
+	user_namespace u64
+	// The root's initial configuration, independent of chmod and chown.
+	mount_options TmpFSMountOptions
 	// See as_filesystem().
 	box &FileSystem = unsafe { nil }
+}
+
+// The caller is preparing a filesystem root for its first publication.
+fn capture_tmpfs_mount_options(root &VFSNode) {
+	if root.resource == unsafe { nil } { return }
+	mut backend := root.filesystem
+	if mut backend is TmpFS {
+		if backend.mount_options.recorded { return }
+		backend.mount_options = TmpFSMountOptions{
+			recorded: true
+			mode: root.resource.stat.mode & 0o7777
+			uid: root.resource.stat.uid
+			gid: root.resource.stat.gid
+		}
+	}
 }
 
 // as_filesystem is the filesystem as the VFS holds it, boxed once. Passing
@@ -729,11 +953,12 @@ fn (this TmpFS) populate(_node &VFSNode) {}
 
 fn (mut this TmpFS) mount(parent &VFSNode, name string, _source &VFSNode) ?&VFSNode {
 	this.dev_id = resource.create_dev_id()
+	this.user_namespace = proc.user_namespace_of(calling_process())
 	return this.create(parent, name, 0o755 | stat.ifdir)
 }
 
 fn (mut this TmpFS) create(parent &VFSNode, name string, mode u32) &VFSNode {
-	charge := proc.reserve_kernel(.file, 4096) or { return unsafe { nil } }
+	charge := proc.reserve_kernel(.file, tmpfs_resource_charge) or { return unsafe { nil } }
 	mut new_node := create_node(this.as_filesystem(), parent, name, stat.isdir(mode))
 
 	mut new_resource := &TmpFSResource{
@@ -744,6 +969,7 @@ fn (mut this TmpFS) create(parent &VFSNode, name string, mode u32) &VFSNode {
 
 	if stat.isreg(mode) {
 		new_resource.can_mmap = true
+		new_resource.mapping_id = katomic.inc(mut &tmpfs_mapping_sequence) + 1
 	}
 
 	new_resource.stat.size = 0
@@ -779,7 +1005,7 @@ fn (mut this TmpFS) rename(_old_parent &VFSNode, _old_name string,
 	_new_parent &VFSNode, _new_name string, _flags int) ? {}
 
 fn (mut this TmpFS) symlink(parent &VFSNode, dest string, target string) &VFSNode {
-	charge := proc.reserve_kernel(.file, 4096) or { return unsafe { nil } }
+	charge := proc.reserve_kernel(.file, tmpfs_resource_charge) or { return unsafe { nil } }
 	mut new_node := create_node(this.as_filesystem(), parent, target, false)
 
 	mut new_resource := &TmpFSResource{
@@ -814,7 +1040,7 @@ fn (mut this TmpFS) symlink(parent &VFSNode, dest string, target string) &VFSNod
 // memfd_create(2). It behaves like any other tmpfs file — it can be written,
 // truncated and mapped — and goes away with its last descriptor.
 pub fn create_anonymous(mode u32) ?&resource.Resource {
-	charge := proc.reserve_kernel(.file, 4096)?
+	charge := proc.reserve_kernel(.file, tmpfs_resource_charge)?
 	mut new_resource := &TmpFSResource{
 		kernel_charge: charge
 		storage: unsafe { nil }
@@ -823,6 +1049,7 @@ pub fn create_anonymous(mode u32) ?&resource.Resource {
 	}
 
 	new_resource.can_mmap = true
+	new_resource.mapping_id = katomic.inc(mut &tmpfs_mapping_sequence) + 1
 
 	new_resource.stat.size = 0
 	new_resource.stat.blocks = 0
@@ -841,7 +1068,7 @@ pub fn create_anonymous(mode u32) ?&resource.Resource {
 
 fn (mut this TmpFSResource) reserve_page_metadata(bytes u64) bool {
 	if this.kernel_charge.owner.slot == 0 && proc.kernel_owner().slot != 0 {
-		this.kernel_charge = proc.reserve_kernel(.file, 4096) or { return false }
+		this.kernel_charge = proc.reserve_kernel(.file, tmpfs_resource_charge) or { return false }
 	}
 	return proc.grow_kernel(mut this.kernel_charge, bytes)
 }

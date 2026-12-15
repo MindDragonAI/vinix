@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import json2
@@ -44,7 +45,11 @@ fn coordination_command(binary string, arguments []string) !Reply {
 	return Reply{ code: process.code, text: process.stdout_slurp() }
 }
 
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) int
+} $else {
+	fn C.mkfifo(&char, u32) int
+}
 fn C.link(&char, &char) int
 
 fn qualify_coordination_files(binary string, root string) ! {
@@ -590,9 +595,28 @@ fn qualify_install_preference(binary string, directory string) ! {
 		success(binary, ['--root', root, 'rollback'])!
 		assert pkgcore.read_state(store, architecture)!.packages.len == 21
 		success(binary, ['--root', root, 'verify'])!
+		addition_path := root + '/add apps; $literal.json'
+		os.write_file(addition_path, success(binary, ['--root', root, 'deployment-lock', 'zz-addon'])!)!
+		before_addition := os.readlink(store + '/current')!
+		mut addition := pkgprotocol.decode_review(success(binary,
+			['--root', root, 'deployment-add-review', addition_path])!)!
+		defer { addition.close() }
+		assert addition.operation == 'deploy-add' && addition.names == ['zz-addon']
+		assert addition.requested.len == 22 && addition.rows.all(it.action != 'remove')
+		assert addition.rows.any(it.id == 'base' && it.version == '2.0.0')
+		assert addition.rows.any(it.id == 'node-0' && it.version == '1.0.0')
+		wrong_mode := command(binary, ['--root', root, 'deployment-apply', addition.fingerprint, addition_path])!
+		assert wrong_mode.code == 1 && wrong_mode.text.contains('stale')
+		assert os.readlink(store + '/current')! == before_addition
+		added := success(binary, ['--root', root, '--progress', 'deployment-add-apply',
+			addition.fingerprint, addition_path])!
+		assert added.contains(pkgprotocol.progress_prefix) && added.contains('"phase":"complete"')
+		assert pkgcore.read_state(store, architecture)!.requested == addition.requested
+		success(binary, ['--root', root, 'verify'])!
 	}
 	println('Package CLI: signed offline install backtracks past 20 unrelated installed identities; exact installed preference, missing-requirement refusal, reviewed activation and rollback pass on both targets PASS')
 	println('Package CLI: exact older deployment pins survive newer catalog variants; sequence/digest/version/architecture/repository/key refusals preserve state and reviewed activation/rollback pass on both targets PASS')
+	println('Package CLI: signed additive review preserves 21 prior roots, keeps unrelated versions, applies the pinned dependency update and rejects exact-mode replay on both targets PASS')
 }
 
 fn qualify_removal_guidance(binary string, directory string) ! {
@@ -735,6 +759,51 @@ fn qualify_empty_deployment(binary string, directory string) ! {
 		}
 	}
 	println('Package CLI: empty formats 1/2 on both targets remove offline revoked app/runtime closures with damaged cache; review domains, surplus refusal, data retention, no-op and authorized rollback PASS')
+}
+
+fn qualify_export_consumer(binary string, work string, media string, lock_text string, digest string, config pkgcore.Config) ! {
+	root := work + '/export-consumer'
+	os.mkdir_all(root + '/etc/vinix-packages')!
+	consumer := pkgcore.Config{ ...config, policy: pkgcore.Policy{ offline: true, reserve_bytes: 0 },
+		repositories: config.repositories.map(pkgcore.Repository{ ...it, url: 'https://offline.example.invalid/' + it.id }) }
+	os.write_file(root + '/etc/vinix-packages/config.json', json2.encode(consumer))!
+	args := ['--root', root, '--offline']
+	store := root + '/var/lib/vinix-packages'
+	media_lock := media + '/' + pkgprotocol.deployment_mirror_filename
+	os.write_file(media_lock, '{')!
+	bad_lock := command(binary, [...args, 'update-media', media])!
+	assert bad_lock.code != 0 && !os.exists(store + '/catalog.json') && !os.exists(store + '/trust-history.json')
+	os.write_file(media_lock, lock_text)!
+	objects := media + '/fixture/objects'
+	payloads := os.ls(objects)!
+	assert payloads.len == 1
+	payload := objects + '/' + payloads[0]
+	withheld := work + '/withheld locked object'
+	os.mv(payload, withheld)!
+	missing := command(binary, [...args, 'update-media', media])!
+	assert missing.code != 0 && missing.text.contains('offline repository file unavailable')
+	assert !os.exists(store + '/catalog.json') && !os.exists(store + '/trust-history.json')
+	os.mv(withheld, payload)!
+	success(binary, [...args, 'update-media', media])!
+	assert pkgcore.load_config(root)!.repositories == consumer.repositories
+	assert json2.decode[pkgcore.State](success(binary, [...args, 'status'])!)!.generation == 0
+	path := root + '/saved lock; $literal.json'
+	mut saved := pkgprotocol.decode_deployment_media_saved(success(binary,
+		[...args, '--json', 'deployment-media-save', media, path, digest])!)!
+	defer { saved.close() }
+	assert saved.destination == path && saved.sha256 == digest && os.read_file(path)! == lock_text
+	os.mv(media, work + '/detached locked media')!
+	mut review := pkgprotocol.decode_review(success(binary, [...args, 'deployment-add-review', path, digest])!)!
+	defer { review.close() }
+	assert review.requested == ['app'] && review.rows.all(it.action == 'install')
+	success(binary, [...args, 'deployment-add-apply', review.fingerprint, path, digest])!
+	mut audit := pkgprotocol.decode_deployment_audit(success(binary, [...args, '--json', 'deployment-add-audit', path, digest])!)!
+	defer { audit.close() }
+	assert audit.matches && audit.deployment_sha256 == digest && audit.rows.map(it.id) == ['app']
+	success(binary, [...args, 'verify'])!
+	assert command(binary, [...args, 'install', 'other'])!.code != 0
+	assert json2.decode[pkgcore.State](success(binary, [...args, 'status'])!)!.requested == ['app']
+	println('Package CLI: digest-pinned offline export rejected changed bytes; fresh consumer imported, detached media, installed and verified the exact lock PASS')
 }
 
 fn qualify(binary string) ! {
@@ -970,11 +1039,29 @@ fn qualify(binary string) ! {
 	assert locked_mirror.deployment_sha256 == pkgcore.hash_file(lock_path)!
 	assert !os.exists(locked_media)
 	qualify_deployment_decoder_cli(binary, work + '/root', lock_path, lock_text, locked_mirror.mirror.review.fingerprint)!
-	locked_output := success(binary, [...root_args, '--progress', 'mirror-deployment-apply',
-		locked_mirror.mirror.review.fingerprint, locked_media, lock_path])!
+	digest := locked_mirror.deployment_sha256
+	for operation in [['mirror-deployment-review', locked_media, lock_path, ''],
+		['mirror-deployment-apply', locked_mirror.mirror.review.fingerprint, locked_media, lock_path, 'A'.repeat(64)]] {
+		bad_digest := command(binary, [...root_args, ...operation])!
+		assert bad_digest.code != 0 && bad_digest.text.contains('64 lowercase hexadecimal digits')
+	}
+	mut pinned_mirror := pkgprotocol.decode_deployment_mirror_review(success(binary,
+		[...root_args, '--offline', 'mirror-deployment-review', locked_media, lock_path, digest])!)!
+	defer { pinned_mirror.close() }
+	assert pinned_mirror.deployment_sha256 == digest && !os.exists(locked_media)
+	os.write_file(lock_path, lock_text + '\n')!
+	for operation in [['mirror-deployment-review', locked_media, lock_path, digest],
+		['mirror-deployment-apply', pinned_mirror.mirror.review.fingerprint, locked_media, lock_path, digest]] {
+		changed := command(binary, [...root_args, '--offline', ...operation])!
+		assert changed.code != 0 && changed.text.contains('SHA-256 differs') && !os.exists(locked_media)
+	}
+	os.write_file(lock_path, lock_text)!
+	locked_output := success(binary, [...root_args, '--offline', '--progress', 'mirror-deployment-apply',
+		pinned_mirror.mirror.review.fingerprint, locked_media, lock_path, digest])!
 	assert locked_output.contains('"phase":"complete"')
 	assert os.read_file(locked_media + '/_deployment.json')! == lock_text
 	assert lock_document.format == 2 && lock_document.packages == ['app'] && lock_document.locked.len == 1
+	qualify_export_consumer(binary, work, locked_media, lock_text, digest, enrolled_config)!
 	os.write_file(lock_path, lock_text)!
 	mut deploy_review := pkgprotocol.decode_review(success(binary, ['--root', offline_root, 'deployment-review', lock_path])!)!
 	defer { deploy_review.close() }

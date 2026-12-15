@@ -4,12 +4,11 @@
 @[has_globals]
 module dcp
 
-// Minimal, real IOMFB client for the t8103 internal panel backlight.
+// IOMFB client for the t8103 internal display.
 //
-// Vinix still scans out through the framebuffer inherited from m1n1.  This
-// client deliberately does not modeset or replace that surface.  It boots the
-// internal DCP, completes the firmware's normal IOMFB callback handshake and
-// submits surface-less swaps containing only the versioned backlight fields.
+// The client boots the internal DCP and submits versioned backlight swaps.
+// With native modesetting enabled, it can also present the inherited m1n1
+// framebuffer at a timing advertised by firmware.
 
 import apple.rtkit
 import apple.dart
@@ -17,28 +16,31 @@ import aarch64.cpu
 import aarch64.kio
 import aarch64.pmgr
 import aarch64.timer
+import devcore
 import devicetree
 import event
 import event.eventstruct
 import gpu.dcp.backlight
+import katomic
 import lib
 import memory
 import sched
+import term
 import time
 
 const real_iomfb_endpoint = u8(0x37)
 const real_iomfb_shmem_size = u64(0x100000)
-const real_iomfb_alignment = u64(0x40)
-const real_dart_page_size = u64(0x4000)
 const real_rpc_timeout_ns = u64(2_000_000_000)
 const real_boot_timeout_ns = u64(12_000_000_000)
-const real_max_call_depth = 8
 const real_max_buffers = 128
 const real_max_registers = 8
 const real_max_brightness_failures = 3
 const real_worker_period_ns = i64(20_000_000)
 const real_asc_cpu_control = u64(0x44)
+const real_asc_cpu_status = u64(0x48)
 const real_asc_cpu_run = u32(1 << 4)
+// Linux-Aurora found that J313 firmware rejects 395 nits and higher.
+const j313_write_limit_nits = u32(394)
 
 enum RealFirmware {
 	v12_3
@@ -49,6 +51,11 @@ struct RealMapping {
 	phys u64
 	iova u64
 	size u64
+}
+
+struct RealPanelLimits {
+	maximum_nits     u32
+	write_limit_nits u32
 }
 
 struct RealPlan {
@@ -63,7 +70,7 @@ mut:
 	disp_sid                 u8
 	dcp_iova_base            u64
 	dcp_iova_size            u64
-	maximum_nits             u32
+	panel                    RealPanelLimits
 	clock_hz                 u64
 	registers                []devicetree.DTReg
 	bandwidth_scratch        u32
@@ -72,19 +79,6 @@ mut:
 	bandwidth_bit            u32
 	mappings                 []RealMapping
 	display_mappings         []RealMapping
-}
-
-struct RealChannel {
-mut:
-	depth      u8
-	end        [real_max_call_depth]u16
-	offset     [real_max_call_depth]u16
-	length     [real_max_call_depth]u32
-	input_len  [real_max_call_depth]u32
-	output_len [real_max_call_depth]u32
-	tag        [real_max_call_depth]u32
-	completed  [real_max_call_depth]bool
-	response   [real_max_call_depth]u64
 }
 
 struct RealBuffer {
@@ -116,14 +110,10 @@ mut:
 	bandwidth_scratch_offset u32
 	bandwidth_doorbell       u32
 	bandwidth_bit            u32
-	command                  RealChannel
-	callback                 RealChannel
-	oob_command              RealChannel
-	oob_callback             RealChannel
-	async_channel            RealChannel
-	oob_async                RealChannel
+	calls                    IomfbCalls
+	callback_depth           int
 	buffers                  [real_max_buffers]RealBuffer
-	maximum_nits             u32
+	panel                    RealPanelLimits
 	clock_hz                 u64
 	brightness_scale         u32
 	actual_raw_nits          u32
@@ -134,12 +124,53 @@ mut:
 	poisoned                 bool
 	brightness_failures      u32
 	device                   &backlight.Backlight = unsafe { nil }
+	native_panel             &NativePanel = unsafe { nil }
 	wake                     eventstruct.Event
+	stop_requested           u32
+	worker_running           u32
+	boot_requested           bool
+	quiesced                 bool
+	dma_retired              bool
 }
 
 __global (
 	real_panel_transport &RealTransport
 )
+
+// Includes partially initialized transports, which may have attached DART
+// tables or passed system buffers to firmware before publishing a panel.
+pub fn stop_for_warmboot() bool {
+	mut transport := real_panel_transport
+	if transport == unsafe { nil } || transport.dma_retired { return true }
+	katomic.store(mut &transport.stop_requested, u32(1))
+	event.trigger(mut transport.wake, false)
+	if !devcore.sleep_until(real_worker_stopped, voidptr(transport), real_boot_timeout_ns, 1) {
+		println('dcp-backlight: warm reload refused while display worker is active')
+		return false
+	}
+	if transport.device != unsafe { nil } { transport.device.set_online(false) }
+	if transport.boot_requested && !transport.quiesced {
+		if !transport.rtk.quiesce() {
+			println('dcp-backlight: RTKit did not acknowledge quiescence')
+			return false
+		}
+		transport.quiesced = true
+	}
+	if !transport.disp_dart.retire_display_leaves() || !transport.dcp_dart.retire_display_leaves()
+		|| !transport.disp_dart.restore_display_tables() || !transport.dcp_dart.restore_display_tables()
+		|| !transport.disp_dart.invalidate_display_tables() || !transport.dcp_dart.invalidate_display_tables() {
+		println('dcp-backlight: could not retire display DMA tables')
+		return false
+	}
+	transport.dma_retired = true
+	println('dcp-backlight: retired DCP and PIODMA mappings for warm reload')
+	return true
+}
+
+fn real_worker_stopped(context voidptr) bool {
+	transport := unsafe { &RealTransport(context) }
+	return katomic.load(&transport.worker_running) == 0
+}
 
 fn has_compatible(node &devicetree.DTNode, wanted string) bool {
 	mut values := devicetree.get_string_list(node, 'compatible') or { return false }
@@ -192,7 +223,7 @@ fn discover_firmware(node &devicetree.DTNode) ?RealFirmware {
 	return none
 }
 
-fn discover_panel(node &devicetree.DTNode) ?u32 {
+fn discover_panel(node &devicetree.DTNode) ?RealPanelLimits {
 	for child in node.children {
 		if !node_enabled(child) {
 			continue
@@ -206,43 +237,42 @@ fn discover_panel(node &devicetree.DTNode) ?u32 {
 				println('dcp-backlight: panel maximum is invalid')
 				return none
 			}
-			return maximum
+			write_limit := if maximum > j313_write_limit_nits
+				&& has_compatible(child, 'apple,panel-j313') {
+				j313_write_limit_nits
+			} else {
+				maximum
+			}
+			return RealPanelLimits{maximum, write_limit}
 		}
 	}
 	println('dcp-backlight: internal panel node not found')
 	return none
 }
 
-fn discover_iommu(node &devicetree.DTNode) ?(&devicetree.DTNode, u8) {
+fn discover_iommu(node &devicetree.DTNode) ?(&devicetree.DTNode, DcpDartSpecifier) {
 	cells := devicetree.get_u32_array(node, 'iommus') or { return none }
 	defer {
 		unsafe { cells.free() }
 	}
-	if cells.len != 2 || cells[1] > 15 {
+	if cells.len == 0 {
 		return none
 	}
 	provider := devicetree.find_phandle(cells[0]) or { return none }
 	if !has_compatible(provider, 'apple,t8103-dart') {
 		return none
 	}
-	return provider, u8(cells[1])
+	argument_count := devicetree.get_u32(provider, '#iommu-cells') or { return none }
+	specifier := dcp_dart_specifier(cells, argument_count) or { return none }
+	return provider, specifier
 }
 
-fn discover_dma_range(node &devicetree.DTNode) ?(u64, u64) {
+fn discover_legacy_dma_window(node &devicetree.DTNode) ?DcpDmaWindow {
 	cells := devicetree.get_u32_array(node, 'apple,dma-range') or { return none }
 	defer {
 		unsafe { cells.free() }
 	}
-	if cells.len != 4 {
-		return none
-	}
-	base := (u64(cells[0]) << 32) | u64(cells[1])
-	size := (u64(cells[2]) << 32) | u64(cells[3])
-	if size < 0x20000000 || base >= (u64(1) << 36)
-		|| size > (u64(1) << 36) - base {
-		return none
-	}
-	return base, size
+	return dcp_dma_window(cells)
 }
 
 fn append_reserved_mappings(node &devicetree.DTNode, display bool, mut plan RealPlan) bool {
@@ -359,7 +389,7 @@ fn discover_real_plan() ?RealPlan {
 		return none
 	}
 	firmware := discover_firmware(node) or { return none }
-	maximum := discover_panel(node) or { return none }
+	panel := discover_panel(node) or { return none }
 	clock_node := devicetree.get_phandle_node(node, 'clocks', 0) or { return none }
 	clock_hz := devicetree.get_u32(clock_node, 'clock-frequency') or { return none }
 	if clock_hz == 0 {
@@ -375,7 +405,10 @@ fn discover_real_plan() ?RealPlan {
 	if mailbox_regs.len == 0 || !has_compatible(mailbox_node, 'apple,asc-mailbox-v4') {
 		return none
 	}
-	dcp_dart_node, dcp_sid := discover_iommu(node) or { return none }
+	dcp_dart_node, dcp_iommu := discover_iommu(node) or {
+		println('dcp-backlight: invalid DCP DART binding')
+		return none
+	}
 	dcp_dart_regs := devicetree.get_translated_reg_ranges(dcp_dart_node) or { return none }
 	defer {
 		unsafe { dcp_dart_regs.free() }
@@ -383,14 +416,28 @@ fn discover_real_plan() ?RealPlan {
 	if dcp_dart_regs.len == 0 {
 		return none
 	}
-	dcp_base, dcp_size := discover_dma_range(dcp_dart_node) or { return none }
+	dcp_window := if dcp_iommu.window.size == 0 {
+		discover_legacy_dma_window(dcp_dart_node) or {
+			println('dcp-backlight: missing or invalid DCP DART DMA window')
+			return none
+		}
+	} else {
+		dcp_iommu.window
+	}
+	if dcp_window.size < 0x20000000 {
+		println('dcp-backlight: DCP DART DMA window is too small')
+		return none
+	}
 	piodma := find_named_child(node, 'piodma') or { return none }
-	disp_dart_node, disp_sid := discover_iommu(piodma) or { return none }
+	disp_dart_node, disp_iommu := discover_iommu(piodma) or {
+		println('dcp-backlight: invalid PIODMA DART binding')
+		return none
+	}
 	disp_dart_regs := devicetree.get_translated_reg_ranges(disp_dart_node) or { return none }
 	defer {
 		unsafe { disp_dart_regs.free() }
 	}
-	if disp_dart_regs.len == 0 || disp_sid != 4 {
+	if disp_dart_regs.len == 0 || disp_iommu.sid != 4 {
 		println('dcp-backlight: PIODMA stream is not display DART SID 4')
 		return none
 	}
@@ -412,12 +459,12 @@ fn discover_real_plan() ?RealPlan {
 		coproc: coproc
 		mailbox: mailbox_regs[0]
 		dcp_dart: dcp_dart_regs[0]
-		dcp_sid: dcp_sid
+		dcp_sid: dcp_iommu.sid
 		disp_dart: disp_dart_regs[0]
-		disp_sid: disp_sid
-		dcp_iova_base: dcp_base
-		dcp_iova_size: dcp_size
-		maximum_nits: maximum
+		disp_sid: disp_iommu.sid
+		dcp_iova_base: dcp_window.base
+		dcp_iova_size: dcp_window.size
+		panel: panel
 		clock_hz: clock_hz
 	}
 	for index, name in reg_names {
@@ -510,7 +557,7 @@ fn (mut transport RealTransport) allocate_shared(size u64) ?(u64, u64, u64) {
 	span := lib.align_up(size, real_dart_page_size)
 	physical, virtual := alloc_uncached(span) or { return none }
 	iova := transport.allocate_dcp_iova(span) or { return none }
-	if !transport.dcp_dart.map(iova, physical, span) {
+	if !transport.dcp_dart.map_new(iova, physical, span) {
 		return none
 	}
 	return physical, virtual, iova
@@ -525,12 +572,6 @@ fn real_rtkit_allocator(context voidptr, size u64) u64 {
 	// RTKit owns these buffers for the firmware session. They are deliberately
 	// lifetime allocations, not IOMFB memory descriptors that DCP may release.
 	return iova
-}
-
-@[inline]
-fn read_le32_at(address u64) u32 {
-	p := unsafe { &u8(address) }
-	return unsafe { u32(p[0]) | (u32(p[1]) << 8) | (u32(p[2]) << 16) | (u32(p[3]) << 24) }
 }
 
 @[inline]
@@ -581,50 +622,15 @@ fn fourcc_equal(address u64, text string) bool {
 	return true
 }
 
-fn channel_offset(context u8) ?u64 {
-	return match context {
-		0, 2 { u64(0x00000) }
-		3 { u64(0x40000) }
-		4, 6 { u64(0x08000) }
-		7 { u64(0x48000) }
-		else { none }
-	}
-}
-
 fn receive_offset(context u8) ?u64 {
 	return match context {
 		0 { u64(0x60000) }
 		3 { u64(0x40000) }
 		4 { u64(0x68000) }
 		7 { u64(0x48000) }
-		2, 6 { channel_offset(context) }
+		2 { u64(0x00000) }
+		6 { u64(0x08000) }
 		else { none }
-	}
-}
-
-fn (mut transport RealTransport) channel_for(context u8) ?&RealChannel {
-	match context {
-		0 {
-			return &transport.callback
-		}
-		2 {
-			return &transport.command
-		}
-		4 {
-			return &transport.oob_callback
-		}
-		6 {
-			return &transport.oob_command
-		}
-		3 {
-			return &transport.async_channel
-		}
-		7 {
-			return &transport.oob_async
-		}
-		else {
-			return none
-		}
 	}
 }
 
@@ -643,57 +649,30 @@ fn (mut transport RealTransport) send_ack(context u8) bool {
 
 fn (mut transport RealTransport) rpc(tag string, input voidptr, input_len u32,
 	output_len u32, timeout_ns u64) ?u64 {
-	if transport.poisoned || tag.len != 4
-		|| u64(input_len) + u64(output_len) + 12 > 0x8000 {
+	if transport.poisoned {
 		return none
 	}
-	context := if transport.command.depth > 0 { u8(0) } else { u8(2) }
-	mut channel := transport.channel_for(context) or { return none }
-	if channel.depth >= real_max_call_depth {
-		return none
-	}
-	level := channel.depth
-	offset := if level == 0 { u16(0) } else { channel.end[level - 1] }
-	length := u32(12) + input_len + output_len
-	end := lib.align_up(u64(offset) + u64(length), real_iomfb_alignment)
-	if end > 0x8000 {
-		return none
-	}
-	base := channel_offset(context) or { return none }
-	packet := transport.shmem + base + u64(offset)
-	unsafe {
-		mut bytes := &u8(packet)
-		bytes[0] = tag[3]
-		bytes[1] = tag[2]
-		bytes[2] = tag[1]
-		bytes[3] = tag[0]
-	}
+	call, level := transport.calls.push(tag, input_len, output_len)?
+	packet := transport.shmem + u64(call.offset)
+	response := packet + iomfb_packet_header_size + input_len
+	write_le32_at(packet, call.tag)
 	write_le32_at(packet + 4, input_len)
 	write_le32_at(packet + 8, output_len)
 	if input_len > 0 {
-		unsafe { C.memcpy(voidptr(packet + 12), input, input_len) }
+		unsafe { C.memcpy(voidptr(packet + iomfb_packet_header_size), input, input_len) }
 	}
 	if output_len > 0 {
-		unsafe { C.memset(voidptr(packet + 12 + input_len), 0, output_len) }
+		unsafe { C.memset(voidptr(response), 0, output_len) }
 	}
-	channel.end[level] = u16(end)
-	channel.offset[level] = offset
-	channel.length[level] = length
-	channel.input_len[level] = input_len
-	channel.output_len[level] = output_len
-	channel.tag[level] = read_le32_at(packet)
-	channel.completed[level] = false
-	channel.response[level] = 0
-	channel.depth++
 	cpu.dmb_sy()
-	if !transport.rtk.send_message(real_iomfb_endpoint, make_message(context, length, offset, false)) {
+	if !transport.rtk.send_message(real_iomfb_endpoint, make_message(call.context, call.length, call.offset, false)) {
 		transport.poisoned = true
 		return none
 	}
 	deadline := timer.get_ns() + timeout_ns
 	for timer.get_ns() < deadline {
-		if channel.completed[level] {
-			return channel.response[level]
+		if transport.calls.completed[level] {
+			return response
 		}
 		if !transport.receive_one() {
 			asm volatile aarch64 { yield ; ; ; memory }
@@ -813,7 +792,7 @@ fn (mut transport RealTransport) map_piodma(input u64, input_len u32, output u64
 	if buffer.disp_iova == 0 {
 		// PIODMA uses the same DVA chosen for this DCP allocation.
 		iova := buffer.dcp_iova
-		if !transport.disp_dart.map(iova, buffer.physical, buffer.size) {
+		if !transport.disp_dart.map_new(iova, buffer.physical, buffer.size) {
 			write_le32_at(output + 16, 5)
 			return true
 		}
@@ -887,7 +866,7 @@ fn (mut transport RealTransport) map_physical(input u64, input_len u32,
 		return true
 	}
 	iova := transport.allocate_dcp_iova(size) or { return true }
-	if !transport.dcp_dart.map(iova, physical, size) {
+	if !transport.dcp_dart.map_new(iova, physical, size) {
 		return true
 	}
 	transport.buffers[id] = RealBuffer{
@@ -938,7 +917,7 @@ fn (mut transport RealTransport) map_register(input u64, input_len u32,
 	}
 	size := lib.align_up(region.size, real_dart_page_size)
 	iova := transport.allocate_dcp_iova(size) or { return false }
-	if !transport.dcp_dart.map(iova, region.base, size) {
+	if !transport.dcp_dart.map_new(iova, region.base, size) {
 		return false
 	}
 	write_le64_at(output, iova)
@@ -965,6 +944,13 @@ fn (mut transport RealTransport) dispatch_callback(id u32, input u64, input_len 
 	// nested call.  Every callback starts from a deterministic zero response.
 	if output_len > 0 {
 		unsafe { C.memset(voidptr(output), 0, output_len) }
+	}
+	if transport.native_panel != unsafe { nil } {
+		first := if transport.firmware == .v12_3 { u32(122) } else { u32(126) }
+		if id >= first && id <= first + 2 {
+			return set_bool_output(output, output_len,
+				transport.native_panel.property_callback(id - first, input, input_len))
+		}
 	}
 	match id {
 		0, 1 {
@@ -1178,14 +1164,23 @@ fn (mut transport RealTransport) dispatch_callback(id u32, input u64, input_len 
 			return true
 		}
 		589 {
+			if transport.native_panel != unsafe { nil } && transport.native_panel.waiting_swap {
+				if input_len < 4 { return false }
+				if read_le32_at(input) == transport.native_panel.swap_id {
+					transport.native_panel.swap_complete = true
+				}
+			}
 			return true
 		}
 		591 {
 			return true
 		}
 		593 {
+			if input_len < 1 {
+				return false
+			}
 			if transport.device != unsafe { nil } {
-				event.trigger(mut transport.wake, false)
+				transport.device.reapply()
 			}
 			return true
 		}
@@ -1203,64 +1198,27 @@ fn (mut transport RealTransport) handle_callback(context u8, message u64) bool {
 	offset := u16((message >> 16) & 0xffff)
 	length := u32(message >> 32)
 	base := receive_offset(context) or { return false }
-	if offset & u16(real_iomfb_alignment - 1) != 0
-		|| u64(offset) + u64(length) > 0x8000 || length < 12 {
+	if offset & u16(iomfb_packet_alignment - 1) != 0
+		|| u64(offset) + u64(length) > iomfb_channel_size || length < iomfb_packet_header_size
+		|| transport.callback_depth >= iomfb_max_call_depth {
 		return false
 	}
 	packet := transport.shmem + base + u64(offset)
 	input_len := read_le32_at(packet + 4)
 	output_len := read_le32_at(packet + 8)
-	if u64(12) + u64(input_len) + u64(output_len) > u64(length) {
+	if u64(iomfb_packet_header_size) + input_len + output_len > length {
 		return false
 	}
 	id := callback_id(packet) or { return false }
-	mut channel := transport.channel_for(context) or { return false }
-	if channel.depth >= real_max_call_depth {
-		return false
-	}
-	level := channel.depth
-	channel.end[level] = u16(lib.align_up(u64(offset) + u64(length), real_iomfb_alignment))
-	channel.depth++
-	ok := transport.dispatch_callback(id, packet + 12, input_len, packet + 12 + input_len, output_len)
-	if channel.depth == 0 {
-		return false
-	}
-	channel.depth--
+	transport.callback_depth++
+	ok := transport.dispatch_callback(id, packet + iomfb_packet_header_size, input_len,
+		packet + iomfb_packet_header_size + input_len, output_len)
+	transport.callback_depth--
 	if !ok {
 		return false
 	}
 	cpu.dmb_sy()
 	return transport.send_ack(context)
-}
-
-fn (mut transport RealTransport) handle_rpc_ack(context u8, message u64) bool {
-	offset := u16((message >> 16) & 0xffff)
-	length := u32(message >> 32)
-	base := receive_offset(context) or { return false }
-	if offset & u16(real_iomfb_alignment - 1) != 0
-		|| u64(offset) + u64(length) > 0x8000 || length < 12 {
-		return false
-	}
-	packet := transport.shmem + base + u64(offset)
-	input_len := read_le32_at(packet + 4)
-	output_len := read_le32_at(packet + 8)
-	if u64(12) + u64(input_len) + u64(output_len) > u64(length) {
-		return false
-	}
-	mut channel := transport.channel_for(context) or { return false }
-	if channel.depth == 0 {
-		return false
-	}
-	level := channel.depth - 1
-	if offset != channel.offset[level] || length != channel.length[level]
-		|| input_len != channel.input_len[level] || output_len != channel.output_len[level]
-		|| read_le32_at(packet) != channel.tag[level] {
-		return false
-	}
-	channel.depth = level
-	channel.response[level] = packet + 12 + input_len
-	channel.completed[level] = true
-	return true
 }
 
 fn (mut transport RealTransport) receive_one() bool {
@@ -1282,11 +1240,11 @@ fn (mut transport RealTransport) receive_one() bool {
 		transport.poisoned = true
 		return true
 	}
-	context := u8((msg.data0 >> 8) & 0xf)
 	ok := if msg.data0 & (u64(1) << 6) != 0 {
-		transport.handle_rpc_ack(context, msg.data0)
+		cpu.dmb_sy()
+		transport.calls.accept_ack(transport.shmem, msg.data0)
 	} else {
-		transport.handle_callback(context, msg.data0)
+		transport.handle_callback(u8((msg.data0 >> 8) & 0xf), msg.data0)
 	}
 	if !ok {
 		C.printf(c'dcp-backlight: malformed IOMFB message 0x%llx\n', msg.data0)
@@ -1308,6 +1266,23 @@ fn (mut transport RealTransport) wait_initialized() bool {
 		asm volatile aarch64 { yield ; ; ; memory }
 	}
 	println('dcp-backlight: IOMFB shared-memory handshake timed out')
+	return false
+}
+
+// The power-on reply and the backlight callbacks are separate messages.
+// Keep servicing the endpoint until the driver has enough data to publish.
+fn (mut transport RealTransport) wait_backlight_ready() bool {
+	deadline := timer.get_ns() + real_rpc_timeout_ns
+	for !transport.poisoned {
+		if transport.service_matched && transport.have_scale {
+			return true
+		}
+		if timer.get_ns() >= deadline {
+			break
+		}
+		transport.receive_one()
+		asm volatile aarch64 { yield ; ; ; memory }
+	}
 	return false
 }
 
@@ -1418,12 +1393,17 @@ fn real_backlight_worker() {
 	mut poll_timer := time.new_timer(time.TimeSpec{ tv_nsec: real_worker_period_ns })
 	mut storage := [&transport.wake, &poll_timer.event]!
 	mut events := unsafe { event.stack_list(&storage[0], storage.len) }
-	for !transport.poisoned {
+	for !transport.poisoned && katomic.load(&transport.stop_requested) == 0 {
 		event.await(mut events, true) or {}
 		poll_timer.disarm()
-		for transport.receive_one() {
+		for katomic.load(&transport.stop_requested) == 0 && transport.receive_one() {
 		}
-		if !transport.poisoned {
+		if katomic.load(&transport.stop_requested) != 0 { break }
+		if !transport.poisoned && transport.native_panel != unsafe { nil } {
+			transport.run_native_modeset()
+		}
+		if katomic.load(&transport.stop_requested) != 0 { break }
+		if !transport.poisoned && transport.device != unsafe { nil } {
 			if transport.submit_brightness() {
 				transport.brightness_failures = 0
 			} else {
@@ -1440,30 +1420,95 @@ fn real_backlight_worker() {
 	if transport.device != unsafe { nil } {
 		transport.device.set_online(false)
 	}
-	println('dcp-backlight: transport stopped after firmware/protocol failure')
+	if transport.native_panel != unsafe { nil } {
+		transport.native_panel.finish(.faulted, transport.native_panel.active)
+	}
+	if katomic.load(&transport.stop_requested) == 0 {
+		println('dcp-backlight: transport stopped after firmware/protocol failure')
+	}
 	unsafe { free(poll_timer) }
+	katomic.store(mut &transport.worker_running, u32(0))
 	sched.dequeue_and_die()
 }
 
-fn start_real_backlight(mut transport RealTransport) bool {
-	if !transport.service_matched || !transport.have_scale {
+// Suspend to idle preserves the transport and scanout. Give firmware the
+// last brightness request again in case it dropped its applied level.
+pub fn restore_panel_brightness() {
+	mut transport := real_panel_transport
+	if transport != unsafe { nil } && transport.device != unsafe { nil } {
+		transport.device.reapply()
+	}
+}
+
+fn register_real_backlight(mut transport RealTransport) {
+	if !transport.wait_backlight_ready() {
 		println('dcp-backlight: firmware did not publish a usable backlight service/scale')
-		return false
+		return
 	}
 	layout := if transport.firmware == .v12_3 {
 		backlight.Layout.v12_3
 	} else {
 		backlight.Layout.v13_3
 	}
-	device := backlight.register_panel(layout, transport.maximum_nits, transport.brightness_scale, transport.actual_raw_nits, transport.have_actual, voidptr(transport), real_backlight_notify) or {
+	boost_at_boot := devcore.boot_flag('vinix.apple_backlight_boost=', false)
+	device := backlight.register_panel(layout, transport.panel.maximum_nits, transport.panel.write_limit_nits, transport.brightness_scale, transport.actual_raw_nits, transport.have_actual, boost_at_boot, voidptr(transport), real_backlight_notify) or {
 		println('dcp-backlight: failed to register /dev/apple-panel-bl')
-		return false
+		return
 	}
 	transport.device = device
-	real_panel_transport = transport
-	spawn real_backlight_worker()
-	C.printf(c'dcp-backlight: /dev/apple-panel-bl online (max %u nits, scale %u)\n', transport.maximum_nits, transport.brightness_scale)
-	return true
+	C.printf(c'dcp-backlight: /dev/apple-panel-bl online (write limit %u nits, scale %u)\n', transport.panel.write_limit_nits, transport.brightness_scale)
+}
+
+fn (mut transport RealTransport) boot_dcp(coproc u64) bool {
+	control := unsafe { &u32(coproc + real_asc_cpu_control) }
+	value := kio.mmin32(control)
+	kio.mmout32(control, value | real_asc_cpu_run)
+	cpu.dsb_sy()
+	cpu.isb()
+	transport.boot_requested = true
+	if transport.rtk.boot() {
+		return true
+	}
+	a2i, i2a := transport.rtk.mbox.control_status()
+	status := kio.mmin32(unsafe { &u32(coproc + real_asc_cpu_status) })
+	C.kprintf(c'dcp-backlight: RTKit boot failed (CPU control 0x%x -> 0x%x, CPU status 0x%x, mailbox A2I 0x%x I2A 0x%x)\n',
+		value, kio.mmin32(control), status, a2i, i2a)
+	dcp_fault, dcp_fault_iova := transport.dcp_dart.fault_status()
+	disp_fault, disp_fault_iova := transport.disp_dart.fault_status()
+	C.kprintf(c'dcp-backlight: DART status DCP 0x%x at IOVA 0x%llx, DISP 0x%x at IOVA 0x%llx\n',
+		dcp_fault, dcp_fault_iova, disp_fault, disp_fault_iova)
+	return false
+}
+
+// m1n1 resets this CPU domain when it has to restore firmware mappings.
+// Keep both DARTs and the inherited scanout intact across the CPU reset.
+fn reset_silent_panel_dcp(node &devicetree.DTNode) bool {
+	if !devcore.boot_flag('vinix.apple_dcp_recover=', false)
+		|| devicetree.find_compatible('apple,j313') == none || !term.single_air_panel_framebuffer() {
+		return false
+	}
+	resets := devicetree.get_property(node, 'resets') or { return false }
+	if resets.len != 4 {
+		return false
+	}
+	provider := devicetree.get_phandle_node(node, 'resets', 0) or { return false }
+	cells := devicetree.get_u32(provider, '#reset-cells') or { return false }
+	label := devicetree.get_string_prop(provider, 'label') or { return false }
+	if cells != 0 || label != 'disp0_cpu0' || !is_pmgr_domain(provider)
+		|| provider.parent == unsafe { nil } {
+		return false
+	}
+	offset := devicetree.get_u32(provider, 'reg') or { return false }
+	apertures := devicetree.get_translated_reg_ranges(provider.parent) or { return false }
+	defer {
+		unsafe { apertures.free() }
+	}
+	if apertures.len == 0 {
+		return false
+	}
+	println('dcp-backlight: resetting the internal DCP CPU after a silent RTKit wake')
+	aperture := apertures[0]
+	return pmgr.reset_region(aperture.base, aperture.size, offset)
 }
 
 // Called by the opt-in DCP probe after devtmpfs and the scheduler are live.
@@ -1488,7 +1533,7 @@ fn initialise_real_backlight() bool {
 		disp_dart: dart.new_dart(plan.disp_dart.base, plan.disp_sid)
 		next_dcp_iova: plan.dcp_iova_base + 0x10000000
 		dcp_iova_end: plan.dcp_iova_base + plan.dcp_iova_size
-		maximum_nits: plan.maximum_nits
+		panel: plan.panel
 		clock_hz: plan.clock_hz
 		bandwidth_scratch: plan.bandwidth_scratch
 		bandwidth_scratch_offset: plan.bandwidth_scratch_offset
@@ -1499,22 +1544,25 @@ fn initialise_real_backlight() bool {
 	for index, register in plan.registers {
 		transport.registers[index] = register
 	}
-	if !transport.dcp_dart.init_preserving() {
+	// The first DART operation may attach fresh tables to live hardware.
+	// A failed probe can leave those tables and mappings installed too.
+	real_panel_transport = transport
+	if !transport.dcp_dart.init_display_handoff() {
 		println('dcp-backlight: failed to initialize the DCP DART')
 		return false
 	}
-	if !transport.disp_dart.init_preserving() {
-		println('dcp-backlight: failed to adopt the locked display DART')
+	if !transport.disp_dart.init_display_handoff() {
+		println('dcp-backlight: failed to adopt the display DART')
 		return false
 	}
 	for mapping in plan.mappings {
-		if !transport.dcp_dart.map(mapping.iova, mapping.phys, mapping.size) {
+		if !transport.dcp_dart.map_reserved(mapping.iova, mapping.phys, mapping.size) {
 			println('dcp-backlight: failed to install a firmware DART mapping')
 			return false
 		}
 	}
 	for mapping in plan.display_mappings {
-		if !transport.disp_dart.map(mapping.iova, mapping.phys, mapping.size) {
+		if !transport.disp_dart.map_reserved(mapping.iova, mapping.phys, mapping.size) {
 			println('dcp-backlight: failed to preserve a PIODMA DART mapping')
 			return false
 		}
@@ -1529,21 +1577,40 @@ fn initialise_real_backlight() bool {
 	transport.rtk.set_shmem_allocator(voidptr(transport), real_rtkit_allocator)
 
 	coproc := memory.map_mmio(plan.coproc.base, plan.coproc.size)
-	if coproc == 0 || plan.coproc.size < real_asc_cpu_control + 4 {
+	if coproc == 0 || plan.coproc.size < real_asc_cpu_status + 4 {
 		return false
 	}
-	control := unsafe { &u32(coproc + real_asc_cpu_control) }
-	value := kio.mmin32(control)
-	kio.mmout32(control, value | real_asc_cpu_run)
-	cpu.dsb_sy()
-	cpu.isb()
-	if !transport.rtk.boot() {
-		println('dcp-backlight: RTKit boot failed')
-		return false
+	if !transport.boot_dcp(coproc) {
+		if !transport.rtk.wake_silent || !reset_silent_panel_dcp(plan.dcp_node)
+			|| !transport.boot_dcp(coproc) {
+			return false
+		}
+	}
+	if devcore.boot_flag('vinix.apple_dcp_modeset=', false) {
+		transport.native_panel = discover_native_panel() or {
+			println('dcp: no supported native panel or boot scanout mapping')
+			unsafe { nil }
+		}
+	}
+	mut keep_native := false
+	defer {
+		if !keep_native && transport.native_panel != unsafe { nil } {
+			memory.free(transport.native_panel.property)
+			memory.free(transport.native_panel)
+			transport.native_panel = unsafe { nil }
+		}
 	}
 	if !transport.start_iomfb() || transport.poisoned {
 		println('dcp-backlight: IOMFB initialization failed')
 		return false
 	}
-	return start_real_backlight(mut transport)
+	register_real_backlight(mut transport)
+	if transport.poisoned || (transport.device == unsafe { nil } && transport.native_panel == unsafe { nil }) {
+		return false
+	}
+	transport.publish_native_panel()
+	keep_native = true
+	katomic.store(mut &transport.worker_running, u32(1))
+	spawn real_backlight_worker()
+	return true
 }

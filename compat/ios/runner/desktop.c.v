@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // UIKit views cross the same VAPP v10 boundary as standalone Vinix apps.
 module main
 
@@ -261,6 +262,7 @@ fn ui_event_loop(request int, response int) ! {
 			6 {}
 			else { return error('unsupported UIKit desktop command') }
 		}
+		ios_runtime.dirty = ns_notification_queues_drain() || ios_runtime.dirty
 		objc_pool_pop(pool)
 		unsafe { payload.free() }
 		if !ui_reply(response, state, encoded) { break }

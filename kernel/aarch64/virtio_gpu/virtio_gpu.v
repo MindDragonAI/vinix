@@ -16,6 +16,7 @@ import drm
 import drm.gem
 import drm.ioctl
 import drm.syncobj
+import file as fdtable
 import klock
 import memory
 import memory.mmap
@@ -24,6 +25,7 @@ import usercopy
 const reg_magic = u64(0x000)
 const reg_version = u64(0x004)
 const reg_device_id = u64(0x008)
+const reg_vendor_id = u64(0x00c)
 const reg_host_features = u64(0x010)
 const reg_guest_features = u64(0x020)
 const reg_guest_page_size = u64(0x028)
@@ -223,6 +225,10 @@ mut:
 	capset_mask    u64
 	ready          bool
 	lock           klock.Lock
+	// Where Linux would find the MMIO device in sysfs; zero on PCI.
+	unit_address u64
+	slot         u64
+	vendor_id    u32
 	common         u64
 	notify         u64
 	isr            u64
@@ -733,11 +739,13 @@ fn resource_create_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) in
 		resource_id: resource_id
 		nr_entries:  1
 	}
+	// One backing entry: the resource needs a single physical run.
+	backing := object.contiguous_phys() or { u64(0) }
 	mut entry := MemoryEntry{
-		address: object.phys_addr
+		address: backing
 		length:  u32(object.size)
 	}
-	if object.size > u64(0xffff_ffff)
+	if backing == 0 || object.size > u64(0xffff_ffff)
 		|| !nodata(voidptr(&attach), sizeof(attach), voidptr(&entry), sizeof(entry), false) {
 		mut unref := ResourceCommand{
 			hdr:         header(cmd_resource_unref, 0)
@@ -773,9 +781,9 @@ fn resource_create_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) in
 	file.lock.acquire()
 	file.objects << virtio_object
 	file.owned[object.handle] = virtio_object
-	file.lock.release()
 	request.bo_handle = object.handle
 	request.res_handle = resource_id
+	file.lock.release()
 	return 0
 }
 
@@ -855,7 +863,9 @@ fn execbuffer_handler(_dev &drm.DrmDevice, handle voidptr, data voidptr) int {
 		return -22
 	}
 	if request.flags & ioctl.virtgpu_execbuf_fence_fd_in != 0 {
-		fence := drm.sync_file_fence_from_fd(request.fence_fd) or { return -9 }
+		mut fd := fdtable.fd_from_fdnum(unsafe { nil }, request.fence_fd) or { return -9 }
+		defer { fd.unref() }
+		fence := drm.sync_file_fence(fd) or { return -9 }
 		if !syncobj.wait(fence, command_timeout_ns) { return -16 }
 	}
 	if request.flags & ioctl.virtgpu_execbuf_ring_idx != 0 && request.ring_idx >= file.num_rings {
@@ -1230,6 +1240,9 @@ pub fn initialise(hhdm u64) bool {
 			response_virt: response_phys + hhdm
 			next_fence:    1
 			ready:         true
+			unit_address:  mmio_base + slot * mmio_slot_size
+			slot:          slot
+			vendor_id:     mmio_r32(base + reg_vendor_id)
 		}
 		mmio_w32(base + reg_queue_pfn, u32(queue_phys / page_size))
 		mmio_w32(base + reg_status, status_acknowledge | status_driver | status_driver_ok)
@@ -1250,60 +1263,29 @@ pub fn initialise(hhdm u64) bool {
 	return false
 }
 
+const drm_ioctl_table = [
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_map, handler: map_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_execbuffer, handler: execbuffer_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_getparam, handler: getparam_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_resource_create, handler: resource_create_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_resource_info, handler: resource_info_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_transfer_from_host, handler: transfer_from_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_transfer_to_host, handler: transfer_to_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_wait, handler: wait_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_get_caps, handler: get_caps_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_resource_create_blob, handler: resource_create_blob_handler },
+	drm.DrmIoctl{ cmd: ioctl.drm_virtgpu_context_init, handler: context_init_handler },
+]!
+
 fn register_driver() bool {
-	mut driver := &drm.DrmDriver{
+	driver := drm.DrmDriver{
 		name:            'virtio_gpu'
 		desc:            'Vinix VirtIO-GPU VirGL'
 		major:           0
 		minor:           0
 		patchlevel:      1
 		features:        drm.driver_gem | drm.driver_render | drm.driver_compute
-		ioctls:          [
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_map
-				handler: map_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_execbuffer
-				handler: execbuffer_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_getparam
-				handler: getparam_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_resource_create
-				handler: resource_create_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_resource_info
-				handler: resource_info_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_transfer_from_host
-				handler: transfer_from_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_transfer_to_host
-				handler: transfer_to_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_wait
-				handler: wait_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_get_caps
-				handler: get_caps_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_resource_create_blob
-				handler: resource_create_blob_handler
-			},
-			drm.DrmIoctl{
-				cmd:     ioctl.drm_virtgpu_context_init
-				handler: context_init_handler
-			},
-		]
+		ioctls:          unsafe { drm.static_ioctl_table(&drm_ioctl_table[0], drm_ioctl_table.len) }
 		file_close:      close_file
 		gem_close:       close_handle
 		gem_export:      export_object
@@ -1313,11 +1295,22 @@ fn register_driver() bool {
 		mmap:            mmap_object
 		mmap_retain:     mmap_retain
 		mmap_release:    mmap_release
+		// The MMIO device's place in sysfs, so libdrm and Mesa list its
+		// render node; it lives as long as the driver, which stays.
+		sysfs_parent: if virtgpu_transport.unit_address != 0 {
+			virtio_device_path(virtgpu_transport.unit_address, virtgpu_transport.slot)
+		} else {
+			''
+		}
 	}
-	drm.register_driver(driver) or {
+	drm.register_driver_definition(driver, unsafe { nil }) or {
 		virtgpu_transport.ready = false
 		uart.puts(c'virtio-gpu: DRM registration failed\n')
 		return false
+	}
+	if virtgpu_transport.unit_address != 0 {
+		publish_virtio_sysfs(virtgpu_transport.unit_address, virtgpu_transport.slot,
+			virtio_id_gpu, virtgpu_transport.vendor_id)
 	}
 	uart.puts(c'virtio-gpu: VirGL render node ready\n')
 	return true

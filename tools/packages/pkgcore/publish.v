@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import tools.packages.signing as ed25519
@@ -103,6 +104,7 @@ fn publication_with_seed(repository string, id string, seed SigningSeed, sequenc
 			}
 		}
 	}
+	publication_catalog_matches(repository, packages)!
 	index := Index{ repository: id, sequence: sequence, expires: expires, packages: packages }
 	text := canonical_index(index)!
 	mut accepted := false

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 struct SwiftDictionaryType {
@@ -133,7 +134,26 @@ fn swift_dictionary_metadata_arena() u64 {
 	swift_protocol_relative(data + 284, witness)
 	swift_dictionary_encoding_emit(base, data, encoding_protocol)
 	swift_dictionary_decoding_emit(base, data, encoding_protocol + 112)
-	C.__builtin___clear_cache(allocation, voidptr(base + 112))
+	swift_dictionary_storage_class_emit(data, hashable_protocol)
+	// Swift class static method: original in x0, metatype self in x20.
+	write32(base + 128, 0xaa1403e1)
+	write32(base + 132, 0x58000070)
+	write32(base + 136, 0xd61f0200)
+	write32(base + 140, 0xd503201f)
+	unsafe { *(&u64(base + 144)) = u64(voidptr(swift_dictionary_storage_copy)) }
+	// Resize keeps original/capacity/move in x0/x1/x2; class self is x20.
+	write32(base + 160, 0xaa1403e3)
+	write32(base + 164, 0x58000070)
+	write32(base + 168, 0xd61f0200)
+	write32(base + 172, 0xd503201f)
+	unsafe { *(&u64(base + 176)) = u64(voidptr(swift_dictionary_storage_resize)) }
+	// Allocate keeps capacity in x0 and borrows class self from x20.
+	write32(base + 192, 0xaa1403e1)
+	write32(base + 196, 0x58000070)
+	write32(base + 200, 0xd61f0200)
+	write32(base + 204, 0xd503201f)
+	unsafe { *(&u64(base + 208)) = u64(voidptr(swift_dictionary_storage_allocate_capacity)) }
+	C.__builtin___clear_cache(allocation, voidptr(base + 216))
 	if C.mprotect(allocation, page, C.PROT_READ | C.PROT_EXEC) != 0
 		|| C.mprotect(voidptr(data), page, C.PROT_READ) != 0 {
 		C.munmap(allocation, page * 3)

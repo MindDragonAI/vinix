@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import desktop.sessioncore
@@ -38,7 +39,7 @@ fn session_call_ok(command string, args []string) bool {
 fn session_start(home string) bool {
 	if sessionipc.session_has_control() && session_call_ok('ping', []) { return true }
 	if session_child_pid > 0 {
-		mut status := 0
+		mut status := i32(0)
 		if C.waitpid(session_child_pid, &status, C.WNOHANG) == 0 { return true }
 		session_child_pid = 0
 	}

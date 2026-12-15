@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import tools.packages.appsdk
+import tools.packages.pkgprotocol
 
 pub const format_version = 1
 pub const max_metadata = 8 * 1024 * 1024
@@ -245,7 +247,7 @@ pub fn (p Package) validate() ! {
 		return error('${p.id}: invalid launch arguments')
 	}
 	check_package_permissions(p)!
-	if p.associations.len > 128 || p.associations.any(!printable(it, 128) || !it.contains('/') || it.contains(';') || it.contains('=')) {
+	if p.associations.len > 128 || p.associations.any(!pkgprotocol.valid_mime_association(it)) {
 		return error('${p.id}: invalid MIME association')
 	}
 	if p.dependencies.len > 128 { return error('${p.id}: too many dependencies') }
@@ -285,8 +287,7 @@ pub fn (p Package) validate() ! {
 
 fn valid_repository(repository Repository) bool {
 	return identifier(repository.id) && digest_valid(repository.public_key)
-		&& printable(repository.url, 4096) && !repository.url.contains('?') && !repository.url.contains('#')
-		&& (repository.url.starts_with('https://') || (repository.url.starts_with('file:///') && relative_path_from(repository.url, 8)))
+		&& pkgprotocol.valid_repository_url(repository.url)
 }
 
 pub fn (c Config) validate() ! {
@@ -395,13 +396,19 @@ fn close_canonical_package(p Package) {
 
 fn canonical_package(p Package) !Package {
 	p.validate()!
-	mut files := p.files.clone()
+	// Borrow the array headers locally before cloning them. Taking the
+	// address of a field here can promote the entire package to the heap.
+	source_files := p.files
+	source_deps := p.dependencies
+	source_permissions := p.permissions
+	source_associations := p.associations
+	mut files := source_files.clone()
 	files.sort(a.path < b.path)
-	mut deps := p.dependencies.clone()
+	mut deps := source_deps.clone()
 	deps.sort(a.id < b.id)
-	mut permissions := p.permissions.clone()
+	mut permissions := source_permissions.clone()
 	permissions.sort()
-	mut associations := p.associations.clone()
+	mut associations := source_associations.clone()
 	associations.sort()
 	return Package{ ...p, files: files, dependencies: deps, permissions: permissions, associations: associations }
 }

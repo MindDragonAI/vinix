@@ -7,12 +7,15 @@
 module main
 
 import os
+import time
 
 const boot = '00112233445566778899aabbccddeeff'
 
 fn snapshot_text(total int, retained int) string {
-	mut lines := ['version=1 capacity=256 total=${total} retained=${retained} dropped=0 boot=${boot}',
-		'# sequence ns kind denied pid tid uid euid loginuid session arg label']
+	mut lines := [
+		'version=1 capacity=256 total=${total} retained=${retained} dropped=0 boot=${boot}',
+		'# sequence ns kind denied pid tid uid euid loginuid session arg label',
+	]
 	for i in 0 .. retained {
 		sequence := total - retained + 1 + i
 		lines << '${sequence} ${sequence * 1000} 7 1 42 42 1001 1001 1001 3 80 bind'
@@ -22,9 +25,281 @@ fn snapshot_text(total int, retained int) string {
 }
 
 fn run(dir string, extra string) int {
-	return os.system('${os.quoted_path(os.join_path(dir, 'collector'))} --once --source ${os.quoted_path(os.join_path(dir,
-		'source'))} --directory ${os.quoted_path(os.join_path(dir, 'log'))} --settings ${os.quoted_path(os.join_path(dir,
-		'audit.conf'))} ${extra} 2>${os.quoted_path(os.join_path(dir, 'stderr'))}')
+	return os.system('${os.quoted_path(os.join_path(dir, 'collector'))} --once --source ${os.quoted_path(os.join_path(dir, 'source'))} --directory ${os.quoted_path(os.join_path(dir, 'log'))} --settings ${os.quoted_path(os.join_path(dir, 'audit.conf'))} ${extra} 2>${os.quoted_path(os.join_path(dir, 'stderr'))}')
+}
+
+fn command(dir string, operation string) os.Result {
+	return os.exec([os.join_path(dir, 'collector'), ...fixture_arguments(dir, operation)])
+}
+
+fn fixture_arguments(dir string, operation string) []string {
+	return [operation, '--source', os.join_path(dir,
+		'source'), '--directory', os.join_path(dir, 'log'), '--settings',
+		os.join_path(dir, 'audit.conf')]
+}
+
+fn require_no_stdout(dir string, operation string) {
+	mut collector := os.new_process(os.join_path(dir, 'collector'))
+	defer { collector.close() }
+	collector.set_redirect_stdio()
+	collector.set_args(fixture_arguments(dir, operation))
+	collector.run()
+	collector.wait()
+	assert collector.code != 0
+	assert collector.stdout_slurp() == ''
+}
+
+fn test_retention_describes_the_private_log_slots_without_collecting() ! {
+	dir := os.join_path(os.temp_dir(), 'vinix-events-retention-${os.getpid()}')
+	os.mkdir(dir, mode: 0o700)!
+	defer { os.rmdir_all(dir) or {} }
+	built := os.exec([@VEXE, '-cc', 'cc', '-gc', 'none', '-manualfree', '-o', os.join_path(dir,
+		'collector'), os.join_path(os.dir(os.dir(@FILE)), 'events.v')])
+	assert built.exit_code == 0, built.output
+	log_directory := os.join_path(dir, 'log')
+	// A missing source proves this deployment probe never reads the kernel ring.
+	empty := command(dir, '--retention-json')
+	assert empty.exit_code == 0, empty.output
+	assert empty.output == '{"version":1,"max_bytes":4194304,"keep_files":8,"max_age_days":90,"active_files":0,"active_bytes":0,"archived_files":0,"archived_bytes":0}\n'
+	assert !os.exists(log_directory)
+
+	os.mkdir(log_directory, mode: 0o700)!
+	settings := os.join_path(dir, 'audit.conf')
+	os.write_file(settings, 'max_bytes = 4096\nkeep_files = 1\nmax_age_days = 1\n')!
+	os.chmod(settings, 0o644)!
+	active := 'private payload'.repeat(400)
+	files := {'events.log': active, 'events.log.2': 'abc', 'events.log.64': 'retained',
+		'events.log.02': 'unmanaged', 'events.log.65': 'unmanaged'}
+	for name, text in files {
+		path := os.join_path(log_directory, name)
+		os.write_file(path, text)!
+		os.chmod(path, 0o600)!
+	}
+	retention := command(dir, '--retention-json')
+	assert retention.exit_code == 0, retention.output
+	assert retention.output == '{"version":1,"max_bytes":4096,"keep_files":1,"max_age_days":1,"active_files":1,"active_bytes":${active.len},"archived_files":2,"archived_bytes":11}\n'
+	assert os.ls(log_directory)!.len == files.len
+	for name, text in files {
+		assert os.read_file(os.join_path(log_directory, name))! == text
+	}
+
+	unsafe_slot := os.join_path(log_directory, 'events.log.1')
+	target := os.join_path(log_directory, 'events.log.2')
+	os.symlink(target, unsafe_slot)!
+	require_no_stdout(dir, '--retention-json')
+	os.rm(unsafe_slot)!
+	os.link(target, unsafe_slot)!
+	require_no_stdout(dir, '--retention-json')
+	os.rm(unsafe_slot)!
+	os.chmod(target, 0o644)!
+	require_no_stdout(dir, '--retention-json')
+	os.chmod(target, 0o600)!
+	os.chmod(log_directory, 0o755)!
+	require_no_stdout(dir, '--retention-json')
+	os.chmod(log_directory, 0o700)!
+	os.rename(settings, settings + '.real')!
+	os.symlink(settings + '.real', settings)!
+	require_no_stdout(dir, '--retention-json')
+}
+
+fn replace_fixture_file(path string, text string) ! {
+	os.write_file(path + '.new', text)!
+	os.rename(path + '.new', path)!
+}
+
+fn wait_for_log(mut process os.Process, path string, last int) bool {
+	for _ in 0 .. 200 {
+		if !process.is_alive() { return false }
+		if text := os.read_file(path) {
+			if text.contains(' seq=${last} ') { return true }
+		}
+		time.sleep(10 * time.millisecond)
+	}
+	return false
+}
+
+fn test_continuous_collector_reopens_settings_in_place() ! {
+	dir := os.join_path(os.temp_dir(), 'vinix-events-restart-${os.getpid()}')
+	os.mkdir(dir, mode: 0o700)!
+	defer { os.rmdir_all(dir) or {} }
+	binary := os.join_path(dir, 'collector')
+	built := os.exec([@VEXE, '-cc', 'cc', '-gc', 'none', '-manualfree', '-o', binary,
+		os.join_path(os.dir(os.dir(@FILE)), 'events.v')])
+	assert built.exit_code == 0, built.output
+	source := os.join_path(dir, 'source')
+	settings := os.join_path(dir, 'audit.conf')
+	log_dir := os.join_path(dir, 'log')
+	log := os.join_path(log_dir, 'events.log')
+	os.write_file(source, snapshot_text(256, 256))!
+	status := command(dir, '--status')
+	assert status.exit_code == 0 && status.output.contains('collector stopped\n')
+	assert command(dir, '--status-json').output.contains('"collector_running":false')
+	overlong := snapshot_text(256, 256) + 'x'.repeat(256 * 1024)
+	replace_fixture_file(source, overlong)!
+	assert command(dir, '--flush').output.contains('exceeds 262144 bytes')
+	assert !os.exists(log)
+	replace_fixture_file(source, snapshot_text(256, 256))!
+	mut process := os.new_process(binary)
+	defer {
+		if process.is_alive() {
+			process.signal_term()
+			process.wait()
+		}
+		process.close()
+	}
+	args := ['--source', source, '--directory', log_dir, '--settings', settings, '--interval-ms', '10']
+	process.set_args(args)
+	process.run()
+	assert process.pid > 0 && wait_for_log(mut process, log, 256)
+	pid := process.pid
+	assert command(dir, '--status').output.contains('collector running\n')
+	assert command(dir, '--status-json').output.contains('"collector_running":true')
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":true,"pending_in_kernel":0,"pending_overwritten":0}\n'
+	check_duplicate_refused(binary, args)
+
+	// A restarted executable rereads configuration while keeping its PID.
+	// The earlier large batch stays in the previous slot after it rotates.
+	replace_fixture_file(settings, 'max_bytes = 4096\n')!
+	time.sleep(750 * time.millisecond)
+	replace_fixture_file(source, snapshot_text(257, 256))!
+	assert wait_for_log(mut process, log, 257)
+	assert process.pid == pid && process.is_alive()
+	assert command(dir, '--status').output.contains('collector running\n')
+	previous := os.read_file(log + '.1')!
+	assert previous.split_into_lines().len == 257
+	assert previous.contains(' seq=256 ')
+	assert !os.read_file(log)!.contains(' seq=256 ')
+
+	replace_fixture_file(source, snapshot_text(258, 256))!
+	assert wait_for_log(mut process, log, 258)
+	mut peak_kib := 0
+	for _ in 0 .. 60 {
+		time.sleep(25 * time.millisecond)
+		sample := os.exec(['ps', '-o', 'rss=', '-p', pid.str()])
+		assert sample.exit_code == 0, sample.output
+		rss := sample.output.trim_space().int()
+		if rss > peak_kib { peak_kib = rss }
+	}
+	println('continuous collector: peak ${peak_kib} KiB during 60 samples with a full ring')
+	assert peak_kib > 0 && peak_kib < 64 * 1024
+	assert os.read_file(log)!.split_into_lines().len == 2
+	process.signal_term()
+	process.wait()
+	assert os.exists(os.join_path(log_dir, '.collector.lock'))
+	assert command(dir, '--status').output.contains('collector stopped\n')
+	assert command(dir, '--status-json').output.contains('"collector_running":false')
+}
+
+fn check_duplicate_refused(binary string, args []string) {
+	mut duplicate := os.new_process(binary)
+	defer {
+		if duplicate.is_alive() { duplicate.signal_term(); duplicate.wait() }
+		duplicate.close()
+	}
+	duplicate.set_redirect_stdio()
+	duplicate.set_args(args)
+	duplicate.run()
+	for _ in 0 .. 100 {
+		if !duplicate.is_alive() { break }
+		time.sleep(10 * time.millisecond)
+	}
+	assert !duplicate.is_alive()
+	duplicate.wait()
+	assert duplicate.code != 0
+	assert duplicate.stderr_slurp().contains('continuous security event collection is already running')
+}
+
+fn test_status_and_concurrent_flush() ! {
+	dir := os.join_path(os.temp_dir(), 'vinix-events-control-${os.getpid()}')
+	os.mkdir(dir, mode: 0o700)!
+	defer { os.rmdir_all(dir) or {} }
+	compiler := os.exec([@VEXE, '-cc', 'cc', '-gc', 'none', '-o', os.join_path(dir,
+		'collector'), os.join_path(os.dir(os.dir(@FILE)), 'events.v')])
+	assert compiler.exit_code == 0, compiler.output
+	os.write_file(os.join_path(dir, 'source'), snapshot_text(3, 3))!
+	status := command(dir, '--status')
+	assert status.exit_code == 0, status.output
+	assert status.output.contains('kernel-total 3\n')
+	assert status.output.contains('log-through 0\npending 3\n')
+	json_status := command(dir, '--status-json')
+	assert json_status.exit_code == 0, json_status.output
+	assert json_status.output == '{"version":1,"boot_id":"${boot}","collector_running":false,"kernel_total":3,"kernel_retained":3,"kernel_overwritten":0,"log_through":0,"pending":3}\n'
+	shareable := command(dir, '--export-status')
+	assert shareable.exit_code == 0, shareable.output
+	assert shareable.output == '{"version":1,"collector_running":false,"pending_in_kernel":3,"pending_overwritten":0}\n'
+	assert !os.exists(os.join_path(dir, 'log'))
+
+	// Concurrent requests to a fresh directory must write only one copy.
+	requests := [spawn command(dir, '--flush-json'), spawn command(dir, '--flush-json'),
+		spawn command(dir, '--flush-json'), spawn command(dir, '--flush-json')]
+	mut writers := 0
+	for request in requests {
+		result := request.wait()
+		assert result.exit_code == 0, result.output
+		prefix := '{"version":1,"boot_id":"${boot}","kernel_total":3,"kernel_retained":3,"kernel_overwritten":0,"log_through":3,"pending":0,'
+		if result.output == prefix + '"events_written":3,"lost_events_recorded":0}\n' {
+			writers++
+		} else {
+			assert result.output == prefix + '"events_written":0,"lost_events_recorded":0}\n'
+		}
+	}
+	assert writers == 1
+	log := os.join_path(dir, 'log', 'events.log')
+	first := os.read_file(log)!
+	assert first.split_into_lines().len == 4
+	os.chmod(os.dir(log), 0o755)!
+	assert command(dir, '--status').exit_code != 0
+	unsafe_status := command(dir, '--status-json')
+	assert unsafe_status.exit_code != 0 && !unsafe_status.output.contains('"version":')
+	unsafe_export := command(dir, '--export-status')
+	assert unsafe_export.exit_code != 0
+	assert unsafe_export.output == 'vinix-security-events: cannot export collection status\n'
+	require_no_stdout(dir, '--export-status')
+	assert command(dir, '--flush').exit_code != 0
+	require_no_stdout(dir, '--flush-json')
+	os.chmod(os.dir(log), 0o700)!
+
+	// Simulate interruption after rotation, before the new file was opened.
+	os.rename(log, log + '.1')!
+	archived := command(dir, '--flush-json')
+	assert archived.exit_code == 0 && archived.output.contains('"log_through":3,"pending":0,"events_written":0,"lost_events_recorded":0')
+	assert !os.exists(log) && os.read_file(log + '.1')! == first
+	os.write_file(os.join_path(dir, 'source'), snapshot_text(5, 5))!
+	rotated := command(dir, '--status')
+	assert rotated.exit_code == 0, rotated.output
+	assert rotated.output.contains('log-through 3\npending 2\n')
+	rotated_json := command(dir, '--status-json')
+	assert rotated_json.exit_code == 0 && rotated_json.output.contains('"log_through":3,"pending":2')
+	assert !os.exists(log)
+	flushed := command(dir, '--flush')
+	assert flushed.exit_code == 0, flushed.output
+	assert flushed.output.contains('log-through 5\npending 0\n')
+	assert os.read_file(log + '.1')! == first
+	lines := os.read_file(log)!.split_into_lines()
+	assert lines.len == 2 && lines[0].contains(' seq=4 ') && lines[1].contains(' seq=5 ')
+	os.write_file(os.join_path(dir, 'source'), snapshot_text(10, 7).replace('dropped=0', 'dropped=3'))!
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":false,"pending_in_kernel":5,"pending_overwritten":0}\n'
+	os.write_file(os.join_path(dir, 'source'), snapshot_text(10, 3).replace('dropped=0', 'dropped=7'))!
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":false,"pending_in_kernel":3,"pending_overwritten":2}\n'
+	assert os.read_file(log)!.split_into_lines() == lines
+	next_boot := 'ffeeddccbbaa99887766554433221100'
+	os.write_file(os.join_path(dir, 'source'), snapshot_text(10, 5).replace('boot=${boot}',
+		'boot=${next_boot}').replace('dropped=0', 'dropped=5'))!
+	new_boot_status := command(dir, '--status-json')
+	assert new_boot_status.exit_code == 0, new_boot_status.output
+	assert new_boot_status.output == '{"version":1,"boot_id":"${next_boot}","collector_running":false,"kernel_total":10,"kernel_retained":5,"kernel_overwritten":5,"log_through":0,"pending":10}\n'
+	assert command(dir, '--export-status').output == '{"version":1,"collector_running":false,"pending_in_kernel":5,"pending_overwritten":5}\n'
+	assert os.read_file(log)!.split_into_lines() == lines
+	new_boot_flush := command(dir, '--flush-json')
+	assert new_boot_flush.exit_code == 0, new_boot_flush.output
+	assert new_boot_flush.output == '{"version":1,"boot_id":"${next_boot}","kernel_total":10,"kernel_retained":5,"kernel_overwritten":5,"log_through":10,"pending":0,"events_written":5,"lost_events_recorded":5}\n'
+	saved := os.read_file(log)!.split_into_lines()
+	assert saved.len == 9 && saved[2].starts_with('boundary boot=${next_boot} previous=${boot} ')
+	assert saved[3].contains(' first=1 last=5 count=5 ') && saved[8].contains(' seq=10 ')
+	os.write_file(os.join_path(dir, 'source'), 'truncated')!
+	require_no_stdout(dir, '--flush-json')
+	require_no_stdout(dir, '--export-status')
+	assert os.read_file(log)!.split_into_lines() == saved
 }
 
 fn test_collector() ! {
@@ -32,8 +307,7 @@ fn test_collector() ! {
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	built := os.execute('${os.quoted_path(@VEXE)} -cc cc -gc none -o ${os.quoted_path(os.join_path(dir,
-		'collector'))} ${os.quoted_path(os.join_path(os.dir(os.dir(@FILE)), 'events.v'))}')
+	built := os.execute('${os.quoted_path(@VEXE)} -cc cc -gc none -o ${os.quoted_path(os.join_path(dir, 'collector'))} ${os.quoted_path(os.join_path(os.dir(os.dir(@FILE)), 'events.v'))}')
 	assert built.exit_code == 0, built.output
 	log := os.join_path(dir, 'log', 'events.log')
 
@@ -90,7 +364,7 @@ fn test_collector() ! {
 	os.write_file(os.join_path(dir, 'source'), snapshot_text(total + 1, 1))!
 	os.chmod(os.join_path(dir, 'log'), 0o777)!
 	assert run(dir, '') != 0
-	assert os.read_file(os.join_path(dir, 'stderr'))!.contains('not root\'s alone')
+	assert os.read_file(os.join_path(dir, 'stderr'))!.contains("not root's alone")
 	os.chmod(os.join_path(dir, 'log'), 0o700)!
 	os.rename(log, log + '.real')!
 	os.symlink(log + '.real', log)!
@@ -111,8 +385,7 @@ fn test_half_a_line() ! {
 	os.mkdir_all(os.join_path(dir, 'log'))!
 	os.chmod(os.join_path(dir, 'log'), 0o700)!
 	defer { os.rmdir_all(dir) or {} }
-	built := os.execute('${os.quoted_path(@VEXE)} -cc cc -gc none -o ${os.quoted_path(os.join_path(dir,
-		'collector'))} ${os.quoted_path(os.join_path(os.dir(os.dir(@FILE)), 'events.v'))}')
+	built := os.execute('${os.quoted_path(@VEXE)} -cc cc -gc none -o ${os.quoted_path(os.join_path(dir, 'collector'))} ${os.quoted_path(os.join_path(os.dir(os.dir(@FILE)), 'events.v'))}')
 	assert built.exit_code == 0, built.output
 	log := os.join_path(dir, 'log', 'events.log')
 	os.write_file(log, 'event boot=${boot} seq=1 ns=1000 collected=1 kind=network result=denied pid=42 tid=42 uid=1001 euid=1001 login=1001 session=3 arg=80 label=bind\nevent boot=${boot} seq=2 ns=20')!

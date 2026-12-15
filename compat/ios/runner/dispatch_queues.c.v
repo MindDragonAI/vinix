@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 @[heap]
@@ -14,6 +15,7 @@ mut:
 	concurrent bool
 	main bool
 	immortal bool
+	operation_owner u64 // Borrowed while an operation job retains its ObjC queue.
 	context voidptr
 	finalizer DispatchFunction = unsafe { nil }
 	specific &DispatchSpecific = unsafe { nil }

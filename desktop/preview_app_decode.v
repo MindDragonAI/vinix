@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // stb's ordinary PNG loader can grow the inflated IDAT buffer beyond the image
 // header's dimensions. Preflight the exact compressed bytes with its fixed
 // output-buffer inflater before handing them to the ordinary image decoder.
@@ -42,7 +43,7 @@ fn preview_png_inflate_bounded(source []u8, width int, height int) bool {
 		length := int(preview_be32(source, at))
 		kind := preview_be32(source, at + 4)
 		if kind == 0x49444154 {
-			unsafe { C.memcpy(&u8(compressed.data) + offset, &u8(source.data) + at + 8, usize(length)) }
+			unsafe { C.memcpy(&u8(compressed.data) + offset, &u8(source.data) + at + 8, uint(length)) }
 			offset += length
 		}
 		if kind == 0x49454e44 { break }

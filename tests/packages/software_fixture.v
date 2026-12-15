@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Compiled beside the actual Software app by distribution-check.v.
 module main
 
 import json2
 import os
-import ui2
+import ui
 import time
 import desktop.packagecore
 import tools.packages.pkgprotocol
 import tools.packages.appsdk
+
+#include <errno.h>
+#include <sys/wait.h>
 
 $if track_heap ? {
 	#include "tools/tests/heap_tracker.h"
 }
 fn C.vinix_heap_begin()
 fn C.vinix_heap_end() u64
+fn C.vinix_heap_count() u32
 
 struct Desktop {
 	tz_offset_seconds i64
@@ -22,7 +27,7 @@ struct Desktop {
 
 interface NativeApp {
 mut:
-	build(ui2.Rect) !ui2.Element
+	build(ui.Rect) !ui.Element
 	handle(string) !
 }
 
@@ -57,11 +62,11 @@ fn console_paste_field(mut bytes []u8, text string, limit int, selected bool) {
 	for byte in text { if bytes.len < limit && byte >= 32 { bytes << byte } }
 }
 
-fn console_field(id string, text string, x int, y int, width int, _ bool) ui2.Element {
-	return ui2.button(id, text, ui2.rect(f64(x), f64(y), f64(width), 28), ui2.BoxStyle{}, ui2.TextStyle{})
+fn console_field(id string, text string, x int, y int, width int, _ bool) ui.Element {
+	return ui.button(id, text, ui.rect(f64(x), f64(y), f64(width), 28), ui.BoxStyle{}, ui.TextStyle{})
 }
 
-fn frame_elements(capacity int) []ui2.Element { return []ui2.Element{cap: capacity} }
+fn frame_elements(capacity int) []ui.Element { return []ui.Element{cap: capacity} }
 
 fn fixture_review(operation string, names []string) pkgprotocol.Review {
 	version := if operation in ['repair', 'remove']! { '1.0.0' } else { '2.0.0' }
@@ -96,7 +101,7 @@ fn check_package_review() {
 	app.handle('software.install') or { panic(err) }
 	assert app.worker_review && !app.review_ready
 	assert app.prepare_close(), 'a read-only review is safe to close'
-	pending := app.build(ui2.rect(0, 0, 900, 660)) or { panic(err) }
+	pending := app.build(ui.rect(0, 0, 900, 660)) or { panic(err) }
 	assert !pending.children.any(it.id == 'software.confirm')
 	app.handle('software.confirm') or { panic(err) }
 	assert app.worker_review
@@ -104,7 +109,7 @@ fn check_package_review() {
 	assert app.review_ready && app.review_snapshot.rows.len == 2
 	app.handle('software.row.1') or { panic(err) }
 	assert app.review_selected == 1 && app.selected == 0
-	tree := app.build(ui2.rect(0, 0, 900, 660)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 900, 660)) or { panic(err) }
 	assert tree.children.any(it.id == 'software.row.1' && it.text == 'update: Runtime')
 	assert tree.children.any(it.text.contains('runtime-publisher'))
 	assert tree.children.any(it.text.contains('Permissions: network, process'))
@@ -147,7 +152,7 @@ fn check_package_review() {
 	app.review = 'upgrade'.clone()
 	app.review_snapshot = json2.decode[pkgprotocol.Review](json2.encode(pkgprotocol.Review{ ...a_snapshot, rows: rows })) or { panic(err) }
 	app.review_ready = true
-	app.build(ui2.rect(0, 0, 900, 660)) or { panic(err) }
+	app.build(ui.rect(0, 0, 900, 660)) or { panic(err) }
 	app.handle('software.down') or { panic(err) }
 	assert app.review_scroll > 0
 	app.handle('software.row.0') or { panic(err) }
@@ -188,7 +193,7 @@ fn wait_window_frame(mut app SoftwareApp, sequence u64) ! {
 	return error('native window frame timed out: ' + app.status)
 }
 
-fn free_window_tree(tree ui2.Element) {
+fn free_window_tree(tree ui.Element) {
 	for child in tree.children { free_window_tree(child) }
 	unsafe {
 		if tree.key in [workflow_owned_text_key, workflow_owned_id_text_key]! { tree.text.free() }
@@ -204,7 +209,7 @@ fn check_software_window() ! {
 	app.run_requested()
 	assert app.window_mode && app.worker_run && app.worker.args == ['run-window', 'counter']
 	wait_window_frame(mut app, 1)!
-	tree := app.build(ui2.rect(0, 0, 900, 660))!
+	tree := app.build(ui.rect(0, 0, 900, 660))!
 	assert tree.children.any(it.text == 'Count: 0')
 	assert tree.children.any(it.id == software_window_action + 'increase')
 	assert tree.children.any(it.id == software_window_action + 'software.confirm')
@@ -310,7 +315,7 @@ fn check_software_window_text() ! {
 	wait_window_frame(mut app, 1)!
 	app.key_input('unfocused')
 	assert app.window_input_id == ''
-	tree := app.build(ui2.rect(0, 0, 900, 660))!
+	tree := app.build(ui.rect(0, 0, 900, 660))!
 	assert tree.children.any(it.id == software_window_input_action + '1.software.confirm')
 	assert tree.children.any(it.id == software_window_action + '1.save')
 	free_window_tree(tree)
@@ -378,6 +383,8 @@ fn check_software_window_text() ! {
 
 fn main() {
 	unsafe { C.signal(C.SIGPIPE, C.SIG_IGN) }
+	if os.args.len == 2 && os.args[1] == 'launch-compact' { check_software_launch_compact() or { panic(err) }; return }
+	if os.args.len == 2 && os.args[1] == 'admin-status' { check_software_admin_status() or { panic(err) }; return }
 	if os.args.len == 2 && os.args[1] == 'dependencies' { check_software_dependencies() or { panic(err) }; return }
 	if os.args.len == 2 && os.args[1] == 'release-memory' { check_software_release_memory() or { panic(err) }; return }
 	if os.args.len == 2 && os.args[1] == 'deployment-form-memory' { check_software_deployment_form_memory() or { panic(err) }; return }
@@ -420,6 +427,8 @@ fn main() {
 	// This same executable is a literal-argv service fixture for asynchronous
 	// view/run transitions. It deliberately returns useful launch diagnostics.
 	if args.len > 1 {
+		if software_media_import_service_fixture() or { panic(err) } { return }
+		if software_first_run_release_service_fixture(args) or { panic(err) } { return }
 		if software_verify_navigation_service_fixture(args) or { panic(err) } { return }
 		if software_cleanup_navigation_service_fixture(args) or { panic(err) } { return }
 		if software_launch_navigation_service_fixture(args) or { panic(err) } { return }
@@ -439,8 +448,12 @@ fn main() {
 		if software_view_service_fixture(args) { return }
 		if software_policy_service_fixture(args) or { panic(err) } { return }
 		if software_metadata_service_fixture(args) { return }
+		if 'mirror-deployment-review' in args || 'mirror-deployment-apply' in args {
+			offline := args.index('--offline')
+			if offline >= 0 { args.delete(offline) }
+		}
 		if args[1] == 'admin' {
-			exporting := args.len == 7 && args[2..5] == ['--progress', 'mirror-deployment-apply', 'd'.repeat(64)]
+			exporting := args.len in [7, 8]! && args[2..5] == ['--progress', 'mirror-deployment-apply', 'd'.repeat(64)]
 			assert exporting || args[2..] in [['--progress', 'apply', 'c'.repeat(64), 'install', 'editor'], ['--progress', 'apply', 'c'.repeat(64), 'repair']]
 			mut bytes := [257]u8{}
 			mut count := 0
@@ -556,7 +569,7 @@ fn main() {
 	assert tail.contains('checksum mismatch')
 	assert tail.ends_with('retry from trusted repository')
 	app.selected = 0
-	tree := app.build(ui2.rect(0, 0, 900, 660)) or { panic(err) }
+	tree := app.build(ui.rect(0, 0, 900, 660)) or { panic(err) }
 	assert tree.children.any(it.id == 'software.search')
 	assert tree.children.any(it.id == 'software.remove')
 	assert tree.children.any(it.id == 'software.refresh')
@@ -575,7 +588,7 @@ fn main() {
 	app.handle('software.terminal-back') or { panic(err) }
 	assert app.terminal_app == unsafe { nil }
 	wait_for_software(mut app)
-	compact := app.build(ui2.rect(0, 0, 480, 300)) or { panic(err) }
+	compact := app.build(ui.rect(0, 0, 480, 300)) or { panic(err) }
 	assert compact.children.any(it.id == 'software.reload')
 	assert compact.children.any(it.text == app.status) && !compact.children.any(it.id == 'software.confirm')
 	assert !compact.children.any(it.id == 'software.install')
@@ -661,7 +674,7 @@ fn main() {
 	println('Software UI: catalog, package/trust review, literal confirmation, revocation, URL paging, diagnostics and close guard passed')
 }
 
-fn admin_tree_has_secret(tree ui2.Element) bool {
+fn admin_tree_has_secret(tree ui.Element) bool {
 	if tree.text.contains('fixture secret') { return true }
 	for child in tree.children { if admin_tree_has_secret(child) { return true } }
 	return false
@@ -670,6 +683,8 @@ fn admin_tree_has_secret(tree ui2.Element) bool {
 fn check_software_admin() ! {
 	mut app := SoftwareApp{ administration_required: true, service_path: os.executable(), output: []u8{cap: 8192}, query: []u8{cap: 256} }
 	app.start(['apply', 'c'.repeat(64), 'install', 'editor'], false)
+	software_admin_status_require(app.status == 'Enter your own administrator password to approve this package change.',
+		'administrator guidance was overwritten after worker startup')
 	assert app.admin_prompt && app.worker.args == ['admin', '--progress', 'apply', 'c'.repeat(64), 'install', 'editor']
 	check_admin_empty_paste(mut app)
 	app.key_input('fixture secret é')
@@ -680,7 +695,7 @@ fn check_software_admin() ! {
 	assert app.admin_password_len == 'fixture secret é'.len && app.admin_prompt
 	app.handle('software.confirm')!
 	assert app.admin_prompt
-	tree := app.build(ui2.rect(0, 0, 900, 660))!
+	tree := app.build(ui.rect(0, 0, 900, 660))!
 	assert !admin_tree_has_secret(tree)
 	free_window_tree(tree)
 	app.key_input('\x7f')
@@ -702,7 +717,48 @@ fn check_software_admin() ! {
 	refresh.cancel_admin()
 	assert refresh.repository_result.contains('trust was saved') && !refresh.admin_prompt
 	refresh.close_app()
+	check_software_admin_input_refusal()!
 	println('Software administrator approval: frozen literal request, masked bounded UTF-8 password, hidden-action refusal, credential wiping, cancellation and progress passed')
+}
+
+fn software_admin_status_require(condition bool, reason string) {
+	if !condition { panic(reason) }
+}
+
+fn check_software_admin_status() ! {
+	mut app := SoftwareApp{ administration_required: true, service_path: os.executable(), output: []u8{cap: 8192} }
+	defer { app.close_app() }
+	app.start(['apply', 'c'.repeat(64), 'install', 'editor'], false)
+	software_admin_status_require(app.admin_prompt && app.worker != unsafe { nil }, 'administrator prompt did not start')
+	software_admin_status_require(app.status == 'Enter your own administrator password to approve this package change.',
+		'administrator guidance was overwritten after worker startup')
+	app.cancel_admin()
+	software_admin_status_require(app.worker == unsafe { nil } && !app.admin_prompt, 'administrator cancellation retained a worker or prompt')
+	check_software_admin_input_refusal()!
+	println('Software administrator status: startup guidance and nonblocking input refusal survive; refused worker reaped and credentials wiped PASS')
+}
+
+fn check_software_admin_input_refusal() ! {
+	mut app := SoftwareApp{ worker: os.new_process(os.executable()) }
+	defer { app.close_app() }
+	app.worker.set_args(['lease-hold'.clone()])
+	app.worker.set_redirect_stdio_merged()
+	app.worker.run()
+	pid := app.worker.pid
+	software_admin_status_require(pid > 0, 'input refusal fixture child did not start')
+	// Retire the actual owned write descriptor, then exercise the production
+	// refusal path without changing descriptor ownership or injecting a hook.
+	software_admin_status_require(C.close(app.worker.stdio_fd[0]) == 0, 'cannot close fixture administrator stdin')
+	app.worker.stdio_fd[0] = -1
+	app.admin_password[0] = `x`; app.admin_password_len = 1
+	app.begin_admin_prompt()
+	software_admin_status_require(app.status == 'Cannot protect nonblocking administrator password input.', 'administrator input refusal diagnostic was lost')
+	software_admin_status_require(app.worker == unsafe { nil } && !app.admin_prompt && !app.admin_focus
+		&& app.admin_password_len == 0 && app.admin_password.all(it == 0) && app.admin_mask.len == 0,
+		'administrator input refusal retained a worker, prompt or credential')
+	mut status := 0
+	software_admin_status_require(C.waitpid(pid, &status, C.WNOHANG) == -1 && C.errno == C.ECHILD,
+		'administrator input refusal did not reap its worker')
 }
 
 fn check_admin_empty_paste(mut app SoftwareApp) {
@@ -750,7 +806,7 @@ fn check_software_admin_memory() ! {
 				check_admin_empty_paste(mut app)
 				app.admin_paste_input('fixture secret é')
 				check_admin_empty_paste(mut app)
-				free_window_tree(app.build_admin(ui2.rect(0, 0, 900, 660)))
+				free_window_tree(app.build_admin(ui.rect(0, 0, 900, 660)))
 				app.clear_admin_prompt()
 				for byte in app.admin_password { assert byte == 0 }
 			}
@@ -786,7 +842,7 @@ fn check_window_broker_memory() ! {
 			app.window_key_input('\x01')
 			app.window_paste_input('draft')
 			check_window_empty_paste(mut app)
-			free_window_tree(app.build_window(ui2.rect(0, 0, 900, 660)))
+			free_window_tree(app.build_window(ui.rect(0, 0, 900, 660)))
 			app.window_key_input('\x1b')
 			unsafe { text.free(); line.free(); value.free(); action.free(); (&array(&frame.elements)).free() }
 			sequence++
@@ -807,7 +863,8 @@ const mirror_fixture_lock = '/etc/company/approved apps; $literal.json'
 
 fn software_mirror_service_fixture(args []string) !bool {
 	if args[1] == 'mirror-deployment-review' {
-		assert args.len == 4
+		assert args.len in [4, 5]!
+		if args.len == 5 { assert args[4] == if args[3] == software_import_fixture_lock { 'c'.repeat(64) } else { 'd'.repeat(64) } }
 		if args[3] == '/missing-lock' { eprintln('fixture: deployment lock is unreadable'); exit(18) }
 		if args[3] == '/root-only-lock' { eprintln('fixture: offline deployment export requires a nonempty format-2 lock'); exit(18) }
 		base := fixture_review('mirror', ['editor'])
@@ -819,15 +876,18 @@ fn software_mirror_service_fixture(args []string) !bool {
 		text := json2.encode(pkgprotocol.DeploymentMirrorReview{ format: 1,
 			deployment: if args[3] == '/wrong-source' { '/other.json' } else { args[3] },
 			deployment_sha256: if args[3] == '/invalid-digest' { 'invalid' }
-				else if args[3] == software_snapshot_fixture_path { 'd'.repeat(64) } else { 'e'.repeat(64) }, mirror: mirror })
+				else if args[3] == software_snapshot_fixture_path { 'd'.repeat(64) }
+				else if args[3] == software_import_fixture_lock && os.getenv('VINIX_SOFTWARE_MIRROR_MEDIA_CHANGED') == '' { 'c'.repeat(64) }
+				else { 'e'.repeat(64) }, mirror: mirror })
 		println(if args[3] == '/missing-digest' { text.replace('"deployment_sha256":"' + 'e'.repeat(64) + '",', '') } else { text })
 		return true
 	}
 	if args[1] == 'mirror-deployment-apply' {
 		assert os.args[1] == '--progress' || (os.args[1] == 'admin' && os.args[2] == '--progress')
-		assert args.len == 5 && args[2] == 'd'.repeat(64) && args[3] == mirror_fixture_destination
+		assert args.len in [5, 6]! && args[2] == 'd'.repeat(64) && args[3] == mirror_fixture_destination
+		if args.len == 6 { assert args[5] == if args[4] == software_import_fixture_lock { 'c'.repeat(64) } else { 'd'.repeat(64) } }
 		if args[4] == '/changed-lock' { eprintln('fixture: offline mirror review is stale; review again'); exit(23) }
-		assert args[4] == mirror_fixture_lock || args[4].len > 200
+		assert args[4] in [mirror_fixture_lock, software_import_fixture_lock]! || args[4].len > 200
 		os.write_file(os.getenv('VINIX_SOFTWARE_MIRROR_FIXTURE'), json2.encode(args[2..]))!
 		println(pkgprotocol.progress_prefix + json2.encode(pkgprotocol.Progress{ phase: 'copy', package: 'runtime', repository: 'runtime-publisher', path: 'bin/app', current: 4096, total: 4096 }))
 		println(pkgprotocol.progress_prefix + json2.encode(pkgprotocol.Progress{ phase: 'complete', current: 1, total: 1 }))
@@ -867,7 +927,7 @@ fn check_software_mirror() ! {
 	defer { app.close_app() }
 	app.handle('software.mirror')!
 	assert app.mirror_mode && !app.deployment_mode && !app.repository_mode
-	assert app.build(ui2.rect(0, 0, 640, 610))!.children.any(it.id == 'software.mirror.review')
+	assert app.build(ui.rect(0, 0, 640, 610))!.children.any(it.id == 'software.mirror.review')
 	app.handle('software.mirror.path')!
 	app.paste_input('relative')
 	app.handle('software.mirror.review')!
@@ -886,10 +946,10 @@ fn check_software_mirror() ! {
 	wait_for_software(mut app)
 	assert app.review_ready && app.mirror_details && app.mirror_snapshot.destination == mirror_fixture_destination
 	assert app.review_snapshot.rows.len == 2 && app.review_snapshot.rows.all(it.action == 'export')
-	assert !app.build(ui2.rect(0, 0, 640, 610))!.children.any(it.id == 'software.confirm')
+	assert !app.build(ui.rect(0, 0, 640, 610))!.children.any(it.id == 'software.confirm')
 	app.handle('software.mirror.packages')!
 	app.handle('software.row.1')!
-	tree := app.build(ui2.rect(0, 0, 900, 660))!
+	tree := app.build(ui.rect(0, 0, 900, 660))!
 	assert tree.children.any(it.id == 'software.confirm')
 	assert tree.children.any(it.text.contains('runtime-publisher'))
 	assert tree.children.any(it.text.contains('Vendor-EULA (proprietary)') && it.text.contains('firmware'))
@@ -957,7 +1017,7 @@ fn check_software_locked_mirror() ! {
 	assert app.mirror_all && !app.mirror_locked
 	app.handle('software.mirror.scope')!
 	assert app.mirror_locked && !app.mirror_all
-	assert app.build(ui2.rect(0, 0, 640, 610))!.children.any(it.id == 'software.mirror.lock')
+	assert app.build(ui.rect(0, 0, 640, 610))!.children.any(it.id == 'software.mirror.lock')
 	app.handle('software.mirror.review')!
 	assert app.worker == unsafe { nil } && app.status.contains('absolute organization')
 	app.handle('software.mirror.lock')!
@@ -1001,10 +1061,10 @@ fn check_software_locked_mirror() ! {
 		}
 		assert source_parts == source
 		for app.mirror_seen + 1 < app.mirror_pages.len { app.handle('software.mirror.next')! }
-		assert app.build(ui2.rect(0, 0, 640, 610))!.children.any(it.text == 'e'.repeat(64))
+		assert app.build(ui.rect(0, 0, 640, 610))!.children.any(it.text == 'e'.repeat(64))
 		app.handle('software.mirror.packages')!
 		app.handle('software.row.1')!
-		tree := app.build(ui2.rect(0, 0, 900, 660))!
+		tree := app.build(ui.rect(0, 0, 900, 660))!
 		assert tree.children.any(it.text.contains('runtime-publisher'))
 		assert tree.children.any(it.text.contains('Vendor-EULA (proprietary)') && it.text.contains('firmware'))
 		assert tree.children.any(it.text.contains('Permissions: network, process'))
@@ -1033,7 +1093,7 @@ fn check_software_locked_mirror() ! {
 	assert app.mirror_page_labels.len == 0 && app.mirror_pages.len == 0
 	app.handle('software.mirror.scope')!
 	assert !app.mirror_locked && !app.mirror_all
-	assert !app.build(ui2.rect(0, 0, 640, 610))!.children.any(it.id == 'software.mirror.lock')
+	assert !app.build(ui.rect(0, 0, 640, 610))!.children.any(it.id == 'software.mirror.lock')
 	println('Software locked offline export: exact older runtime, source/digest paging, literal frozen confirmation, invalid responses, stale diagnostics, progress and cancellation passed')
 }
 
@@ -1048,7 +1108,7 @@ fn check_software_launch_options() ! {
 	app.paste_input('/private/tmp/a space; $literal.txt')
 	app.handle('software.launch.add-file')!
 	assert app.launch_documents == ['/private/tmp/a space; $literal.txt'] && app.launch_file.len == 0
-	view := app.build(ui2.rect(0, 0, 900, 660))!
+	view := app.build(ui.rect(0, 0, 900, 660))!
 	assert view.children.any(it.id == 'software.launch.run') && view.children.any(it.id == 'software.launch.terminal')
 	app.handle('software.launch.run')!
 	assert app.worker != unsafe { nil } && app.worker_run
@@ -1073,11 +1133,11 @@ fn check_software_launch_options() ! {
 const deployment_fixture_path = '/private/tmp/deployment with spaces; \$literal.json'
 
 fn software_deployment_service_fixture(args []string) !bool {
-	if args[1] == 'deployment-review' {
-		assert args.len == 3
+	if args[1] in ['deployment-review', 'deployment-add-review']! {
+		assert args.len == 3 || (args.len == 4 && args[1] == 'deployment-add-review' && args[3] == 'c'.repeat(64))
 		path := args[2]
 		if path == '/missing.json' { eprintln('fixture: deployment file unavailable'); exit(18) }
-		review := fixture_review('deploy', ['editor'])
+		review := fixture_review(if args[1] == 'deployment-add-review' { 'deploy-add' } else { 'deploy' }, ['editor'])
 		println(json2.encode(if path == '/wrong-format.json' {
 			pkgprotocol.Review{ ...review, format: 3 }
 		} else if path == '/wrong-operation.json' {
@@ -1110,7 +1170,7 @@ fn check_software_deployment() ! {
 	defer { app.close_app() }
 	app.handle('software.deployment')!
 	assert app.deployment_mode && app.worker == unsafe { nil }
-	form := app.build(ui2.rect(0, 0, 640, 610))!
+	form := app.build(ui.rect(0, 0, 640, 610))!
 	assert form.children.any(it.id == 'software.deployment.review')
 	assert form.children.any(it.text.contains('Empty deployments remove all packages'))
 	app.handle('software.deployment.path')!
@@ -1140,7 +1200,7 @@ fn check_software_deployment() ! {
 	assert app.review_ready && app.review_snapshot.names == ['editor']
 	assert app.review_snapshot.rows.len == 2 && app.status.contains(deployment_fixture_path)
 	app.handle('software.row.1')!
-	tree := app.build(ui2.rect(0, 0, 900, 660))!
+	tree := app.build(ui.rect(0, 0, 900, 660))!
 	assert tree.children.any(it.text.contains('Permissions: network, process'))
 	assert tree.children.any(it.text.contains('Vendor-EULA (proprietary)'))
 	assert tree.children.any(it.id == 'software.confirm')
@@ -1202,7 +1262,7 @@ fn check_software_progress() ! {
 	}
 	assert app.progress_seen && app.progress_snapshot.current == 64 && app.output.len == 0
 	assert app.status.contains('64 / 128 bytes')
-	tree := app.build(ui2.rect(0, 0, 900, 660))!
+	tree := app.build(ui.rect(0, 0, 900, 660))!
 	bar := tree.children.filter(it.id == 'software.progress')[0]
 	assert bar.accessibility_role == 'progressbar' && bar.children[0].frame.width == 436
 	app.operation_output(pkgprotocol.progress_prefix + '{"format":2}\n')
@@ -1342,7 +1402,7 @@ fn check_repository_management() ! {
 	assert app.worker_review
 	wait_for_software(mut app)
 	assert app.repository_review_ready && app.repository_review.public_key == 'b'.repeat(64)
-	tree := app.build(ui2.rect(0, 0, 900, 660))!
+	tree := app.build(ui.rect(0, 0, 900, 660))!
 	assert tree.children.any(it.id == 'software.repository.confirm')
 	assert tree.children.any(it.text.contains('Previous key:') && it.text.contains('a'.repeat(64)))
 	assert tree.children.any(it.text.contains('3 signed catalog entries'))
@@ -1407,7 +1467,7 @@ fn check_repository_management() ! {
 	app.begin_repository_review('enroll')
 	wait_for_software(mut app)
 	assert app.repository_url_pages.len > 1
-	assert !app.build(ui2.rect(0, 0, 640, 610))!.children.any(it.id == 'software.repository.confirm')
+	assert !app.build(ui.rect(0, 0, 640, 610))!.children.any(it.id == 'software.repository.confirm')
 	app.handle('software.repository.confirm')!
 	assert app.worker == unsafe { nil }
 	for app.repository_url_page + 1 < app.repository_url_pages.len { app.handle('software.repository.url-next')! }
@@ -1437,7 +1497,7 @@ fn check_resolved_updates() ! {
 	assert app.matching == [1, 2, 3]
 	for slot in 0 .. 3 {
 		app.handle(software_row_actions[slot])!
-		tree := app.build(ui2.rect(0, 0, 900, 660))!
+		tree := app.build(ui.rect(0, 0, 900, 660))!
 		assert tree.children.any(it.id == 'software.install' && it.text == 'Review updates')
 		assert !tree.children.any(it.id == 'software.run')
 		if slot == 2 { assert tree.children.any(it.text.contains('Removed by Update all')) }
@@ -1449,7 +1509,7 @@ fn check_resolved_updates() ! {
 	}
 	// Repairing an implicit dependency must not silently turn it into a root.
 	app.selected = 4
-	assert !app.build(ui2.rect(0, 0, 900, 660))!.children.any(it.id == 'software.install')
+	assert !app.build(ui.rect(0, 0, 900, 660))!.children.any(it.id == 'software.install')
 	app.handle('software.install')!
 	assert app.review == '' && app.status.contains('complete application set')
 	// A failed full plan is visible on reload and when selecting Updates.

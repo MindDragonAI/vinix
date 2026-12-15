@@ -136,6 +136,9 @@ fn run_probe(what []string) int {
 		'ids' {
 			return probe_ids()
 		}
+		'release-notice' {
+			return probe_release_notice()
+		}
 		'read' {
 			return probe_read(what[1])
 		}
@@ -183,6 +186,9 @@ fn run_probe(what []string) int {
 		}
 		'flood' {
 			return probe_flood(what[1].int())
+		}
+		'audit-flush', 'audit-flush-json', 'audit-retention-json', 'audit-export-status' {
+			return probe_audit_action(what[0])
 		}
 		'report' {
 			// An account trying to put a record of its own making into the

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import desktop.sessioncore
 import net.urllib
 import os
-import ui2
+import ui
 
 const session_hub_tabs = ['Workspaces', 'Notifications', 'Clipboard', 'Services', 'Help']!
 const session_hub_tab_ids = ['session.tab.0', 'session.tab.1', 'session.tab.2', 'session.tab.3',
@@ -98,13 +99,17 @@ fn (mut d Desktop) initialize_shell_hub() {
 	d.load_associations()
 }
 
-fn (mut d Desktop) record_session_copy(text string, pid int, sensitive bool) {
+fn (mut d Desktop) record_session_copy(text string, pid int, sensitive bool) bool {
 	d.initialize_shell_hub()
-	if !d.hub.policy.clipboard_apps { return }
+	if !d.hub.policy.clipboard_apps { return false }
 	d.hub.clipboard.history_enabled = d.hub.policy.clipboard_history
-	d.hub.clipboard.copy(C.getuid(), pid, .text, text, sensitive) or { return }
+	d.hub.clipboard.copy(C.getuid(), pid, .text, text, sensitive) or {
+		unsafe { err.free() }
+		return false
+	}
 	_ = session_offer_data(.text, text, sensitive)
 	d.dirty = true
+	return true
 }
 
 fn (mut d Desktop) open_session_hub(tab int) {
@@ -264,10 +269,17 @@ fn (mut d Desktop) perform_session_action(m SessionMessage) {
 	// External callers may show help or request a user-confirmed dialog.
 	// Changes to another window or the session require recent focused input.
 	if m.pid > 0 && action !in ['shell', 'notifications', 'services', 'help', 'dialog',
-		'clipboard.offer', 'clipboard.request', 'settings'] && !d.session_sender_has_gesture(m.pid) {
+		'clipboard.offer', 'clipboard.request', 'settings', first_run_release_review_action] && !d.session_sender_has_gesture(m.pid) {
 		return
 	}
 	match action {
+		first_run_release_review_action {
+			// The broker admits only this account. Recheck the fixed declaration;
+			// callers cannot supply another path, package, approval or apply action.
+			if first_run_release_review_requested(m, FirstRunReleaseRoute{}) or { unsafe { err.free() }; false } {
+				d.open_first_run_release_review()
+			}
+		}
 		'shell' { d.open_session_hub(0) }
 		'notifications' { d.open_session_hub(1) }
 		'clipboard' { d.open_session_hub(2) }
@@ -862,7 +874,7 @@ fn (mut d Desktop) handle_session_hub_action(action string) bool {
 	return false
 }
 
-fn (d &Desktop) session_hub_contents(width int, height int) []ui2.Element {
+fn (d &Desktop) session_hub_contents(width int, height int) []ui.Element {
 	mut out := frame_elements(32)
 	inner := width - 32
 	for i, title in session_hub_tabs {
@@ -1028,7 +1040,7 @@ fn (d &Desktop) session_hub_contents(width int, height int) []ui2.Element {
 	return out
 }
 
-fn (d &Desktop) session_banner() ?ui2.Element {
+fn (d &Desktop) session_banner() ?ui.Element {
 	if d.hub.banner_until == 0 { return none }
 	for i in 0 .. d.hub.notifications.count {
 		n := d.hub.notifications.items[i]
@@ -1037,7 +1049,7 @@ fn (d &Desktop) session_banner() ?ui2.Element {
 		mut children := frame_elements(2)
 		children << body_line(n.title.str(), 12, 10, width - 24)
 		children << muted_line(n.body.str(), 12, 32, width - 24)
-		return ui2.clickable_view('session.center', ui2.rect(f64(d.canvas.width - width - 12), 12, f64(width), 66), ui2.BoxStyle{ bg: app_surface, radius: 8 }, children)
+		return ui.clickable_view('session.center', ui.rect(f64(d.canvas.width - width - 12), 12, f64(width), 66), ui.BoxStyle{ bg: app_surface, radius: 8 }, children)
 	}
 	return none
 }

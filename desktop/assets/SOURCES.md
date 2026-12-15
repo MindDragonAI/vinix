@@ -1,7 +1,8 @@
 # Application icons
 
 Every `.qoi` file here is a lossless 512 × 512 RGBA
-version of application artwork or a Vinix runtime pictogram. QOI is used so the
+version of application artwork or a Vinix runtime pictogram, except for the
+160 × 160 icons of Settings' categories (`settings_*.qoi`). QOI is used so the
 static Vinix desktop can decode the images without pulling a PNG library into
 its framebuffer compositor.
 
@@ -25,9 +26,14 @@ its framebuffer compositor.
 - Spotify: [Simple Icons brand artwork](https://raw.githubusercontent.com/simple-icons/simple-icons/develop/icons/spotify.svg), CC0, colored `#1DB954`
 - OBS Studio: [upstream 512px application icon](https://raw.githubusercontent.com/obsproject/obs-studio/master/frontend/cmake/linux/icons/obs-logo-512.png)
 - iOS runtime: original Vinix phone pictogram, representing the native compatibility layer.
-- Terminal, Settings, Activity Monitor, Calculator, Disk Usage, Text Editor, Files,
-  Clock, Calendar, and Capture: user-provided 1254 × 1254 PNG artwork,
-  preserved without visual edits before QOI encoding.
+- Terminal, Activity Monitor, Disk Usage, Files, Clock, Calendar, and Capture:
+  user-provided 1254 × 1254 PNG artwork, preserved without visual edits before
+  QOI encoding.
+- Settings, Text Editor, Calculator, Preview, Console, System Information,
+  Archive Utility, Disk Utility, Backup, Notes, Reminders, Grapher, Color Meter,
+  Dictionary, and Software: drawn by `desktop/tools/genicons.v` in the style of
+  the user-provided Terminal and Files.
+- `settings_*`: the icons of Settings' categories, drawn by the same tool.
 
 The vectors were rasterized at 512 × 512 before lossless QOI encoding, which
 keeps the desktop’s 1× and 2× shortcut, menu, taskbar, and window-state icons

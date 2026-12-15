@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import crypto.sha256
@@ -52,8 +53,13 @@ fn persistence_suite(image string) hwhost.Suite {
 	return hwhost.Suite{
 		name:         'package-persistence'
 		guest:        'tests/accounts/guest'
+		guest_flags:  ['-enable-globals']
 		module_paths: ['.', 'tools/accounts', 'tools/security-events', 'tools/keyring']
-		programs:     [hwhost.Program{ source: 'tools/packages/main.v', path: 'usr/bin/vinix-package' }]
+		programs:     [hwhost.Program{
+			source: 'tools/packages/main.v'
+			path: 'usr/bin/vinix-package'
+			flags: ['-enable-globals']
+		}]
 		scenarios:    scenarios
 	}
 }
@@ -70,6 +76,75 @@ fn keygen_persistence_suite(image string) hwhost.Suite {
 	}] }
 }
 
+fn refresh_persistence_suite(image string) hwhost.Suite {
+	base := persistence_suite(image)
+	mut scenarios := []hwhost.Scenario{}
+	for phase in ['fetched', 'history', 'catalog']! {
+		name := 'refresh-cut-' + phase
+		marker := 'PACKAGE REFRESH CUT ' + phase
+		scenarios << hwhost.Scenario{
+			...base.scenarios[0]
+			name: name
+			about: 'SIGKILL after refresh ' + phase + ', reboot the same ext2 disk and retry'
+			required: ['HWTEST START ' + name, marker, 'PACKAGE REFRESH RECOVERY ' + phase,
+				'HWTEST PASS ' + name]
+			forbidden: ['V panic:', 'HWTEST FAIL']
+			reboots: [hwhost.Reboot{ power_cut_after: marker }]
+		}
+	}
+	return hwhost.Suite{
+		...base
+		name: 'package-refresh-persistence'
+		scenarios: scenarios
+		programs: [...base.programs, hwhost.Program{
+			source: 'tests/packages/refresh-cut-worker.v'
+			path: 'usr/share/package-fixtures/refresh-cut-worker'
+			flags: ['-enable-globals', '-d', 'package_refresh_crash_fixture']
+		}]
+	}
+}
+
+fn administration_persistence_suite(image string, operation string) hwhost.Suite {
+	base := persistence_suite(image)
+	mut scenarios := []hwhost.Scenario{}
+	label := 'PACKAGE ' + operation.to_upper()
+	before_configuration := if operation == 'enrollment' { 'history' } else { 'reviewed' }
+	for phase in [before_configuration, 'configuration']! {
+		name := operation + '-cut-' + phase
+		marker := label + ' CUT ' + phase
+		scenarios << hwhost.Scenario{
+			...base.scenarios[0]
+			name: name
+			about: 'SIGKILL at ' + operation + ' ' + phase + ', reboot the same ext2 disk and check configuration'
+			required: ['HWTEST START ' + name, marker, label + ' RETAINED ' + phase,
+				label + ' RECOVERY ' + phase, 'HWTEST PASS ' + name]
+			forbidden: ['V panic:', 'HWTEST FAIL']
+			reboots: [hwhost.Reboot{ power_cut_after: marker }]
+		}
+	}
+	return hwhost.Suite{
+		...base
+		name: 'package-' + operation + '-persistence'
+		scenarios: scenarios
+		programs: [...base.programs, hwhost.Program{
+			source: 'tools/packages/main.v'
+			path: 'usr/share/package-fixtures/' + operation + '-cut-cli'
+			flags: ['-enable-globals', '-d', 'package_' + operation + '_crash_fixture']
+		}]
+	}
+}
+
+fn selected_persistence_suite(image string, mode string) hwhost.Suite {
+	return match mode {
+		'--keygen' { keygen_persistence_suite(image) }
+		'--refresh' { refresh_persistence_suite(image) }
+		'--enrollment' { administration_persistence_suite(image, 'enrollment') }
+		'--revocation' { administration_persistence_suite(image, 'revocation') }
+		'--policy' { administration_persistence_suite(image, 'policy') }
+		else { persistence_suite(image) }
+	}
+}
+
 fn check_recovered_key(directory string) ! {
 	first := os.read_file(directory + '/packages-keygen/serial.log')!
 	second := os.read_file(directory + '/packages-keygen/serial-2.log')!
@@ -81,14 +156,19 @@ fn check_recovered_key(directory string) ! {
 }
 
 fn persistence_check() !int {
-	keygen := '--keygen' in os.args[1..]
-	args := os.args[1..].filter(it != '--keygen')
+	modes := ['--keygen', '--refresh', '--enrollment', '--revocation', '--policy']
+	selected_modes := modes.filter(it in os.args[1..])
+	if selected_modes.len > 1 { return error('select only one persistence mode: ' + modes.join(', ')) }
+	mode := if selected_modes.len == 1 { selected_modes[0] } else { '' }
+	args := os.args[1..].filter(it !in modes)
 	options := hwhost.parse_options(args)!
 	if options.help || options.list {
-		if options.help { println('--keygen selects publisher seed cut/recovery (requires --state-dir); default tests package transactions') }
-		return hwhost.run_suite(if keygen { keygen_persistence_suite('') } else { persistence_suite('') }, args, @FILE)
+		if options.help {
+			println('--keygen tests publisher seed recovery; --refresh tests selected catalog refresh; --enrollment tests reviewed publisher enrollment; --revocation tests reviewed publisher revocation; --policy tests reviewed organization policy; default tests package transactions')
+		}
+		return hwhost.run_suite(selected_persistence_suite('', mode), args, @FILE)
 	}
-	if keygen && options.state_dir == '' { return error('--keygen requires --state-dir to compare both serial public keys') }
+	if mode != '' && options.state_dir == '' { return error(mode + ' requires --state-dir') }
 	if !os.is_file(options.kernel) { return error('--kernel is not a file: ${options.kernel}') }
 	work := os.temp_dir() + '/vinix-package-persistence-' + os.getpid().str()
 	os.mkdir_all(work)!
@@ -103,10 +183,10 @@ fn persistence_check() !int {
 	}
 	hwhost.run_tool([tool, '-q', '-F', '-t', 'ext2', '-b', '4096', '-I', '128', '-m', '0', '-O',
 		'none,filetype,sparse_super,large_file', image], map[string]string{}, work + '/format.log', 60)!
-	suite := if keygen { keygen_persistence_suite(image) } else { persistence_suite(image) }
+	suite := selected_persistence_suite(image, mode)
 	status := hwhost.run_suite(suite, [...args, '--kernel', kernel], @FILE)
 	if status == 0 && options.state_dir != '' {
-		if keygen { check_recovered_key(options.state_dir)! }
+		if mode == '--keygen' { check_recovered_key(options.state_dir)! }
 		// Retain the exact formatted input whose digest the receipt records.
 		os.cp(image, options.state_dir + '/initial.ext2')!
 		selected := hwhost.select_scenarios(suite.scenarios, options.arch, options.scenarios)!.run
@@ -114,6 +194,10 @@ fn persistence_check() !int {
 			persistence_artifact('initial-ext2', image)!,
 			persistence_artifact('guest', options.state_dir + '/guest/init')!,
 			persistence_artifact('package-service', options.state_dir + '/guest/root/usr/bin/vinix-package')!]
+		for program in suite.programs[1..] {
+			artifacts << persistence_artifact(os.base(program.path),
+				os.join_path(options.state_dir, 'guest', 'root', program.path))!
+		}
 		for scenario in selected {
 			for name in ['serial.log', 'serial-2.log'] {
 				artifacts << persistence_artifact(scenario.name + '/' + name, options.state_dir + '/' + scenario.name + '/' + name)!

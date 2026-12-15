@@ -16,16 +16,18 @@
 // remember what the previous frame saw.
 module main
 
-import ui2
+import ui
 
 // The node the kernel publishes. Absent on a kernel too old for it, which the
 // window says rather than showing an empty list.
 const activity_device = '/dev/processes'
+const activity_extended_device = '/dev/processes-v2'
 
 // Mirrors of the kernel's ABI, field for field. procdev.v is the other half of
 // this and the two must be changed together; `activity_table_version` is what
 // catches it if they are not.
-const activity_table_version = u32(1)
+const activity_table_version = u32(2)
+const activity_gpu_unavailable = max_u64
 const activity_name_len = 64
 
 // How many processes one read can bring back. The kernel caps its own answer
@@ -41,11 +43,13 @@ mut:
 	memory_bytes u64
 	cpu_time_ns  u64
 	name         [activity_name_len]u8
+	accounting_id u64
+	gpu_time_ns  u64 = activity_gpu_unavailable
 }
 
 struct ActivityTable {
 mut:
-	version      u32
+	version      u32 = activity_table_version
 	record_size  u32
 	count        u32
 	total        u32
@@ -74,6 +78,8 @@ mut:
 	ppid          int
 	threads       int
 	cpu_time_ns   u64
+	accounting_id u64
+	gpu_time_ns   u64 = activity_gpu_unavailable
 	uid           int
 	uid_known     bool
 	state         u8
@@ -81,14 +87,17 @@ mut:
 	ppid_text     string
 	threads_text  string
 	cpu_time_text string
+	gpu_time_text string
 	user_text     string
 	state_text    string
 	cpu_percent   f64
+	gpu_percent   f64 = -1
 	memory_bytes  u64
 	name          string
 	pid_text      string
 	select_action string
 	cpu_text      string
+	gpu_text      string
 	mem_text      string
 }
 
@@ -99,6 +108,8 @@ struct ActivityPrevious {
 mut:
 	pid         int
 	cpu_time_ns u64
+	accounting_id u64
+	gpu_time_ns u64
 }
 
 enum ActivitySort {
@@ -111,6 +122,8 @@ enum ActivitySort {
 	cpu_time
 	user
 	state
+	gpu
+	gpu_time
 }
 
 struct ActivityMonitor {
@@ -144,9 +157,7 @@ mut:
 	summary       string
 	error         string
 	process_total u32
-	used_memory   u64
-	cached_memory u64
-	total_memory  u64
+	memory        ActivityMemory
 	// The language the kept text is in. build rewrites it after a change,
 	// rather than leaving the old words up until the next sample.
 	language DesktopLanguage
@@ -160,12 +171,21 @@ fn activity_buffer_size() int {
 	return int(sizeof(ActivityTable)) + activity_max_records * int(sizeof(ActivitySample))
 }
 
+fn activity_record_size(version u32) int {
+	return match version {
+		1 { int(sizeof(ActivitySample) - 2 * sizeof(u64)) }
+		activity_table_version { int(sizeof(ActivitySample)) }
+		else { 0 }
+	}
+}
+
 // ── Reading the kernel's snapshot ──────────────────────────────────
 
 // sample reads one snapshot and turns it into rows. It reports whether
 // anything changed, which is what tells the compositor to redraw.
 fn (mut m ActivityMonitor) sample() bool {
-	fd := desktop_open_ro_nonblock(activity_device)
+	mut fd := desktop_open_ro_nonblock(activity_extended_device)
+	if fd < 0 { fd = desktop_open_ro_nonblock(activity_device) }
 	if fd < 0 {
 		// Two sentences, one to a line, as the error label shows them.
 		missing := tr_fill('activity.error.missing', activity_device)
@@ -182,8 +202,8 @@ fn (mut m ActivityMonitor) sample() bool {
 	}
 
 	header := unsafe { &ActivityTable(m.buffer.data) }
-	if header.version != activity_table_version
-		|| header.record_size != u32(sizeof(ActivitySample)) {
+	record_size := activity_record_size(header.version)
+	if record_size == 0 || header.record_size != u32(record_size) {
 		found := header.version.str()
 		wanted := activity_table_version.str()
 		message := tr_fill3('activity.error.version', activity_device, found, wanted)
@@ -196,7 +216,7 @@ fn (mut m ActivityMonitor) sample() bool {
 
 	// Trust the byte count that actually arrived over the header's own claim:
 	// a short read must not send the loop below off the end of the buffer.
-	available := (got - i64(sizeof(ActivityTable))) / i64(sizeof(ActivitySample))
+	available := (got - i64(sizeof(ActivityTable))) / i64(record_size)
 	mut count := int(header.count)
 	if i64(count) > available {
 		count = int(available)
@@ -211,6 +231,8 @@ fn (mut m ActivityMonitor) sample() bool {
 // the device read. Besides making the lifetime rules explicit, this lets the
 // manual-free regression feed it deterministic kernel records.
 fn (mut m ActivityMonitor) apply_snapshot(header &ActivityTable, records &ActivitySample, count int) {
+	old_selection := m.process_row_index(m.selected_pid)
+	selected_identity := if old_selection >= 0 { m.rows[old_selection].accounting_id } else { u64(0) }
 
 	// The width of the interval these rates are measured over. The first
 	// sample has nothing before it, so every process reads 0% until the second
@@ -223,10 +245,14 @@ fn (mut m ActivityMonitor) apply_snapshot(header &ActivityTable, records &Activi
 
 	m.scratch_rows.clear()
 	unsafe { m.scratch_rows.flags |= .noslices }
+	record_size := activity_record_size(header.version)
+	extended := header.version == activity_table_version
 	for i := 0; i < count; i++ {
-		record := unsafe { &records[i] }
+		record := unsafe { &ActivitySample(&u8(records) + i * record_size) }
 		pid := int(record.pid)
-		cpu_percent := m.rate_for(pid, record.cpu_time_ns, elapsed_ns)
+		accounting_id := if extended { record.accounting_id } else { u64(0) }
+		gpu_time := if extended { record.gpu_time_ns } else { activity_gpu_unavailable }
+		cpu_percent, gpu_percent := m.rates_for(pid, accounting_id, record.cpu_time_ns, gpu_time, elapsed_ns)
 		old_index := m.process_row_index(pid)
 		mut row := ActivityRow{}
 		if old_index >= 0 {
@@ -243,16 +269,25 @@ fn (mut m ActivityMonitor) apply_snapshot(header &ActivityTable, records &Activi
 		row.ppid = int(record.ppid)
 		row.threads = int(record.threads)
 		row.cpu_time_ns = record.cpu_time_ns
+		row.accounting_id = accounting_id
+		row.gpu_time_ns = gpu_time
+		row.gpu_percent = gpu_percent
 		row.ppid_text = replace_activity_text(row.ppid_text, row.ppid.str())
 		row.threads_text = replace_activity_text(row.threads_text, row.threads.str())
 		row.cpu_time_text = replace_activity_text(row.cpu_time_text, activity_cpu_time_text(row.cpu_time_ns))
+		row.gpu_time_text = replace_activity_text(row.gpu_time_text, if gpu_time != activity_gpu_unavailable {
+			activity_cpu_time_text(gpu_time)
+		} else { '—' })
+		row.gpu_text = replace_activity_text(row.gpu_text, if gpu_percent >= 0 {
+			percent_text(gpu_percent)
+		} else { '—' })
 		row.executable = replace_activity_text(row.executable, activity_executable_of(record))
 		activity_read_identity(mut row)
 		row.cpu_percent = cpu_percent
 		row.memory_bytes = record.memory_bytes
 		row.name = replace_activity_text(row.name, activity_name_of(record))
 		row.cpu_text = replace_activity_text(row.cpu_text, percent_text(cpu_percent))
-		row.mem_text = replace_activity_text(row.mem_text, memory_mb_text(record.memory_bytes))
+		row.mem_text = replace_activity_text(row.mem_text, human_size(record.memory_bytes))
 		// Transfer ownership: appending a bare struct variable clones its strings.
 		m.scratch_rows << ActivityRow{ ...row }
 	}
@@ -265,27 +300,18 @@ fn (mut m ActivityMonitor) apply_snapshot(header &ActivityTable, records &Activi
 	m.rows = m.scratch_rows
 	m.scratch_rows = old_rows
 
-	m.remember(records, count)
+	m.remember()
 	m.sampled_ns = header.sample_ns
 	m.sort_rows()
-	if m.process_row_index(m.selected_pid) < 0 {
+	new_selection := m.process_row_index(m.selected_pid)
+	if new_selection < 0 || (selected_identity != 0
+		&& m.rows[new_selection].accounting_id != selected_identity) {
 		m.selected_pid = 0
 	}
 	m.rebuild_visible()
 
-	mut used := if header.total_memory > header.free_memory {
-		header.total_memory - header.free_memory
-	} else {
-		u64(0)
-	}
-	// File data the kernel keeps cached is given back when programs need the
-	// memory, so it is shown on its own rather than as memory in use.
-	cached := activity_cached_bytes()
-	m.cached_memory = if cached < used { cached } else { u64(0) }
-	used -= m.cached_memory
 	m.process_total = header.total
-	m.used_memory = used
-	m.total_memory = header.total_memory
+	m.memory = activity_read_memory(header)
 	m.update_summary()
 	m.set_error('')
 	m.language = desktop_language
@@ -318,8 +344,8 @@ fn (mut m ActivityMonitor) update_summary() {
 	// The values are named rather than interpolated in place so every owned
 	// string can be released explicitly on the manual-free desktop target.
 	process_count := m.process_total.str()
-	used_text := human_size(m.used_memory)
-	total_text := human_size(m.total_memory)
+	used_text := human_size(m.memory.used())
+	total_text := human_size(m.memory.total)
 	unsafe { m.summary.free() }
 	// Each plural form is a whole sentence, so every language orders the
 	// count and the two sizes its own way.
@@ -330,11 +356,11 @@ fn (mut m ActivityMonitor) update_summary() {
 		used_text.free()
 		total_text.free()
 	}
-	if m.cached_memory == 0 {
+	if m.memory.cached == 0 {
 		m.summary = summary
 		return
 	}
-	cached_text := human_size(m.cached_memory)
+	cached_text := human_size(m.memory.cached)
 	cached := tr_substitute(tr('activity.cached'), cached_text, '', '')
 	m.summary = '${summary}   ${cached}'
 	unsafe {
@@ -342,40 +368,6 @@ fn (mut m ActivityMonitor) update_summary() {
 		cached.free()
 		summary.free()
 	}
-}
-
-// activity_cached_bytes reads the Cached line of /proc/meminfo: the file data
-// the kernel's page caches hold. 0 when there is none or no such line.
-fn activity_cached_bytes() u64 {
-	fd := desktop_open_ro_nonblock('/proc/meminfo')
-	if fd < 0 {
-		return 0
-	}
-	mut buffer := [1024]u8{}
-	got := desktop_read(fd, &buffer[0], u64(buffer.len))
-	desktop_close(fd)
-	label := 'Cached:'
-	mut line_start := 0
-	for i := 0; i < int(got); i++ {
-		if buffer[i] != `\n` && i + 1 < int(got) {
-			continue
-		}
-		mut matches := i - line_start > label.len
-		for j := 0; matches && j < label.len; j++ {
-			matches = buffer[line_start + j] == label[j]
-		}
-		if matches {
-			mut kb := u64(0)
-			for k := line_start + label.len; k < i; k++ {
-				if buffer[k] >= `0` && buffer[k] <= `9` {
-					kb = kb * 10 + u64(buffer[k] - `0`)
-				}
-			}
-			return kb * 1024
-		}
-		line_start = i + 1
-	}
-	return 0
 }
 
 // relocalize rewrites the kept text in the desktop's language from the numbers
@@ -391,7 +383,10 @@ fn (mut m ActivityMonitor) relocalize() {
 	}
 	for index in 0 .. m.rows.len {
 		m.rows[index].cpu_text = replace_activity_text(m.rows[index].cpu_text, percent_text(m.rows[index].cpu_percent))
-		m.rows[index].mem_text = replace_activity_text(m.rows[index].mem_text, memory_mb_text(m.rows[index].memory_bytes))
+		if m.rows[index].gpu_percent >= 0 {
+			m.rows[index].gpu_text = replace_activity_text(m.rows[index].gpu_text, percent_text(m.rows[index].gpu_percent))
+		}
+		m.rows[index].mem_text = replace_activity_text(m.rows[index].mem_text, human_size(m.rows[index].memory_bytes))
 		m.rows[index].state_text = replace_activity_text(m.rows[index].state_text, activity_state_text(m.rows[index].state).clone())
 	}
 	// Names sort as they read, and they read differently now.
@@ -413,39 +408,47 @@ fn (mut m ActivityMonitor) set_error(message string) {
 	m.error = message
 }
 
-// rate_for turns a process' running CPU total into a share of one CPU over the
-// interval just measured. A pid that was not in the previous sample is new, and
-// a new process is shown at 0% rather than credited with everything it did
-// before anyone was watching.
-fn (m &ActivityMonitor) rate_for(pid int, cpu_time_ns u64, elapsed_ns u64) f64 {
+// Completed GPU engine time is summed before division by the sampling interval.
+fn activity_gpu_engine_percent(current_ns u64, previous_ns u64, elapsed_ns u64) ?f64 {
+	if elapsed_ns == 0 || current_ns == activity_gpu_unavailable
+		|| previous_ns == activity_gpu_unavailable || current_ns < previous_ns {
+		return none
+	}
+	return f64(current_ns - previous_ns) * 100.0 / f64(elapsed_ns)
+}
+
+// CPU is measured in units of one core. The live GPU column caps its display
+// at 100% when engines overlap or a command spanning several intervals retires.
+fn (m &ActivityMonitor) rates_for(pid int, accounting_id u64, cpu_time_ns u64, gpu_time_ns u64, elapsed_ns u64) (f64, f64) {
 	if elapsed_ns == 0 {
-		return 0.0
+		return 0.0, -1.0
 	}
 	for entry in m.previous {
-		if entry.pid != pid {
+		if entry.pid != pid || entry.accounting_id != accounting_id {
 			continue
 		}
-		// A counter that went backwards means the pid was recycled onto a
-		// different process between samples. Nothing useful can be said about
-		// an interval that spans two different programs, so say nothing.
-		if cpu_time_ns <= entry.cpu_time_ns {
-			return 0.0
+		cpu := if cpu_time_ns > entry.cpu_time_ns {
+			f64(cpu_time_ns - entry.cpu_time_ns) * 100.0 / f64(elapsed_ns)
+		} else { 0.0 }
+		gpu := activity_gpu_engine_percent(gpu_time_ns, entry.gpu_time_ns, elapsed_ns) or {
+			return cpu, -1.0
 		}
-		return f64(cpu_time_ns - entry.cpu_time_ns) * 100.0 / f64(elapsed_ns)
+		return cpu, if gpu > 100.0 { 100.0 } else { gpu }
 	}
-	return 0.0
+	return 0.0, -1.0
 }
 
 // remember replaces the previous sample's counters with this one's. The array
 // is reused rather than reallocated: it is rewritten once a second forever.
-fn (mut m ActivityMonitor) remember(records &ActivitySample, count int) {
+fn (mut m ActivityMonitor) remember() {
 	m.previous.clear()
 	unsafe { m.previous.flags |= .noslices }
-	for i := 0; i < count; i++ {
-		record := unsafe { &records[i] }
+	for row in m.rows {
 		m.previous << ActivityPrevious{
-			pid:         int(record.pid)
-			cpu_time_ns: record.cpu_time_ns
+			pid: row.pid
+			cpu_time_ns: row.cpu_time_ns
+			accounting_id: row.accounting_id
+			gpu_time_ns: row.gpu_time_ns
 		}
 	}
 }
@@ -478,6 +481,8 @@ fn (mut m ActivityMonitor) free_rows() {
 			m.scratch_rows[index].ppid_text.free()
 			m.scratch_rows[index].threads_text.free()
 			m.scratch_rows[index].cpu_time_text.free()
+			m.scratch_rows[index].gpu_time_text.free()
+			m.scratch_rows[index].gpu_text.free()
 			m.scratch_rows[index].user_text.free()
 			m.scratch_rows[index].state_text.free()
 			m.scratch_rows[index].name.free()
@@ -505,6 +510,8 @@ fn (mut m ActivityMonitor) free_row(index int) {
 		m.rows[index].ppid_text.free()
 		m.rows[index].threads_text.free()
 		m.rows[index].cpu_time_text.free()
+		m.rows[index].gpu_time_text.free()
+		m.rows[index].gpu_text.free()
 		m.rows[index].user_text.free()
 		m.rows[index].state_text.free()
 		m.rows[index].name.free()
@@ -614,7 +621,7 @@ fn percent_text(value f64) string {
 		return '0'
 	}
 	if value >= 100.0 {
-		return int(value).str()
+		return u64(value).str()
 	}
 	// V's generic floating-point formatter keeps scratch storage alive under
 	// `-manualfree`. Percentages need only one decimal, so fixed-point integer
@@ -630,10 +637,7 @@ fn percent_text(value f64) string {
 	return text
 }
 
-// memory_mb_text keeps the process list useful at both ends of the scale:
-// small processes retain one decimal place while larger figures fit cleanly
-// in the narrow numeric column. The monitor deliberately uses decimal MB,
-// matching the label displayed to the user.
+// The System Information memory fields display decimal MB.
 fn memory_mb_text(bytes u64) string {
 	whole := bytes / activity_mb_bytes
 	tenths := (bytes % activity_mb_bytes) * 10 / activity_mb_bytes
@@ -713,6 +717,20 @@ fn (mut m ActivityMonitor) sort_rows() {
 				}
 			})
 		}
+		.gpu {
+			m.rows.sort_with_compare(fn (a &ActivityRow, b &ActivityRow) int {
+				if a.gpu_percent == b.gpu_percent { return a.pid - b.pid }
+				return if a.gpu_percent < b.gpu_percent { -1 } else { 1 }
+			})
+		}
+		.gpu_time {
+			m.rows.sort_with_compare(fn (a &ActivityRow, b &ActivityRow) int {
+				if a.gpu_time_ns == b.gpu_time_ns { return a.pid - b.pid }
+				return if a.gpu_time_ns == activity_gpu_unavailable { -1 }
+					else if b.gpu_time_ns == activity_gpu_unavailable || a.gpu_time_ns > b.gpu_time_ns { 1 }
+					else { -1 }
+			})
+		}
 		.user {
 			m.rows.sort_with_compare(fn (a &ActivityRow, b &ActivityRow) int {
 				return if a.uid != b.uid { a.uid - b.uid } else { a.pid - b.pid }
@@ -751,7 +769,6 @@ const activity_action_kill = 'activity.kill'
 const activity_action_select = 'activity.select.'
 
 const activity_row_height = 22
-const activity_toolbar_height = 68
 const activity_header_height = 26
 const activity_footer_height = 26
 const activity_padding = 10
@@ -765,6 +782,7 @@ const activity_pid_column = 52
 struct ActivityApp {
 mut:
 	monitor           ActivityMonitor
+	groups            ActivityGroups
 	resources         ActivityResources
 	inspector         ActivityInspector
 	controls          ActivityControls
@@ -806,6 +824,7 @@ fn open_activity(mut _ Desktop) !NativeApp {
 	}
 	app.load_view_preferences(if desktop_user_home != '' { desktop_user_home } else { desktop_home })
 	app.monitor.last_poll_ms = monotonic_millis()
+	app.resources.load_history(app.preferences.home_fd, app.monitor.sampled_ns / 1_000_000, activity_history_time())
 	app.sample_panels()
 	return app
 }
@@ -825,22 +844,67 @@ fn (mut a ActivityApp) poll() bool {
 
 fn (mut a ActivityApp) sample_panels() {
 	a.controls.sample(&a.monitor)
+	now_ms := a.monitor.sampled_ns / 1_000_000
+	if a.resources.storage.retry_at > 0 && now_ms >= a.resources.storage.retry_at {
+		a.resources.load_history(a.preferences.home_fd, now_ms, activity_history_time())
+	}
 	a.resources.sample(&a.monitor)
+	a.resources.checkpoint_history(a.resources.last_ms, false)
 	a.gpu.sample(mut a.resources)
 	a.energy.sample(&a.monitor)
+	if a.view == .groups && !a.inspector_open {
+		a.groups.sample(&a.monitor, '/proc', scroll: a.panel_scroll, height: a.panel_height)
+		a.groups.sample_rates()
+	}
 	if a.inspector_open {
-		a.inspector.sample(if a.monitor.selected_pid > 0 { a.monitor.selected_pid } else { a.inspector.pid })
+		a.refresh_inspector()
+	} else {
+		a.inspector.diagnostics.break_rate_interval()
 	}
 }
 
-fn (mut a ActivityApp) build(size ui2.Rect) !ui2.Element {
+fn (mut a ActivityApp) inspect_selected() {
+	index := a.monitor.process_row_index(a.monitor.selected_pid)
+	if index >= 0 {
+		a.inspector.sample_process(&a.monitor.rows[index], a.monitor.sampled_ns)
+	}
+}
+
+fn (mut a ActivityApp) refresh_inspector() {
+	if a.inspector.pid <= 0 { return }
+	if a.monitor.error != '' {
+		a.inspector.diagnostics.break_rate_interval()
+		return
+	}
+	if a.inspector.exited {
+		a.inspector.refresh_exit()
+		return
+	}
+	index := a.monitor.process_row_index(a.inspector.pid)
+	if index >= 0 {
+		row := &a.monitor.rows[index]
+		if row.accounting_id == a.inspector.accounting_id {
+			a.inspector.sample_process(row, a.monitor.sampled_ns)
+		} else {
+			a.inspector.mark_exited()
+		}
+	} else {
+		a.inspector.diagnostics.break_rate_interval()
+		if u32(a.monitor.rows.len) == a.monitor.process_total {
+			a.inspector.mark_exited()
+		}
+	}
+}
+
+fn (mut a ActivityApp) build(size ui.Rect) !ui.Element {
 	width := int(size.width)
 	height := int(size.height)
 	inner := width - 2 * activity_padding
+	toolbar := activity_toolbar_layout(width)
 
-	show_table_details := height >= activity_toolbar_height + activity_header_height
+	show_table_details := height >= toolbar.height + activity_header_height
 		+ activity_footer_height + activity_row_height
-	list_top := activity_toolbar_height + if show_table_details { activity_header_height } else { 0 }
+	list_top := toolbar.height + if show_table_details { activity_header_height } else { 0 }
 	list_height := height - list_top - if show_table_details { activity_footer_height } else { 0 }
 	a.rows_top = list_top
 	a.rows_height = list_height
@@ -856,52 +920,38 @@ fn (mut a ActivityApp) build(size ui2.Rect) !ui2.Element {
 
 	// Include the toolbar, all optional column headings, scrolling controls
 	// and popup. Borrowed pool arrays must not grow beyond their owner.
-	mut children := frame_elements(a.monitor.visible_rows + 48)
-	children << ui2.view('', ui2.rect(0, 0, f64(width), f64(activity_toolbar_height)), ui2.BoxStyle{
+	mut children := frame_elements(a.monitor.visible_rows + 56)
+	children << ui.view('', ui.rect(0, 0, f64(width), f64(toolbar.height)), ui.BoxStyle{
 		bg: body_panel
 	}, [])
-	can_kill := a.monitor.can_kill_selected()
 	if a.monitor.selected_pid == 0 { a.kill_failed = false }
-	label := tr('activity.kill')
-	children << ui2.Element{
-		...ui2.button_with_image(activity_action_kill, '', 'builtin:close',
-			ui2.rect(f64(activity_padding), 4, 28, 26), ui2.BoxStyle{
-				bg:     if can_kill { files_up } else { files_up_disabled }
-				radius: 4
-			}, ui2.TextStyle{
-				color: if can_kill { app_on_accent } else { body_muted }
-			})
-		enabled:             can_kill
-		tooltip:             label
-		accessibility_label: label
-	}
 
-	a.build_browse_toolbar(mut children, width)
-	a.build_view_tabs(mut children, width)
+	a.build_browse_toolbar(mut children, width, toolbar)
+	a.build_view_tabs(mut children, toolbar)
 	if a.inspector_open || a.view != .processes {
 		warning_height := if a.view_preferences_warning().len > 0 { activity_footer_height } else { 0 }
-		a.build_view_body(mut children, width, height - warning_height)
+		a.build_view_body(mut children, width, height - warning_height, toolbar.height)
 		a.build_preferences_warning(mut children, width, height)
-		return ui2.screen(app_surface, children)
+		return ui.screen(app_surface, children)
 	}
 
 	// Column headings, then the rule the list hangs from.
-	if show_table_details { activity_browse_header(mut children, width, a.monitor) }
-	children << ui2.view('', ui2.rect(0, f64(list_top - 1), f64(width), 1), ui2.BoxStyle{
+	if show_table_details { activity_browse_header(mut children, width, toolbar.height, a.monitor) }
+	children << ui.view('', ui.rect(0, f64(list_top - 1), f64(width), 1), ui.BoxStyle{
 		bg: body_rule
 	}, [])
 
 	if a.monitor.error != '' {
-		children << ui2.label('', a.monitor.error, ui2.rect(f64(activity_padding), f64(list_top + 10), f64(inner), 40), ui2.TextStyle{
+		children << ui.label('', a.monitor.error, ui.rect(f64(activity_padding), f64(list_top + 10), f64(inner), 40), ui.TextStyle{
 			color: files_error
 			size:  12
 		})
-		return ui2.screen(app_surface, children)
+		return ui.screen(app_surface, children)
 	}
 	short_kill_error := a.kill_failed && !show_table_details
 	if short_kill_error {
-		children << ui2.label('', tr('activity.error.kill'), ui2.rect(f64(activity_padding), f64(list_top), f64(inner), f64(list_height)),
-			ui2.TextStyle{ color: files_error, size: 11 })
+		children << ui.label('', tr('activity.error.kill'), ui.rect(f64(activity_padding), f64(list_top), f64(inner), f64(list_height)),
+			ui.TextStyle{ color: files_error, size: 11 })
 	}
 
 	mut row := 0
@@ -912,7 +962,7 @@ fn (mut a ActivityApp) build(size ui2.Rect) !ui2.Element {
 		// A quiet stripe every other row. With twenty-odd rows of four columns
 		// it is the difference between reading across a line and losing it.
 		selected := entry.pid == a.monitor.selected_pid
-		children << ui2.clickable_view(entry.select_action, ui2.rect(0, f64(y), f64(width), f64(activity_row_height)), ui2.BoxStyle{
+		children << ui.clickable_view(entry.select_action, ui.rect(0, f64(y), f64(width), f64(activity_row_height)), ui.BoxStyle{
 			bg:          if selected { files_sidebar_selected } else { activity_row_alt }
 			transparent: !selected && index % 2 == 0
 		}, activity_browse_row_cells(entry, width, a.monitor.columns, visible.depth, visible.context))
@@ -920,7 +970,7 @@ fn (mut a ActivityApp) build(size ui2.Rect) !ui2.Element {
 	}
 
 	if a.monitor.visible.len == 0 && !short_kill_error {
-		children << ui2.label('', tr('activity.no_matches'), ui2.rect(f64(activity_padding), f64(list_top + 12), f64(inner), 22), ui2.TextStyle{
+		children << ui.label('', tr('activity.no_matches'), ui.rect(f64(activity_padding), f64(list_top + 12), f64(inner), 22), ui.TextStyle{
 			color: body_muted
 			size:  12
 		})
@@ -933,7 +983,7 @@ fn (mut a ActivityApp) build(size ui2.Rect) !ui2.Element {
 	// page through a list longer than the window.
 	if show_table_details {
 		footer_y := height - activity_footer_height
-		children << ui2.view('', ui2.rect(0, f64(footer_y), f64(width), 1), ui2.BoxStyle{
+		children << ui.view('', ui.rect(0, f64(footer_y), f64(width), 1), ui.BoxStyle{
 			bg: body_rule
 		}, [])
 		mut summary_width := inner
@@ -941,25 +991,15 @@ fn (mut a ActivityApp) build(size ui2.Rect) !ui2.Element {
 			button_size := 18
 			right := width - activity_padding - button_size
 			button_y := footer_y + (activity_footer_height - button_size) / 2
-			children << ui2.button(activity_action_scroll_up, '-', ui2.rect(f64(right - button_size - 4), f64(button_y), f64(button_size), f64(button_size)), ui2.BoxStyle{
-				bg:     files_up
-				radius: 4
-			}, ui2.TextStyle{
-				color: app_on_accent
-				size:  11
-				align: .center
-			})
-			children << ui2.button(activity_action_scroll_down, '+', ui2.rect(f64(right), f64(button_y), f64(button_size), f64(button_size)), ui2.BoxStyle{
-				bg:     files_up
-				radius: 4
-			}, ui2.TextStyle{
-				color: app_on_accent
-				size:  11
-				align: .center
-			})
+			children << control_icon_button(activity_action_scroll_up, tr('dictionary.previous'),
+				'builtin:toolbar_chevron_up', '-', ui.rect(f64(right - button_size - 4), f64(button_y),
+				f64(button_size), f64(button_size)), true)
+			children << control_icon_button(activity_action_scroll_down, tr('dictionary.next'),
+				'builtin:toolbar_chevron_down', '+', ui.rect(f64(right), f64(button_y), f64(button_size),
+				f64(button_size)), true)
 			summary_width -= 2 * button_size + 12
 		}
-		children << ui2.label('', if a.kill_failed {
+		children << ui.label('', if a.kill_failed {
 			tr('activity.error.kill')
 		} else if a.view_preferences_warning().len > 0 {
 			a.view_preferences_warning()
@@ -967,16 +1007,16 @@ fn (mut a ActivityApp) build(size ui2.Rect) !ui2.Element {
 			a.utility_status
 		} else {
 			a.monitor.summary
-		}, ui2.rect(f64(activity_padding), f64(footer_y + 5), f64(summary_width), 16), ui2.TextStyle{
+		}, ui.rect(f64(activity_padding), f64(footer_y + 5), f64(summary_width), 16), ui.TextStyle{
 			color: if a.kill_failed || a.view_preferences_warning().len > 0 { files_error } else { body_muted }
 			size:  11
 		})
 	}
 
 	if a.columns_open {
-		a.build_columns_menu(mut children, width, height)
+		a.build_columns_menu(mut children, width, height, toolbar)
 	}
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }
 
 // The slot the sort arrow takes at the right of its heading, and the gap
@@ -989,26 +1029,6 @@ const activity_sort_arrow_gap = 4
 // run right up to the next column, so a rule on the boundary would touch them.
 const activity_rule_gap = 6
 
-// activity_header lays the column headings below the toolbar, as Files' list view
-// does: clicking a heading sorts the list by that column, the one in use is
-// darker and has an arrow for its direction, and a rule between headings
-// shows where one target ends and the next begins.
-fn activity_header(mut children []ui2.Element, width int, sort ActivitySort, descending bool) {
-	name_width := width - activity_padding * 2 - activity_pid_column - activity_cpu_column - activity_mem_column
-	pid_x := activity_padding + name_width
-	cpu_x := pid_x + activity_pid_column
-	mem_x := cpu_x + activity_cpu_column
-	children << ui2.view('', ui2.rect(0, f64(activity_toolbar_height), f64(width), f64(activity_header_height)), ui2.BoxStyle{
-		bg: body_panel
-	}, [])
-	// Each target reaches to the next rule, and the outer two to the window's
-	// edges, so no part of the heading row is a click that does nothing.
-	activity_heading(mut children, .name, activity_padding, name_width, 0, pid_x + activity_rule_gap, sort, descending)
-	activity_heading(mut children, .pid, pid_x, activity_pid_column, pid_x + activity_rule_gap, cpu_x + activity_rule_gap, sort, descending)
-	activity_heading(mut children, .cpu, cpu_x, activity_cpu_column, cpu_x + activity_rule_gap, mem_x + activity_rule_gap, sort, descending)
-	activity_heading(mut children, .memory, mem_x, activity_mem_column, mem_x + activity_rule_gap, width, sort, descending)
-}
-
 // activity_heading draws one column's heading over the span its cells use,
 // and the target that sorts by it from `target_x` to `target_end`, with a rule
 // at the target's left edge. The name reads from the left like the names
@@ -1016,11 +1036,11 @@ fn activity_header(mut children []ui2.Element, width int, sort ActivitySort, des
 // takes the right of the span and pushes the text over rather than covering
 // it. The strings belong to the translation table, so building these each
 // frame allocates nothing.
-fn activity_heading(mut children []ui2.Element, column ActivitySort, x int, width int,
+fn activity_heading(mut children []ui.Element, column ActivitySort, top int, x int, width int,
 	target_x int, target_end int, sort ActivitySort, descending bool) {
 	selected := column == sort
 	if column != .name {
-		children << ui2.view('', ui2.rect(f64(target_x), f64(activity_toolbar_height + 5), 1, f64(activity_header_height - 10)), ui2.BoxStyle{
+		children << ui.view('', ui.rect(f64(target_x), f64(top + 5), 1, f64(activity_header_height - 10)), ui.BoxStyle{
 			bg: body_rule
 		}, [])
 	}
@@ -1029,24 +1049,24 @@ fn activity_heading(mut children []ui2.Element, column ActivitySort, x int, widt
 	text_width := if label_width > 0 { label_width } else { 1 }
 	// Every heading is bold, the sorted one only darker: the atlas has no bold
 	// face this small, and a heading that grew when clicked would jog the row.
-	children << ui2.label('', activity_column_title(column), ui2.rect(f64(x), f64(activity_toolbar_height), f64(text_width), f64(activity_header_height)), ui2.TextStyle{
+	children << ui.label('', activity_column_title(column), ui.rect(f64(x), f64(top), f64(text_width), f64(activity_header_height)), ui.TextStyle{
 		color: if selected { body_heading } else { body_muted }
 		size:  11
 		bold:  true
-		align: if column == .name { ui2.Align.left } else { ui2.Align.right }
+		align: if column == .name { ui.Align.left } else { ui.Align.right }
 	})
 	if selected {
-		children << ui2.Element{
-			...ui2.image('', if descending { 'builtin:arrow_down' } else { 'builtin:arrow_up' },
-				ui2.rect(f64(arrow_x + (activity_sort_arrow - activity_sort_arrow_box) / 2), f64(activity_toolbar_height + (activity_header_height - activity_sort_arrow_box) / 2), f64(activity_sort_arrow_box), f64(activity_sort_arrow_box)))
-			text_style: ui2.TextStyle{
+		children << ui.Element{
+			...ui.image('', if descending { 'builtin:arrow_down' } else { 'builtin:arrow_up' },
+				ui.rect(f64(arrow_x + (activity_sort_arrow - activity_sort_arrow_box) / 2), f64(top + (activity_header_height - activity_sort_arrow_box) / 2), f64(activity_sort_arrow_box), f64(activity_sort_arrow_box)))
+			text_style: ui.TextStyle{
 				color: body_heading
 			}
 		}
 	}
 	label := activity_sort_label(column)
-	children << ui2.Element{
-		...ui2.clickable_view(activity_action_of(column), ui2.rect(f64(target_x), f64(activity_toolbar_height), f64(target_end - target_x), f64(activity_header_height)), ui2.BoxStyle{
+	children << ui.Element{
+		...ui.clickable_view(activity_action_of(column), ui.rect(f64(target_x), f64(top), f64(target_end - target_x), f64(activity_header_height)), ui.BoxStyle{
 			transparent: true
 		}, [])
 		tooltip:             label
@@ -1068,6 +1088,8 @@ fn activity_action_of(sort ActivitySort) string {
 		.ppid { 'activity.sort.ppid' }
 		.threads { 'activity.sort.threads' }
 		.cpu_time { 'activity.sort.cpu_time' }
+		.gpu { 'activity.sort.gpu' }
+		.gpu_time { 'activity.sort.gpu_time' }
 		.user { 'activity.sort.user' }
 		.state { 'activity.sort.state' }
 	}
@@ -1076,12 +1098,14 @@ fn activity_action_of(sort ActivitySort) string {
 fn activity_column_title(sort ActivitySort) string {
 	return match sort {
 		.cpu { tr('activity.column.cpu') }
-		.memory { tr('activity.column.memory') }
+		.memory { tr('activity.resources.memory') }
 		.name { tr('activity.column.name') }
 		.pid { tr('activity.column.pid') }
 		.ppid { tr('activity.column.ppid') }
 		.threads { tr('activity.column.threads') }
 		.cpu_time { tr('activity.column.cpu_time') }
+		.gpu { tr('activity.column.gpu') }
+		.gpu_time { tr('activity.column.gpu_time') }
 		.user { tr('activity.column.user') }
 		.state { tr('activity.column.state') }
 	}
@@ -1099,6 +1123,8 @@ fn activity_sort_label(sort ActivitySort) string {
 		.ppid { tr('activity.sort_by.ppid') }
 		.threads { tr('activity.sort_by.threads') }
 		.cpu_time { tr('activity.sort_by.cpu_time') }
+		.gpu { tr('activity.sort_by.gpu') }
+		.gpu_time { tr('activity.sort_by.gpu_time') }
 		.user { tr('activity.sort_by.user') }
 		.state { tr('activity.sort_by.state') }
 	}
@@ -1108,14 +1134,14 @@ fn activity_sort_label(sort ActivitySort) string {
 // figures that measure load put the heaviest process on top, and names and
 // pids read from the start.
 fn activity_sort_starts_descending(sort ActivitySort) bool {
-	return sort in [.cpu, .memory, .threads, .cpu_time]
+	return sort in [.cpu, .memory, .threads, .cpu_time, .gpu, .gpu_time]
 }
 
 // activity_row_cells lays one process across the same four columns the
 // headings above use.
-fn activity_row_cells(entry ActivityRow, width int) []ui2.Element {
+fn activity_row_cells(entry ActivityRow, width int) []ui.Element {
 	name_width := width - activity_padding * 2 - activity_pid_column - activity_cpu_column - activity_mem_column
-	number := ui2.TextStyle{
+	number := ui.TextStyle{
 		color: body_text
 		size:  11
 		align: .right
@@ -1124,23 +1150,23 @@ fn activity_row_cells(entry ActivityRow, width int) []ui2.Element {
 	// real share of a CPU is marked rather than left to be found by reading.
 	busy := entry.cpu_percent >= activity_busy_percent
 	mut cells := frame_elements(4)
-	cells << ui2.label('', activity_display_name(entry.name), ui2.rect(f64(activity_padding), 0, f64(name_width), f64(activity_row_height)), ui2.TextStyle{
+	cells << ui.label('', activity_display_name(entry.name), ui.rect(f64(activity_padding), 0, f64(name_width), f64(activity_row_height)), ui.TextStyle{
 		color: body_heading
 		size:  11
 		bold:  busy
 	})
-	cells << ui2.label('', entry.pid_text, ui2.rect(f64(activity_padding + name_width), 0, f64(activity_pid_column), f64(activity_row_height)), ui2.TextStyle{
+	cells << ui.label('', entry.pid_text, ui.rect(f64(activity_padding + name_width), 0, f64(activity_pid_column), f64(activity_row_height)), ui.TextStyle{
 		color: body_muted
 		size:  11
 		align: .right
 	})
-	cells << ui2.label('', entry.cpu_text, ui2.rect(f64(activity_padding + name_width + activity_pid_column), 0, f64(activity_cpu_column), f64(activity_row_height)), ui2.TextStyle{
+	cells << ui.label('', entry.cpu_text, ui.rect(f64(activity_padding + name_width + activity_pid_column), 0, f64(activity_cpu_column), f64(activity_row_height)), ui.TextStyle{
 		color: if busy { activity_busy } else { body_text }
 		size:  11
 		bold:  busy
 		align: .right
 	})
-	cells << ui2.label('', entry.mem_text, ui2.rect(f64(activity_padding + name_width + activity_pid_column + activity_cpu_column), 0, f64(activity_mem_column), f64(activity_row_height)), number)
+	cells << ui.label('', entry.mem_text, ui.rect(f64(activity_padding + name_width + activity_pid_column + activity_cpu_column), 0, f64(activity_mem_column), f64(activity_row_height)), number)
 	return cells
 }
 
@@ -1151,13 +1177,13 @@ fn (mut a ActivityApp) handle(event_id string) ! {
 	if a.handle_browse(event_id) {
 		if a.inspector_open {
 			a.view = .processes
-			a.inspector.sample(a.monitor.selected_pid)
+			a.inspect_selected()
 		}
 		return
 	}
 	match event_id {
 		activity_action_kill {
-			if !a.monitor.can_kill_selected() {
+			if a.view == .groups || !a.monitor.can_kill_selected() {
 				return
 			}
 			a.kill_failed = !desktop_kill_process(a.monitor.selected_pid)

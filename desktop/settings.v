@@ -238,21 +238,6 @@ const theme_macos = Theme{
 	traffic_close_glyph: 0x4d0000
 	traffic_minimize_glyph: 0x995700
 	traffic_zoom_glyph: 0x006500
-	// Keep the Catalina window chrome, but give its desktop a practical
-	// Windows-7-style taskbar: it spans the bottom edge and uses large icons.
-	dock: false
-	taskbar_icon_only: true
-	dock_bg: 0x4d6f91
-	dock_radius: 12
-	dock_padding: 8
-	taskbar_bg: 0x4d6f91
-	taskbar_edge: 0xa9c0d7
-	taskbar_text: 0xe8f1fb
-	taskbar_text_active: 0xffffff
-	taskbar_muted: 0xd1deeb
-	taskbar_item_bg: 0x5d84ab
-	taskbar_item_hover: 0x7199c0
-	taskbar_item_active: 0x88add0
 	accent: 0x3478d4
 	accent_dim: 0xc9d6ea
 	shortcut_label: 0xffffff
@@ -387,8 +372,8 @@ const theme_windows_xp = Theme{
 	shortcut_panel: 0x000000
 }
 
-fn (d &Desktop) theme() Theme {
-	return match d.settings.theme {
+fn theme_for_kind(kind ThemeKind) Theme {
+	return match kind {
 		.default_ { theme_default }
 		.macos { theme_macos }
 		.windows7 { theme_windows7 }
@@ -396,9 +381,28 @@ fn (d &Desktop) theme() Theme {
 	}
 }
 
+fn (d &Desktop) theme() Theme {
+	theme := theme_for_kind(d.settings.theme)
+	if d.mobile_layout() && theme.button_look == .flat {
+		return Theme{
+			...theme
+			title_height: 44
+			title_size:   17
+			button_size:  36
+			button_gap:   5
+		}
+	}
+	return theme
+}
+
+// The macOS theme uses Vinix's default taskbar.
+fn (d &Desktop) taskbar_theme() Theme {
+	return if d.settings.theme == .macos { theme_default } else { d.theme() }
+}
+
 // window_border is the frame around this window's body on its left, right and
 // bottom. A maximized window has none: Windows pushes that part of the frame
 // off the screen.
 fn (d &Desktop) window_border(window &Window) int {
-	return if window.maximized { 0 } else { d.theme().frame_border }
+	return if window.maximized || window.has_client_frame() { 0 } else { d.theme().frame_border }
 }

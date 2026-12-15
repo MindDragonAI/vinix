@@ -9,7 +9,10 @@
 // apart.
 module main
 
-import ui2
+import gfx
+
+import desktop.remoteshare
+import ui
 
 // Action ids are structured so the handler can read them back without a
 // lookup table: 'win.<id>.<part>' addresses one window's chrome, 'task.<id>'
@@ -81,8 +84,8 @@ mut:
 	// first time. Native app helper processes never rasterize frames, so
 	// theirs stays empty. See sized_bundled_icon.
 	sized_icons []SizedIcon
-	// PNG resources loaded lazily for installed native UI2 applications.
-	native_asset_icons map[string]&AppIcon
+	// Scaled PNG resources loaded lazily for installed native UI2 applications.
+	native_asset_icons map[string]&NativeAssetIcon
 	windows            []Window // painting order; the last entry is on top
 	next_id            int = 1
 	focus              int
@@ -97,6 +100,8 @@ mut:
 	buttons         u32
 	pointer_present bool
 	pointer_capture int
+	// Buttons the captured app received a press for.
+	pointer_capture_buttons u32
 	shortcut_order  []int
 	pinned_apps     []int
 	shortcut_press  ShortcutPress
@@ -109,6 +114,8 @@ mut:
 
 	frames  int
 	running bool = true
+	// Settings wants the desktop to start again (settings_graphics.v).
+	restart_requested bool
 	// What to do once the loop has ended and the session has been torn down.
 	// Only init may set anything but keep_running; reload_desktop returns to the
 	// supervisor without asking the kernel to power-cycle the machine.
@@ -188,6 +195,13 @@ mut:
 	// Screenshot and video requests originate in the native Capture app, but
 	// the compositor owns the pixels and the output stream.
 	capture CaptureService
+	screen_share remoteshare.Server
+	screen_share_failed bool
+	screen_share_private_frame bool
+	screen_share_seconds int
+	screen_share_audio_seconds int
+	screen_share_input ScreenShareInput
+	screen_share_log_state ScreenShareLogState
 	// Cmd-Tab's session: which windows it is stepping through and whether it
 	// has been held long enough to show them.
 	switcher Switcher
@@ -197,6 +211,7 @@ mut:
 	start_menu_all_apps  bool
 	start_menu_searching bool
 	start_menu_power_open bool
+	start_menu_restart_open bool
 	start_menu_page      int
 	start_menu_query     []u8
 	// Programs pinned to the Start menu and the most recently launched ones,
@@ -237,7 +252,11 @@ mut:
 	wallpaper_logo_pixels []u32
 	wallpaper_width       int
 	wallpaper_height      int
+	// A photograph a GPU draws: its pixels, in the memory of that device.
+	wallpaper_texture    &gfx.Texture = unsafe { nil }
+	wallpaper_generation int
 	wallpaper_valid       bool
+	staged_scanout       StagedScanout
 
 	tz_offset_seconds i64
 }
@@ -283,6 +302,11 @@ fn (mut d Desktop) spawn(title string, page Page, x int, y int, width int, heigh
 		id_preview:       '${taskbar_preview_prefix}${id}'
 		id_preview_close: '${taskbar_preview_prefix}${id}.close'
 		id_thumbnail:     '${window_thumbnail_image_prefix}${id}'
+	}
+	if d.mobile_layout() {
+		index := d.windows.len - 1
+		d.windows[index].x = (d.canvas.width - d.windows[index].width) / 2
+		d.fit_mobile_window(index)
 	}
 	d.focus = id
 	d.dirty = true
@@ -374,13 +398,17 @@ fn (mut d Desktop) remember_restore_frame(index int) {
 
 fn (mut d Desktop) restore_window(id int) {
 	index := d.window_index(id) or { return }
+	d.restore_window_frame(index)
+	d.raise(id)
+}
+
+fn (mut d Desktop) restore_window_frame(index int) {
 	d.windows[index].x = d.windows[index].restore_x
 	d.windows[index].y = d.windows[index].restore_y
 	d.windows[index].width = d.windows[index].restore_width
 	d.windows[index].height = d.windows[index].restore_height
 	d.windows[index].maximized = false
 	d.windows[index].snap = .none_
-	d.raise(id)
 }
 
 fn (mut d Desktop) maximize(id int) {
@@ -388,6 +416,11 @@ fn (mut d Desktop) maximize(id int) {
 	if d.windows[index].maximized {
 		return
 	}
+	d.maximize_window_frame(index)
+	d.raise(id)
+}
+
+fn (mut d Desktop) maximize_window_frame(index int) {
 	// A snapped window already remembers the normal frame it should return to.
 	if d.windows[index].snap == .none_ {
 		d.remember_restore_frame(index)
@@ -399,7 +432,6 @@ fn (mut d Desktop) maximize(id int) {
 	d.windows[index].height = area.h
 	d.windows[index].maximized = true
 	d.windows[index].snap = .none_
-	d.raise(id)
 }
 
 fn (mut d Desktop) toggle_maximize(id int) {
@@ -467,7 +499,7 @@ fn (mut d Desktop) activate(id int) {
 // build_tree describes the whole screen. The root is a transparent view
 // because the wallpaper gradient is painted by the compositor before the tree
 // is rendered, and ui2 has no gradient to declare.
-fn (mut d Desktop) build_tree() ui2.Element {
+fn (mut d Desktop) build_tree() ui.Element {
 	begin_frame_elements()
 	mut children := frame_elements(available_apps.len + d.windows.len + 7)
 	// Shortcuts first, so every window paints over them.
@@ -476,7 +508,9 @@ fn (mut d Desktop) build_tree() ui2.Element {
 	// The elements (and their nested child arrays) were copied into children;
 	// only this temporary outer array is no longer needed.
 	unsafe { shortcuts.free() }
-	if d.compact_taskbar() {
+	if d.mobile_layout() {
+		children << d.mobile_clock_element()
+	} else if d.compact_taskbar() {
 		children << d.wallpaper_build_element()
 	}
 	// Aero Peek keeps one window solid, or none for the desktop, and draws the
@@ -496,7 +530,7 @@ fn (mut d Desktop) build_tree() ui2.Element {
 		children << d.window_element(window_index)
 	}
 	if placement := d.window_placement_element() {
-		children << ui2.Element{ ...placement }
+		children << ui.Element{ ...placement }
 	}
 	children << d.taskbar_element()
 	// Taskbar popups rise from the bar, over the windows but under the Start
@@ -526,20 +560,20 @@ fn (mut d Desktop) build_tree() ui2.Element {
 		children << notice
 	}
 	if layout := d.window_layout_element() {
-		children << ui2.Element{ ...layout }
+		children << ui.Element{ ...layout }
 	}
 	if d.overview.active {
 		children << d.window_overview_element()
 	}
 	if assist := d.window_snap_assist_element() {
-		children << ui2.Element{ ...assist }
+		children << ui.Element{ ...assist }
 	}
 	if actions := d.window_actions_element() {
-		children << ui2.Element{ ...actions }
+		children << ui.Element{ ...actions }
 	}
 	if banner := d.session_banner() { children << banner }
 
-	return ui2.view('desktop', ui2.rect(0, 0, f64(d.canvas.width), f64(d.canvas.height)), ui2.BoxStyle{
+	return ui.view('desktop', ui.rect(0, 0, f64(d.canvas.width), f64(d.canvas.height)), ui.BoxStyle{
 		transparent: true
 	}, children)
 }
@@ -549,8 +583,11 @@ fn (mut d Desktop) build_tree() ui2.Element {
 // and its image, if the application gives them; see window_element.
 const app_toolbar_id = 'app.toolbar'
 
-fn (mut d Desktop) window_element(window_index int) ui2.Element {
+fn (mut d Desktop) window_element(window_index int) ui.Element {
 	window := &d.windows[window_index]
+	if window.has_client_frame() {
+		return d.client_frame_element(window_index)
+	}
 	theme := d.theme()
 	active := window.id == d.focus
 	// A glass frame also runs down both sides of the body and under it.
@@ -621,9 +658,6 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 	} else {
 		'builtin:close'
 	}
-	mut close := ui2.Element{}
-	mut maximize := ui2.Element{}
-	mut minimize := ui2.Element{}
 	// Windows 7's three buttons are one group hanging from the frame's top
 	// line, six pixels in from its outer edge. A maximized window has neither
 	// the line nor the edge, and the group moves up and out to the screen's.
@@ -634,29 +668,26 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 	} else {
 		window.width - caption_inset - aero_caption_width
 	}
-	if aero {
-		// Minimise, maximise, close, with close outermost at either end.
-		if buttons_left {
-			close = aero_caption_button(window.id_close, close_glyph, caption_x, aero_caption_close_width,
-				caption_top)
-			maximize = aero_caption_button(window.id_maximize, maximize_glyph, caption_x +
-				aero_caption_close_width, aero_caption_maximize_width, caption_top)
-			minimize = aero_caption_button(window.id_minimize, 'builtin:minimize', caption_x +
-				aero_caption_close_width + aero_caption_maximize_width, aero_caption_minimize_width,
-				caption_top)
-		} else {
-			minimize = aero_caption_button(window.id_minimize, 'builtin:minimize', caption_x,
-				aero_caption_minimize_width, caption_top)
-			maximize = aero_caption_button(window.id_maximize, maximize_glyph, caption_x +
-				aero_caption_minimize_width, aero_caption_maximize_width, caption_top)
-			close = aero_caption_button(window.id_close, close_glyph, caption_x +
-				aero_caption_minimize_width + aero_caption_maximize_width, aero_caption_close_width,
-				caption_top)
-		}
+	close := if aero {
+		aero_caption_button(window.id_close, close_glyph,
+			caption_x + if buttons_left { 0 } else { aero_caption_minimize_width + aero_caption_maximize_width },
+			aero_caption_close_width, caption_top)
 	} else {
-		close = d.title_button(window.id_close, close_glyph, close_x, active, set_hovered)
-		maximize = d.title_button(middle, middle_glyph, middle_x, active, set_hovered)
-		minimize = d.title_button(inner, inner_glyph, inner_x, active, set_hovered)
+		d.title_button(window.id_close, close_glyph, close_x, active, set_hovered)
+	}
+	maximize := if aero {
+		aero_caption_button(window.id_maximize, maximize_glyph,
+			caption_x + if buttons_left { aero_caption_close_width } else { aero_caption_minimize_width },
+			aero_caption_maximize_width, caption_top)
+	} else {
+		d.title_button(middle, middle_glyph, middle_x, active, set_hovered)
+	}
+	minimize := if aero {
+		aero_caption_button(window.id_minimize, 'builtin:minimize',
+			caption_x + if buttons_left { aero_caption_close_width + aero_caption_maximize_width } else { 0 },
+			aero_caption_minimize_width, caption_top)
+	} else {
+		d.title_button(inner, inner_glyph, inner_x, active, set_hovered)
 	}
 
 	background, mut contents := d.window_contents(window_index, body_width, body_height)
@@ -665,11 +696,12 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 	// asks for both by leading with an app_toolbar_id view: it moves here, out
 	// of the body, so each of its elements is in the tree -- and freed -- once.
 	// The body keeps its place, and the application its coordinates.
-	mut toolbar := ui2.Element{}
+	has_toolbar := d.settings.theme == .macos && contents.len > 0 && contents[0].id == app_toolbar_id
+		&& contents[0].frame.height >= 1 && int(contents[0].frame.height) < body_height
+	toolbar := if has_toolbar { ui.Element{ ...contents[0] } } else { ui.Element{} }
+	defer { if !has_toolbar { free_tree(toolbar) } }
 	mut toolbar_height := 0
-	if d.settings.theme == .macos && contents.len > 0 && contents[0].id == app_toolbar_id
-		&& contents[0].frame.height >= 1 && int(contents[0].frame.height) < body_height {
-		toolbar = contents[0]
+	if has_toolbar {
 		toolbar_height = int(toolbar.frame.height)
 		for index in 1 .. contents.len {
 			contents[index - 1] = contents[index]
@@ -678,8 +710,8 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 			contents.len = contents.len - 1
 		}
 	}
-	title_text := if toolbar.text.len > 0 { toolbar.text } else { app_title_text(window.title) }
-	title_style := ui2.TextStyle{
+	title_text := if toolbar.text.len > 0 { toolbar.text } else { d.window_display_title(window) }
+	title_style := ui.TextStyle{
 		color: title_text_color
 		size:  theme.title_size
 		bold:  theme.title_bold
@@ -711,7 +743,7 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 	} else {
 		0
 	}
-	title := ui2.label(window.id_title, title_text, ui2.rect(f64(if theme.title_centered {
+	title := ui.label(window.id_title, title_text, ui.rect(f64(if theme.title_centered {
 		title_icon_width / 2
 	} else {
 		text_inset_left
@@ -721,35 +753,35 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 	mut title_children := frame_elements(7)
 	// These controls borrow persistent window ids, model strings and frame
 	// arrays. V3 deep-clones a named Element on append; transfer its fields.
-	title_children << ui2.Element{ ...title }
+	title_children << ui.Element{ ...title }
 	if theme.title_icon {
-		title_children << ui2.Element{
-			...ui2.image('', window.icon, ui2.rect(f64(title_lead), f64(title_top +
+		title_children << ui.Element{
+			...ui.image('', window.icon, ui.rect(f64(title_lead), f64(title_top +
 				(theme.title_height - title_top - title_icon_size) / 2), title_icon_size,
 				title_icon_size))
-			text_style: ui2.TextStyle{
+			text_style: ui.TextStyle{
 				color: theme.title_icon_color
 			}
 		}
 	}
 	if title_icon_width > 0 {
 		text_width := d.face_for(title_style).text_width(title_text)
-		title_children << ui2.Element{
-			...ui2.image('', toolbar.image_path, ui2.rect(f64((window.width - text_width) / 2 +
+		title_children << ui.Element{
+			...ui.image('', toolbar.image_path, ui.rect(f64((window.width - text_width) / 2 +
 				title_icon_width / 2 - title_icon_width), f64((theme.title_height - 16) / 2), 16, 16))
-			text_style: ui2.TextStyle{
+			text_style: ui.TextStyle{
 				color: toolbar.text_style.color
 			}
 		}
 	}
-	title_children << ui2.Element{ ...minimize }
-	title_children << ui2.Element{ ...maximize }
-	title_children << ui2.Element{ ...close }
+	title_children << ui.Element{ ...minimize }
+	title_children << ui.Element{ ...maximize }
+	title_children << ui.Element{ ...close }
 	if toolbar_height > 0 {
-		title_children << ui2.Element{
+		title_children << ui.Element{
 			...toolbar
-			frame: ui2.rect(0, f64(theme.title_height), f64(window.width), f64(toolbar_height))
-			box:   ui2.BoxStyle{
+			frame: ui.rect(0, f64(theme.title_height), f64(window.width), f64(toolbar_height))
+			box:   ui.BoxStyle{
 				transparent: true
 			}
 		}
@@ -757,31 +789,31 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 	// A frame of glass or of Luna is painted whole by the window's own
 	// surface, so the bar and its divider are only there to be dragged and
 	// found.
-	title_bar := ui2.draggable_view(window.id_titlebar, ui2.rect(0, 0, f64(window.width), f64(theme.title_height +
-		toolbar_height)), ui2.BoxStyle{
+	title_bar := ui.draggable_view(window.id_titlebar, ui.rect(0, 0, f64(window.width), f64(theme.title_height +
+		toolbar_height)), ui.BoxStyle{
 		bg:          title_bg
 		transparent: theme.chrome != .flat
 	}, title_children)
 
-	divider := ui2.view(window.id_divider, ui2.rect(0, f64(theme.title_height + toolbar_height - 1),
-		f64(window.width), 1), ui2.BoxStyle{
+	divider := ui.view(window.id_divider, ui.rect(0, f64(theme.title_height + toolbar_height - 1),
+		f64(window.width), 1), ui.BoxStyle{
 		bg:          if active { theme.title_divider } else { theme.title_inactive_divider }
 		transparent: theme.chrome != .flat
 	}, [])
 
 	// Clickable so that touching a window anywhere brings it to the front,
 	// not only its title bar.
-	body := ui2.clickable_view(window.id_body, ui2.rect(f64(border), f64(theme.title_height),
-		f64(body_width), f64(body_height)), ui2.BoxStyle{
+	body := ui.clickable_view(window.id_body, ui.rect(f64(border), f64(theme.title_height),
+		f64(body_width), f64(body_height)), ui.BoxStyle{
 		bg: background
 	}, contents)
 
 	mut window_children := frame_elements(16)
 	// The body goes first: a toolbar's title bar reaches down over its top.
 	// Transfer the app tree without cloning its borrowed text and pooled arrays.
-	window_children << ui2.Element{ ...body }
-	window_children << ui2.Element{ ...title_bar }
-	window_children << ui2.Element{ ...divider }
+	window_children << ui.Element{ ...body }
+	window_children << ui.Element{ ...title_bar }
+	window_children << ui.Element{ ...divider }
 	// Arranged windows already fill a desktop-defined region. A normal window
 	// retains an invisible target along every edge and corner for resizing, without
 	// adding chrome over the application's surface.
@@ -806,42 +838,42 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 		ne_side := if aero && !buttons_left { caption_inset } else { edge }
 		if aero {
 			window_children << resize_grip(window.id_resize_n, nw_reach, 0, window.width -
-				nw_reach - ne_reach, 1, ui2.cursor_resize_ns)
+				nw_reach - ne_reach, 1, ui.cursor_resize_ns)
 			if caption_from > grip {
 				window_children << resize_grip(window.id_resize_n, grip, 0, caption_from - grip,
-					edge, ui2.cursor_resize_ns)
+					edge, ui.cursor_resize_ns)
 			}
 			if right > caption_to {
 				window_children << resize_grip(window.id_resize_n, caption_to, 0, right - caption_to,
-					edge, ui2.cursor_resize_ns)
+					edge, ui.cursor_resize_ns)
 			}
 		} else {
 			window_children << resize_grip(window.id_resize_n, grip, 0, window.width - 2 * grip,
-				top_edge, ui2.cursor_resize_ns)
+				top_edge, ui.cursor_resize_ns)
 		}
 		window_children << resize_grip(window.id_resize_s, grip, window.height - edge,
-			window.width - 2 * grip, edge, ui2.cursor_resize_ns)
+			window.width - 2 * grip, edge, ui.cursor_resize_ns)
 		window_children << resize_grip(window.id_resize_w, 0, grip, edge,
-			window.height - 2 * grip, ui2.cursor_resize_ew)
+			window.height - 2 * grip, ui.cursor_resize_ew)
 		window_children << resize_grip(window.id_resize_e, window.width - edge, grip, edge,
-			window.height - 2 * grip, ui2.cursor_resize_ew)
-		window_children << resize_grip(window.id_resize, right, bottom, grip, grip, ui2.cursor_resize_nwse)
-		window_children << resize_grip(window.id_resize_sw, 0, bottom, grip, grip, ui2.cursor_resize_nesw)
+			window.height - 2 * grip, ui.cursor_resize_ew)
+		window_children << resize_grip(window.id_resize, right, bottom, grip, grip, ui.cursor_resize_nwse)
+		window_children << resize_grip(window.id_resize_sw, 0, bottom, grip, grip, ui.cursor_resize_nesw)
 		// The upper corners are the title bar's, whose buttons sit a few pixels
 		// in from them. There the grip is an L along the two outer edges, so
 		// the buttons and the bar's own drag keep the rest.
-		window_children << resize_grip(window.id_resize_nw, 0, 0, nw_reach, top_edge, ui2.cursor_resize_nwse)
-		window_children << resize_grip(window.id_resize_nw, 0, 0, nw_side, grip, ui2.cursor_resize_nwse)
+		window_children << resize_grip(window.id_resize_nw, 0, 0, nw_reach, top_edge, ui.cursor_resize_nwse)
+		window_children << resize_grip(window.id_resize_nw, 0, 0, nw_side, grip, ui.cursor_resize_nwse)
 		window_children << resize_grip(window.id_resize_ne, window.width - ne_reach, 0, ne_reach,
-			top_edge, ui2.cursor_resize_nesw)
+			top_edge, ui.cursor_resize_nesw)
 		window_children << resize_grip(window.id_resize_ne, window.width - ne_side, 0, ne_side, grip,
-			ui2.cursor_resize_nesw)
+			ui.cursor_resize_nesw)
 	}
 	// `focused` tells the renderer which window's controls are drawn as the
 	// key window's. A maximized window of glass or of Luna is square: its
 	// corners are the screen's.
-	return ui2.Element{
-		...ui2.view(window.id_frame, window.frame_rect(), ui2.BoxStyle{
+	return ui.Element{
+		...ui.view(window.id_frame, window.frame_rect(), ui.BoxStyle{
 			bg:     background
 			radius: if theme.chrome != .flat && window.maximized { 0 } else { theme.window_radius }
 		}, window_children)
@@ -850,9 +882,9 @@ fn (mut d Desktop) window_element(window_index int) ui2.Element {
 }
 
 // resize_grip is one invisible, draggable part of an edge or corner target.
-fn resize_grip(id string, x int, y int, width int, height int, cursor string) ui2.Element {
-	return ui2.draggable_view_with_cursor(id, ui2.rect(f64(x), f64(y), f64(width), f64(height)),
-		ui2.BoxStyle{
+fn resize_grip(id string, x int, y int, width int, height int, cursor string) ui.Element {
+	return ui.draggable_view_with_cursor(id, ui.rect(f64(x), f64(y), f64(width), f64(height)),
+		ui.BoxStyle{
 			transparent: true
 		}, cursor, frame_elements(0))
 }
@@ -870,13 +902,13 @@ fn window_resize_action(action string) bool {
 // application supplies both: what it returns is its QML `Screen`, which inside
 // someone else's window is a content area rather than a display, so its
 // background becomes the body's and its children are placed straight into it.
-fn (mut d Desktop) window_contents(window_index int, body_width int, body_height int) (u32, []ui2.Element) {
+fn (mut d Desktop) window_contents(window_index int, body_width int, body_height int) (u32, []ui.Element) {
 	window := &d.windows[window_index]
 	if window.recovery { return d.theme().window_body, d.session_recovery_contents(window_index, body_width) }
 	if window.app_index < 0 || window.app_index >= d.apps.len {
 		return d.theme().window_body, window.content(body_width, body_height, d)
 	}
-	size := ui2.rect(0, 0, f64(body_width), f64(body_height))
+	size := ui.rect(0, 0, f64(body_width), f64(body_height))
 	// V3 promotes this dispatch wrapper because the returned tree escapes.
 	// Own the wrapper explicitly; the application and its strings stay in apps.
 	mut app := &NativeApp(d.apps[window.app_index])
@@ -890,34 +922,53 @@ fn (mut d Desktop) window_contents(window_index int, body_width int, body_height
 		d.windows[window_index].recovery = true
 		return d.theme().window_body, d.session_recovery_contents(window_index, body_width)
 	}
+	// Only the children enter the frame tree; release the discarded wrapper's
+	// metadata here. Calculator's cached root remains borrowed.
+	free_frame_element_metadata(root)
 	return root.box.bg, root.children
 }
 
-// launch starts a native app process or queues an external application for the main
-// loop to run after releasing the physical display and input devices.
-fn (mut d Desktop) launch(factory AppFactory) {
-	d.launch_with_timeout(factory, app_response_timeout_ms)
+// launch opens or activates an app window and returns its id. An external app
+// is queued for the main loop and returns 0, as does a failed launch.
+fn (mut d Desktop) launch(factory AppFactory) int {
+	return d.launch_with_timeout(factory, app_response_timeout_ms)
 }
 
 // launch_with_timeout keeps normal interactive launches responsive while
 // allowing the boot path to tolerate cold persistent storage.
-fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) {
+fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) int {
 	factory_index := shortcut_app_index_named(factory.process_name)
+	if factory.single_instance && factory_index >= 0 {
+		id := d.taskbar_window_for_app(factory_index)
+		if id != 0 {
+			d.activate(id)
+			d.record_recent_program_in(d.home, factory_index)
+			return id
+		}
+	}
 	if factory.exclusive_command != '' {
 		d.pending_external = factory.exclusive_command
 		d.pending_external_title = factory.title
 		d.pending_external_icon = factory.icon
 		d.record_recent_program_in(d.home, factory_index)
 		d.dirty = true
-		return
+		return 0
+	}
+	if factory.framebuffer_client {
+		if desktop_start_framebuffer_client(factory.process_name) {
+			d.record_recent_program_in(d.home, factory_index)
+		} else {
+			eprintln('vinix-desktop: cannot start ${factory.title}')
+		}
+		return 0
 	}
 	if (factory.open == unsafe { nil } && !factory.standalone) || factory.process_name == '' {
 		eprintln('vinix-desktop: ${factory.title} has no launcher')
-		return
+		return 0
 	}
 	if factory.install_package != '' && !native_app_installed(factory) {
 		d.show_app_not_installed(factory)
-		return
+		return 0
 	}
 	// The process and everything it starts can report taskbar progress
 	// through this file; see taskbar_status.v.
@@ -929,15 +980,25 @@ fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) {
 			unsafe { status_path.free() }
 		}
 		eprintln('vinix-desktop: cannot start ${factory.title}: ${err}')
-		return
+		d.external_error_app = factory.title
+		d.external_error_result = .spawn_failed
+		d.external_error_missing = false
+		d.compose_external_error()
+		id := d.spawn(factory.title, .external_error, 180, 120, 560, 220)
+		if index := d.window_index(id) {
+			d.windows[index].icon = factory.icon
+			d.clamp_to_screen(index)
+		}
+		return 0
 	}
 	d.pending_status_path = ''
 	d.record_recent_program_in(d.home, factory_index)
 	if factory.install_package != '' {
 		// The icon was looked up, and found missing, before pkg installed it.
 		if cached := d.native_asset_icons[factory.icon] {
-			if cached.width == 0 {
+			if cached.width < 0 {
 				d.native_asset_icons.delete(factory.icon)
+				unsafe { cached.sizes.free(); free(cached) }
 			}
 		}
 	}
@@ -948,13 +1009,28 @@ fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) {
 	x := if factory.launch_top_right { d.canvas.width - factory.width - 24 } else { 120 + step }
 	y := if factory.launch_top_right { 24 } else { 60 + step }
 	id := d.spawn(factory.title, .app, x, y, factory.width, factory.height)
-	index := d.window_index(id) or { return }
+	index := d.window_index(id) or { return 0 }
 	d.windows[index].app_index = d.apps.len - 1
 	d.windows[index].factory_index = factory_index
 	d.windows[index].status_path = status_path
 	d.windows[index].icon = factory.icon
 	d.windows[index].hide_body_cursor = factory.hide_body_cursor
+	if app is RemoteApp {
+		d.windows[index].client_frame = app.client_frame
+	}
 	d.clamp_to_screen(index)
+	eprintln('vinix-desktop: opened ${factory.title}')
+	return id
+}
+
+// Revoke capture and sharing before handing the display to an exclusive app.
+fn (mut d Desktop) take_external_command() ?string {
+	if !d.running || d.pending_external == '' { return none }
+	d.capture_close()
+	d.stop_screen_share_for(.display_handoff)
+	command := d.pending_external
+	d.pending_external = ''
+	return command
 }
 
 // external_finished restores the native desktop after an exclusive program.
@@ -1055,15 +1131,25 @@ fn (mut d Desktop) poll_apps() {
 			continue
 		}
 		mut app := d.apps[app_index]
-		if mut app is PollingApp {
-			// A minimised window still has to be polled — a shell pipe has to
-			// be drained whether or not anyone can see it — but recomposing
-			// the screen for a picture nobody is looking at is pure waste. A
-			// visible one only needs its own window repainted.
-			mut poller := PollingApp(app)
-			if poller.poll() {
-				d.damage_window(index)
+		changed := if mut app is RemoteApp {
+			if app.idle_poll_interval_ms > 0 {
+				window := &d.windows[index]
+				peek := d.peek_target()
+				app.set_poll_visible(if peek != 0 {
+					window.id == peek
+				} else {
+					window.workspace == d.current_workspace && !window.minimized
+				})
 			}
+			app.poll()
+		} else if mut app is PollingApp {
+			mut poller := PollingApp(app)
+			poller.poll()
+		} else {
+			false
+		}
+		if changed {
+			d.damage_window(index)
 		}
 	}
 }
@@ -1083,7 +1169,7 @@ fn (d &Desktop) idle_wait_interval(maximum i64, frame_interval i64) i64 {
 			continue
 		}
 		app := d.apps[window.app_index]
-		if app is RemoteApp && app.polling {
+		if app is RemoteApp && app.polling && !app.closed {
 			// Keyboard and pointer delivery can invalidate the normal deadline.
 			// Come back on the active cadence so the forced poll happens promptly.
 			if !app.poll_sampled {
@@ -1157,10 +1243,11 @@ fn (mut d Desktop) end_session(action PowerAction) {
 			return
 		}
 	}
-	if desktop_is_system_session() {
+	if desktop_is_system_session() || desktop_managed_session {
 		d.power = action
 	}
 	d.running = false
+	d.stop_screen_share()
 }
 
 // The Start menu's power button.
@@ -1238,9 +1325,14 @@ fn (mut d Desktop) launch_titled_at_startup(title string) {
 }
 
 fn (mut d Desktop) launch_index(index int) {
+	d.launch_index_window(index)
+}
+
+fn (mut d Desktop) launch_index_window(index int) int {
 	if index >= 0 && index < available_apps.len {
-		d.launch(available_apps[index])
+		return d.launch(available_apps[index])
 	}
+	return 0
 }
 
 // forward_to_app hands an action the desktop does not recognise to the
@@ -1294,48 +1386,83 @@ fn (mut d Desktop) forward_pointer_to_app(x int, y int, phase AppPointerPhase, b
 	return d.forward_pointer_to_window(x, y, phase, button, scroll) >= 0
 }
 
-// forward_pointer_to_window delivers a pointer event to the application under
-// it and returns the index of that application's window, or -1 when no
-// application took it.
+fn app_pointer_button_mask(button AppPointerButton) u32 {
+	return match button {
+		.left { button_left }
+		.right { button_right }
+		.middle { button_middle }
+		.back { button_back }
+		.no_button { u32(0) }
+	}
+}
+
+// forward_pointer_to_window routes to the captured window or the topmost
+// visible window under the pointer. It returns -1 if no application took it.
 fn (mut d Desktop) forward_pointer_to_window(x int, y int, phase AppPointerPhase, button AppPointerButton, scroll int) int {
+	capture := d.pointer_capture
+	flag := app_pointer_button_mask(button)
 	mut selected := -1
-	if d.pointer_capture != 0 {
-		selected = d.window_index(d.pointer_capture) or { -1 }
+	if phase == .up {
+		if capture == 0 || d.pointer_capture_buttons & flag == 0 {
+			return -1
+		}
+		// Several buttons can be released in one device packet. Each release
+		// still belongs to the same window, even when the current level is zero.
+		d.pointer_capture_buttons &= ~flag
+		if d.pointer_capture_buttons == 0 {
+			d.pointer_capture = 0
+		}
+	}
+	if capture != 0 {
+		selected = d.window_index(capture) or { -1 }
 	} else {
+		// A press owned by the desktop or ignored by an app cannot turn into
+		// an app drag when the pointer reaches another window.
+		if phase == .move && d.buttons != 0 {
+			return -1
+		}
 		for i := d.windows.len - 1; i >= 0; i-- {
 			window := &d.windows[i]
-			border := d.window_border(window)
-			body_top := window.y + d.theme().title_height
 			if window.workspace == d.current_workspace && !window.minimized
-				&& window.app_index >= 0 && x >= window.x + border
-				&& x < window.x + window.width - border && y >= body_top
-				&& y < window.y + window.height - border {
+				&& x >= window.x && x < window.x + window.width
+				&& y >= window.y && y < window.y + window.height {
 				selected = i
 				break
 			}
 		}
 	}
-	if selected < 0 || selected >= d.windows.len {
-		if phase == .up {
-			d.pointer_capture = 0
-		}
+	if selected < 0 {
 		return -1
 	}
 	window := &d.windows[selected]
 	if window.app_index < 0 || window.app_index >= d.apps.len {
 		return -1
 	}
+	border := d.window_border(window)
+	title_height := d.window_title_height(window)
+	body_width := window.width - 2 * border
+	body_height := window.height - title_height - border
+	mut local_x := x - window.x - border
+	mut local_y := y - window.y - title_height
+	if capture == 0 && (local_x < 0 || local_y < 0 || local_x >= body_width || local_y >= body_height) {
+		return -1
+	}
+	if phase == .down {
+		action, world := d.hit_action_world(x, y)
+		if world == .desktop && action != window.id_body && desktop_owns(action) {
+			return -1
+		}
+	}
 	mut app := d.apps[window.app_index]
 	if mut app is PointerApp {
-		if !app.pointer_input_enabled() {
+		// Borrow the narrowed wrapper on the stack for both calls. V3 boxes
+		// the implicit interface cast separately at each method call.
+		mut pointer_app := PointerApp(app)
+		mut handler := unsafe { &pointer_app }
+		if !handler.pointer_input_enabled() || body_width <= 0 || body_height <= 0 {
 			return -1
 		}
 		window_id := window.id
-		border := d.window_border(window)
-		body_width := window.width - 2 * border
-		body_height := window.height - d.theme().title_height - border
-		mut local_x := x - window.x - border
-		mut local_y := y - window.y - d.theme().title_height
 		if local_x < 0 {
 			local_x = 0
 		}
@@ -1348,17 +1475,15 @@ fn (mut d Desktop) forward_pointer_to_window(x int, y int, phase AppPointerPhase
 		if local_y >= body_height {
 			local_y = body_height - 1
 		}
-		app.pointer_event(phase, button, scroll, local_x, local_y, body_width, body_height)
+		handler.pointer_event(phase, button, scroll, local_x, local_y, body_width, body_height)
 		if phase == .down {
 			d.pointer_capture = window_id
+			d.pointer_capture_buttons = if capture == 0 { flag } else { d.pointer_capture_buttons | flag }
 			// A foreign surface has no ui2 action id to focus through the
 			// ordinary click path. Treat its content like any other window:
 			// clicking it raises the native frame and gives its keyboard bridge
 			// focus for shortcuts and typing.
 			d.raise(window_id)
-		} else if phase == .up
-			&& d.buttons & (button_left | button_right | button_middle | button_back) == 0 {
-			d.pointer_capture = 0
 		}
 		return selected
 	}
@@ -1383,37 +1508,55 @@ fn (d &Desktop) app_pointer_changed(window_index int) bool {
 // wallpaper, where windows are least likely to sit on top of them. Each is a
 // transparent view that only shows a panel while the pointer is on it, so an
 // idle desktop is just the wallpaper and its icons.
-fn (d &Desktop) shortcut_elements() []ui2.Element {
+fn (d &Desktop) shortcut_elements() []ui.Element {
 	mut out := frame_elements(available_apps.len)
-	rows := shortcut_rows_for_height(d.canvas.height, d.taskbar_height())
+	rows := d.shortcut_rows()
+	top := d.shortcut_grid_top()
+	mobile := d.mobile_layout()
+	grid := d.mobile_shortcut_grid()
+	mut visible_slot := 0
 	for slot in 0 .. available_apps.len {
 		app_index := d.shortcut_app_at_slot(slot)
 		if app_index < 0 {
 			continue
 		}
 		factory := &available_apps[app_index]
+		if !factory.shortcut_available() {
+			continue
+		}
 		id := app_shortcut_actions[app_index]
 		theme := d.theme()
 		hovered := d.hover == id
 		dragging := d.shortcut_press.dragging && d.shortcut_press.app_index == app_index
-		column := slot / rows
-		row := slot % rows
-		x := shortcut_left + column * (shortcut_width + shortcut_gap)
-		y := shortcut_top + row * (shortcut_height + shortcut_gap)
-		icon_x := (shortcut_width - shortcut_icon) / 2
+		if mobile && visible_slot >= grid.columns * grid.rows {
+			break
+		}
+		x, y := if mobile {
+			grid.left + (visible_slot % grid.columns) * (grid.width + mobile_shortcut_gap),
+				grid.top + (visible_slot / grid.columns) * (mobile_shortcut_height + mobile_shortcut_gap)
+		} else {
+			shortcut_left + (visible_slot / rows) * (shortcut_width + shortcut_gap),
+				top + (visible_slot % rows) * (shortcut_height + shortcut_gap)
+		}
+		visible_slot++
+		width := if mobile { grid.width } else { shortcut_width }
+		height := if mobile { mobile_shortcut_height } else { shortcut_height }
+		icon := if mobile { mobile_shortcut_icon } else { shortcut_icon }
+		icon_x := (width - icon) / 2
 		mut shortcut_children := frame_elements(2)
-		shortcut_children << ui2.button_with_image('', '', factory.icon, ui2.rect(f64(icon_x), 10, f64(shortcut_icon), f64(shortcut_icon)), ui2.BoxStyle{
+		shortcut_children << ui.button_with_image('', '', factory.icon, ui.rect(f64(icon_x), 10, f64(icon), f64(icon)), ui.BoxStyle{
 			transparent: true
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: if hovered || dragging { theme.shortcut_hover } else { theme.shortcut_label }
 		})
-		shortcut_children << ui2.label('', app_title_text(factory.title), ui2.rect(0, f64(shortcut_icon + 16), f64(shortcut_width), 18), ui2.TextStyle{
+		shortcut_children << ui.label('', app_title_text(factory.title), ui.rect(0, f64(icon + 16), f64(width), if mobile { 32 } else { 18 }), ui.TextStyle{
 			color:  if hovered || dragging { theme.shortcut_hover } else { theme.shortcut_label }
 			shadow: true
-			size:   12
+			size:   if mobile { 14 } else { 12 }
 			align:  .center
+			lines:  if mobile { 2 } else { 0 }
 		})
-		out << ui2.clickable_view(id, ui2.rect(f64(x), f64(y), f64(shortcut_width), f64(shortcut_height)), ui2.BoxStyle{
+		out << ui.clickable_view(id, ui.rect(f64(x), f64(y), f64(width), f64(height)), ui.BoxStyle{
 			bg:          theme.shortcut_panel
 			radius:      8
 			transparent: !hovered && !dragging
@@ -1422,12 +1565,14 @@ fn (d &Desktop) shortcut_elements() []ui2.Element {
 	return out
 }
 
-// Shortcuts fill the usable height, then continue in another column. The
-// Eight fit in one column on a MacBook's 720 logical pixels; the ninth begins
-// a second column. A deliberately short display still keeps every utility
-// above the taskbar.
-fn shortcut_rows_for_height(height int, bar_height int) int {
-	usable := height - bar_height - shortcut_top
+fn (d &Desktop) shortcut_grid_top() int {
+	return if d.compact_taskbar() { wallpaper_build_top + wallpaper_build_height + 4 } else { shortcut_top }
+}
+
+// Shortcuts fill the height between the top inset and the taskbar, then
+// continue in another column.
+fn (d &Desktop) shortcut_rows() int {
+	usable := d.canvas.height - d.taskbar_height() - d.shortcut_grid_top()
 	mut rows := usable / (shortcut_height + shortcut_gap)
 	if rows < 1 {
 		rows = 1
@@ -1449,24 +1594,24 @@ fn desktop_owns(action string) bool {
 // aero_caption_button is one of Windows 7's three caption buttons. It
 // declares only where it is and which mark it carries: the glass, the colour
 // its state gives it and the mark are painted by draw_aero_caption_button.
-fn aero_caption_button(id string, glyph string, x int, width int, top int) ui2.Element {
-	return ui2.button_with_image(id, '', glyph, ui2.rect(f64(x), f64(top), f64(width), aero_caption_height),
-		ui2.BoxStyle{
+fn aero_caption_button(id string, glyph string, x int, width int, top int) ui.Element {
+	return ui.button_with_image(id, '', glyph, ui.rect(f64(x), f64(top), f64(width), aero_caption_height),
+		ui.BoxStyle{
 		transparent: true
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: 0xffffff
 	})
 }
 
-fn (d &Desktop) title_button(id string, glyph string, x int, active bool, set_hovered bool) ui2.Element {
+fn (d &Desktop) title_button(id string, glyph string, x int, active bool, set_hovered bool) ui.Element {
 	theme := d.theme()
 	if theme.button_look == .luna {
 		// Where it is and which mark it carries; draw_luna_caption_button
 		// paints the square, its colour and the mark.
-		return ui2.button_with_image(id, '', glyph, ui2.rect(f64(x), luna_caption_top, luna_caption_size,
-			luna_caption_size), ui2.BoxStyle{
+		return ui.button_with_image(id, '', glyph, ui.rect(f64(x), luna_caption_top, luna_caption_size,
+			luna_caption_size), ui.BoxStyle{
 			transparent: true
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: theme.glyph_color
 		})
 	}
@@ -1504,7 +1649,7 @@ fn (d &Desktop) title_button(id string, glyph string, x int, active bool, set_ho
 		} else {
 			theme.traffic_zoom_glyph
 		}
-		return ui2.button_with_image(id, '', if set_hovered { glyph } else { '' }, ui2.rect(f64(x), f64(y), f64(theme.button_size), f64(theme.button_size)), ui2.BoxStyle{
+		return ui.button_with_image(id, '', if set_hovered { glyph } else { '' }, ui.rect(f64(x), f64(y), f64(theme.button_size), f64(theme.button_size)), ui.BoxStyle{
 			bg:            fill
 			radius:        theme.button_size / 2
 			border_color:  edge
@@ -1512,7 +1657,7 @@ fn (d &Desktop) title_button(id string, glyph string, x int, active bool, set_ho
 			border_top:    1
 			border_right:  1
 			border_bottom: 1
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: glyph_color
 		})
 	}
@@ -1524,11 +1669,11 @@ fn (d &Desktop) title_button(id string, glyph string, x int, active bool, set_ho
 	} else {
 		theme.button_hover
 	}
-	return ui2.button_with_image(id, '', glyph, ui2.rect(f64(x), f64(y), f64(theme.button_size), f64(theme.button_size)), ui2.BoxStyle{
+	return ui.button_with_image(id, '', glyph, ui.rect(f64(x), f64(y), f64(theme.button_size), f64(theme.button_size)), ui.BoxStyle{
 		bg:          bg
 		radius:      5
 		transparent: !hovered
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: if hovered && is_close { theme.glyph_on_close } else { theme.glyph_color }
 	})
 }
@@ -1541,11 +1686,14 @@ const taskbar_edge_id = 'taskbar.edge'
 const taskbar_tray_id = 'taskbar.tray'
 
 fn (d &Desktop) compact_taskbar() bool {
-	return d.settings.theme == .default_
+	return d.taskbar_height() == taskbar_height
 }
 
 fn (d &Desktop) taskbar_height() int {
-	return d.theme().taskbar_height
+	if d.mobile_layout() {
+		return mobile_taskbar_height
+	}
+	return d.taskbar_theme().taskbar_height
 }
 
 fn (d &Desktop) taskbar_gap() int {
@@ -1556,20 +1704,27 @@ fn (d &Desktop) taskbar_padding() int {
 	return if d.compact_taskbar() { 4 } else { taskbar_padding }
 }
 
-// The build stamp belongs to the wallpaper, below every application window.
-fn (d &Desktop) wallpaper_build_element() ui2.Element {
-	width := if d.canvas.width - 24 < taskbar_build_width { d.canvas.width - 24 } else { taskbar_build_width }
-	return ui2.view('desktop.build', ui2.rect(f64(d.canvas.width - width - 12), 10, f64(width), 36),
-		ui2.BoxStyle{ transparent: true }, [
-		ui2.label('build.time', d.taskbar_build_time, ui2.rect(0, 0, f64(width), 18),
-			ui2.TextStyle{ color: d.theme().shortcut_label, size: 12, align: .right }),
-		ui2.label('build.date', d.taskbar_build_date, ui2.rect(0, 18, f64(width), 16),
-			ui2.TextStyle{ color: d.theme().shortcut_label, size: 11, align: .right }),
+const wallpaper_build_top = 10
+const wallpaper_build_height = 36
+
+// The build stamp sits above the shortcut grid in the wallpaper layer.
+fn (d &Desktop) wallpaper_build_element() ui.Element {
+	available_width := d.canvas.width - 2 * shortcut_left
+	width := if available_width < taskbar_build_width { available_width } else { taskbar_build_width }
+	return ui.view('desktop.build', ui.rect(shortcut_left, wallpaper_build_top, f64(width), wallpaper_build_height),
+		ui.BoxStyle{ transparent: true }, [
+		ui.label('build.time', d.taskbar_build_time, ui.rect(0, 0, f64(width), 18),
+			ui.TextStyle{ color: d.theme().shortcut_label, size: 12, align: .left, shadow: true }),
+		ui.label('build.date', d.taskbar_build_date, ui.rect(0, 18, f64(width), 16),
+			ui.TextStyle{ color: d.theme().shortcut_label, size: 11, align: .left, shadow: true }),
 	])
 }
 
-fn (d &Desktop) taskbar_element() ui2.Element {
-	theme := d.theme()
+fn (d &Desktop) taskbar_element() ui.Element {
+	if d.mobile_layout() {
+		return d.mobile_taskbar_element()
+	}
+	theme := d.taskbar_theme()
 	width := d.canvas.width
 	// A dock is a panel wide enough for what is in it, centred and floating
 	// clear of the screen's edge. A taskbar is the whole width of the bottom.
@@ -1603,20 +1758,20 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 	if d.start_button_luna() {
 		// Windows XP's is the bar's whole height in the screen's corner, and
 		// says so beside the mark.
-		children << ui2.button_with_image(action_start_toggle, tr('start.button'), 'builtin:vinix',
-			ui2.rect(f64(start_x), 0, f64(start_width), f64(d.taskbar_height())), ui2.BoxStyle{
+		children << ui.button_with_image(action_start_toggle, tr('start.button'), 'builtin:vinix',
+			ui.rect(f64(start_x), 0, f64(start_width), f64(d.taskbar_height())), ui.BoxStyle{
 			bg: if d.start_menu_open || d.hover == action_start_toggle {
 				theme.accent
 			} else {
 				theme.accent_dim
 			}
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: theme.taskbar_text_active
 			size:  luna_start_text_size
 			bold:  true
 		})
 	} else {
-		children << ui2.button_with_image(action_start_toggle, '', 'builtin:vinix', ui2.rect(f64(start_x), f64(item_y), f64(start_width), f64(item_height)), ui2.BoxStyle{
+		children << ui.button_with_image(action_start_toggle, '', 'builtin:vinix', ui.rect(f64(start_x), f64(item_y), f64(start_width), f64(item_height)), ui.BoxStyle{
 			bg: if d.start_menu_open || d.hover == action_start_toggle {
 				theme.taskbar_item_hover
 			} else {
@@ -1624,14 +1779,14 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 			}
 			radius:      5
 			transparent: !d.start_menu_open && d.hover != action_start_toggle
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: theme.taskbar_text_active
 		})
 	}
 	if d.settings.taskbar_show_overview {
-		children << ui2.button_with_image(action_window_overview, '', 'builtin:overview',
-			ui2.rect(f64(start_x + start_width + d.taskbar_anchor_gap()), f64(item_y),
-				f64(window_overview_button_width), f64(item_height)), ui2.BoxStyle{
+		children << ui.button_with_image(action_window_overview, '', 'builtin:overview',
+			ui.rect(f64(start_x + start_width + d.taskbar_anchor_gap()), f64(item_y),
+				f64(window_overview_button_width), f64(item_height)), ui.BoxStyle{
 			bg: if d.overview.active || d.hover == action_window_overview {
 				theme.taskbar_item_hover
 			} else {
@@ -1641,7 +1796,7 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 			// Beside Windows XP's Start button it is an icon alone, as what is
 			// in Quick Launch is, until the pointer is over it.
 			transparent: luna && !d.overview.active && d.hover != action_window_overview
-		}, ui2.TextStyle{ color: theme.taskbar_text_active })
+		}, ui.TextStyle{ color: theme.taskbar_text_active })
 	}
 
 	layout := d.taskbar_layout(entries.len)
@@ -1699,9 +1854,9 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 			id := workspace_action_ids[workspace]
 			active := workspace == d.current_workspace
 			occupied := d.workspace_window_count(workspace) > 0
-			children << ui2.button(id, workspace_labels[workspace], ui2.rect(f64(workspace_x +
+			children << ui.button(id, workspace_labels[workspace], ui.rect(f64(workspace_x +
 				(workspace - workspace_start) * (workspace_button_width + workspace_button_gap)), f64(item_y),
-				f64(workspace_button_width), f64(item_height)), ui2.BoxStyle{
+				f64(workspace_button_width), f64(item_height)), ui.BoxStyle{
 				bg:     if active {
 					theme.accent
 				} else if d.hover == id {
@@ -1713,7 +1868,7 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 				// On Windows XP's bar only the workspace on show is a button,
 				// pressed in; the others are their numbers.
 				transparent: luna && !active && d.hover != id
-			}, ui2.TextStyle{
+			}, ui.TextStyle{
 				color: if active || occupied { theme.taskbar_text_active } else { theme.taskbar_muted }
 				size:  12
 				bold:  active
@@ -1722,9 +1877,9 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 		}
 		if d.workspace_total() > 4 {
 			for i, action in ['session.workspace.previous', 'session.workspace.next']! {
-				children << ui2.button(action, if i == 0 { '<' } else { '>' },
-					ui2.rect(f64(workspace_x + 4 * (workspace_button_width + workspace_button_gap) + i * 22), f64(item_y), 20, f64(item_height)),
-					ui2.BoxStyle{bg:theme.taskbar_item_bg,radius:5}, ui2.TextStyle{color:theme.taskbar_text_active,size:12,align:.center})
+				children << ui.button(action, if i == 0 { '<' } else { '>' },
+					ui.rect(f64(workspace_x + 4 * (workspace_button_width + workspace_button_gap) + i * 22), f64(item_y), 20, f64(item_height)),
+					ui.BoxStyle{bg:theme.taskbar_item_bg,radius:5}, ui.TextStyle{color:theme.taskbar_text_active,size:12,align:.center})
 			}
 		}
 		if dock {
@@ -1739,27 +1894,27 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 		// Windows XP sets the notification area and the clock apart in a
 		// lighter blue, from here to the end of the bar. It is behind them, so
 		// it comes first.
-		children << ui2.view(taskbar_tray_id, ui2.rect(f64(tray_x - d.taskbar_gap()), 0, f64(width -
-			tray_x + d.taskbar_gap()), f64(d.taskbar_height())), ui2.BoxStyle{
+		children << ui.view(taskbar_tray_id, ui.rect(f64(tray_x - d.taskbar_gap()), 0, f64(width -
+			tray_x + d.taskbar_gap()), f64(d.taskbar_height())), ui.BoxStyle{
 			bg: theme.accent
 		}, [])
 	}
 	d.tray_elements(mut children, tray_x, item_y, item_height)
 	center_x := tray_x + tray_span
 	build_x := center_x + 24
-	children << ui2.Element{...ui2.button('session.center','N',ui2.rect(f64(center_x),f64(item_y),20,f64(item_height)),ui2.BoxStyle{transparent:true},ui2.TextStyle{color:theme.taskbar_text_active,size:12}),accessibility_label:'Notifications and session controls'}
+	children << ui.Element{...ui.button('session.center','N',ui.rect(f64(center_x),f64(item_y),20,f64(item_height)),ui.BoxStyle{transparent:true},ui.TextStyle{color:theme.taskbar_text_active,size:12}),accessibility_label:'Notifications and session controls'}
 	clock_x := build_x + build_width + (if d.compact_taskbar() { 0 } else { d.taskbar_gap() }) + d.input_menu_span()
 	if d.input_menu_shown() {
 		children << d.input_menu_button(clock_x + clock_width - d.clock_text_width() -
 			d.taskbar_gap() - tray_input_width, item_y, item_height)
 	}
 	if d.compact_taskbar() {
-		clock_frame := ui2.rect(f64(clock_x), 0, f64(clock_width), f64(d.taskbar_height()))
+		clock_frame := ui.rect(f64(clock_x), 0, f64(clock_width), f64(d.taskbar_height()))
 		clock_text := d.clock_text_width()
-		children << ui2.button(action_taskbar_clock, '', ui2.rect(f64(clock_x + clock_width - clock_text),
+		children << ui.button(action_taskbar_clock, '', ui.rect(f64(clock_x + clock_width - clock_text),
 			0, f64(clock_text), f64(d.taskbar_height())),
-			ui2.BoxStyle{ transparent: true }, ui2.TextStyle{})
-		children << ui2.label('clock.time', d.taskbar_clock_time, clock_frame, ui2.TextStyle{
+			ui.BoxStyle{ transparent: true }, ui.TextStyle{})
+		children << ui.label('clock.time', d.taskbar_clock_time, clock_frame, ui.TextStyle{
 			color: theme.taskbar_text_active
 			size: compact_clock_size
 			align: .right
@@ -1767,24 +1922,24 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 	} else if luna {
 		d.luna_taskbar_texts(mut children, build_x, build_width, clock_x, clock_width)
 	} else {
-		children << ui2.label('build.time', d.taskbar_build_time, ui2.rect(f64(build_x), 3, f64(build_width), 21), ui2.TextStyle{
+		children << ui.label('build.time', d.taskbar_build_time, ui.rect(f64(build_x), 3, f64(build_width), 21), ui.TextStyle{
 			color: theme.taskbar_text_active
 			size:  15
 			bold:  true
 			align: .right
 		})
-		children << ui2.label('build.date', d.taskbar_build_date, ui2.rect(f64(build_x), 25, f64(build_width), 17), ui2.TextStyle{
+		children << ui.label('build.date', d.taskbar_build_date, ui.rect(f64(build_x), 25, f64(build_width), 17), ui.TextStyle{
 			color: theme.taskbar_muted
 			size:  11
 			align: .right
 		})
-		children << ui2.label('clock.time', d.taskbar_clock_time, ui2.rect(f64(clock_x), 3, f64(clock_width), 21), ui2.TextStyle{
+		children << ui.label('clock.time', d.taskbar_clock_time, ui.rect(f64(clock_x), 3, f64(clock_width), 21), ui.TextStyle{
 			color: theme.taskbar_text_active
 			size:  taskbar_clock_time_size
 			bold:  true
 			align: .right
 		})
-		children << ui2.label('clock.date', d.taskbar_clock_date, ui2.rect(f64(clock_x), 25, f64(clock_width), 17), ui2.TextStyle{
+		children << ui.label('clock.date', d.taskbar_clock_date, ui.rect(f64(clock_x), 25, f64(clock_width), 17), ui.TextStyle{
 			color: theme.taskbar_muted
 			size:  taskbar_clock_date_size
 			align: .right
@@ -1798,19 +1953,19 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 	// wallpaper without a shadow, which would read as heavy at this size. A
 	// dock has its own rounded outline instead.
 	if !dock {
-		children << ui2.view(taskbar_edge_id, ui2.rect(0, 0, f64(width), 1), ui2.BoxStyle{
+		children << ui.view(taskbar_edge_id, ui.rect(0, 0, f64(width), 1), ui.BoxStyle{
 			bg: theme.taskbar_edge
 		}, [])
 		// Show Desktop fills the lower-right corner, where a pointer pushed
 		// against both edges always lands on it.
-		children << ui2.button(action_show_desktop, '', ui2.rect(f64(width - show_desktop_width), 1,
-			f64(show_desktop_width), f64(d.taskbar_height() - 1)), ui2.BoxStyle{
+		children << ui.button(action_show_desktop, '', ui.rect(f64(width - show_desktop_width), 1,
+			f64(show_desktop_width), f64(d.taskbar_height() - 1)), ui.BoxStyle{
 			bg: if d.hover == action_show_desktop || d.show_desktop.active {
 				theme.taskbar_item_hover
 			} else {
 				theme.taskbar_item_bg
 			}
-		}, ui2.TextStyle{})
+		}, ui.TextStyle{})
 	}
 
 	if dock {
@@ -1818,13 +1973,13 @@ fn (d &Desktop) taskbar_element() ui2.Element {
 		panel_x := (width - panel_width) / 2
 		// Clear of the bottom edge, the way a dock sits.
 		panel_y := d.canvas.height - d.taskbar_height() - dock_bottom_gap
-		return ui2.view(taskbar_id, ui2.rect(f64(panel_x), f64(panel_y), f64(panel_width), f64(d.taskbar_height())), ui2.BoxStyle{
+		return ui.view(taskbar_id, ui.rect(f64(panel_x), f64(panel_y), f64(panel_width), f64(d.taskbar_height())), ui.BoxStyle{
 			bg:     theme.dock_bg
 			radius: theme.dock_radius
 		}, children)
 	}
 
-	return ui2.view(taskbar_id, ui2.rect(0, f64(d.canvas.height - d.taskbar_height()), f64(width), f64(d.taskbar_height())), ui2.BoxStyle{
+	return ui.view(taskbar_id, ui.rect(0, f64(d.canvas.height - d.taskbar_height()), f64(width), f64(d.taskbar_height())), ui.BoxStyle{
 		bg: theme.taskbar_bg
 	}, children)
 }
@@ -1874,7 +2029,7 @@ struct TaskbarLayout {
 }
 
 fn (d &Desktop) taskbar_layout(entry_count int) TaskbarLayout {
-	theme := d.theme()
+	theme := d.taskbar_theme()
 	dock := theme.dock
 	edge_padding := if dock { theme.dock_padding } else { d.taskbar_padding() }
 	start_x, start_width := d.start_button_span(edge_padding)
@@ -1929,7 +2084,7 @@ fn (d &Desktop) taskbar_slot_width(pinned bool, window_count int, item_width int
 }
 
 fn (d &Desktop) taskbar_item_width(count int, left int, right int) int {
-	theme := d.theme()
+	theme := d.taskbar_theme()
 	mut item_width := if theme.dock {
 		dock_item_width
 	} else if theme.taskbar_icon_only {
@@ -1956,9 +2111,9 @@ fn (d &Desktop) taskbar_item_width(count int, left int, right int) int {
 
 // taskbar_entry_elements appends one button, then its progress and badge
 // overlays, which paint over the button and are not themselves clickable.
-fn (d &Desktop) taskbar_entry_elements(mut children []ui2.Element, entry TaskbarEntry, x int, y int,
+fn (d &Desktop) taskbar_entry_elements(mut children []ui.Element, entry TaskbarEntry, x int, y int,
 	width int, height int, icon_only bool, dragging bool) {
-	theme := d.theme()
+	theme := d.taskbar_theme()
 	bg := if entry.status.attention && !entry.active {
 		taskbar_attention_bg
 	} else if entry.active {
@@ -1989,8 +2144,8 @@ fn (d &Desktop) taskbar_entry_elements(mut children []ui2.Element, entry Taskbar
 	} else {
 		6
 	}
-	button_frame := ui2.rect(f64(x), f64(y), f64(width), f64(height))
-	button_style := ui2.BoxStyle{
+	button_frame := ui.rect(f64(x), f64(y), f64(width), f64(height))
+	button_style := ui.BoxStyle{
 		bg:     bg
 		radius: radius
 		// On a bar of glass or of Luna a program that is only pinned is its
@@ -2005,19 +2160,19 @@ fn (d &Desktop) taskbar_entry_elements(mut children []ui2.Element, entry Taskbar
 		} else {
 			entry.icon
 		}
-		children << ui2.button_with_image(entry.id, '', icon, button_frame, button_style, ui2.TextStyle{
+		children << ui.button_with_image(entry.id, '', icon, button_frame, button_style, ui.TextStyle{
 			color: text_color
 		})
 	} else if luna || d.compact_taskbar() {
 		// Labelled task buttons carry the window's icon before its title.
-		children << ui2.button_with_image(entry.id, entry.label, luna_task_image(entry.icon),
-			button_frame, button_style, ui2.TextStyle{
+		children << ui.button_with_image(entry.id, entry.label, luna_task_image(entry.icon),
+			button_frame, button_style, ui.TextStyle{
 			color: text_color
 			size:  if luna { luna_task_text_size } else { 12 }
 			align: .left
 		})
 	} else {
-		children << ui2.button(entry.id, entry.label, button_frame, button_style, ui2.TextStyle{
+		children << ui.button(entry.id, entry.label, button_frame, button_style, ui.TextStyle{
 			color: text_color
 			size:  12
 			align: .left
@@ -2099,7 +2254,7 @@ fn (d &Desktop) taskbar_entries() []TaskbarEntry {
 			}
 			out << TaskbarEntry{
 				id:           window.id_task
-				label:        app_title_text(window.title)
+				label:        d.window_display_title(window)
 				icon:         window.icon
 				active:       window.id == d.focus && !window.minimized
 				minimized:    window.minimized
@@ -2164,7 +2319,7 @@ fn (d &Desktop) taskbar_entries() []TaskbarEntry {
 			label:        if count > 1 {
 				d.taskbar_group_label(window.title, count)
 			} else {
-				app_title_text(window.title)
+				d.window_display_title(window)
 			}
 			icon:         d.windows[newest_index].icon
 			active:       active
@@ -2176,7 +2331,8 @@ fn (d &Desktop) taskbar_entries() []TaskbarEntry {
 			status:       status
 		}
 	}
-	unsafe { seen.free() }
+	// seen borrows the windows' titles; free only its buffer.
+	unsafe { (&array(&seen)).free() }
 	return out
 }
 
@@ -2314,7 +2470,7 @@ fn (mut d Desktop) on_pointer_move(x int, y int) {
 			d.restore_window(d.drag.window_id)
 			new_index := d.window_index(d.drag.window_id) or { return }
 			d.drag.offset_x = int(ratio * f64(d.windows[new_index].width))
-			d.drag.offset_y = d.theme().title_height / 2
+			d.drag.offset_y = if d.windows[new_index].has_client_frame() { d.drag.offset_y } else { d.theme().title_height / 2 }
 		}
 		moved := d.window_index(d.drag.window_id) or { return }
 		old_x := d.windows[moved].x
@@ -2390,7 +2546,7 @@ fn (mut d Desktop) resize_window_to_pointer(x int, y int) {
 	} else {
 		d.drag.start_height + dy
 	}
-	min_height := d.theme().title_height + window_min_body_height + d.theme().frame_border
+	min_height := d.window_title_height(&d.windows[index]) + window_min_body_height + d.window_border(&d.windows[index])
 	if d.drag.resize_horizontal && width < window_min_width {
 		width = window_min_width
 	}
@@ -2467,6 +2623,10 @@ fn (mut d Desktop) add_damage_rect(x int, y int, width int, height int) {
 // windows retain the looser reachable-title-bar rule so they can still be
 // dragged to every clipped edge.
 fn (mut d Desktop) clamp_to_screen(index int) {
+	if d.mobile_layout() {
+		d.fit_mobile_window(index)
+		return
+	}
 	if d.session.state.display_count>1 { d.clamp_to_display(index); return }
 	margin := 60
 	available_width := d.canvas.width
@@ -2596,8 +2756,8 @@ fn (mut d Desktop) on_pointer_down(x int, y int) {
 	}
 
 	if d.start_menu_open {
-		d.start_menu_pointer = true
 		if world == .desktop && action.starts_with('start.') {
+			d.start_menu_pointer = true
 			d.handle_start_action(action)
 			return
 		}
@@ -2607,6 +2767,9 @@ fn (mut d Desktop) on_pointer_down(x int, y int) {
 	}
 
 	resizing_window := world == .desktop && window_resize_action(action)
+	if world == .application && d.handle_client_window_action(action, x, y) {
+		return
+	}
 	if !resizing_window && d.forward_pointer_to_app(x, y, .down, .left, 0) && action == '' {
 		// Raw-surface clicks were already delivered and focused above. Falling
 		// through would interpret their deliberately action-less content as an

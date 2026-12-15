@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 import os
-import ui2
+import ui
 import desktop.workflowcore
 
 struct EditorDocuments {
@@ -118,11 +119,12 @@ fn (mut a TextEditorApp) document_service_action(action string) bool {
 	return true
 }
 
-fn (a &TextEditorApp) build_document_services(mut children []ui2.Element, width int, top int) {
+fn (a &TextEditorApp) build_document_services(mut children []ui.Element, width int, top int) {
 	for i, pair in [['editor.recovery.restore', 'Recover draft']!, ['editor.recovery.discard', 'Discard draft']!, ['editor.versions.previous', 'Previous version']!]! {
-		children << ui2.Element{...ui2.button(pair[0], pair[1], ui2.rect(f64(8 + i * 126), f64(top), 120, 26), ui2.BoxStyle{bg: body_panel}, ui2.TextStyle{color: body_text, size: 11}), enabled: if i < 2 { a.documents.recovery_available } else { a.documents.versions.len > 0 }}
+		children << control_button(pair[0], pair[1], ui.rect(f64(8 + i * 126), f64(top), 120, 26), .normal,
+			if i < 2 { a.documents.recovery_available } else { a.documents.versions.len > 0 })
 	}
-	children << ui2.label('', a.documents.message, ui2.rect(8, f64(top + 28), f64(width - 16), 22), ui2.TextStyle{color: body_muted, size: 11})
+	children << ui.label('', a.documents.message, ui.rect(8, f64(top + 28), f64(width - 16), 22), ui.TextStyle{color: body_muted, size: 11})
 }
 
 fn (mut a TextEditorApp) close_document_service() {

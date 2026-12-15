@@ -121,6 +121,9 @@ pub fn parse_snapshot(text string) !Snapshot {
 	if text[text.len - 1] != `\n` {
 		return error('snapshot does not end with a line')
 	}
+	if text.count('\n') > max_events + 2 {
+		return error('too many lines in the snapshot')
+	}
 	lines := text[..text.len - 1].split('\n')
 	if lines.len < 2 || !lines[0].starts_with('version=1 ') || !lines[1].starts_with('# ') {
 		return error('not a version 1 snapshot')
@@ -197,6 +200,18 @@ pub fn format_event(boot string, event Event, wall i64) string {
 // The lines to append for a snapshot, and where the collector is after
 // them. Nothing is returned twice: what `cursor` already covers is skipped.
 pub fn advance(cursor Cursor, snapshot Snapshot, wall i64) ([]string, Cursor) {
+	lines, next, _ := advance_counted(cursor, snapshot, wall)
+	return lines, next
+}
+
+pub struct AppendCounts {
+pub:
+	events_written       u64
+	lost_events_recorded u64
+}
+
+// Count the event rows and the sequences covered by a loss row in this append.
+pub fn advance_counted(cursor Cursor, snapshot Snapshot, wall i64) ([]string, Cursor, AppendCounts) {
 	mut lines := []string{}
 	mut last := cursor.last
 	if cursor.boot != snapshot.boot || snapshot.total < cursor.last {
@@ -209,66 +224,73 @@ pub fn advance(cursor Cursor, snapshot Snapshot, wall i64) ([]string, Cursor) {
 		}} collected=${wall}'
 		last = 0
 	}
-	first := snapshot.total - snapshot.retained + 1
-	if snapshot.total > last && first > last + 1 {
+	before_retained := snapshot.total - snapshot.retained
+	mut lost := u64(0)
+	if before_retained > last {
 		// Overwritten in the kernel before this collector saw them.
-		lines << 'loss boot=${snapshot.boot} first=${last + 1} last=${first - 1} count=${first - 1 - last} collected=${wall}'
+		lost = before_retained - last
+		lines << 'loss boot=${snapshot.boot} first=${last + 1} last=${before_retained} count=${lost} collected=${wall}'
 	}
+	mut events := u64(0)
 	for event in snapshot.events {
 		if event.sequence > last {
 			lines << format_event(snapshot.boot, event, wall)
+			events++
 		}
 	}
 	return lines, Cursor{
 		boot: snapshot.boot
 		last: if snapshot.total > last { snapshot.total } else { last }
+	}, AppendCounts{
+		events_written:       events
+		lost_events_recorded: lost
 	}
 }
 
 // Where a log left off, from its last lines: the boot and number of the
 // last record or the end of the last gap, whichever comes later in the text.
 pub fn cursor_from_log(tail string) Cursor {
-	mut cursor := Cursor{}
-	mut lines := tail.split('\n')
-	// What follows the last line break is a line that was never finished:
-	// its record was not kept and must be written again.
-	lines.delete_last()
-	for line in lines {
-		fields := line.split(' ')
-		if fields.len < 3 {
+	// Ignore bytes after the last newline. Search backwards so a polling
+	// collector does not split or allocate a string for every retained record.
+	mut end := tail.len - 1
+	for end >= 0 && tail[end] != `\n` { end-- }
+	for end > 0 {
+		mut start := end - 1
+		for start >= 0 && tail[start] != `\n` { start-- }
+		line := unsafe { tos(tail.str + start + 1, end - start - 1) }
+		end = start
+		if line.ends_with(' [incomplete]') { continue }
+		boot := log_field(line, ' boot=') or { continue }
+		if boot.len != 32 { continue }
+		if line.starts_with('boundary ') {
+			return Cursor{ boot: boot.clone() }
+		}
+		key := if line.starts_with('event ') {
+			' seq='
+		} else if line.starts_with('loss ') {
+			' last='
+		} else {
 			continue
 		}
-		boot := header_value(fields, 'boot') or { continue }
-		match fields[0] {
-			'event' {
-				sequence := number(header_value(fields, 'seq') or { continue }) or { continue }
-				cursor = Cursor{
-					boot: boot
-					last: sequence
-				}
-			}
-			'loss' {
-				sequence := number(header_value(fields, 'last') or { continue }) or { continue }
-				cursor = Cursor{
-					boot: boot
-					last: sequence
-				}
-			}
-			'boundary' {
-				cursor = Cursor{
-					boot: boot
-				}
-			}
-			else {}
-		}
+		sequence := number(log_field(line, key) or { continue }) or { continue }
+		return Cursor{ boot: boot.clone(), last: sequence }
 	}
-	return cursor
+	return Cursor{}
+}
+
+fn log_field(line string, key string) ?string {
+	start := (line.index(key) or { return none }) + key.len
+	mut end := start
+	for end < line.len && line[end] != ` ` { end++ }
+	return unsafe { tos(line.str + start, end - start) }
 }
 
 // How much is kept. A log that grows past `max_bytes` is set aside under
 // the next number; more than `keep_files` set aside, or one older than
 // `max_age_days`, is deleted. Deleting evidence is a decision: it is made
 // here, by numbers an administrator can read and change, and nowhere else.
+pub const max_archive_slots = 64
+
 pub struct Retention {
 pub:
 	max_bytes    i64 = 4 * 1024 * 1024
@@ -301,8 +323,8 @@ pub fn parse_retention(text string) !Retention {
 				max_bytes = i64(value)
 			}
 			'keep_files' {
-				if value < 1 || value > 64 {
-					return error('keep_files must be between 1 and 64')
+				if value < 1 || value > max_archive_slots {
+					return error('keep_files must be between 1 and ${max_archive_slots}')
 				}
 				keep_files = int(value)
 			}

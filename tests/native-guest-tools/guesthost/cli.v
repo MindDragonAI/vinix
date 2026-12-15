@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module guesthost
 
 import hosttest
@@ -97,14 +98,21 @@ fn command_checked(arguments []string, family string) !int {
 	if family != 'console' {
 		options << hosttest.Option{ name: '--arch', value: true, choices: ['aarch64', 'x86_64'] }
 	}
-	if family == 'hypervisor' { options << hosttest.Option{ name: '--require-vmx' } }
+	if family == 'hypervisor' {
+		options << [hosttest.Option{ name: '--require-vmx' }, hosttest.Option{ name: '--require-irq' },
+			hosttest.Option{ name: '--require-vcpus' }, hosttest.Option{ name: '--require-exit-details' }]
+	}
 	if family == 'generic' {
 		for name in ['--source', '--prebuilt-init', '--expect', '--fail'] {
 			options << hosttest.Option{ name: name, value: true }
 		}
 		options << [hosttest.Option{ name: '--expect-panic' }, hosttest.Option{ name: '--no-network' }]
 	}
-	parsed := parse(arguments, options, ['--expect', '--fail'], 'Usage: run --arch aarch64|x86_64 [--kernel-dir DIR] [--state-dir DIR] [--timeout SECONDS]') or {
+	mut usage := 'Usage: run --arch aarch64|x86_64 [--kernel-dir DIR] [--state-dir DIR] [--timeout SECONDS]'
+	if family == 'hypervisor' {
+		usage += ' [--require-vmx] [--require-irq] [--require-vcpus] [--require-exit-details]'
+	}
+	parsed := parse(arguments, options, ['--expect', '--fail'], usage) or {
 		return error_with_code(err.msg(), 2)
 	}
 	if family != 'console' && !parsed.has('--arch') {
@@ -134,9 +142,17 @@ fn command_checked(arguments []string, family string) !int {
 		}
 		'hypervisor' {
 			mut expected := ['HYPERVISOR GUEST PASS']
+			nested_vmx := parsed.has('--require-vmx') || parsed.has('--require-irq')
+				|| parsed.has('--require-vcpus') || parsed.has('--require-exit-details')
+			if nested_vmx && arch != 'x86_64' {
+				return error_with_code('hardware VMX qualification requires --arch x86_64', 2)
+			}
 			if parsed.has('--require-vmx') { expected << 'HYPERVISOR EXECUTION PASS' }
+			if parsed.has('--require-irq') { expected << 'HYPERVISOR INTERRUPT EXECUTION PASS' }
+			if parsed.has('--require-vcpus') { expected << 'HYPERVISOR MULTI-VCPU EXECUTION PASS' }
+			if parsed.has('--require-exit-details') { expected << 'HYPERVISOR EXIT DETAILS EXECUTION PASS' }
 			return guest(root() + '/tests/hypervisor/guestfixture/core.v', '', state, kernel_dir, arch,
-				expected, ['HYPERVISOR FAIL:'], false, false, timeout)!
+				expected, ['HYPERVISOR FAIL:'], false, false, timeout, nested_vmx: nested_vmx)!
 		}
 		'resources' {
 			work := hosttest.work_dir(state, 'vinix-resource-fixture-')!

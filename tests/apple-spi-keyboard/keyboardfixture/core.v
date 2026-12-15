@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Independent original packet, input and PIO assertions; native V fixture.
 @[translated]
 @[has_globals]
@@ -32,6 +33,13 @@ mut:
 	buttons        u32
 	pressed        u32
 	released       u32
+	scrolling      i32
+	scroll_rem_x   i32
+	scroll_rem_y   i32
+	scroll         i32
+	scroll_x       i32
+	previous_x2    i32
+	previous_y2    i32
 }
 
 struct C.key_bytes {

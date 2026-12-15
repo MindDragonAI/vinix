@@ -3,14 +3,20 @@
 module inet
 
 import errno
+import katomic
+import proc
 import usercopy
 
 // The network interfaces, as rtnetlink and the SIOCGIF* ioctls describe them:
-// lo, and eth0 once a driver has attached. There is one stack, configured by
-// DHCP, so these are only ever read.
+// lo, and eth0 once a driver has attached. The initial namespace's IPv4
+// configuration comes from the boot profile or a DHCP lease.
 
 pub const arphrd_ether = u16(1)
 pub const arphrd_loopback = u16(772)
+pub const iff_lower_up = u32(0x10000)
+pub const iff_up = u32(1)
+pub const loopback_ipv4_configured = u32(2)
+pub const loopback_ipv4_address = u32(0x0100007f)
 
 // IFF_UP | IFF_LOOPBACK | IFF_RUNNING | IFF_LOWER_UP
 const lo_flags = u32(0x10049)
@@ -21,16 +27,17 @@ const ether_flags = u32(0x11043)
 // little-endian gives its bytes in the order both interfaces want.
 pub struct Interface {
 pub:
-	index   u32
-	name    string
-	kind    u16
-	flags   u32
-	mtu     u32
-	txqlen  u32
-	mac     [6]u8
-	address u32
-	netmask u32
-	gateway u32
+	index       u32
+	name        string
+	kind        u16
+	flags       u32
+	mtu         u32
+	txqlen      u32
+	mac         [6]u8
+	address     u32
+	netmask     u32
+	gateway     u32
+	static_ipv4 bool
 }
 
 pub struct IPv6InterfaceAddress {
@@ -74,15 +81,45 @@ pub fn ipv6_address(index u32, slot u32) ?IPv6InterfaceAddress {
 
 // The caller frees the list.
 pub fn interfaces() []Interface {
+	namespace := current_network_namespace()
+	return interfaces_in_namespace(namespace, loopback_state(namespace))
+}
+
+pub fn loopback_state(namespace &proc.Namespace) u32 {
+	return if proc.is_initial_namespace(namespace) {
+		iff_up | loopback_ipv4_configured
+	} else {
+		katomic.load(&namespace.net_loopback)
+	}
+}
+
+pub fn loopback_link_state(state u32, up bool) u32 {
+	if !up {
+		return state & ~iff_up
+	}
+	if state & iff_up == 0 {
+		return state | iff_up | loopback_ipv4_configured
+	}
+	return state
+}
+
+// Route netlink supplies its socket's namespace and the state staged by the
+// current datagram. Other interface readers use the published state.
+pub fn interfaces_in_namespace(namespace &proc.Namespace, state u32) []Interface {
 	mut list := []Interface{cap: 2} @[freed]
 	list << Interface{
 		index:   1
 		name:    'lo'
 		kind:    arphrd_loopback
-		flags:   lo_flags
+		flags:   if state & iff_up != 0 { lo_flags } else { u32(8) }
 		mtu:     65536
-		address: 0x0100007f
+		address: if state & loopback_ipv4_configured != 0 { loopback_ipv4_address } else { u32(0) }
 		netmask: 0x000000ff
+	}
+	// A network namespace other than the initial one has only its loopback:
+	// the host interface, its addresses and routes are not part of it.
+	if !proc.is_initial_namespace(namespace) {
+		return list
 	}
 	mut mac := [6]u8{}
 	mut mtu := u32(0)
@@ -93,16 +130,17 @@ pub fn interfaces() []Interface {
 		dns := [3]u32{}
 		configuration(&address, &netmask, &gateway, unsafe { &dns })
 		list << Interface{
-			index:   2
-			name:    'eth0'
-			kind:    arphrd_ether
-			flags:   if carrier() { ether_flags } else { ether_flags & ~u32(0x10040) }
-			mtu:     mtu
-			txqlen:  1000
-			mac:     mac
-			address: address
-			netmask: netmask
-			gateway: gateway
+			index:       2
+			name:        'eth0'
+			kind:        arphrd_ether
+			flags:       if carrier() { ether_flags } else { ether_flags & ~(iff_lower_up | u32(0x40)) }
+			mtu:         mtu
+			txqlen:      1000
+			mac:         mac
+			address:     address
+			netmask:     netmask
+			gateway:     gateway
+			static_ipv4: address != 0 && !boot_ipv4_dhcp
 		}
 	}
 	return list
@@ -121,6 +159,7 @@ pub fn prefix_length(netmask u32) u8 {
 const siocgifname = u64(0x8910)
 const siocgifconf = u64(0x8912)
 const siocgifflags = u64(0x8913)
+const siocsifflags = u64(0x8914)
 const siocgifaddr = u64(0x8915)
 const siocgifbrdaddr = u64(0x8919)
 const siocgifnetmask = u64(0x891b)
@@ -153,7 +192,8 @@ mut:
 pub fn is_interface_ioctl(request u64) bool {
 	return match request {
 		siocgifname, siocgifconf, siocgifflags, siocgifaddr, siocgifbrdaddr, siocgifnetmask,
-		siocgifmetric, siocgifmtu, siocgifhwaddr, siocgifindex, siocgiftxqlen, siocgifmap {
+		siocgifmetric, siocgifmtu, siocgifhwaddr, siocgifindex, siocgiftxqlen, siocgifmap,
+		siocgipv4gateway, siocsipv4gateway, siocsipv4profile {
 			true
 		}
 		else {
@@ -194,13 +234,13 @@ fn name_matches(req &IfReq, name string) bool {
 
 // SIOCGIFCONF: an ifreq for each interface with an address, or, given no
 // buffer, how much room they need.
-fn interface_list_ioctl(argp voidptr) ?int {
+fn interface_list_ioctl(namespace &proc.Namespace, argp voidptr) ?int {
 	mut conf := IfConf{}
 	if !usercopy.copy_from_user(voidptr(&conf), u64(argp), sizeof(IfConf)) {
 		errno.set(errno.efault)
 		return none
 	}
-	list := interfaces()
+	list := interfaces_in_namespace(namespace, loopback_state(namespace))
 	defer {
 		unsafe { list.free() }
 	}
@@ -236,15 +276,57 @@ fn interface_list_ioctl(argp voidptr) ?int {
 // The SIOCGIF* queries ifconfig, `ip` and the C library's if_nametoindex ask
 // about one interface, named in the ifreq (or, for SIOCGIFNAME, numbered).
 pub fn interface_ioctl(request u64, argp voidptr) ?int {
+	return interface_ioctl_in_namespace(current_network_namespace(), request, argp)
+}
+
+// Called on a private UDP descriptor, which pins the interface's namespace.
+fn set_private_loopback_flags(mut namespace proc.Namespace, argp voidptr) ?int {
+	mut req := IfReq{}
+	if !usercopy.copy_from_user(unsafe { &req }, u64(argp), sizeof(IfReq)) {
+		errno.set(errno.efault)
+		return none
+	}
+	proc.lock_table()
+	admin := proc.has_namespace_capability(proc.current_thread().process, proc.cap_net_admin,
+		namespace.owner_user)
+	proc.unlock_table()
+	if !admin {
+		errno.set(errno.eperm)
+		return none
+	}
+	if !name_matches(&req, 'lo') {
+		errno.set(errno.enodev)
+		return none
+	}
+	flags := u32(req.value[0]) | (u32(req.value[1]) << 8)
+	if flags & ~lo_flags != 0 {
+		errno.set(errno.eopnotsupp)
+		return none
+	}
+	namespace.lock.acquire()
+	state := loopback_link_state(loopback_state(namespace), flags & iff_up != 0)
+	katomic.store(mut &namespace.net_loopback, state)
+	namespace.lock.release()
+	return 0
+}
+
+pub fn interface_ioctl_in_namespace(namespace &proc.Namespace, request u64, argp voidptr) ?int {
+	if request in [siocgipv4gateway, siocsipv4gateway, siocsipv4profile]! {
+		if !proc.is_initial_namespace(namespace) && in_initial_network_namespace() {
+			errno.set(errno.eperm)
+			return none
+		}
+		return ipv4_gateway_ioctl(request, argp)
+	}
 	if request == siocgifconf {
-		return interface_list_ioctl(argp)
+		return interface_list_ioctl(namespace, argp)
 	}
 	mut req := IfReq{}
 	if !usercopy.copy_from_user(voidptr(&req), u64(argp), sizeof(IfReq)) {
 		errno.set(errno.efault)
 		return none
 	}
-	list := interfaces()
+	list := interfaces_in_namespace(namespace, loopback_state(namespace))
 	defer {
 		unsafe { list.free() }
 	}
@@ -313,4 +395,17 @@ pub fn interface_ioctl(request u64, argp voidptr) ?int {
 		return none
 	}
 	return 0
+}
+
+pub fn current_network_namespace() &proc.Namespace {
+	task := proc.current_thread()
+	if task == unsafe { nil } || task.process == unsafe { nil } {
+		return unsafe { nil }
+	}
+	return task.process.ns.net
+}
+
+// Only the initial network namespace uses the host IP stack.
+pub fn in_initial_network_namespace() bool {
+	return proc.is_initial_namespace(current_network_namespace())
 }

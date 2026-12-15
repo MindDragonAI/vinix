@@ -45,6 +45,16 @@ pub mut:
 	pad_64      [3]u32
 }
 
+pub fn initialize_g13_workqueue_ring_state(data voidptr, size u64) bool {
+	if data == unsafe { nil } || size < sizeof(G13WorkQueueRingState) { return false }
+	unsafe {
+		C.memset(data, 0, sizeof(G13WorkQueueRingState))
+		mut state := &G13WorkQueueRingState(data)
+		state.rb_size = g13_workqueue_entries
+	}
+	return true
+}
+
 @[packed]
 pub struct G13WorkQueuePriority {
 pub mut:
@@ -109,7 +119,7 @@ pub fn initialize_g13_workqueue_info(data voidptr, size u64, abi hw.FirmwareAbi,
 		|| notifier_list == 0 || gpu_buffer == 0 || gpu_context == 0 {
 		return false
 	}
-	mut legacy := G13WorkQueueInfo{
+	legacy := G13WorkQueueInfo{
 		state: state
 		ring: ring
 		notifier_list: notifier_list
@@ -121,14 +131,16 @@ pub fn initialize_g13_workqueue_info(data voidptr, size u64, abi hw.FirmwareAbi,
 		unk_54: -1
 		gpu_context: gpu_context
 	}
+	legacy_bytes := unsafe { &u8(&legacy) }
 	unsafe {
 		if abi == .v13_5_partial {
-			// Ventura inserts unk_a0_0 before gpu_context_addr and appends
-			// unk_b0. Both new words are zero in the reference builder.
-			C.memcpy(data, &legacy, 0xa0)
-			C.memcpy(voidptr(u64(data) + 0xa4), voidptr(u64(&legacy) + 0xa0), 0x10)
+			// Ventura inserts unk_84_0 before unk_84_state and appends unk_b0.
+			C.memcpy(data, legacy_bytes, 0x84)
+			C.memset(voidptr(u64(data) + 0x84), 0, 4)
+			C.memcpy(voidptr(u64(data) + 0x88), legacy_bytes + 0x84, 0x2c)
+			C.memset(voidptr(u64(data) + 0xb4), 0, 4)
 		} else {
-			C.memcpy(data, &legacy, sizeof(G13WorkQueueInfo))
+			C.memcpy(data, legacy_bytes, sizeof(G13WorkQueueInfo))
 		}
 	}
 	return true
@@ -149,8 +161,9 @@ pub mut:
 	wait_slot    u32
 	stamp_self   u32
 	uuid         u32
-	barrier_type u32
-	padding      [0x20]u8
+	external_barrier u32
+	internal_barrier_type u32
+	padding      [0x1c]u8
 }
 
 pub fn g13_workqueue_priority(priority u32) ?G13WorkQueuePriority {
@@ -192,6 +205,19 @@ pub fn g13_workqueue_priority(priority u32) ?G13WorkQueuePriority {
 	}
 }
 
+// Asahi WorkQueue::new disables compute preemption by default on G13.
+// Keep the requested band's mask and other fields, but pin the two firmware
+// context-switch fields to the highest-priority entry for compute queues.
+pub fn g13_default_workqueue_priority(priority u32, pipe_type u32) ?G13WorkQueuePriority {
+	if pipe_type >= 3 { return none }
+	mut value := g13_workqueue_priority(priority) or { return none }
+	if pipe_type == 2 {
+		value.value_0 = 0
+		value.value_18 = 1
+	}
+	return value
+}
+
 pub fn initialize_g13_gpu_context(data voidptr, size u64) bool {
 	if data == unsafe { nil } || size < sizeof(G13GpuContextData) {
 		return false
@@ -215,4 +241,8 @@ pub fn validate_g13_workqueue_layouts() bool {
 		&& sizeof(G13WorkQueueInfoV135) == 0xb8
 		&& sizeof(G13GpuContextData) == 0x40
 		&& sizeof(G13BarrierCommand) == 0x40
+		&& __offsetof(G13BarrierCommand, wait_stamp) == 0x04
+		&& __offsetof(G13BarrierCommand, external_barrier) == 0x1c
+		&& __offsetof(G13BarrierCommand, internal_barrier_type) == 0x20
+		&& __offsetof(G13BarrierCommand, padding) == 0x24
 }

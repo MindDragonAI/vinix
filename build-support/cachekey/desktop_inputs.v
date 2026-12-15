@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module cachekey
 
 const desktop_source_paths = [
 	'scripts/build-desktop-aarch64.sh',
+	'build-support/stage-codex.v',
+	'build-support/alpinecore',
 	'build-support/content-key.v',
 	'build-support/musl/stage',
 	'build-support/musl/stage.v',
@@ -13,7 +16,7 @@ const desktop_source_paths = [
 	'build-support/desktop-build-key.v',
 	'desktop',
 	'ui2:v.mod',
-	'ui2:ui',
+	'ui2:core',
 	'ui2:uikit',
 	'ui2:windows',
 	'ui2:linux',
@@ -35,7 +38,9 @@ const desktop_source_paths = [
 	'kernel/c',
 	'build-support/vinix-pkg',
 	'build-support/v-command',
+	'build-support/witty',
 	'build-support/zshrc',
+	'build-support/zshrc.d',
 	'build-support/java-cacerts',
 	'build-support/java-cacerts.v',
 	'build-support/java-cacerts-stage.v',

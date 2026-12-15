@@ -19,24 +19,31 @@ import usercopy
 struct Futex {
 mut:
 	waiters &Wait = unsafe { nil }
-	// The address space a private futex belongs to, or nil for a shared one,
-	// whose address is physical.
-	owner voidptr
-	addr  u64
-	private bool
+	key FutexKey
 	users int
-	// Other futexes whose keys share `addr`: the same virtual address in
-	// another process, most often another copy of the same program.
 	next &Futex = unsafe { nil }
 }
 
-// Each syscall frame owns its event. Requeue changes only its futex owner,
-// leaving event.await's listener pointers and timer stable until they detach.
+struct FutexKey {
+	// Only virtual keys have an address-space owner. Shared keys use an
+	// inode and file byte offset, or a physical word for other backings.
+	owner voidptr
+	inode u64
+	offset u64
+	private bool
+}
+
+fn (key FutexKey) bucket() u64 {
+	return key.offset ^ (key.inode * u64(0x9e3779b97f4a7c15))
+}
+
+// A syscall frame owns the event, which can be shared by several wait nodes.
+// Requeue changes only a node's futex owner.
 struct Wait {
 mut:
 	next &Wait = unsafe { nil }
 	futex &Futex = unsafe { nil }
-	event eventstruct.Event
+	event &eventstruct.Event = unsafe { nil }
 	bitset u32
 	woken bool
 }
@@ -55,37 +62,41 @@ pub fn initialise() {
 	futexes = map[u64]&Futex{}
 }
 
+// A private key only needs an aligned address in the user range. A shared
+// key needs a readable mapping so an unmapped word cannot match a waiter.
+pub fn address_error(address u64, private bool) u64 {
+	if address & 3 != 0 { return errno.einval }
+	if address > memory.user_address_limit() - 4 { return errno.efault }
+	if !private { usercopy.read_u32(address) or { return errno.efault } }
+	return 0
+}
+
 // Name the futex a user address refers to.
 //
-// A word in a MAP_SHARED mapping is the same futex in every process that maps
-// it, so it goes by its physical address. Anything else is private to this
-// address space and goes by its virtual address, as on Linux. Keying private
-// words physically too loses wakeups: fork shares pages copy-on-write, and the
-// first write afterwards moves the writer onto a fresh page. A thread already
-// asleep on the word stays filed under the old page while the thread that
-// wakes it looks under the new one -- which is how a Go program that has run a
-// subprocess ends up with a runtime thread asleep for good.
+// A shared tmpfs word keeps its key when truncate discards its frame. Other
+// MAP_SHARED backings use their physical word. Private mappings go by their
+// virtual address because a copy-on-write fault can replace the frame.
 // FUTEX_PRIVATE_FLAG always selects the address-space/virtual key. It is also
 // part of queue identity on private mappings: Linux's shared anonymous key
 // and explicit private key must not match one another.
-fn key_for(virt u64, private bool) ?(voidptr, u64) {
-	mut pagemap := proc.current_thread().process.pagemap
-	if private || !mmap.is_shared_address(pagemap, virt) {
-		return voidptr(pagemap), virt
+fn key_for(virt u64, private bool) ?FutexKey {
+	pagemap := proc.current_thread().process.pagemap
+	virtual_key := FutexKey{owner: voidptr(pagemap), offset: virt, private: private}
+	if private { return virtual_key }
+	mapping := mmap.futex_mapping(pagemap, virt) or {
+		// A shared page may still need a demand fault or have been evicted.
+		usercopy.read_u32(virt) or { return none }
+		mmap.futex_mapping(pagemap, virt)?
 	}
-	if phys := pagemap.virt2phys(virt) {
-		return unsafe { nil }, phys + (virt & (memory.page_size - 1))
-	}
-	// A shared page is mapped on first touch. Reading the word brings it in.
-	usercopy.read_u32(virt) or { return none }
-	phys := pagemap.virt2phys(virt) or { return none }
-	return unsafe { nil }, phys + (virt & (memory.page_size - 1))
+	if !mapping.shared { return virtual_key }
+	return FutexKey{inode: mapping.inode, offset: mapping.offset}
 }
 
 // Take a reference to the futex for `virt`. Only a waiter creates one: a
 // waker that finds none has nobody to wake.
 fn get(virt u64, create bool, private bool) ?&Futex {
-	owner, addr := key_for(virt, private)?
+	key := key_for(virt, private)?
+	bucket := key.bucket()
 
 	futex_lock.acquire()
 	defer {
@@ -93,11 +104,11 @@ fn get(virt u64, create bool, private bool) ?&Futex {
 	}
 
 	mut head := unsafe { &Futex(nil) }
-	if addr in futexes {
-		head = unsafe { futexes[addr] }
+	if bucket in futexes {
+		head = unsafe { futexes[bucket] }
 	}
 	for f := head; f != unsafe { nil }; f = f.next {
-		if f.owner == owner && f.private == private {
+		if f.key == key {
 			mut found := unsafe { f }
 			found.users++
 			return found
@@ -108,13 +119,11 @@ fn get(virt u64, create bool, private bool) ?&Futex {
 	}
 
 	f := &Futex{
-		owner: owner
-		addr:  addr
-		private: private
+		key:   key
 		users: 1
 		next:  head
 	}
-	futexes[addr] = f
+	futexes[bucket] = f
 	return f
 }
 
@@ -125,12 +134,13 @@ fn put(mut f Futex) {
 		futex_lock.release()
 		return
 	}
-	mut head := unsafe { futexes[f.addr] }
+	bucket := f.key.bucket()
+	mut head := unsafe { futexes[bucket] }
 	if head == f {
 		if f.next == unsafe { nil } {
-			futexes.delete(f.addr)
+			futexes.delete(bucket)
 		} else {
-			futexes[f.addr] = f.next
+			futexes[bucket] = f.next
 		}
 	} else {
 		for head.next != f {
@@ -213,8 +223,12 @@ fn wait_common(virt u64, expected int, private bool, bitset u32, duration &time.
 	defer {
 		if timer != unsafe { nil } { timer.disarm(); unsafe { free(timer) } }
 	}
+	mut wake_event := unsafe { &eventstruct.Event(C.__builtin_alloca(sizeof(eventstruct.Event))) }
 	mut node := unsafe { &Wait(C.__builtin_alloca(sizeof(Wait))) }
-	unsafe { *node = Wait{bitset: bitset} }
+	unsafe {
+		*wake_event = eventstruct.Event{}
+		*node = Wait{bitset: bitset, event: wake_event}
+	}
 	mut queued := false
 	for _ in 0..16 {
 		mut f := get(virt, true, private) or { return errno.err, errno.efault }
@@ -237,14 +251,20 @@ fn wait_common(virt u64, expected int, private bool, bitset u32, duration &time.
 		break
 	}
 	if !queued { return errno.err, errno.eagain }
+	return finish_wait(mut node, await_wake(mut wake_event, timer))
+}
+
+fn await_wake(mut wake_event eventstruct.Event, timer &time.Timer) u64 {
+	if timer == unsafe { nil } {
+		event.await_one(mut wake_event, true) or { return errno.eintr }
+		return 0
+	}
 	mut storage := unsafe { &WaitEvents(C.__builtin_alloca(sizeof(WaitEvents))) }
-	storage.items[0] = &node.event
-	storage.items[1] = if timer == unsafe { nil } { &node.event } else { &timer.event }
-	mut events := unsafe { event.stack_list(&storage.items[0], if timer == unsafe { nil } { 1 } else { 2 }) }
-	mut error := u64(0)
-	which := event.await(mut events, true) or { error = errno.eintr; u64(-1) }
-	if which == 1 { error = errno.etimedout }
-	return finish_wait(mut node, error)
+	storage.items[0] = &wake_event
+	storage.items[1] = &timer.event
+	mut events := unsafe { event.stack_list(&storage.items[0], 2) }
+	which := event.await(mut events, true) or { return errno.eintr }
+	return if which == 1 { errno.etimedout } else { 0 }
 }
 
 // Wake and requeue hold futex_lock until their last use of each stack node.
@@ -282,10 +302,14 @@ pub fn wake_n_key(virt u64, maximum int, private bool) u64 {
 }
 
 pub fn wake_mask_key(virt u64, maximum int, private bool, bitset u32) u64 {
-	mut f := get(virt, false, private) or { return 0 }
 	// The original Linux futex ABI wakes one for a nonpositive count when
 	// waiters exist. FUTEX2's strict zero-count behavior is a separate ABI.
 	count := if maximum > 0 { u64(maximum) } else { u64(1) }
+	return wake_count(virt, count, private, bitset)
+}
+
+fn wake_count(virt u64, count u64, private bool, bitset u32) u64 {
+	mut f := get(virt, false, private) or { return 0 }
 	futex_lock.acquire()
 	woken := wake_locked(mut f, count, bitset)
 	futex_lock.release()
@@ -294,10 +318,10 @@ pub fn wake_mask_key(virt u64, maximum int, private bool, bitset u32) u64 {
 }
 
 // None means the comparison page must be faulted in outside futex_lock.
-fn requeue_attempt(source u64, target u64, wake_count int, move_count int, private bool, compare bool, expected u32) ?(u64, u64) {
-	mut from := get(source, true, private) or { return errno.err, errno.efault }
+fn requeue_attempt(source u64, target u64, wake_count int, move_count int, source_private bool, target_private bool, compare bool, expected u32) ?(u64, u64) {
+	mut from := get(source, true, source_private) or { return errno.err, errno.efault }
 	defer { put(mut from) }
-	mut to := get(target, true, private) or { return errno.err, errno.efault }
+	mut to := get(target, true, target_private) or { return errno.err, errno.efault }
 	defer { put(mut to) }
 	futex_lock.acquire()
 	defer { futex_lock.release() }
@@ -327,8 +351,12 @@ fn requeue_attempt(source u64, target u64, wake_count int, move_count int, priva
 }
 
 pub fn requeue(source u64, target u64, wake_count int, move_count int, private bool, compare bool, expected u32) (u64, u64) {
+	return requeue_keys(source, target, wake_count, move_count, private, private, compare, expected)
+}
+
+fn requeue_keys(source u64, target u64, wake_count int, move_count int, source_private bool, target_private bool, compare bool, expected u32) (u64, u64) {
 	for _ in 0..16 {
-		if result, error := requeue_attempt(source, target, wake_count, move_count, private, compare, expected) {
+		if result, error := requeue_attempt(source, target, wake_count, move_count, source_private, target_private, compare, expected) {
 			return result, error
 		}
 		usercopy.read_u32(source) or { return errno.err, errno.efault }

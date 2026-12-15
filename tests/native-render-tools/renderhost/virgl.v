@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module renderhost
 
 import cachecli
@@ -164,7 +165,7 @@ pub fn virgl_prepare(tools Tools, desktop bool, machine string, system string) !
 	println('Host transport: ' + qemu)
 	println('Path: Vinix VirtIO-GPU -> VirGL -> virglrenderer -> host Apple GPU')
 	println('Boundary: this does not emulate native AGX RTKit/UAT/firmware')
-	if desktop { println('Workload: full vinix-desktop-gpu startup through its first frame') }
+	if desktop { println('Workload: full vinix-desktop startup through its first frame on a VirGL machine') }
 	guest := tools.root + '/tests/virtio-gpu-virgl/' + if desktop {
 		'desktop-guest-init.sh'
 	} else {

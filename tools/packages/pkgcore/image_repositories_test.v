@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import json2
 import os
 import time
+import tools.packages.pkgprotocol
 
 #include <sys/resource.h>
 fn C.getrlimit(int, voidptr) int
 fn C.setrlimit(int, voidptr) int
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) int
+} $else {
+	fn C.mkfifo(&char, u32) int
+}
 struct ImageCaptureLimit { current u64 maximum u64 }
 
 fn image_bundle_fixture(restricted bool) !(string, string) {
@@ -128,10 +134,10 @@ fn image_bundle_assert_replacement(work string, kind string, index string) ! {
 
 fn test_image_bundle_capture_and_publication_substitutions_preserve_inputs_and_retry() {
 	mut original := ImageCaptureLimit{}
-	assert C.getrlimit(C.RLIMIT_NOFILE, unsafe { &original }) == 0
+	assert C.getrlimit(C.RLIMIT_NOFILE, unsafe { voidptr(&original) }) == 0
 	limit := ImageCaptureLimit{ current: 32, maximum: original.maximum }
-	assert C.setrlimit(C.RLIMIT_NOFILE, unsafe { &limit }) == 0
-	defer { assert C.setrlimit(C.RLIMIT_NOFILE, unsafe { &original }) == 0 }
+	assert C.setrlimit(C.RLIMIT_NOFILE, unsafe { voidptr(&limit) }) == 0
+	defer { assert C.setrlimit(C.RLIMIT_NOFILE, unsafe { voidptr(&original) }) == 0 }
 	defer { for name in ['VINIX_IMAGE_CAPTURE_CASE', 'VINIX_IMAGE_CAPTURE_PHASE', 'VINIX_IMAGE_CAPTURE_KIND', 'VINIX_IMAGE_CAPTURE_FAIL']! { os.unsetenv(name) } }
 	mut cases := 0
 	for architecture in ['aarch64', 'x86_64']! {
@@ -292,6 +298,284 @@ fn test_image_bundle_capture_publish_retry_and_real_offline_consumer() {
 	println('PACKAGE IMAGE BUNDLE captured signed closure atomic publication offline dependency install both architectures PASS')
 }
 
+fn test_image_bundle_bootstraps_a_configured_https_publisher_offline() {
+	for architecture in ['aarch64', 'x86_64']! {
+		work, key := image_bundle_fixture(false)!
+		defer { os.rmdir_all(work) or {} }
+		root := work + '/image'
+		os.mkdir(root)!
+		repository := Repository{ id: 'native', url: 'https://packages.example.invalid/release', public_key: key }
+		config := Config{ architecture: architecture, repositories: [repository],
+			policy: Policy{ offline: architecture == 'x86_64', reserve_bytes: 0 } }
+		source := work + '/https-config.json'
+		os.write_file(source, json2.encode(config) + '\n')!
+		mut configuration := prepare_image_configuration(root, architecture, source)!
+		defer { configuration.close() }
+		mut plan := unsafe { &configuration }.prepare_repositories(work + '/bundle')!
+		defer { plan.close() }
+		assert unsafe { &plan }.publish()!
+		assert unsafe { &configuration }.publish()!
+		plan.retire()!
+		assert !os.exists(state_directory(root))
+		service := Service{ root: root, offline: !config.policy.offline }
+		mut catalog := service.refresh()!
+		assert catalog.packages.len == 2
+		catalog.close()
+		directory := state_directory(root)
+		assert read_snapshots(directory)![0].repository == repository
+		bundle := root + image_repositories_path + '/native'
+		objects := bundle + '/objects'
+		os.rename(objects, work + '/saved-objects')!
+		os.symlink(work + '/saved-objects', objects)!
+		if _ := service.transact('install', ['app'], TransactionOptions{}) { assert false }
+		else { assert err.msg().contains('controlled ordinary directory') }
+		assert service.state()!.generation == 0
+		os.rm(objects)!
+		os.rename(work + '/saved-objects', objects)!
+		mut review := service.review('install', ['app'])!
+		defer { review.close() }
+		mut installed := service.transact('install', ['app'], TransactionOptions{ expected_review: review.fingerprint })!
+		defer { installed.close() }
+		assert installed.packages.len == 2 && installed.requested == ['app']
+		assert installed.packages.all(it.public_key == key && it.repository == 'native' && it.sequence == 1)
+		assert load_config(root)! == config
+		old_export := work + '/old-export'
+		// A symlink to another controlled export is still an invalid image bundle.
+		os.rename(bundle, old_export)!
+		os.symlink(old_export, bundle)!
+		if _ := service.refresh() { assert false } else { assert err.msg().contains('controlled ordinary directory') }
+		os.rm(bundle)!
+		publish_release(work + '/workspace', 'native', work + '/seed', 2, time.now().unix() + 3600, bundle)!
+		mut refreshed := service.refresh()!
+		refreshed.close()
+		catalog_bytes := os.read_file(directory + '/catalog.json')!
+		history_bytes := os.read_file(directory + '/trust-history.json')!
+		assert read_snapshots(directory)![0].repository == repository
+		os.rename(bundle, work + '/new-export')!
+		os.rename(old_export, bundle)!
+		if _ := service.refresh() { assert false } else { assert err.msg().contains('retained trust history') }
+		assert os.read_file(directory + '/catalog.json')! == catalog_bytes
+		assert os.read_file(directory + '/trust-history.json')! == history_bytes
+		assert load_config(root)! == config
+	}
+	println('PACKAGE IMAGE BUNDLE HTTPS publisher installs offline without trust changes and refuses replay on both targets PASS')
+}
+
+fn test_repository_media_import_keeps_https_identity_and_publishes_only_after_cache_verification() {
+	work, key := image_bundle_fixture(false)!
+	defer { os.rmdir_all(work) or {} }
+	root := work + '/installed'
+	config_path := root + '/etc/vinix-packages/config.json'
+	os.mkdir_all(os.dir(config_path))!
+	repo := Repository{ id: 'native', url: 'https://packages.example.invalid/release', public_key: key }
+	config := Config{ architecture: 'aarch64', repositories: [repo], policy: Policy{ allowed: ['app', 'support'] } }
+	configuration := json2.encode(config) + '\n'
+	os.write_file(config_path, configuration)!
+	service := Service{ root: root }
+	first := work + '/bundle/native'
+	mut catalog := service.import_repository_media('native', first)!
+	assert catalog.packages.len == 2
+	catalog.close()
+	directory := state_directory(root)
+	assert read_snapshots(directory)![0].repository == repo
+	assert service.state()!.generation == 0
+	old_catalog := os.read_file(directory + '/catalog.json')!
+	old_history := os.read_file(directory + '/trust-history.json')!
+
+	mut hashes := map[string]string{}
+	for id in ['app', 'restricted']! {
+		path := work + '/payload/share/data'
+		os.write_file(path, 'second signed release ' + id)!
+		hashes[id] = hash_file(path)!
+		os.write_file(work + '/manifest.json', json2.encode(Package{ id: id, architecture: 'all',
+			version: '2.0.0', kind: 'data', name: id, license: 'MIT',
+			dependencies: if id == 'app' { [Dependency{ id: 'support' }] } else { []Dependency{} } }))!
+		pack(work + '/manifest.json', work + '/payload', work + '/workspace')!
+	}
+	second := work + '/second release'
+	publish_release(work + '/workspace', 'native', work + '/seed', 2, time.now().unix() + 3600, second)!
+	object := second + '/objects/' + hashes['app']!
+	bytes := os.read_file(object)!
+	os.write_file(object, 'x'.repeat(bytes.len))!
+	if _ := service.import_repository_media('native', second) { assert false }
+	else { assert err.msg().contains('payload checksum or size mismatch') }
+	assert os.read_file(directory + '/catalog.json')! == old_catalog
+	assert os.read_file(directory + '/trust-history.json')! == old_history
+	assert !os.exists(directory + '/objects/' + hashes['app']!)
+	assert os.read_file(config_path)! == configuration
+	assert service.state()!.generation == 0
+
+	os.write_file(object, bytes)!
+	mut updated := service.import_repository_media('native', second)!
+	assert updated.packages.any(it.package.id == 'restricted')
+	updated.close()
+	assert os.is_file(directory + '/objects/' + hashes['app']!)
+	assert !os.exists(directory + '/objects/' + hashes['restricted']!)
+	assert read_snapshots(directory)![0].repository == repo
+	new_catalog := os.read_file(directory + '/catalog.json')!
+	new_history := os.read_file(directory + '/trust-history.json')!
+	if _ := service.import_repository_media('native', first) { assert false }
+	else { assert err.msg().contains('retained trust history') }
+	assert os.read_file(directory + '/catalog.json')! == new_catalog
+	assert os.read_file(directory + '/trust-history.json')! == new_history
+
+	// Disconnect the media before reviewing and installing its cached objects.
+	os.rename(second, work + '/disconnected')!
+	offline := Service{ root: root, offline: true }
+	mut review := offline.review('install', ['app'])!
+	defer { review.close() }
+	mut installed := offline.transact('install', ['app'], TransactionOptions{ expected_review: review.fingerprint })!
+	defer { installed.close() }
+	assert installed.packages.any(it.package.id == 'app' && it.package.version == '2.0.0' && it.sequence == 2)
+	assert os.read_file(config_path)! == configuration
+	println('REPOSITORY MEDIA keeps HTTPS identity, checks replay and objects, caches policy-allowed payloads and installs after disconnect PASS')
+}
+
+fn test_repository_media_batch_authenticates_and_acquires_before_catalog_publication() {
+	work, key := image_bundle_fixture(false)!
+	defer { os.rmdir_all(work) or {} }
+	second_key := keygen(work + '/second-seed')!
+	second_payload := work + '/second-payload'
+	os.mkdir_all(second_payload + '/share')!
+	os.cp(work + '/payload/share/data', second_payload + '/share/common')!
+	unique := second_payload + '/share/extra'
+	os.write_file(unique, 'payload held by the second publisher')!
+	os.write_file(work + '/manifest.json', json2.encode(Package{ id: 'extra', architecture: 'all',
+		version: '1.0.0', kind: 'data', name: 'Extra', license: 'MIT' }))!
+	pack(work + '/manifest.json', second_payload, work + '/second-workspace')!
+	second := work + '/bundle/organization'
+	publish_release(work + '/second-workspace', 'organization', work + '/second-seed', 2,
+		time.now().unix() + 3600, second)!
+	root := work + '/installed'
+	config_path := root + '/etc/vinix-packages/config.json'
+	os.mkdir_all(os.dir(config_path))!
+	repositories := [Repository{ id: 'native', url: 'https://packages.example.invalid/native', public_key: key },
+		Repository{ id: 'organization', url: 'https://packages.example.invalid/organization', public_key: second_key }]
+	config := json2.encode(Config{ architecture: 'aarch64', repositories: repositories }) + '\n'
+	os.write_file(config_path, config)!
+	service := Service{ root: root }
+	first := work + '/bundle/native'
+	sources := [RepositoryMediaSource{ id: 'organization', directory: second },
+		RepositoryMediaSource{ id: 'native', directory: first }]
+	if _ := service.import_repository_media_batch([sources[0], sources[0]]) { assert false }
+	else { assert err.msg().contains('duplicate offline media repository') }
+	if _ := service.import_repository_media_batch([RepositoryMediaSource{ id: 'unknown', directory: first }]) { assert false }
+	else { assert err.msg().contains('repository is not configured') }
+	if _ := service.import_repository_media('native', first) { assert false }
+	else { assert err.msg().contains('organization: no authenticated cached index') }
+
+	directory := state_directory(root)
+	objects := directory + '/objects'
+	catalog_path := directory + '/catalog.json'
+	history_path := directory + '/trust-history.json'
+	signature := second + '/index.sig'
+	signed := os.read_file(signature)!
+	os.write_file(signature, '0'.repeat(128) + '\n')!
+	if _ := service.import_repository_media_batch(sources) { assert false }
+	else { assert err.msg().contains('organization: repository signature verification failed') }
+	assert os.ls(objects)!.len == 0 && !os.exists(catalog_path) && !os.exists(history_path)
+	os.write_file(signature, signed)!
+
+	shared_hash := hash_file(second_payload + '/share/common')!
+	unique_hash := hash_file(unique)!
+	object := second + '/objects/' + unique_hash
+	bytes := os.read_file(object)!
+	os.write_file(object, 'x'.repeat(bytes.len))!
+	if _ := service.import_repository_media_batch(sources) { assert false }
+	else { assert err.msg().contains('payload checksum or size mismatch') }
+	assert os.ls(objects)! == [shared_hash]
+	assert !os.exists(catalog_path) && !os.exists(history_path)
+	assert os.read_file(config_path)! == config && service.state()!.generation == 0
+
+	os.write_file(object, bytes)!
+	bundle := work + '/bundle'
+	undeclared := bundle + '/unenrolled'
+	os.mkdir(undeclared)!
+	if _ := service.import_repository_media_bundle(bundle) { assert false }
+	else { assert err.msg().contains('unexpected export entry') }
+	assert os.ls(objects)! == [shared_hash] && !os.exists(catalog_path)
+	os.rmdir(undeclared)!
+	alias := work + '/bundle-link'
+	os.symlink(bundle, alias)!
+	if _ := service.import_repository_media_bundle(alias + '/') { assert false }
+	else { assert err.msg().contains('ordinary directory') }
+	deployment := bundle + '/' + pkgprotocol.deployment_mirror_filename
+	os.symlink(config_path, deployment)!
+	if _ := service.import_repository_media_bundle(bundle) { assert false }
+	else { assert err.msg().contains('ordinary single-link file') }
+	os.rm(deployment)!
+	os.write_file(deployment, '{"format":1,"architecture":"aarch64","packages":["app","extra"]}\n')!
+	os.chmod(deployment, 0o644)!
+
+	changing := Service{ root: root, progress: fn [undeclared] (event pkgprotocol.Progress) {
+		if event.phase == 'verify' && event.repository == 'organization' && event.path == 'index.json' {
+			os.mkdir(undeclared) or { panic(err) }
+		}
+	} }
+	if _ := changing.import_repository_media_bundle(bundle) { assert false }
+	else { assert err.msg().contains('unexpected export entry') }
+	assert !os.exists(catalog_path) && !os.exists(history_path)
+	os.rmdir(undeclared)!
+
+	mut catalog := service.import_repository_media_bundle(bundle)!
+	assert catalog.packages.len == 3
+	catalog.close()
+	assert os.ls(objects)!.sorted() == [shared_hash, unique_hash].sorted()
+	assert read_snapshots(directory)!.map(it.repository) == repositories
+	assert service.state()!.generation == 0
+	before_catalog := os.read_file(catalog_path)!
+	os.rm(deployment)!
+	mut retry := service.import_repository_media_bundle(bundle)!
+	retry.close()
+	assert os.read_file(catalog_path)! == before_catalog
+	os.rename(bundle, work + '/disconnected')!
+	offline := Service{ root: root, offline: true }
+	mut review := offline.review('install', ['app', 'extra'])!
+	defer { review.close() }
+	mut installed := offline.transact('install', ['app', 'extra'], TransactionOptions{ expected_review: review.fingerprint })!
+	defer { installed.close() }
+	assert installed.requested == ['app', 'extra'] && installed.packages.len == 3
+	assert installed.packages.any(it.repository == 'organization' && it.public_key == second_key && it.sequence == 2)
+	assert os.read_file(config_path)! == config
+	println('REPOSITORY MEDIA batch authenticates both publishers before acquisition, retains verified objects after refusal and installs from the repaired offline cache PASS')
+	println('REPOSITORY MEDIA bundle discovers enrolled publishers and rejects undeclared entries, aliases and late namespace changes PASS')
+}
+
+fn test_online_install_reuses_payloads_from_the_authenticated_image_bundle() {
+	for architecture in ['aarch64', 'x86_64']! {
+		work, key := image_bundle_fixture(false)!
+		defer { os.rmdir_all(work) or {} }
+		root := work + '/image'
+		os.mkdir(root)!
+		repository := Repository{ id: 'native', url: 'https://127.0.0.1:1/release', public_key: key }
+		config := Config{ architecture: architecture, repositories: [repository],
+			policy: Policy{ reserve_bytes: 0 } }
+		source := work + '/https-config.json'
+		os.write_file(source, json2.encode(config) + '\n')!
+		mut configuration := prepare_image_configuration(root, architecture, source)!
+		defer { configuration.close() }
+		mut plan := unsafe { &configuration }.prepare_repositories(work + '/bundle')!
+		defer { plan.close() }
+		assert unsafe { &plan }.publish()!
+		assert unsafe { &configuration }.publish()!
+		plan.retire()!
+		mut catalog := Service{ root: root, offline: true }.refresh()!
+		catalog.close()
+		service := Service{ root: root }
+		mut review := service.review('install', ['app'])!
+		defer { review.close() }
+		mut installed := service.transact('install', ['app'], TransactionOptions{ expected_review: review.fingerprint })!
+		defer { installed.close() }
+		assert installed.generation == 1 && installed.requested == ['app'] && installed.packages.len == 2
+		mut verified := service.verify()!
+		defer { verified.close() }
+		assert verified == installed
+		assert load_config(root)! == config
+		assert read_snapshots(state_directory(root))![0].repository == repository
+	}
+	println('PACKAGE IMAGE BUNDLE online installation reuses verified image payloads with inaccessible HTTPS objects PASS')
+}
+
 fn test_image_bundle_requires_explicit_trust_exact_export_and_safe_sources() {
 	work, key := image_bundle_fixture(false)!; defer { os.rmdir_all(work) or {} }
 	root := work + '/image'; os.mkdir(root)!
@@ -415,4 +699,60 @@ fn test_image_bundle_rechecks_configuration_root_parents_and_retained_state() {
 	os.rename(root, root + '-saved')!; os.mkdir(root)!
 	if _ := unsafe { &plan }.publish() { assert false } else {}
 	assert os.ls(root)!.len == 0
+}
+
+fn image_bundle_replace_disk_ancestor(ancestor string) !u64 {
+	os.rename(ancestor, ancestor + '.moved')!
+	os.mkdir(ancestor)!
+	os.write_file(ancestor + '/sentinel', 'replacement contents')!
+	return ~u64(0)
+}
+
+fn image_bundle_replace_verified_directory(phase string, target string) ! {
+	if phase != 'verified-existing' { return }
+	os.rename(target, target + '.moved')!
+	os.cp_all(target + '.moved', target, true)!
+}
+
+fn test_image_bundle_publish_keeps_budget_ancestor_and_preserved_bundle_bound_to_captures() {
+	work, key := image_bundle_fixture(false)!
+	defer { os.rmdir_all(work) or {} }
+	source := image_bundle_configuration(work, 'aarch64', key, Policy{})!
+	index := os.read_file(work + '/bundle/native/index.json')!
+	for partial_tree in [false, true]! {
+		root := work + '/' + if partial_tree { 'partial' } else { 'fresh' }
+		os.mkdir(root)!
+		ancestor := if partial_tree { root + '/usr/share' } else { root }
+		if partial_tree { os.mkdir_all(ancestor)! }
+		mut configuration := prepare_image_configuration(root, 'aarch64', source)!
+		defer { configuration.close() }
+		mut plan := unsafe { &configuration }.prepare_repositories(work + '/bundle')!
+		defer { plan.close() }
+		mut diagnostic := ''
+		unsafe { &plan }.publish_with(ImageRepositoriesOptions{ available_space: image_bundle_replace_disk_ancestor }) or {
+			diagnostic = err.msg()
+		}
+		expected := if partial_tree { 'repository ancestor changed' } else { 'image root changed' }
+		assert diagnostic.contains(expected), diagnostic
+		assert os.ls(ancestor)! == ['sentinel'] && os.ls(ancestor + '.moved')!.len == 0
+		assert os.read_file(ancestor + '/sentinel')! == 'replacement contents'
+		os.rename(ancestor, ancestor + '.replacement')!
+		os.rename(ancestor + '.moved', ancestor)!
+		assert unsafe { &plan }.publish()!
+
+		target := root + image_repositories_path
+		diagnostic = ''
+		unsafe { &plan }.publish_with(ImageRepositoriesOptions{ checkpoint: image_bundle_replace_verified_directory }) or {
+			diagnostic = err.msg()
+		}
+		assert diagnostic.contains('published image repository directory changed during verification'), diagnostic
+		assert os.read_file(target + '/native/index.json')! == index
+		assert os.read_file(target + '.moved/native/index.json')! == index
+		assert os.ls(os.dir(target))!.sorted() == ['repositories', 'repositories.moved']
+		os.rename(target, target + '.replacement')!
+		os.rename(target + '.moved', target)!
+		assert !unsafe { &plan }.publish()!
+		assert !os.exists(root + '/etc') && !os.exists(root + '/var')
+	}
+	println('IMAGE BUNDLE ancestor replacement during budgeting and identical bundle replacement during verification refuse; restoration permits publication and preservation PASS')
 }

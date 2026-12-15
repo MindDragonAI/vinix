@@ -7,7 +7,8 @@
 // created, so there is no taskbar, shortcut, or closable window to get around.
 module main
 
-import ui2
+import loginchannel
+import ui
 
 const registration_max_name = 48
 const registration_max_password = 128
@@ -191,12 +192,14 @@ fn (mut r RegistrationState) backspace() {
 		}
 		.password {
 			if r.password.len > 0 {
+				wipe_login_input(unsafe { tos(&u8(r.password.data) + r.password.len - 1, 1) })
 				r.password.delete_last()
 				r.password_mask.delete_last()
 			}
 		}
 		.confirm {
 			if r.confirm.len > 0 {
+				wipe_login_input(unsafe { tos(&u8(r.confirm.data) + r.confirm.len - 1, 1) })
 				r.confirm.delete_last()
 				r.confirm_mask.delete_last()
 			}
@@ -281,7 +284,7 @@ fn (mut r RegistrationState) key_input(keys string, home string) {
 // the framebuffer compositor collect it as a hit target; the field itself owns
 // all pixels, including the active caret carried in `display`.
 fn registration_field_element(action string, display []u8, placeholder string, active bool,
-	hovered bool, x int, y int, width int) ui2.Element {
+	hovered bool, x int, y int, width int) ui.Element {
 	mut text := placeholder
 	mut color := body_muted
 	if display.len > 0 {
@@ -289,8 +292,8 @@ fn registration_field_element(action string, display []u8, placeholder string, a
 		color = body_text
 	}
 	border := if active { 2 } else { 1 }
-	field := ui2.text_field(action, placeholder, text, ui2.rect(f64(x), f64(y), f64(width), 38),
-		ui2.BoxStyle{
+	field := ui.text_field(action, placeholder, text, ui.rect(f64(x), f64(y), f64(width), 38),
+		ui.BoxStyle{
 			bg:            registration_field_bg
 			radius:        6
 			border_color:  if active || hovered { app_accent } else { body_rule }
@@ -298,18 +301,18 @@ fn registration_field_element(action string, display []u8, placeholder string, a
 			border_top:    border
 			border_right:  border
 			border_bottom: border
-		}, ui2.TextStyle{
+		}, ui.TextStyle{
 			color: color
 			size:  13
 			align: .left
-		}, ui2.keyboard_default)
-	return ui2.Element{
+		}, ui.keyboard_default)
+	return ui.Element{
 		...field
 		clickable: true
 	}
 }
 
-fn (r &RegistrationState) element(d &Desktop) ui2.Element {
+fn (r &RegistrationState) element(d &Desktop) ui.Element {
 	mut card_width := 440
 	if card_width > d.canvas.width - 24 {
 		card_width = d.canvas.width - 24
@@ -330,19 +333,19 @@ fn (r &RegistrationState) element(d &Desktop) ui2.Element {
 	field_width := card_width - 64
 
 	mut card_children := frame_elements(12)
-	card_children << ui2.label('registration.title', tr('registration.heading'), ui2.rect(32, 28,
-		f64(field_width), 34), ui2.TextStyle{
+	card_children << ui.label('registration.title', tr('registration.heading'), ui.rect(32, 28,
+		f64(field_width), 34), ui.TextStyle{
 		color: body_heading
 		size:  24
 		bold:  true
 	})
-	card_children << ui2.label('registration.subtitle', tr('registration.intro'), ui2.rect(32,
-		67, f64(field_width), 24), ui2.TextStyle{
+	card_children << ui.label('registration.subtitle', tr('registration.intro'), ui.rect(32,
+		67, f64(field_width), 24), ui.TextStyle{
 		color: body_muted
 		size:  12
 	})
 
-	card_children << ui2.label('', tr('registration.field.name'), ui2.rect(32, 104, f64(field_width), 18), ui2.TextStyle{
+	card_children << ui.label('', tr('registration.field.name'), ui.rect(32, 104, f64(field_width), 18), ui.TextStyle{
 		color: body_text
 		size:  11
 		bold:  true
@@ -351,7 +354,7 @@ fn (r &RegistrationState) element(d &Desktop) ui2.Element {
 		tr('registration.placeholder.name'), r.field == .name, d.hover == action_registration_name, field_x, 124,
 		field_width)
 
-	card_children << ui2.label('', tr('registration.field.password'), ui2.rect(32, 176, f64(field_width), 18), ui2.TextStyle{
+	card_children << ui.label('', tr('registration.field.password'), ui.rect(32, 176, f64(field_width), 18), ui.TextStyle{
 		color: body_text
 		size:  11
 		bold:  true
@@ -360,8 +363,8 @@ fn (r &RegistrationState) element(d &Desktop) ui2.Element {
 		tr('registration.placeholder.password'), r.field == .password, d.hover == action_registration_password, field_x,
 		196, field_width)
 
-	card_children << ui2.label('', tr('registration.field.confirm'), ui2.rect(32, 248, f64(field_width), 18),
-		ui2.TextStyle{
+	card_children << ui.label('', tr('registration.field.confirm'), ui.rect(32, 248, f64(field_width), 18),
+		ui.TextStyle{
 			color: body_text
 			size:  11
 			bold:  true
@@ -370,16 +373,16 @@ fn (r &RegistrationState) element(d &Desktop) ui2.Element {
 		tr('registration.placeholder.confirm'), r.field == .confirm, d.hover == action_registration_confirm, field_x,
 		268, field_width)
 
-	card_children << ui2.label('registration.error', r.error, ui2.rect(32, 316, f64(field_width),
-		24), ui2.TextStyle{
+	card_children << ui.label('registration.error', r.error, ui.rect(32, 316, f64(field_width),
+		24), ui.TextStyle{
 		color: registration_error
 		size:  11
 	})
-	card_children << ui2.button(action_registration_create, tr('registration.button.create'), ui2.rect(32, 350,
-		f64(field_width), 40), ui2.BoxStyle{
+	card_children << ui.button(action_registration_create, tr('registration.button.create'), ui.rect(32, 350,
+		f64(field_width), 40), ui.BoxStyle{
 		bg:     if d.hover == action_registration_create { u32(0x4a8ee7) } else { app_accent }
 		radius: 6
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: app_on_accent
 		size:  13
 		bold:  true
@@ -387,8 +390,8 @@ fn (r &RegistrationState) element(d &Desktop) ui2.Element {
 	})
 
 	mut screen_children := frame_elements(1)
-	screen_children << ui2.view('registration.window', ui2.rect(f64(card_x), f64(card_y),
-		f64(card_width), f64(card_height)), ui2.BoxStyle{
+	screen_children << ui.view('registration.window', ui.rect(f64(card_x), f64(card_y),
+		f64(card_width), f64(card_height)), ui.BoxStyle{
 		bg:            registration_card
 		radius:        12
 		border_color:  body_rule
@@ -397,7 +400,7 @@ fn (r &RegistrationState) element(d &Desktop) ui2.Element {
 		border_right:  1
 		border_bottom: 1
 	}, card_children)
-	return ui2.screen(registration_backdrop, screen_children)
+	return ui.screen(registration_backdrop, screen_children)
 }
 
 fn (mut r RegistrationState) poll_pointer(mut d Desktop, mut pointer PointerDevice, home string) bool {
@@ -421,8 +424,8 @@ fn (mut r RegistrationState) poll_pointer(mut d Desktop, mut pointer PointerDevi
 // registration card is not an overlay: it is the entire interactive desktop
 // and has no close/minimise path to bypass it.
 fn (mut d Desktop) ensure_registered_user(mut fb Framebuffer, mut pointer PointerDevice,
-	mut keyboard Keyboard, frame_interval i64, idle_interval i64) {
-	if desktop_user_registered(desktop_home) {
+	mut keyboard Keyboard, frame_interval i64, idle_interval i64, handoff_password bool) {
+	if desktop_identity.uid != 0 || desktop_user_registered(desktop_home) {
 		return
 	}
 	mut registration := new_registration_state()
@@ -432,6 +435,7 @@ fn (mut d Desktop) ensure_registered_user(mut fb Framebuffer, mut pointer Pointe
 		if !dirty {
 			desktop_wait_for_input(pointer.fd, keyboard.fd, idle_interval)
 		}
+		if d.refresh_display_outputs(mut fb, fb.identity.str(), monotonic_millis()) { dirty = true }
 		power := desktop_pending_power_action()
 		if power == .reload_desktop {
 			d.end_session(power)
@@ -443,10 +447,12 @@ fn (mut d Desktop) ensure_registered_user(mut fb Framebuffer, mut pointer Pointe
 		if registration.poll_pointer(mut d, mut pointer, desktop_home) {
 			dirty = true
 		}
-		keys := keyboard.poll_text()
+		keys := keyboard.poll_secret_text()
 		if keys.len > 0 {
 			registration.key_input(keys, desktop_home)
 			dirty = true
+			wipe_login_input(keys)
+			unsafe { keys.free() }
 		}
 		if registration.complete || !dirty {
 			continue
@@ -459,6 +465,12 @@ fn (mut d Desktop) ensure_registered_user(mut fb Framebuffer, mut pointer Pointe
 		free_tree(tree)
 		dirty = false
 		sleep_to_next_frame(frame_started, frame_interval)
+	}
+	if handoff_password {
+		loginchannel.registration_password(registration.password) or {
+			eprintln('vinix-desktop: could not pass the new account password to the session manager')
+			unsafe { err.free() }
+		}
 	}
 	d.reset_setup_input()
 }

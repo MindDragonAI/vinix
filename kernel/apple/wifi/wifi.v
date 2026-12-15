@@ -3,6 +3,8 @@
 @[has_globals]
 module wifi
 
+import apple.n1
+import apple.smc
 import apple.wifi.m1core
 
 import aarch64.pmgr
@@ -17,6 +19,7 @@ import katomic
 import klock
 import limine
 import memory
+import proc
 import resource
 import stat
 import socket.inet
@@ -44,8 +47,8 @@ mut:
 	gpio_active_low u32
 	calibration     &u8 = unsafe { nil }
 	seed            &u8 = unsafe { nil }
-	calibration_len usize
-	seed_len        usize
+	calibration_len uint
+	seed_len        uint
 	mac             [6]u8
 	antenna         [16]u8
 }
@@ -68,17 +71,26 @@ fn C.brcm_m1_networks(output &u8) i32
 
 fn C.brcm_m1_poll() i32
 
-fn C.brcm_m1_read(output &u8, capacity usize) i32
+fn C.brcm_m1_read(output &u8, capacity uint) i32
 
-fn C.brcm_m1_write(input &u8, count usize) i32
+fn C.brcm_m1_write(input &u8, count uint) i32
 
 fn C.brcm_m1_stop()
+
+fn C.vinix_bw_core_step() u32
+
+fn C.vinix_bw_core_detail(index u32) u32
+
+fn C.vinix_bw_core_use_window(windowed i32)
 
 __global (
 	wifi_lock klock.Lock
 	wifi_res  = &WifiDevice(unsafe { nil })
 	wifi_seed [256]u8
 	wifi_network_attached = false
+	// The pin of the SMC that powers the chip, and what turns it on.
+	wifi_power_pin = u32(0)
+	wifi_power_on  = true
 )
 
 struct PowerDomain {
@@ -101,6 +113,7 @@ mut:
 	window   devicetree.DTReg
 	bus_base u64
 	sid      u32
+	powered  bool
 	cal      devicetree.DTProperty
 	mac      [6]u8
 	antenna  [16]u8
@@ -337,6 +350,7 @@ fn discover(mut p Plan) bool {
 		|| gpio[1] >= gpio_ranges[3] || u64(gpio_ranges[3]) > p.gpio.size / 4 {
 		return false
 	}
+	p.powered = find_power_pin(port)
 	p.gpio_pin = gpio[1]
 	p.gpio_low = gpio[2]
 	p.cal = devicetree.get_property(wifi, 'brcm,cal-blob') or { return false }
@@ -396,6 +410,33 @@ fn prepare_seed() bool {
 	return true
 }
 
+// Room for each firmware part the core gathers uploads in: taken when the
+// first chunk is uploaded, rather than kept in every arm64 kernel image, and
+// given back once the core has copied the parts into the chip or been stopped.
+// A part with no room is refused by brcm_m1_upload(); the firmware needs 4 MiB
+// in one run, which a machine this early in its life has.
+fn give_firmware_room() {
+	for k in u32(0) .. 4 {
+		if m1core.m1_wants_parts() && m1core.m1_part(k) == unsafe { nil } {
+			pages := u64(m1core.m1_part_capacity(k)) / memory.page_size
+			room := memory.pmm_alloc_nozero_fallible(pages)
+			if room != unsafe { nil } {
+				m1core.m1_give_part(k, unsafe { &u8(u64(room) + memory.get_hhdm_offset()) })
+			}
+		}
+	}
+}
+
+fn take_back_firmware_room() {
+	for k in u32(0) .. 4 {
+		room := m1core.m1_spent_part(k)
+		if room != unsafe { nil } {
+			memory.pmm_free(voidptr(u64(room) - memory.get_hhdm_offset()),
+				u64(m1core.m1_part_capacity(k)) / memory.page_size)
+		}
+	}
+}
+
 fn alloc_aligned(bytes u64) u64 {
 	raw := memory.pmm_alloc((bytes + memory.page_size - 1) / memory.page_size + 1)
 	if raw == unsafe { nil } {
@@ -406,6 +447,82 @@ fn alloc_aligned(bytes u64) u64 {
 	return (u64(raw) + 0x3fff) & ~u64(0x3fff)
 }
 
+// The port's PWREN# pin, behind the SMC on every M1. Without it the chip has no
+// power unless the boot loader left it on, and the link never comes up.
+fn find_power_pin(port &devicetree.DTNode) bool {
+	cells := devicetree.get_u32_array(port, 'pwren-gpios') or { return false }
+	defer { unsafe { cells.free() }
+	 }
+	if cells.len != 3 || cells[1] > 255 || cells[2] > 1 {
+		return false
+	}
+	pins := devicetree.find_phandle(cells[0]) or { return false }
+	if pins.parent == unsafe { nil } || !compatible(pins.parent, 'apple,t8103-smc') {
+		return false
+	}
+	wifi_power_pin = cells[1]
+	wifi_power_on = cells[2] == 0
+	return true
+}
+
+fn power_chip() {
+	failure := smc.set_pin(wifi_power_pin, wifi_power_on)
+	if failure == 0 {
+		C.kprintf(c'wifi: chip powered through SMC pin %u\n', wifi_power_pin)
+	} else {
+		// The boot loader may have left it on: the probe says.
+		C.kprintf(c'wifi: cannot power the chip through SMC pin %u: error %lld\n', wifi_power_pin,
+			i64(failure))
+	}
+}
+
+fn unpower_chip() {
+	failure := smc.set_pin(wifi_power_pin, !wifi_power_on)
+	if failure != 0 {
+		C.kprintf(c'wifi: cannot take the chip\'s power away: error %lld\n', i64(failure))
+	}
+}
+
+// How far the chip got, in words, and what it answered there. A radio that does
+// not come up leaves nothing else to go by.
+fn chip_step_name(step u32) string {
+	return match step {
+		0 { 'not reached' }
+		1 { 'chip id' }
+		2 { 'core table address' }
+		3 { 'core table' }
+		4 { 'cores needed' }
+		5 { 'OTP' }
+		10 { 'halting the CPU' }
+		12 { 'halting it after the reset' }
+		14 { 'memory size' }
+		15 { 'NVRAM' }
+		16 { 'uploading firmware' }
+		17 { 'starting the CPU' }
+		18 { 'waiting for the firmware' }
+		20 { 'shared memory' }
+		21 { 'ring counts' }
+		22 { 'ring addresses' }
+		23 { 'rings' }
+		30 { 'MAC address' }
+		31 { 'CLM' }
+		32 { 'TxCap' }
+		33 { 'calibration' }
+		34 { 'mpc' }
+		35 { 'power save' }
+		36 { 'infrastructure mode' }
+		37 { 'events' }
+		else { 'unknown' }
+	}
+}
+
+fn report_chip() {
+	step := C.vinix_bw_core_step()
+	name := chip_step_name(step)
+	C.kprintf(c'wifi: chip step %u (%.*s): 0x%x 0x%x 0x%x\n', step, i32(name.len), name.str,
+		C.vinix_bw_core_detail(0), C.vinix_bw_core_detail(1), C.vinix_bw_core_detail(2))
+}
+
 fn setup(mut p Plan) i32 {
 	pool := alloc_aligned(0x400000)
 	tables := alloc_aligned(0x8000)
@@ -413,7 +530,10 @@ fn setup(mut p Plan) i32 {
 		return -2 // BW_ENOSPC
 	}
 	for power in p.power {
-		if !pmgr.enable_region(power.region.base, power.region.size, power.offset) {
+		// The SSD's controller is behind some of these too, and running: one that
+		// is on stays as it is.
+		if !pmgr.region_active(power.region.base, power.region.size, power.offset)
+			&& !pmgr.enable_region(power.region.base, power.region.size, power.offset) {
 			return -3 // BW_EIO
 		}
 	}
@@ -425,7 +545,7 @@ fn setup(mut p Plan) i32 {
 		phy: memory.map_mmio(p.phy.base, 0x4000)
 		dart: memory.map_mmio(p.dart.base, 0x4000)
 		gpio: memory.map_mmio(p.gpio.base, p.gpio.size) + u64(p.gpio_pin) * 4
-		window: memory.map_mmio(p.window.base, p.window.size)
+		window: memory.map_mmio_posted(p.window.base, p.window.size)
 		window_bus: p.bus_base
 		window_size: p.window.size
 		pool_cpu: pool + higher_half
@@ -435,12 +555,19 @@ fn setup(mut p Plan) i32 {
 		sid: p.sid
 		gpio_active_low: p.gpio_low
 		calibration: &u8(p.cal.data)
-		calibration_len: usize(p.cal.len)
+		calibration_len: uint(p.cal.len)
 		seed: &wifi_seed[0]
 		seed_len: 256
 		mac: p.mac
 		antenna: p.antenna
 	}
+	if p.powered {
+		m1core.set_power_hook(power_chip)
+		m1core.set_unpower_hook(unpower_chip)
+	} else {
+		println('wifi: no SMC power pin in the device tree; taking the chip as it is')
+	}
+	C.vinix_bw_core_use_window(1)
 	return C.brcm_m1_prepare(&c)
 }
 
@@ -480,6 +607,13 @@ pub fn initialise() {
 	if !requested() {
 		return
 	}
+	// The M5 has another chip, and a thread that does all there is to do with it.
+	if n1.present() {
+		if n1.initialise() {
+			publish_device()
+		}
+		return
+	}
 	mut p := Plan{}
 	defer { unsafe { p.power.free() }
 	 }
@@ -488,12 +622,7 @@ pub fn initialise() {
 		return
 	}
 	result := setup(mut p)
-	wifi_res = &WifiDevice{}
-	wifi_res.stat.mode = 0o600 | stat.ifchr
-	wifi_res.stat.blksize = 1514
-	wifi_res.stat.rdev = resource.create_dev_id()
-	wifi_res.status = file.pollout
-	fs.devtmpfs_add_device(wifi_res, 'wlan0')
+	publish_device()
 	if result == 0 {
 		println('wifi: BCM4378 detected; upload matching firmware with wifi-ctl')
 	} else {
@@ -501,11 +630,30 @@ pub fn initialise() {
 		name := probe_stage_name(stage)
 		C.kprintf(c'wifi: probe failed: error %lld at stage %u (%.*s); /dev/wlan0 exposes diagnostics only\n',
 			i64(result), stage, i32(name.len), name.str)
+		report_chip()
+		C.kprintf(c'wifi: link 0x%x port interrupts 0x%x endpoint 0x%x errors 0x%x\n',
+			m1core.link_report(0), m1core.link_report(1), m1core.link_report(2),
+			m1core.link_report(3))
 	}
 }
 
+pub fn stop_for_warmboot() bool {
+	return m1core.stop_for_warmboot()
+}
+
+// A device of the seat: who is at the machine may open it, and only they. What they
+// may do with it is in ioctl().
+fn publish_device() {
+	wifi_res = &WifiDevice{}
+	wifi_res.stat.mode = 0o666 | stat.ifchr
+	wifi_res.stat.blksize = 1514
+	wifi_res.stat.rdev = resource.create_dev_id()
+	wifi_res.status = file.pollout
+	fs.devtmpfs_add_device(wifi_res, 'wlan0')
+}
+
 pub fn poll() {
-	if wifi_res == unsafe { nil } || !wifi_lock.test_and_acquire() {
+	if wifi_res == unsafe { nil } || n1.present() || !wifi_lock.test_and_acquire() {
 		return
 	}
 	result := C.brcm_m1_poll()
@@ -520,9 +668,13 @@ pub fn poll() {
 	if state == 5 && !wifi_network_attached {
 		mut mac := [6]u8{}
 		unsafe { C.memcpy(&mac[0], &status[32], 6) }
-		wifi_network_attached = inet.attach(&mac, inet.driver_apple_wifi)
+		// Before: the stack asks for an address as soon as it has the link.
+		wifi_network_attached = true
+		if !inet.attach(&mac, inet.driver_apple_wifi) {
+			wifi_network_attached = false
+		}
 		if wifi_network_attached {
-			println('wifi: authenticated link attached to IPv4 stack; DHCP requested')
+			println('wifi: authenticated link attached to the IP stack')
 		}
 	} else if state != 5 && wifi_network_attached {
 		inet.detach()
@@ -536,7 +688,7 @@ pub fn poll() {
 		for _ in 0 .. 64 {
 			mut frame := [1514]u8{}
 			wifi_lock.acquire()
-			got := C.brcm_m1_read(&frame[0], usize(frame.len))
+			got := C.brcm_m1_read(&frame[0], uint(frame.len))
 			wifi_lock.release()
 			if got <= 0 {
 				break
@@ -551,11 +703,14 @@ pub fn poll() {
 
 @[export: 'vinix_apple_wifi_send']
 pub fn network_send(frame voidptr, length u64) int {
+	if n1.present() {
+		return n1.send(frame, length)
+	}
 	if !wifi_network_attached || frame == unsafe { nil } || length < 14 || length > 1514 {
 		return -1
 	}
 	wifi_lock.acquire()
-	result := C.brcm_m1_write(unsafe { &u8(frame) }, usize(length))
+	result := C.brcm_m1_write(unsafe { &u8(frame) }, uint(length))
 	wifi_lock.release()
 	return result
 }
@@ -567,6 +722,15 @@ fn error_code(value int) {
 		-4 { errno.set(errno.etimedout) }
 		else { errno.set(errno.eio) }
 	}
+}
+
+// Firmware, raw frames and stopping the chip are the system's.
+fn privileged() bool {
+	if proc.has_capability(proc.current_thread().process, proc.cap_net_admin) {
+		return true
+	}
+	errno.set(errno.eperm)
+	return false
 }
 
 struct WifiDevice {
@@ -591,11 +755,19 @@ fn (mut d WifiDevice) read(_ voidptr, output voidptr, _ u64, count u64) ?i64 {
 	if count == 0 {
 		return i64(0)
 	}
+	if !privileged() {
+		return none
+	}
+	if n1.present() {
+		// The IP stack takes every frame there is.
+		errno.set(errno.ewouldblock)
+		return none
+	}
 	mut data := [1514]u8{}
 	capacity := if count < 1514 { count } else { u64(1514) }
 	wifi_lock.acquire()
 	defer { wifi_lock.release() }
-	got := C.brcm_m1_read(&data[0], usize(capacity))
+	got := C.brcm_m1_read(&data[0], uint(capacity))
 	if got == 0 {
 		d.status &= ~file.pollin
 		errno.set(errno.ewouldblock)
@@ -614,11 +786,18 @@ fn (mut d WifiDevice) write(_ voidptr, input voidptr, _ u64, count u64) ?i64 {
 		errno.set(errno.einval)
 		return none
 	}
+	if !privileged() {
+		return none
+	}
+	if n1.present() {
+		errno.set(errno.eio)
+		return none
+	}
 	mut data := [1514]u8{}
 	unsafe { C.memcpy(voidptr(&data[0]), input, count) }
 	wifi_lock.acquire()
 	defer { wifi_lock.release() }
-	result := C.brcm_m1_write(&data[0], usize(count))
+	result := C.brcm_m1_write(&data[0], uint(count))
 	if result != 0 {
 		error_code(result)
 		return none
@@ -627,6 +806,14 @@ fn (mut d WifiDevice) write(_ voidptr, input voidptr, _ u64, count u64) ?i64 {
 }
 
 fn (mut d WifiDevice) ioctl(_ voidptr, request u64, arg voidptr) ?int {
+	// Status, joining a network, the radio, scanning and its results are
+	// anyone's who could open the device.
+	if request in [u64(0x5701), 0x5702, 0x5704]! && !privileged() {
+		return none
+	}
+	if n1.present() {
+		return n1_ioctl(request, arg)
+	}
 	wifi_lock.acquire()
 	defer { wifi_lock.release() }
 	mut result := 0
@@ -645,6 +832,7 @@ fn (mut d WifiDevice) ioctl(_ voidptr, request u64, arg voidptr) ?int {
 				errno.set(errno.efault)
 				return none
 			}
+			give_firmware_room()
 			result = C.brcm_m1_upload(&data[0])
 		}
 		0x5702 {
@@ -654,6 +842,13 @@ fn (mut d WifiDevice) ioctl(_ voidptr, request u64, arg voidptr) ?int {
 				return none
 			}
 			result = C.brcm_m1_boot(&data[0])
+			take_back_firmware_room()
+			if result == 0 {
+				println('wifi: firmware running')
+			} else {
+				C.kprintf(c'wifi: firmware not started: error %lld\n', i64(result))
+				report_chip()
+			}
 			if result != -1 {
 				unsafe { C.memset(&wifi_seed[0], 0, 256) }
 			}
@@ -668,7 +863,10 @@ fn (mut d WifiDevice) ioctl(_ voidptr, request u64, arg voidptr) ?int {
 			}
 			result = C.brcm_m1_join(&data[0])
 		}
-		0x5704 { C.brcm_m1_stop() }
+		0x5704 {
+			C.brcm_m1_stop()
+			take_back_firmware_room()
+		}
 		0x5705 {
 			mut data := [4]u8{}
 			if !usercopy.copy_from_user(&data[0], u64(arg), 4) {
@@ -682,6 +880,66 @@ fn (mut d WifiDevice) ioctl(_ voidptr, request u64, arg voidptr) ?int {
 			mut data := [1552]u8{}
 			result = C.brcm_m1_networks(&data[0])
 			if result == 0 && !usercopy.copy_to_user(u64(arg), &data[0], 1552) {
+				errno.set(errno.efault)
+				return none
+			}
+		}
+		else {
+			errno.set(errno.enotty)
+			return none
+		}
+	}
+	if result != 0 {
+		error_code(result)
+		return none
+	}
+	return 0
+}
+
+// The same calls for the N1, whose thread is asked and waited for, so without a lock.
+// Its firmware is a file the kernel reads: there is nothing to upload, and BOOT reads
+// it again if it was not there.
+fn n1_ioctl(request u64, arg voidptr) ?int {
+	mut result := i32(0)
+	match request {
+		0x5700 {
+			mut data := [256]u8{}
+			n1.status(&data[0])
+			if !usercopy.copy_to_user(u64(arg), &data[0], 256) {
+				errno.set(errno.efault)
+				return none
+			}
+		}
+		0x5702 {
+			result = n1.boot()
+		}
+		0x5703 {
+			mut data := [104]u8{}
+			if !usercopy.copy_from_user(&data[0], u64(arg), 104) {
+				errno.set(errno.efault)
+				return none
+			}
+			result = n1.join(&data[0])
+			unsafe { C.memset(&data[0], 0, 104) }
+		}
+		0x5704 {
+			result = n1.stop()
+		}
+		0x5705 {
+			mut data := [4]u8{}
+			if !usercopy.copy_from_user(&data[0], u64(arg), 4) {
+				errno.set(errno.efault)
+				return none
+			}
+			result = n1.set_radio(&data[0])
+		}
+		0x5706 {
+			result = n1.scan()
+		}
+		0x5707 {
+			mut data := [1552]u8{}
+			n1.networks(&data[0])
+			if !usercopy.copy_to_user(u64(arg), &data[0], 1552) {
 				errno.set(errno.efault)
 				return none
 			}

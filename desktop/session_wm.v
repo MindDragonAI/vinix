@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import desktop.sessioncore
-import ui2
+import ui
 
 const shell_session_filename = '.vinix-window-session'
 
@@ -78,6 +79,8 @@ fn (mut d Desktop) restore_shell_session() bool {
 		mut id := 0
 		for index, factory in available_apps {
 			if factory.process_name != p.app.str() || factory.exclusive_command.len > 0 { continue }
+			// Sessions saved before an app became single-instance can have extra placements.
+			if factory.single_instance && d.taskbar_window_for_app(index) != 0 { break }
 			if p.failed {
 				id = d.spawn(factory.title, .app, p.frame.x, p.frame.y, p.frame.w, p.frame.h)
 				wi := d.window_index(id) or { continue }
@@ -234,7 +237,7 @@ fn (mut d Desktop) retry_session_window(id int) {
 	d.clamp_to_screen(i)
 }
 
-fn (d &Desktop) session_recovery_contents(index int, width int) []ui2.Element {
+fn (d &Desktop) session_recovery_contents(index int, width int) []ui.Element {
 	mut out := frame_elements(3)
 	out << body_line('The application stopped responding or exited.', 18, 18, width - 36)
 	out << muted_line('Restart it to recover this window.', 18, 42, width - 36)

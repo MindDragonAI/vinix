@@ -5,12 +5,18 @@ bundle carries `Resources/vinix-auto`; source-checkout installations build the
 same V program before downloading installer components. The prepared support
 command invokes that executable with the GUI's selected disk and allocation.
 
-All twelve overrides are implemented in V. They preserve disk/action selection,
+The overrides are implemented in V. They preserve disk/action selection,
 the normal 38 GB macOS margin, unique booted-container selection, aligned resize
 accounting, the sole Vinix profile, stub subtraction, compatible firmware choice
 and the shutdown/recovery instructions. Other choices and Apple authentication
 stay in the pinned upstream SDK. No disk or authentication operation is replaced
 by a host-side guess. Invalid configuration fails before SDK initialization.
+
+For SSD mode, the profile asks the SDK to create a fixed-size ESP and a new
+Linux data partition. After the SDK lays down both payloads, the `step2` hook
+reads the system PARTUUID from the SDK's partition result and binds the SSD
+boot entry on the newly installed ESP before calling the original boot-policy
+code. The initramfs entry remains available on that ESP.
 
 The verified Asahi v0.9.1 archive still supplies its third-party CPython 3.13
 framework, modules and installation machinery. V resolves the framework's C API
@@ -33,7 +39,7 @@ through nine candidates, alignment/minimum/stub bounds and profile guards.
 The native SDK model covers keyword binding, base-method fallback, external
 selection, resize arguments, original SDK calls, completion recording and saved
 exception/interrupt/exit ownership. Shutdown and sleep are replaced by V test
-recorders. Existing ui2 and smoke ownership tests also run under ARM, Rosetta
+recorders. Existing ui and smoke ownership tests also run under ARM, Rosetta
 x86 and ARM ASan/UBSan. Both slices of the actual pinned framework are checked
 for all 40 required exports as data. The shared API smoke controller is rebuilt
 and requalified separately, including both real guest ELF builds per profile.

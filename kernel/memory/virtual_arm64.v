@@ -36,6 +36,10 @@ const arm64_pte_uxn = u64(1) << 54
 const arm64_pte_attr_normal = u64(0) << 2 // MAIR index 0 (Normal Write-Back Cacheable)
 const arm64_pte_attr_device = u64(1) << 2 // MAIR index 1 (Device-nGnRnE)
 const arm64_pte_attr_uncached = u64(2) << 2 // MAIR index 2 (Normal Non-Cacheable)
+const arm64_pte_attr_posted = u64(3) << 2 // MAIR index 3 (Device-nGnRE)
+
+// With pte_device: writes may be acknowledged before they reach the device.
+const pte_posted = u64(1) << 6
 const arm64_pte_table = u64(0b11)
 
 // Every boot CPU can veto XOM before userspace starts. Once disabled it is
@@ -55,7 +59,7 @@ fn portable_to_arm64_pte(phys u64, flags u64, address_mask u64) u64 {
 	mut attr := arm64_pte_attr_normal
 	mut sh := arm64_pte_sh_inner
 	if flags & pte_device != 0 {
-		attr = arm64_pte_attr_device
+		attr = if flags & pte_posted != 0 { arm64_pte_attr_posted } else { arm64_pte_attr_device }
 		sh = u64(0) // Device memory must not be shareable
 	} else if flags & pte_uncached != 0 {
 		attr = arm64_pte_attr_uncached
@@ -157,6 +161,10 @@ pub fn (pagemap &Pagemap) virt2pte(virt u64, allocate bool) ?&u64 {
 	if virt >= user_address_limit() {
 		return pagemap.kernel_virt2pte(virt, allocate)
 	}
+	if pagemap.flat_shadow {
+		mut flat := unsafe { pagemap }
+		return flat.flat_entry(virt, allocate)
+	}
 	// 16 KiB granule, 47-bit VA: L1[46:36] L2[35:25] L3[24:14].
 	l1_entry := (virt >> 36) & 0x7ff
 	l2_entry := (virt >> 25) & 0x7ff
@@ -172,11 +180,16 @@ pub fn (pagemap &Pagemap) virt2pte(virt u64, allocate bool) ?&u64 {
 // TTBR1 keeps Limine's 4 KiB, 48-bit kernel geometry. TTBR0 uses the
 // independent 16 KiB, 47-bit user geometry above.
 fn (pagemap &Pagemap) kernel_virt2pte(virt u64, allocate bool) ?&u64 {
-	l0 := pagemap.lookup_root(allocate)?
-	l1 := get_next_level(pagemap, l0, (virt >> 39) & 0x1ff, allocate) or { return none }
-	l2 := get_next_level(pagemap, l1, (virt >> 30) & 0x1ff, allocate) or { return none }
-	l3 := get_next_level(pagemap, l2, (virt >> 21) & 0x1ff, allocate) or { return none }
-	return unsafe { &u64(u64(&l3[(virt >> 12) & 0x1ff]) + higher_half) }
+	// Its tables share pages (kernel_tables_arm64.v), which a user map's
+	// teardown would free whole: only the kernel's own map grows them.
+	if allocate && voidptr(pagemap) != voidptr(&kernel_pagemap) {
+		return none
+	}
+	l0 := u64(pagemap.lookup_root(allocate)?)
+	l1 := kernel_next_level(l0, (virt >> 39) & 0x1ff, allocate)?
+	l2 := kernel_next_level(l1, (virt >> 30) & 0x1ff, allocate)?
+	l3 := kernel_next_level(l2, (virt >> 21) & 0x1ff, allocate)?
+	return unsafe { &u64(l3 + higher_half + ((virt >> 12) & 0x1ff) * 8) }
 }
 
 pub fn (pagemap &Pagemap) virt2phys(virt u64) ?u64 {
@@ -215,6 +228,9 @@ pub fn (pagemap &Pagemap) user_page_phys(virt u64, write bool) ?u64 {
 // large, mostly untouched range -- a runtime's heap reservation -- costs little
 // to count. The caller holds the pagemap lock.
 pub fn (pagemap &Pagemap) resident_share(start u64, end u64) u64 {
+	if pagemap.flat_shadow {
+		return pagemap.flat_residency(start, end).share
+	}
 	mut total := u64(0)
 	mut virt := start & ~(page_size - 1)
 	for virt < end {
@@ -251,6 +267,9 @@ pub fn (pagemap &Pagemap) resident_share(start u64, end u64) u64 {
 // 8 TiB of PROT_NONE -- costs what it holds rather than its size. The caller
 // holds the pagemap lock.
 pub fn (pagemap &Pagemap) next_present(start u64, end u64) u64 {
+	if pagemap.flat_shadow {
+		return pagemap.flat_next_present(start, end)
+	}
 	mut virt := start & ~(page_size - 1)
 	for virt < end {
 		l1 := unsafe { &u64(u64(pagemap.top_level) + higher_half) }
@@ -281,6 +300,9 @@ pub fn (pagemap &Pagemap) next_present(start u64, end u64) u64 {
 // resident_share() with the shared pages told apart, for /proc/<pid>/smaps.
 // The caller holds the pagemap lock.
 pub fn (pagemap &Pagemap) residency(start u64, end u64) Residency {
+	if pagemap.flat_shadow {
+		return pagemap.flat_residency(start, end)
+	}
 	mut counted := Residency{}
 	mut virt := start & ~(page_size - 1)
 	for virt < end {
@@ -356,7 +378,19 @@ fn arm64_take_asid() u16 {
 	return 0
 }
 
+// An empty table of TTBR0's geometry, which is what TTBR0 holds where there is no
+// process: in kernel threads, and on a CPU with nothing to run. The kernel's own
+// table will not do. It has 4 KiB tables of 512 entries, which TTBR0 takes for
+// 16 KiB ones of 2048, so whatever lies after them becomes translations: low
+// addresses reached RAM, and an Apple CPU, which follows tables speculatively,
+// read what it took for one at a physical address with nothing behind it and
+// raised an SError.
+__global arm64_no_user_root u64
+
 pub fn (pagemap &Pagemap) tagged_root() u64 {
+	if voidptr(pagemap) == voidptr(&kernel_pagemap) {
+		return arm64_no_user_root
+	}
 	return u64(pagemap.top_level) | (u64(pagemap.tlb_tag) << 48)
 }
 
@@ -483,6 +517,15 @@ pub fn (mut pagemap Pagemap) unmap_page(virt u64) ? {
 // avoids recursively acquiring the non-recursive pagemap lock from munmap(),
 // which serializes a complete range before tearing it down.
 pub fn (mut pagemap Pagemap) unmap_page_unlocked(virt u64) ? {
+	if pagemap.flat_shadow {
+		mut flat_slot := pagemap.flat_entry(virt, false)?
+		flat_old := unsafe { *flat_slot }
+		unsafe {
+			*flat_slot = 0
+		}
+		pagemap.account_resident(virt, flat_old & arm64_pte_valid == arm64_pte_valid, false)
+		return
+	}
 	l1_entry := (virt >> 36) & 0x7ff
 	l2_entry := (virt >> 25) & 0x7ff
 	l3_entry := (virt >> 14) & 0x7ff
@@ -629,6 +672,18 @@ pub fn (mut pagemap Pagemap) map_page_unlocked(virt u64, phys u64, flags u64) ? 
 		install_arm64_pte(mut entry, virt, new_pte, active)
 		return
 	}
+	if pagemap.flat_shadow {
+		// Never walked by the MMU: nothing to invalidate.
+		mut flat_slot := pagemap.flat_entry(virt, true)?
+		flat_old := unsafe { *flat_slot }
+		mut flat_pte := portable_to_arm64_pte(phys, flags, pte_flags_mask)
+		if flat_old & pte_flags_mask == phys && flat_old & arm64_file_tracked != 0 { flat_pte |= flat_old & arm64_file_dirty }
+		unsafe {
+			*flat_slot = flat_pte
+		}
+		pagemap.account_resident(virt, flat_old & arm64_pte_valid == arm64_pte_valid, true)
+		return
+	}
 	l1_entry := (virt >> 36) & 0x7ff
 	l2_entry := (virt >> 25) & 0x7ff
 	l3_entry := (virt >> 14) & 0x7ff
@@ -646,6 +701,42 @@ pub fn (mut pagemap Pagemap) map_page_unlocked(virt u64, phys u64, flags u64) ? 
 	pagemap.account_resident(virt, old & arm64_pte_valid == arm64_pte_valid, true)
 }
 
+// Where a machine said that devices take posted writes. Written while it boots on
+// one CPU, read whenever a device is mapped.
+const max_posted_ranges = 64
+
+struct PostedRange {
+	base u64
+	size u64
+}
+
+__global (
+	posted_ranges      [max_posted_ranges]PostedRange
+	posted_range_count int
+)
+
+// Returns false if the range is none, or there is no room for it.
+pub fn declare_posted_range(base u64, size u64) bool {
+	if size == 0 || base > u64(-1) - size || posted_range_count >= max_posted_ranges {
+		return false
+	}
+	posted_ranges[posted_range_count] = PostedRange{
+		base: base
+		size: size
+	}
+	posted_range_count++
+	return true
+}
+
+fn is_posted(page u64) bool {
+	for i in 0 .. posted_range_count {
+		if page >= posted_ranges[i].base && page - posted_ranges[i].base < posted_ranges[i].size {
+			return true
+		}
+	}
+	return false
+}
+
 fn remap_hhdm_span(phys u64, len u64, flags u64, failure string) u64 {
 	if len == 0 || phys > u64(-1) - len || phys + len > u64(-1) - (kernel_page_size - 1) {
 		panic('${failure}: invalid physical aperture')
@@ -653,7 +744,8 @@ fn remap_hhdm_span(phys u64, len u64, flags u64, failure string) u64 {
 	page_base := lib.align_down(phys, kernel_page_size)
 	page_top := lib.align_up(phys + len, kernel_page_size)
 	for pg := page_base; pg < page_top; pg += kernel_page_size {
-		kernel_pagemap.map_page(pg + higher_half, pg, pte_present | pte_noexec | pte_writable | flags) or { panic('${failure}: failed to map physical aperture') }
+		posted := if flags & pte_device != 0 && is_posted(pg) { pte_posted } else { u64(0) }
+		kernel_pagemap.map_page(pg + higher_half, pg, pte_present | pte_noexec | pte_writable | flags | posted) or { panic('${failure}: failed to map physical aperture') }
 	}
 	cpu.dsb_sy()
 	cpu.isb()
@@ -666,9 +758,19 @@ fn remap_hhdm_span(phys u64, len u64, flags u64, failure string) u64 {
 // already valid: vmm_init only pre-maps the first 4 GiB as Device memory, so
 // Apple register apertures (AIC/ASC/DART/PMGR, all far above 4 GiB) are either
 // unmapped or, if they happen to fall inside a RAM memmap entry, mapped Normal
-// cacheable — the wrong memory type for registers.
+// cacheable — the wrong memory type for registers. What lies in a range given to
+// declare_posted_range() is mapped Device-nGnRE instead.
 pub fn map_mmio(phys u64, len u64) u64 {
 	return remap_hhdm_span(phys, len, pte_device, 'map_mmio')
+}
+
+// The same for the memory of PCIe devices. Apple's fabric takes only posted
+// writes (Device-nGnRE) there, only non-posted ones (Device-nGnRnE) at the
+// registers of the SoC itself, and answers the other kind with an SError. macOS's
+// own tree lists the former, and a machine started with it declares them all; this
+// is for one started with the tree of Linux, which does not list them.
+pub fn map_mmio_posted(phys u64, len u64) u64 {
+	return remap_hhdm_span(phys, len, pte_device | pte_posted, 'map_mmio_posted')
 }
 
 // Host-visible VirtIO GPU memory is coherent with the host GPU. The direct
@@ -712,6 +814,26 @@ pub fn declare_framebuffer(phys u64, len u64) {
 	vmm_framebuffer_len = len
 }
 
+// Only a framebuffer entry gets the late uncached mapping in vmm_init.
+// A second GOP surface can be exposed to userspace if the entire page-aligned
+// span belongs to such an entry, including the tail of its last user page.
+pub fn framebuffer_span_mapped(phys u64, len u64) bool {
+	if memmap_req.response == unsafe { nil } || len == 0 || phys % page_size != 0
+		|| len > ~u64(0) - (page_size - 1) || lib.align_up(len, page_size) > ~u64(0) - phys {
+		return false
+	}
+	end := phys + lib.align_up(len, page_size)
+	memmap := memmap_req.response
+	for i := u64(0); i < memmap.entry_count; i++ {
+		entry := unsafe { memmap.entries[i] }
+		if entry.@type == limine.limine_memmap_framebuffer && phys >= entry.base
+			&& end - entry.base <= entry.length {
+			return true
+		}
+	}
+	return false
+}
+
 // Is the page at `page` inside a memory map entry that describes memory, as
 // opposed to a hole or a reserved range? `first` is the first entry that does
 // not end at or below the page.
@@ -740,7 +862,8 @@ fn low_page_is_memory(entries &&limine.LimineMemmapEntry, first u64, count u64, 
 
 pub fn vmm_init() {
 	kernel_pagemap.top_level = pmm_alloc(1)
-	if kernel_pagemap.top_level == 0 {
+	arm64_no_user_root = u64(pmm_alloc(1))
+	if kernel_pagemap.top_level == 0 || arm64_no_user_root == 0 {
 		panic('vmm_init() allocation failure')
 	}
 
@@ -910,10 +1033,11 @@ pub fn vmm_activate_on_cpu() {
 	//   Index 0: Normal Write-Back Cacheable (0xFF)
 	//   Index 1: Device-nGnRnE (0x00)
 	//   Index 2: Normal Non-Cacheable (0x44)
+	//   Index 3: Device-nGnRE (0x04)
 	// Limine's live tables use index 1 for the framebuffer with a different
 	// attribute, so nothing may touch the framebuffer between this write and
 	// the new tables going live.
-	mair := u64(0xFF) | (u64(0x00) << 8) | (u64(0x44) << 16)
+	mair := u64(0xFF) | (u64(0x00) << 8) | (u64(0x44) << 16) | (u64(0x04) << 24)
 
 	// TCR_EL1 for 16 KiB user pages and 4 KiB kernel pages. Read physical
 	// address size from
@@ -948,5 +1072,5 @@ pub fn vmm_activate_on_cpu() {
 	// The individual register helpers issue ISB after each write, which would
 	// interpret one table under the other granule. Publish the complete regime
 	// before a single context-synchronization barrier.
-	switch_granule(mair, u64(kernel_pagemap.top_level), tcr)
+	switch_granule(mair, arm64_no_user_root, u64(kernel_pagemap.top_level), tcr)
 }

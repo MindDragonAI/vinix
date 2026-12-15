@@ -18,8 +18,8 @@ The gate builds and executes the goroutine/channel/file project in two fresh
 UID/GID 1000 workspaces and independently checks SDK/runtime/tool pins and
 matching program/data artifacts. Go uses its local toolchain, private cache,
 offline resolution, trimmed paths and no VCS stamping. This gate covers the
-pure-Go reference project; cgo, network and broader module workflows retain
-their own acceptance checks.
+pure-Go reference project. The [offline module gate](../development/go-module.md)
+also exercises a versioned local dependency, vet and tests for both modules.
 
 `smoke.go` is compiled and executed inside the AArch64 Vinix userland. It
 checks the Go runtime, filesystem access, goroutines, channels, synchronization,

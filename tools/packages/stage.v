@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import json2
 import os
+import tools.packages.imageinputs
 import tools.packages.pkgcore
 
 fn invoke(program string, arguments []string) ! {
@@ -17,6 +19,9 @@ fn invoke(program string, arguments []string) ! {
 fn compile_image_tools(build &pkgcore.ImageToolBuild, architecture string, repository string, v string, cc string, compiler_args []string) ! {
 	work := build.directory()!
 	defer { unsafe { work.free() } }
+	mut runtime_sources := []string{}
+	process_runtime := os.dir(os.real_path(v)) + '/vlib/os/execute_capture_nix.c'
+	if os.is_file(process_runtime) { runtime_sources << process_runtime }
 	for pair in [['vinix-package', 'tools/packages/main.v'], ['vinix-session', 'tools/accounts/session.v'],
 		['vinix-linux-runner', 'tools/packages/linux-runner.v']] {
 		source := work + '/' + pair[0] + '.c'
@@ -24,10 +29,10 @@ fn compile_image_tools(build &pkgcore.ImageToolBuild, architecture string, repos
 		defer { unsafe { source.free(); binary.free() } }
 		build.check()!
 		invoke(v, ['-path', '@vlib|@vmodules|' + repository + '|' + repository + '/tools/accounts',
-			'-gc', 'none', '-d', 'no_backtrace', '-d', 'no_segfault_handler', '-os', 'linux', '-arch',
+			'-enable-globals', '-gc', 'none', '-d', 'no_backtrace', '-d', 'no_segfault_handler', '-os', 'linux', '-arch',
 			if architecture == 'aarch64' { 'arm64' } else { 'amd64' }, '-o', source, repository + '/' + pair[1]])!
 		build.check()!
-		invoke(cc, [...compiler_args[1..], '-static', '-O2', '-std=gnu11', '-D_GNU_SOURCE', source,
+		invoke(cc, [...compiler_args[1..], '-static', '-O2', '-std=gnu11', '-D_GNU_SOURCE', source, ...runtime_sources,
 			'-o', binary, '-lm', '-lpthread'])!
 		build.check()!
 	}
@@ -39,18 +44,26 @@ fn stage() ! {
 	mut staging := ''
 	mut compiler := ''
 	mut compiler_args := []string{}
-	mut configuration := os.getenv('VINIX_PACKAGE_IMAGE_CONFIG')
-	mut repositories := os.getenv('VINIX_PACKAGE_IMAGE_REPOSITORIES')
+	mut configuration := ''
+	mut repositories := ''
+	mut required_indexes := []pkgcore.ImageRepositoryIndex{}
 	mut check := false
 	mut required_applications := []string{}
-	mut applications := os.getenv('VINIX_PACKAGE_IMAGE_APPLICATIONS')
-	mut applications_explicit := false
+	mut applications := ''
 	mut deployment_output := ''
 	mut arguments := os.args[1..].clone()
 	for arguments.len > 0 {
 		if arguments[0] == '--check' { check = true; arguments = arguments[1..].clone(); continue }
+		if arguments[0] == '--require-index' {
+			if arguments.len < 3 || required_indexes.len == 4096 {
+				return error('--require-index requires a repository ID and lowercase SHA-256 digest, up to 4096 indexes')
+			}
+			required_indexes << pkgcore.ImageRepositoryIndex{ id: arguments[1], index_sha256: arguments[2] }
+			arguments = arguments[3..].clone()
+			continue
+		}
 		if arguments.len < 2 {
-			return error('usage: stage.v --arch aarch64|x86_64 --staging DIR [--check] [--cc COMPILER] [--config REVIEWED_CONFIG.json] [--repositories SIGNED_BUNDLE_DIRECTORY] [--applications REQUIREMENTS.json | --require-app ID...] [--export-deployment NEW_FILE]')
+			return error('usage: stage.v --arch aarch64|x86_64 --staging DIR [--check] [--cc COMPILER] [--config REVIEWED_CONFIG.json] [--repositories SIGNED_BUNDLE_DIRECTORY] [--require-index ID SHA256]... [--applications REQUIREMENTS.json | --require-app ID...] [--export-deployment NEW_FILE]')
 		}
 		match arguments[0] {
 			'--arch' { architecture = arguments[1] }
@@ -58,16 +71,14 @@ fn stage() ! {
 			'--cc' { compiler = arguments[1] }
 			'--cc-argv' { compiler_args = json2.decode[[]string](arguments[1])! }
 			'--require-app' {
-				if applications_explicit { return error('--applications and --require-app are alternative application requirement inputs') }
+				if applications != '' { return error('--applications and --require-app are alternative application requirement inputs') }
 				if required_applications.len == 4096 { return error('--require-app supports at most 4096 application IDs') }
-				applications = '' // explicit IDs override an environment file
 				required_applications << arguments[1]
 			}
 			'--applications' {
 				if arguments[1] == '' { return error('--applications requires a reviewed application requirements file') }
 				if required_applications.len > 0 { return error('--applications and --require-app are alternative application requirement inputs') }
 				applications = arguments[1]
-				applications_explicit = true
 			}
 			'--export-deployment' {
 				if arguments[1] == '' { return error('--export-deployment requires a new output file') }
@@ -88,12 +99,23 @@ fn stage() ! {
 	if architecture !in ['aarch64', 'x86_64'] || staging == '' || staging == '/' || !os.is_dir(staging) {
 		return error('staging needs an existing target directory and supported architecture')
 	}
+	env := os.environ()
+	if configuration == '' { configuration = imageinputs.environment_path(env, imageinputs.configuration, architecture) }
+	if repositories == '' { repositories = imageinputs.environment_path(env, imageinputs.repositories, architecture) }
+	if applications == '' && required_applications.len == 0 {
+		applications = imageinputs.environment_path(env, imageinputs.applications, architecture)
+	}
 	if deployment_output != '' && (!check || (required_applications.len == 0 && applications == '')) {
 		return error('--export-deployment requires --check and selected application requirements')
 	}
 	mut image_configuration := pkgcore.prepare_image_configuration(staging, architecture, configuration)!
 	defer { image_configuration.close() }
-	mut image_repositories := unsafe { &image_configuration }.prepare_repositories(repositories)!
+	mut image_repositories := if required_indexes.len > 0 {
+		unsafe { &image_configuration }.prepare_repositories_for_indexes(repositories, required_indexes)!
+	} else {
+		index_file := imageinputs.environment_path(env, imageinputs.indexes, architecture)
+		unsafe { &image_configuration }.prepare_repositories_for_index_file(repositories, index_file, '')!
+	}
 	defer { image_repositories.close() }
 	mut image_applications := pkgcore.ImageApplications{}
 	defer { image_applications.close() }

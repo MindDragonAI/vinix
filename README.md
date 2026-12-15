@@ -32,27 +32,61 @@ virtual machines.
 
 The latest release has a bootable desktop image for each architecture:
 
-- [vinix-amd64.iso](https://github.com/vlang/vinix/releases/latest/download/vinix-amd64.iso):
+- [vinix-amd64.iso](https://github.com/vinixorg/vinix/releases/latest/download/vinix-amd64.iso):
   x86-64 PCs and VMs, BIOS or UEFI
-- [vinix-arm64.iso](https://github.com/vlang/vinix/releases/latest/download/vinix-arm64.iso):
+- [vinix-arm64.iso](https://github.com/vinixorg/vinix/releases/latest/download/vinix-arm64.iso):
   arm64 VMs, UEFI (QEMU, VirtualBox on Apple Silicon Macs)
 
-Older and nightly images are at https://github.com/vlang/vinix/releases.
+Older and nightly images are at https://github.com/vinixorg/vinix/releases.
 
-Give the VM at least 4 GiB of memory and an empty disk of 4 GiB or more
-(16 GiB leaves room for apps). The first boot installs Vinix onto the disk;
-from then on the machine starts from it and keeps everything, as a QEMU machine
-started by `scripts/run-desktop-aarch64.sh` does: users, files, installed apps. Keep
-the ISO attached, since it still boots the machine. Booting a newer ISO with
-the same disk updates the system and keeps `/root`, where the users' homes are.
-Vinix only formats a disk that is entirely empty, as a new VM disk is. Without
-one it runs from memory, and a restart starts from a clean image.
+The Google Pixel 6a has an experimental RAM boot image with a software
+framebuffer console. [Build and test the Pixel 6a image](apple-boot/README.md#google-pixel-6a-bluejay).
 
-Vinix drives IDE and SATA disks on amd64 and VirtIO block devices on arm64.
+For a quick amd64 desktop session, QEMU's default PC, keyboard and PS/2 mouse
+work with:
+
+```sh
+qemu-system-x86_64 -m 2048 -cdrom vinix-amd64.iso
+```
+
+Click inside the QEMU window to capture the mouse. No USB tablet or custom
+machine options are required. Without a disk, changes are lost on restart.
+
+### Run FuseCode
+
+Open **FuseCode** from the desktop or Start menu. The app uses your installed
+Claude Code and Codex CLIs inside Vinix. Use the app's Settings to set either
+executable path if the CLI is installed outside your search path.
+
+The arm64 and amd64 desktop image builders include FuseCode when they find
+the Git checkout beside Vinix or at `~/code/fusecode`. Set
+`VINIX_FUSECODE_SOURCE` to build from a different checkout. The builders
+package the committed source and record its revision in the image.
+M1 desktop deployments check the native launcher and payload in the boot
+image and print the included FuseCode revision.
+
+### Install Vinix on a disk
+
+1. Boot the ISO or USB installer with one writable disk of at least
+   4 GiB. Use 16 GiB or more for apps. Give an amd64 VM 8 GiB of RAM and an
+   arm64 VM 4 GiB.
+2. For a blank disk, select **Install Vinix on an empty disk**. To replace an
+   older OS, back up the target and disconnect other drives. Select **Erase a
+   disk and install Vinix**, then **Confirm erase of the only target disk**.
+   This replaces all partitions and files on the target.
+3. Wait for the desktop to start, then shut down and remove the USB stick or
+   eject the ISO. Start from the installed disk to keep users, settings, files
+   and installed apps across boots.
+
+The installer uses the whole target disk and requires 512-byte logical sectors.
+It supports IDE, SATA or NVMe disks on amd64 (BIOS or UEFI) and VirtIO block
+disks on arm64 (UEFI). **Try Vinix** is the default
+and runs a temporary session in memory. For a disk created by an older ISO,
+choose **Boot or update a legacy Vinix disk** and keep the ISO attached.
 
 ```sh
 qemu-img create -f qcow2 vinix-amd64.qcow2 16G
-qemu-system-x86_64 -machine q35 -accel kvm -cpu host -m 4096 -smp 2 -cdrom vinix-amd64.iso \
+qemu-system-x86_64 -machine q35 -accel kvm -cpu host -m 8192 -smp 2 -cdrom vinix-amd64.iso \
     -drive file=vinix-amd64.qcow2,format=qcow2 -nic user,model=e1000
 
 qemu-img create -f qcow2 vinix-arm64.qcow2 16G
@@ -66,20 +100,23 @@ qemu-system-aarch64 -machine virt -accel hvf -cpu host -m 4096 -smp 4 \
     -netdev user,id=net0 -device virtio-net-device,netdev=net0
 ```
 
+To boot the installed QEMU systems, rerun the commands with the ISO and its
+virtual CD drive removed.
+
 In VirtualBox, create a VM of type *Other/Unknown (64-bit)* or *Other/Unknown
-(ARM 64-bit)* with 4096 MB of memory, attach the ISO, and set the network
-adapter type to *Intel PRO/1000 MT Desktop (82540EM)*. For amd64, add a new
-16 GB hard disk on a SATA controller; Vinix has no driver for the disk
-controllers VirtualBox gives an arm64 VM, so that one runs from memory.
-`./scripts/run-iso-virtualbox.sh vinix-amd64.iso` creates such a VM, disk included.
+(ARM 64-bit)* with 8192 MB of memory on amd64 or 4096 MB on arm64. Attach the
+ISO and set the network adapter type to *Intel PRO/1000 MT Desktop (82540EM)*.
+For amd64, add a new 16 GB hard disk on a SATA controller. The arm64 VirtualBox
+guest runs from memory. The command
+`./scripts/run-iso-virtualbox.sh --memory=8192 vinix-amd64.iso` creates the amd64
+VM with a disk.
 VirtualBox only runs guests of its host's architecture.
 
-Both images carry the same software: the desktop, GCC, git, curl and `pkg`.
-Firefox, Chromium and the other larger apps are not on the image; the first
-launch offers them and `pkg install` downloads them, which is why the commands
-above give the VM a network card. X11 comes with the first graphical Linux
-application, and Python with `pkg install python3`. Vinix drives VirtIO and
-Intel e1000 network cards.
+Both images carry the desktop, GCC, git, curl, `pkg`, Steam and its X11
+runtime. Steam downloads the client from Valve on first launch. The desktop
+offers Firefox, Chromium and other optional applications through `pkg install`.
+Install Python with `pkg install python3`. Vinix drives VirtIO and Intel e1000
+network cards.
 
 ### Virtualization and KVM
 
@@ -89,6 +126,15 @@ one vCPU and up to 2 MiB of memory per VM. Its API is specific to Vinix;
 Linux's `/dev/kvm` API is not implemented. See
 [Virtualization and KVM support](docs/virtualization.md) for host requirements,
 launch commands, and the current limits.
+
+### PowerPC G4 bring-up
+
+The experimental [PowerPC G4 port](docs/powerpc.md) boots a native PPC32 kernel
+and a protected V userspace shell under QEMU `mac99`. Build and enter the
+serial shell with `v run tools/powerpc run`; exit QEMU with Ctrl-A then X.
+`v run tools/powerpc test-shell` checks commands and the syscall boundary.
+The shared Vinix kernel, desktop and physical iMac G4 boot remain unported
+or unverified; this is an initial development system.
 
 ## Roadmap
 
@@ -121,7 +167,7 @@ The following is a distro-agnostic list of packages needed to build Vinix.
 
 Skip to a paragraph for your host distro if there is any.
 
-`GNU make`, `findutils`, `curl`, `git`, `file`, `xz`, `rsync`, `xorriso`,
+`GNU make`, `findutils`, `curl`, `git`, `file`, `xz`, `rsync`, `xorriso`, `mtools`,
 `qemu` to test it, Python 3, Clang/LLVM/LLD, and a current V compiler need to
 be present.
 
@@ -147,21 +193,21 @@ wrapper before it compiles the kernel.
 
 ### Build prerequisites for Ubuntu, Debian, and derivatives
 ```bash
-sudo apt install -y clang llvm lld make findutils curl git file xz-utils rsync xorriso qemu-system-x86 python3
+sudo apt install -y clang llvm lld make findutils curl git file xz-utils rsync xorriso mtools qemu-system-x86 python3
 ```
 
 ### Build prerequisites for Arch Linux and derivatives
 ```bash
-sudo pacman -S --needed clang llvm lld make findutils curl git file xz rsync xorriso qemu python
+sudo pacman -S --needed clang llvm lld make findutils curl git file xz rsync xorriso mtools qemu python
 ```
 
 ### Build prerequisites for Red Hat Linux and derivatives
 ```bash
-sudo yum install -y clang llvm lld make findutils curl git file xz rsync xorriso qemu python3
+sudo yum install -y clang llvm lld make findutils curl git file xz rsync xorriso mtools qemu python3
 ```
 ### Build prerequisites for Void Linux and derivatives
 ```bash
-sudo xbps-install -Suv clang llvm lld make findutils curl git file xz rsync xorriso qemu python3
+sudo xbps-install -Suv clang llvm lld make findutils curl git file xz rsync xorriso mtools qemu python3
 ```
 ### Building the distro
 
@@ -222,15 +268,15 @@ verify the shell setup:
 ### Native desktop on amd64
 
 The framebuffer-native desktop has an amd64 build and QEMU launcher matching
-the aarch64 workflow. After checking out ui2, run:
+the aarch64 workflow. After checking out ui, run:
 
 ```sh
-git clone https://github.com/vlang/ui2 third_party/ui2
+git clone https://github.com/vlang/ui third_party/ui
 ./scripts/run-desktop-amd64.sh
 ```
 
-For local development, a sibling `../ui2` checkout (for example
-`~/code/ui2` beside `~/code/vinix`) is selected automatically. Set
+For local development, a sibling `../ui` checkout (for example
+`~/code/ui` beside `~/code/vinix`) is selected automatically. Set
 `VINIX_UI2_SOURCE` to choose another checkout explicitly.
 
 This stages Alpine's prebuilt musl development packages, compiles
@@ -247,7 +293,7 @@ To build and boot the native desktop from a fresh checkout:
 ./scripts/run-desktop-aarch64.sh
 ```
 
-The launcher fetches the pinned kernel and firmware dependencies and ui2,
+The launcher fetches the pinned kernel and firmware dependencies and ui,
 then builds the required Alpine userland, package tools and X11 layers before
 compiling the desktop. Firefox is not preinstalled: the first-run app page
 installs it with `pkg`. Subsequent runs reuse those layers.
@@ -263,7 +309,7 @@ into one image with a single command:
 ```
 
 The resulting `build-support/init-aarch64/initramfs-desktop.tar` contains
-Python, Ruby, Go, the current pinned V compiler, network and native developer
+Python, Ruby, Go, the latest V compiler, network and native developer
 tools, X11, Hyprland, x86 translation, Codex and Claude Code, in addition
 to the native Vinix desktop. Firefox, Java, Minecraft and Wine are deliberately
 left out of this default image so users can install them on demand with `pkg`.
@@ -312,7 +358,7 @@ and QEMU screenshot test.
 The full AArch64 desktop image, and a compact or amd64 one built with
 `--with-v`, contains the native V compiler and its matching
 `vlib`, TCC, the editable staged desktop sources in `/root/desktop`, and the
-headless ui2 module in `/root/vmodules`. QEMU also shares the checkout from
+headless ui module in `/root/vmodules`. QEMU also shares the checkout from
 which it was launched at `/mnt/host/vinix`. The share is a read-only mirror
 refreshed from macOS immediately before each build, so edits made after QEMU
 started are included without rebuilding the image or restarting the VM.
@@ -325,7 +371,7 @@ Terminal with:
 vinix-desktop-build
 ```
 
-`vinix-desktop-build` refreshes the host mirror, stages the desktop and ui2
+`vinix-desktop-build` refreshes the host mirror, stages the desktop and ui
 sources exactly as the image builder does, translates the desktop with V,
 links a static AArch64 binary with TCC, keeps a copy at
 `/root/vinix-desktop`, atomically replaces
@@ -337,6 +383,9 @@ persistent home is missing either tree or belongs to another image generation,
 the helper automatically builds the coherent copy in
 `/usr/share/vinix/desktop-dev`. Pass both `--source=DIR` and `--modules=DIR` to
 deliberately build a different source generation.
+
+Kernel patches for supported hooks can also be applied and rolled back from
+the running system. See [kernel live patches](docs/kernel-livepatch.md).
 
 The runner shares its own checkout by default. Set
 `VINIX_QEMU_HOST_SOURCE=/path/to/vinix` to select another checkout, or set it
@@ -420,22 +469,16 @@ Both userland builders merge `build-aarch64-java/staging` when present. Set
 the HotSpot runtime, threads, files, cryptography and loopback sockets.
 `JAVA_HOME` is `/usr/lib/jvm/java-25-openjdk`.
 
-### Codex CLI on aarch64
+### Codex CLI
 
-The aarch64 image can include the official ARM64/musl Codex CLI together with
-Alpine's musl builds of its `rg` and `zsh` helpers. Stage it before assembling
-the userland:
+Release ISOs omit Codex CLI. Local arm64 and amd64 desktop builds include it
+by default and accept `--without-codex`. When included, the build verifies
+OpenAI's musl package and uses Alpine's `ripgrep`, `zsh`, and CA certificates.
+Run `codex` in Terminal or select Codex in FuseCode.
 
-```sh
-./scripts/build-codex-aarch64.sh
-./scripts/build-userland-aarch64.sh
-```
-
-Both userland builders merge `build-aarch64-codex/staging` when present. Set
-`VINIX_CODEX_STAGING=/path/to/staging` to use another tree. When Python is also
-installed, the VM boot suite runs `/root/codex-smoke.py`, which drives
-`codex exec` against a local Responses API server without requiring credentials
-or Internet access.
+For arm64 layer development, `scripts/build-codex-aarch64.sh` stages Codex
+with a native `/root/codex-smoke` test. Set `VINIX_CODEX_STAGING` to the layer's
+staging directory when assembling an arm64 image to use that layer.
 
 Vinix does not yet implement Linux namespaces, so interactive and non-interactive
 Codex sessions must currently opt out of the upstream sandbox:
@@ -539,7 +582,7 @@ select **Display 1**. The private display's screen 0 contains OBS's controls;
 screen 1 receives the final native compositor frame at 1280×900, including
 windows, pointer, and taskbar. Capture stays available independently of OBS.
 
-VOffice Writer and Calc are native ui2 clients of the desktop rather than X11
+VOffice Writer and Calc are native ui clients of the desktop rather than X11
 programs, and they are not part of the image either. Right after a new user is
 created, the first-run app picker offers them along with Firefox, Chromium and
 Minecraft and installs the chosen apps in a Terminal. From a shell:
@@ -643,6 +686,41 @@ the variable explicitly selects a long-lived store.
 Boot methods that do not use the QEMU runner retain package changes only in the
 running root filesystem. Direct Alpine package names also work, for example
 `pkg install nano`.
+
+### Incoming SSH connections
+
+The network-tools layer includes the OpenSSH server on arm64 and amd64.
+Run `ssh-keygen -A` as root before starting the server for the first time.
+Password login is disabled by default. To let ordinary users sign in with
+their Vinix account password, set `PasswordAuthentication yes` in
+`/etc/ssh/sshd_config.d/90-vinix.conf` and start or restart `sshd`. The
+server uses the desktop's authentication service (`vinix-authd`), including
+its password retry limits. On a system without a graphical session, run
+`vinix-account init` and start `vinix-authd` as root first.
+
+To allow root login, copy your client public key into Vinix as
+`/tmp/client.pub`. Run these commands as root to authorize the key and start
+the server.
+
+```sh
+mkdir -p /root/.ssh
+chmod 700 /root/.ssh
+cat /tmp/client.pub >> /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+ssh-keygen -A
+/usr/sbin/sshd -D -e
+```
+
+Connect from the client with `ssh root@VINIX_IP`. Stop the server with Ctrl+C
+in its terminal. `scp` and `sftp` use the same server. On a RAM-root boot,
+`/etc/ssh` is temporary, so keep the generated host keys on persistent storage
+if the machine should present the same identity after reboot.
+
+For an audited background listener, use `vinix-admin services ssh-start`
+after generating the host keys. The same service group provides `ssh-status`
+and `ssh-stop`. With persistent storage, run `vinix-admin services ssh-enable`
+to save the configuration and host keys and start the listener automatically
+on future desktop boots. [Manage the OpenSSH listener](docs/administration.md#administer-vinix-from-a-terminal)
 
 ### Persistent files in aarch64 QEMU
 
@@ -749,9 +827,9 @@ one virtual CPU while running Minecraft:
 VINIX_QEMU_MEM=10240 VINIX_QEMU_SMP=1 ./scripts/run-desktop-aarch64.sh
 ```
 
-The launcher uses HotSpot's interpreter and reports one active processor. This
-avoids the generated-code and SMP races that Vinix still needs to resolve; the
-tradeoff is a slow first client startup.
+The launcher reports one active processor. The package-installed OpenJDK 21
+client uses HotSpot's C1 compiler for terrain generation. The preinstalled
+OpenJDK 25 client uses the interpreter.
 
 Microsoft requires every launcher to use its own registered application, so set
 `VINIX_MINECRAFT_MSA_CLIENT_ID` to the application id of an Azure registration
@@ -1024,8 +1102,10 @@ dashboard intended for live demonstrations and screenshots.
 ### Apple M1 GPU test image
 
 Vinix has an experimental native AGX path for the base M1 (`t8103`/G13G). It
-uses the Mesa 25.0.5 Asahi Gallium driver for desktop OpenGL and GLES through
-EGL, with surfaceless, GBM and X11 platform support. The native desktop uses a
+uses the Mesa Omarchy packages, `omacom/mesa` at a pinned 26.3 development
+commit, built for Vinix's musl userland: the Asahi Gallium driver for desktop
+OpenGL and GLES through EGL, with surfaceless, GBM and X11 platform support,
+and the Honeykrisp Vulkan driver. The native desktop uses a
 surfaceless GPU presenter, while Xorg/Firefox share GPU buffers through PRIME
 and DRI3. Both still copy the completed image to the Limine framebuffer because
 Vinix does not yet have a native DCP/KMS scanout driver. The private G13 GPU
@@ -1071,12 +1151,11 @@ VINIX_ASAHI_STAGING="$PWD/build-aarch64-asahi/staging" \
 This produces `build-support/init-aarch64/initramfs.tar`; copy that file and
 `kernel/bin/vinix` back to the macOS checkout before deploying.
 
-To put the accelerated native desktop and Firefox in the M1 image, rebuild the
-desktop after copying the Asahi staging tree, then select both the GPU and that
-image at deployment:
+To build the accelerated desktop for the standard M1 EFI partition, use the
+compact image after copying the Asahi staging tree:
 
 ```sh
-./scripts/build-desktop-aarch64.sh --compact-initramfs
+./scripts/build-desktop-aarch64.sh --compact-initramfs --without-vendetta --with-asahi-gpu
 ./scripts/deploy-m1-efi.sh --apple-gpu --desktop-initramfs /Volumes/EFI
 ```
 
@@ -1085,6 +1164,11 @@ deterministic `.tar.gz` used on Apple hardware. Limine expands the latter
 before handing the module to Vinix. This is required because the Asahi EFI
 System Partition is only 500 MiB; free space reported for the macOS APFS data
 volume is unrelated to ESP capacity.
+
+The M1 desktop image includes Codex CLI. The M1 build omits the optional
+Vendetta player to leave room for Codex, the kernel, and the bootloader on the
+EFI partition. Deployment checks the compressed archive for the launcher and
+runtime before copying it to the partition.
 
 The installed M1 deployment helper enables the GPU in its default desktop mode,
 alongside Wi-Fi, so the normal hardware test is simply:
@@ -1098,7 +1182,8 @@ or `sudo ~/code/kek.sh desktop-wifi` to boot the same desktop with AGX disabled
 if the experimental probe resets before reaching userspace.
 
 GPU deployments now run an archive preflight before touching the ESP. It
-checks the native AArch64 kernel, Mesa 25.0.5 Asahi loader and Gallium library,
+checks the native AArch64 kernel, the Mesa Asahi loader and the Gallium library
+of the release the image names (with Honeykrisp for Omarchy's Mesa),
 the in-guest test source, and—in desktop mode—the accelerated compositor and
 Firefox/X11 closure. Use `sudo ~/code/kek.sh gpu-probe` only when deliberately
 testing the kernel/RTKit probe without a complete Mesa image.
@@ -1145,7 +1230,7 @@ post-boot connection performs one ANS-ordered warm reboot so firmware can
 establish the external scanout.
 
 ```sh
-./scripts/build-desktop-aarch64.sh
+./scripts/build-desktop-aarch64.sh --compact-initramfs --without-vendetta
 make -C kernel ARCH=aarch64 CC=clang
 ./scripts/deploy-m1-efi.sh --apple-studio-display --desktop-initramfs /Volumes/EFI
 ```
@@ -1166,17 +1251,35 @@ boots each of them to the desktop in QEMU (and in VirtualBox, when it can run
 that architecture here), and publishes them with checksums as a GitHub release:
 
 ```sh
-./scripts/deploy-iso.sh                # release HEAD, which must already be pushed
+./scripts/deploy-iso.sh --whats-new=changes.md  # release HEAD, which must already be pushed
 ./scripts/deploy-iso.sh --no-publish   # build and test only; see build-release/<tag>/
-./scripts/deploy-iso.sh --draft --tag=iso-2026-10-01
+./scripts/deploy-iso.sh --prepare-only --channel=preview --tag=iso-preview-YYYY-MM-DD \
+    --whats-new=preview-changes.md
 ```
 
-`./scripts/test-iso.sh vinix-amd64.iso vinix-arm64.iso` runs the same boot tests on any
-image: amd64 through BIOS with VirtualBox's defaults and through UEFI, arm64 with
-virtio and with USB input. A boot passes when the desktop is on screen and
-answers the keyboard and the pointer. The arm64 desktop is assembled from the
-package layers the aarch64 build scripts leave in this checkout, so build those
-first (see *Default software image on aarch64*).
+Stable releases are the default downloads. Preview images are published as
+GitHub prereleases. Both channels include a verifiable `vinix-image-ARCH.json`
+inventory, source and license digests, and migration guidance.
+[Release management](docs/release-management.md)
+
+To retain a published optional iOS runtime while rebuilding both desktop images,
+set `VINIX_IOS_RELEASE_RUNTIME` to its local executable,
+`VINIX_IOS_RELEASE_RUNTIME_SHA256` to its published checksum, and
+`VINIX_IOS_RELEASE_RUNTIME_ORIGIN` to its release download URL. Deployment verifies
+the checksum and static ARM64 ELF headers and records the origin in the notes.
+
+When a build selects package configuration, repository or application inputs,
+`deploy-iso.sh` records the preflight selection before building and checks the
+package files inside the finished ISO before release. Each checked image gets a
+`vinix-packages-ARCH.json` receipt in the release assets and `SHA256SUMS`.
+See [release package configuration](tools/packages/SDK.md#release-image-configuration).
+
+`./scripts/test-iso.sh vinix-amd64.iso vinix-arm64.iso` runs the same checks on
+ISOs with the installer. It checks live boots, installation, and boots with the
+ISO detached through amd64 BIOS and UEFI and arm64 UEFI. A boot passes when the
+desktop is on screen and answers the keyboard and the pointer. The arm64 desktop
+is assembled from the package layers the aarch64 build scripts leave in this
+checkout, so build those first (see *Default software image on aarch64*).
 
 ### To test
 

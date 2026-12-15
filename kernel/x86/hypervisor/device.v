@@ -24,10 +24,33 @@ pub const ioctl_set_entry = u64(0x48560004)
 pub const ioctl_get_entry = u64(0x48560005)
 pub const ioctl_run = u64(0x48560006)
 pub const ioctl_advance_rip = u64(0x48560007)
+pub const ioctl_get_capabilities = u64(0x48560008)
+pub const ioctl_queue_interrupt = u64(0x48560009)
+pub const ioctl_create_vm_vcpus = u64(0x4856000a)
+pub const ioctl_vcpu = u64(0x4856000b)
+pub const ioctl_run_details = u64(0x4856000c)
+pub const cap_external_interrupt = 1
+pub const cap_multi_vcpu = 2
+pub const cap_exit_details = 4
 
 struct CreateRequest {
 mut:
 	memory_size u64
+}
+
+struct CreateVcpusRequest {
+mut:
+	memory_size u64
+	vcpu_count  u32
+	reserved    u32
+}
+
+struct VcpuRequest {
+mut:
+	vcpu     u32
+	reserved u32
+	request  u64
+	argument u64
 }
 
 struct EntryRequest {
@@ -44,6 +67,14 @@ mut:
 	qualification      u64
 	interruption_info  u32
 	reserved           u32
+}
+
+struct RunDetails {
+	exit                   RunResult
+	raw_reason             u32
+	address_flags          u32
+	guest_physical_address u64
+	guest_linear_address   u64
 }
 
 struct HypervisorDevice {
@@ -110,6 +141,9 @@ fn (mut device HypervisorDevice) write(handle voidptr, buf voidptr, loc u64, cou
 fn (mut device HypervisorDevice) ioctl(_handle voidptr, request u64, _argp voidptr) ?int {
 	if request == ioctl_get_api_version {
 		return api_version
+	}
+	if request == ioctl_get_capabilities {
+		return capabilities()
 	}
 	errno.set(errno.enotty)
 	return none
@@ -186,50 +220,92 @@ fn copy_out[T](argp voidptr, value &T) bool {
 		&& usercopy.copy_to_user(u64(argp), voidptr(value), sizeof(T))
 }
 
-fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp voidptr) ?int {
-	if request == ioctl_get_api_version {
-		return api_version
+fn capabilities() int {
+	$if hv_memory_fixture ? {
+		// The fixture checks the queue and detailed exit ABIs with guest entry disabled.
+		return cap_multi_vcpu | cap_external_interrupt | cap_exit_details
 	}
-	if request == ioctl_create_vm {
-		mut create_request := CreateRequest{}
-		if !copy_in(argp, mut create_request) {
-			errno.set(errno.efault)
-			return none
-		}
-		if create_request.memory_size == 0 || create_request.memory_size > max_guest_memory {
-			errno.set(errno.einval)
-			return none
-		}
-		// Reserve the one creation slot briefly. Holding a spinlock while
-		// allocating up to 1 GiB would disable interrupts for that whole time.
-		session.l.acquire()
-		if session.vm != unsafe { nil } || session.creating {
-			session.l.release()
-			errno.set(errno.ebusy)
-			return none
-		}
-		session.creating = true
+	return cap_multi_vcpu | cap_exit_details | if boot_irq_window { cap_external_interrupt } else { 0 }
+}
+
+fn (mut session HypervisorSession) create_vm(memory_size u64, cpu_count u32) ?int {
+	if !guest_memory_size_valid(memory_size) || cpu_count == 0 || cpu_count > max_vcpus {
+		errno.set(errno.einval)
+		return none
+	}
+	// Reserve the one creation slot briefly. Holding a spinlock while
+	// allocating guest RAM would disable interrupts for that whole time.
+	session.l.acquire()
+	if session.vm != unsafe { nil } || session.creating {
 		session.l.release()
-		mut vm := create(create_request.memory_size) or {
-			session.l.acquire()
-			session.creating = false
-			session.l.release()
-			errno.set(errno.enomem)
-			return none
-		}
+		errno.set(errno.ebusy)
+		return none
+	}
+	session.creating = true
+	session.l.release()
+	vm := create(memory_size, cpu_count) or {
 		session.l.acquire()
-		session.stat.size = vm.memory_size()
-		session.vm = vm
 		session.creating = false
 		session.l.release()
-		return 0
+		errno.set(errno.enomem)
+		return none
 	}
-	mut vm := session.guest_vm()
+	session.l.acquire()
+	session.stat.size = vm.memory_size()
+	session.vm = vm
+	session.creating = false
+	session.l.release()
+	return 0
+}
+
+fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp voidptr) ?int {
+	match request {
+		ioctl_get_api_version { return api_version }
+		ioctl_get_capabilities { return capabilities() }
+		ioctl_create_vm {
+			mut input := CreateRequest{}
+			if !copy_in(argp, mut input) {
+				errno.set(errno.efault)
+				return none
+			}
+			return session.create_vm(input.memory_size, 1)
+		}
+		ioctl_create_vm_vcpus {
+			mut input := CreateVcpusRequest{}
+			if !copy_in(argp, mut input) {
+				errno.set(errno.efault)
+				return none
+			}
+			if input.reserved != 0 {
+				errno.set(errno.einval)
+				return none
+			}
+			return session.create_vm(input.memory_size, input.vcpu_count)
+		}
+		else {}
+	}
+	vm := session.guest_vm()
 	if vm == unsafe { nil } {
 		errno.set(errno.enodev)
 		return none
 	}
+	if request == ioctl_vcpu {
+		mut input := VcpuRequest{}
+		if !copy_in(argp, mut input) {
+			errno.set(errno.efault)
+			return none
+		}
+		if input.reserved != 0 || input.vcpu >= vm.cpu_count {
+			errno.set(errno.einval)
+			return none
+		}
+		return vm.vcpu_ioctl(input.vcpu, input.request, voidptr(input.argument))
+	}
+	return vm.vcpu_ioctl(0, request, argp)
+}
 
+fn (vm &Vm) vcpu_ioctl(index u32, request u64, argp voidptr) ?int {
+	mut vcpu := vm.vcpus[index]
 	match request {
 		ioctl_set_registers {
 			mut registers := Registers{}
@@ -237,17 +313,11 @@ fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp void
 				errno.set(errno.efault)
 				return none
 			}
-			if !vm.set_registers(registers) {
-				errno.set(errno.eio)
-				return none
-			}
+			vcpu.set_registers(registers)
 			return 0
 		}
 		ioctl_get_registers {
-			registers := vm.get_registers() or {
-				errno.set(errno.eio)
-				return none
-			}
+			registers := vcpu.get_registers()
 			if !copy_out(argp, &registers) {
 				errno.set(errno.efault)
 				return none
@@ -260,14 +330,14 @@ fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp void
 				errno.set(errno.efault)
 				return none
 			}
-			if !vm.set_entry(entry.rip, entry.rsp, entry.rflags) {
+			if !vcpu.set_entry(entry.rip, entry.rsp, entry.rflags, vm.memory_size()) {
 				errno.set(errno.einval)
 				return none
 			}
 			return 0
 		}
 		ioctl_get_entry {
-			rip, rsp, rflags := vm.get_entry() or {
+			rip, rsp, rflags := vcpu.get_entry() or {
 				errno.set(errno.eio)
 				return none
 			}
@@ -278,8 +348,13 @@ fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp void
 			}
 			return 0
 		}
-		ioctl_run {
-			exit := vm.run() or {
+		ioctl_run, ioctl_run_details {
+			details := request == ioctl_run_details
+			if details && argp == unsafe { nil } {
+				errno.set(errno.efault)
+				return none
+			}
+			exit := vcpu.run(vm.eptp(), details) or {
 				errno.set(errno.eio)
 				return none
 			}
@@ -289,7 +364,19 @@ fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp void
 				qualification:      exit.qualification
 				interruption_info:  exit.interruption_info
 			}
-			if !copy_out(argp, &result) {
+			copied := if details {
+				output := RunDetails{
+					exit:                   result
+					raw_reason:             exit.raw_reason
+					address_flags:          exit.addresses.flags
+					guest_physical_address: exit.addresses.physical
+					guest_linear_address:   exit.addresses.linear
+				}
+				copy_out(argp, &output)
+			} else {
+				copy_out(argp, &result)
+			}
+			if !copied {
 				errno.set(errno.efault)
 				return none
 			}
@@ -301,8 +388,28 @@ fn (mut session HypervisorSession) ioctl(_handle voidptr, request u64, argp void
 				errno.set(errno.efault)
 				return none
 			}
-			if !vm.advance_rip(length) {
+			if !vcpu.advance_rip(length) {
 				errno.set(errno.eio)
+				return none
+			}
+			return 0
+		}
+		ioctl_queue_interrupt {
+			if capabilities() & cap_external_interrupt == 0 {
+				errno.set(errno.eopnotsupp)
+				return none
+			}
+			mut vector := u32(0)
+			if !copy_in(argp, mut vector) {
+				errno.set(errno.efault)
+				return none
+			}
+			if vector > 255 {
+				errno.set(errno.einval)
+				return none
+			}
+			if !vcpu.queue_interrupt(u8(vector)) {
+				errno.set(errno.ebusy)
 				return none
 			}
 			return 0
@@ -378,27 +485,28 @@ fn (mut session HypervisorSession) unlink(_handle voidptr) ? {
 }
 
 fn smoke_test() bool {
-	mut vm := create(0x10000) or { return false }
+	mut vm := create(0x10000, 1) or { return false }
 	defer {
 		vm.destroy()
 		unsafe { free(vm) }
 	}
 	// mov dx, 0xe9; mov al, 'V'; out dx, al; hlt
+	mut vcpu := vm.vcpus[0]
 	code := [u8(0xba), 0xe9, 0x00, 0xb0, 0x56, 0xee, 0xf4]!
 	if !vm.copy_to_guest(0x1000, unsafe { &code[0] }, u64(code.len))
-		|| !vm.set_entry(0x1000, 0x8000, 2) {
+		|| !vcpu.set_entry(0x1000, 0x8000, 2, vm.memory_size()) {
 		return false
 	}
-	first := vm.run() or { return false }
-	registers := vm.get_registers() or { return false }
+	first := vcpu.run(vm.eptp(), false) or { return false }
+	registers := vcpu.get_registers()
 	if first.reason != 30 || first.instruction_length != 1
 		|| u16(first.qualification >> 16) != 0xe9 || u8(registers.rax) != 0x56 {
 		return false
 	}
-	if !vm.advance_rip(first.instruction_length) {
+	if !vcpu.advance_rip(first.instruction_length) {
 		return false
 	}
-	second := vm.run() or { return false }
+	second := vcpu.run(vm.eptp(), false) or { return false }
 	return second.reason == 12
 }
 

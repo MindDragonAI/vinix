@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Launch services through a small dedicated guardian. Closing the broker's
 // lease still terminates the whole service group if the broker disappears.
 module serviceprocess
@@ -23,7 +24,8 @@ pub fn status(lease int, fallback int) int {
 	return int(result)
 }
 
-pub fn start(service sessioncore.Service, home string) Process {
+// The inline service definition stays valid through fork/exec.
+pub fn start(service &sessioncore.Service, home string) Process {
 	directory := '${home}/.vinix-service-logs'
 	defer { unsafe { directory.free() } }
 	if !sessionipc.session_private_directory(directory) { return Process{-1, -1} }

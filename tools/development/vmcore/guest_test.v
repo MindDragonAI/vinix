@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module vmcore
 
 import devcore
@@ -23,7 +24,7 @@ fn vm_guest_line(mut connection unix.StreamConn) !string {
 	return error('closed')
 }
 
-fn vm_guest_server(mut listener unix.StreamListener) ! {
+fn vm_guest_server(mut listener unix.StreamListener, delay time.Duration) ! {
 	mut connection := listener.accept()!
 	defer { connection.close() or {} }
 	connection.set_read_timeout(5 * time.second)
@@ -40,6 +41,7 @@ fn vm_guest_server(mut listener unix.StreamListener) ! {
 		'guest-network-get-interfaces' { '[{"name":"fixture0","statistics":{"rx-bytes":18446744073709551615}}]' }
 		else { return error('unexpected guest mutation: ${query.execute}') }
 	}
+	if delay > 0 { time.sleep(delay) }
 	connection.write_string('{"return":' + result + ',"id":' + json2.encode(query.id) + '}\n')!
 }
 
@@ -69,7 +71,7 @@ fn test_vm_guest_queries_use_private_enabled_transport_and_leave_images_unchange
 		'guest-osinfo': 'fixture OS'
 		'guest-network': '18446744073709551615'
 	} {
-		server := spawn vm_guest_server(mut listener)
+		server := spawn vm_guest_server(mut listener, 0)
 		result := guest(action, root)!
 		assert result.contains(expected), result
 		server.wait()!
@@ -90,10 +92,30 @@ fn test_vm_guest_queries_use_private_enabled_transport_and_leave_images_unchange
 	assert locked.status != 0 && locked.stderr.contains('another guest agent query'), locked.stderr
 	assert os.stat(root + '/agent.lock')!.inode == inode
 	querying.release()
-	server := spawn vm_guest_server(mut listener)
+	server := spawn vm_guest_server(mut listener, 0)
 	response := sourcecommand.capture([cli, 'guest-network', root], os.environ(), 10, 4096, unsafe { nil })!
 	assert response.status == 0, response.stderr
 	assert response.stdout.contains('18446744073709551615')
+	server.wait()!
+}
+
+fn test_vm_guest_configurable_deadline_accepts_delayed_read_only_reply() ! {
+	root := '/tmp/vinix-vm-guest-deadline-${os.getpid()}'
+	vm_guest_state(root, true)!
+	defer { os.rmdir_all(root) or {} }
+	legacy := json2.decode[Config]('{"architecture":"aarch64","guest_agent":true}', strict: true)!
+	assert legacy.guest_agent_timeout_seconds == 5
+	for invalid in [0, -1, 121] {
+		config := Config{...legacy, guest_agent_timeout_seconds: invalid}
+		if _ := validate_settings(config) {
+			assert false, 'accepted a deadline outside the guest agent bounds'
+		}
+	}
+	os.write_file(root + '/config.json', json2.encode(Config{...legacy, guest_agent_timeout_seconds: 15}))!
+	mut listener := unix.listen_stream(root + '/agent.sock')!
+	defer { listener.close() or {} }
+	server := spawn vm_guest_server(mut listener, 6 * time.second)
+	assert guest('guest-info', root)!.contains('fixture-agent')
 	server.wait()!
 }
 

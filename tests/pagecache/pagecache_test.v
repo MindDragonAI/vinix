@@ -355,9 +355,16 @@ fn test_clustered_prefetch_allocation_failures_keep_owned_prefix() {
 		memory.packed_left = match failure { 0 { 0 } 1 { 1 } 2 { 4 } else { -1 } }
 		memory.pmm_left = if failure == 3 { 2 } else { -1 }
 		cache.prefetch(voidptr(d), load, store, 0, u64(d.bytes.len), u64(d.bytes.len))
-		expected := match failure { 2 { 3 } 3 { 2 } else { 0 } }
+		// Blocks to a page: 1 with 4 KiB pages, 4 with 16 KiB ones, where the
+		// two pages failure 3 allows hold all eight blocks.
+		blocks := int(page_size / page_bytes)
+		expected := match failure {
+			2 { 3 }
+			3 { if 2 * blocks < 8 { 2 * blocks } else { 8 } }
+			else { 0 }
+		}
 		assert cache.resident == expected
-		assert memory.live_pmm == before + expected
+		assert memory.live_pmm == before + (expected + blocks - 1) / blocks
 		memory.packed_left = -1
 		memory.pmm_left = -1
 		cache.prefetch(voidptr(d), load, store, 0, u64(d.bytes.len), u64(d.bytes.len))
@@ -609,4 +616,131 @@ fn test_writes_past_the_dirty_ceiling_write_the_oldest_back() {
 		assert d.bytes[page * 4096] == u8(page % 200 + 1)
 	}
 	cache.release(voidptr(d), store) or { panic('release failed') }
+}
+
+// blocks.v: with pages larger than a block, blocks share pages, come zeroed,
+// and a page goes back only with the last of its blocks, in whatever order
+// they are freed.
+fn test_blocks_share_pages_and_give_them_back() {
+	blocks := int(page_size / page_bytes)
+	if blocks == 1 {
+		return
+	}
+	println('blocks.v: ${blocks} blocks to a ${page_size}-byte page')
+	before := memory.live_pmm
+	mut held := []&u8{}
+	for _ in 0 .. 2 * blocks + 1 {
+		block := alloc_block()
+		assert block != unsafe { nil }
+		for i in 0 .. int(page_bytes) {
+			assert unsafe { block[i] } == 0
+		}
+		unsafe { C.memset(block, 0x5a, page_bytes) }
+		held << block
+	}
+	assert memory.live_pmm == before + 3
+	for i, a in held {
+		for j, b in held {
+			if i != j {
+				assert voidptr(a) != voidptr(b)
+			}
+		}
+	}
+	// Every other block first: no page is empty until the second pass.
+	for i := 0; i < held.len; i += 2 {
+		free_block(held[i])
+	}
+	assert memory.live_pmm == before + 2
+	reused := alloc_block()
+	assert unsafe { reused[0] } == 0
+	assert memory.live_pmm == before + 2
+	free_block(reused)
+	for i := 1; i < held.len; i += 2 {
+		free_block(held[i])
+	}
+	assert memory.live_pmm == before
+	assert free_blocks == unsafe { nil }
+	unsafe { held.free() }
+}
+
+fn read_through_bytes(mut cache Cache, d &Device, loc int, count int) []u8 {
+	mut out := []u8{len: count}
+	got := cache.read_through(voidptr(d), load, store, unsafe { voidptr(&out[0]) }, u64(loc),
+		u64(count), u64(d.bytes.len)) or { panic('unexpected read_through failure') }
+	assert got == count
+	return out
+}
+
+// read_through(): what the caller keeps is not kept again. Blocks the cache
+// does not hold are read from the device in runs and not put in it; one it
+// holds, written and not yet on the device, is read from the cache; a block
+// only partly asked for goes through the cache.
+fn test_read_through_keeps_no_copy_and_sees_unwritten_data() {
+	mut d := device(16 * 4096)
+	mut cache := Cache{capacity: 32}
+	defer { cache.release(voidptr(d), store) or { panic('release failed') } }
+	got := read_through_bytes(mut cache, d, 0, 8 * 4096)
+	assert got == d.bytes[..8 * 4096]
+	assert cache.resident == 0
+	assert d.reads == 1
+	// Changed in the cache, not on the device: read_through sees the change.
+	write_bytes(mut cache, d, 4096 + 10, [u8(1), 2, 3])
+	assert cache.dirty_pages == 1
+	before := d.reads
+	again := read_through_bytes(mut cache, d, 0, 4 * 4096)
+	assert again[4096 + 10..4096 + 13] == [u8(1), 2, 3]
+	assert again[..4096] == d.bytes[..4096]
+	assert again[2 * 4096..4 * 4096] == d.bytes[2 * 4096..4 * 4096]
+	// Block 0 alone, then the run of blocks 2 and 3 around the cached block 1.
+	assert d.reads == before + 2
+	assert cache.resident == 1
+	// A partial block is read through the cache as read() reads it.
+	partial := read_through_bytes(mut cache, d, 9 * 4096 + 100, 200)
+	assert partial == d.bytes[9 * 4096 + 100..9 * 4096 + 300]
+	assert cache.resident == 2
+}
+
+fn test_read_through_failure_keeps_nothing() {
+	mut d := device(8 * 4096)
+	mut cache := Cache{capacity: 8}
+	defer { cache.release(voidptr(d), store) or { panic('release failed') } }
+	// A device that fails the first run: nothing read, nothing kept beyond
+	// the block already cached.
+	_ = read_bytes(mut cache, d, 4096, 4096)
+	mut out := []u8{len: 4 * 4096}
+	d.fail_read = true
+	got := cache.read_through(voidptr(d), load, store, unsafe { voidptr(&out[0]) }, 0,
+		u64(out.len), u64(d.bytes.len)) or { -1 }
+	assert got == -1
+	d.fail_read = false
+	assert cache.resident == 1
+}
+
+fn reclaim_test_flush(_context voidptr) ? {}
+
+// reclaim_caches() answers in physical pages actually given back. With four
+// blocks to a page, a page goes back only with its last block: a dirty block
+// keeps its page, however many of the others are taken.
+fn test_reclaim_counts_pages_given_back() {
+	blocks := int(page_size / page_bytes)
+	mut d := device(16 * 4096)
+	mut cache := &Cache{capacity: 32}
+	assert register_cache(cache, voidptr(d), store, reclaim_test_flush)
+	before := memory.live_pmm
+	_ = read_bytes(mut cache, d, 0, 8 * 4096)
+	assert memory.live_pmm == before + 8 / blocks
+	write_bytes(mut cache, d, 10, [u8(7)])
+	assert reclaim_caches(1) == 1
+	assert memory.live_pmm == before + 8 / blocks - 1
+	if blocks > 1 {
+		// What is left is the dirty block's page: nothing more comes back.
+		assert reclaim_caches(1) == 0
+		assert memory.live_pmm == before + 1
+	} else {
+		assert reclaim_caches(1) == 1
+	}
+	registered_caches_len = 0
+	cache.release(voidptr(d), store) or { panic('release failed') }
+	assert memory.live_pmm == before
+	unsafe { free(cache) }
 }

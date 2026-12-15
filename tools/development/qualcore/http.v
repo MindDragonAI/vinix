@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module qualcore
 
 import crypto.rand
@@ -143,15 +144,29 @@ fn expect_http(actual HttpResponse, status int, body string, check_body bool) ! 
 
 fn check_http_server(pid int, opaque voidptr) ! {
 	context := unsafe { &HttpSession(opaque) }
+	mut readiness_error := ?IError(none)
 	for {
 		devcore.check_interrupted()!
-		if sourcecommand.child_exited(pid)! { return error('HTTP server exited before readiness: ' + sourcecommand.child_exit(pid)!.return_code.str()) }
-		if time.sys_mono_now() >= context.deadline { return error('HTTP server readiness deadline expired') }
-		if actual := request(context.address, 'POST', '/cgi-bin/api', '', '42', context.deadline) {
-			expect_http(actual, 401, '', false)!
-			break
+		failure := if sourcecommand.child_exited(pid)! {
+			'HTTP server exited before readiness: ' + sourcecommand.child_exit(pid)!.return_code.str()
+		} else if time.sys_mono_now() >= context.deadline {
+			'HTTP server readiness deadline expired'
+		} else {
+			''
 		}
-		time.sleep(10 * time.millisecond)
+		if failure != '' {
+			if cause := readiness_error {
+				return error_with_code(failure + ' (' + cause.msg() + ')', cause.code())
+			}
+			return error(failure)
+		}
+		actual := request(context.address, 'POST', '/cgi-bin/api', '', '42', context.deadline) or {
+			readiness_error = err
+			time.sleep(10 * time.millisecond)
+			continue
+		}
+		expect_http(actual, 401, '', false)!
+		break
 	}
 	expect_http(request(context.address, 'POST', '/cgi-bin/api', base64.encode_str('developer:wrong'), '42', context.deadline)!, 401, '', false)!
 	if os.exists(context.work + '/project.data') { return error('unauthenticated CGI created an artifact') }

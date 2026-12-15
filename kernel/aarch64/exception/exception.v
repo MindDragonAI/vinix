@@ -13,6 +13,9 @@ import term
 import userland
 
 fn C.exception_vectors()
+fn C.vinix_mmio_read8(voidptr) u8
+fn C.vinix_mmio_read16(voidptr) u16
+fn C.vinix_mmio_read32(voidptr) u32
 fn C.sc_dump_ring()
 
 // Dedicated stacks for exceptions taken while a CPU runs on SP_EL0. When a
@@ -26,6 +29,8 @@ pub const max_exception_stacks = 8
 
 const exception_stack_size = 32768
 
+const max_refused_reads = 4096
+
 __global (
 	exception_stacks [max_exception_stacks][exception_stack_size]u8
 	guarded_exception_tops [256]u64
@@ -36,6 +41,11 @@ __global (
 	// what happened on the M1 when the PMM bitmap was left unmapped.
 	fatal_line     [256]u8
 	fatal_line_len = int(0)
+	fatal_to_log   = false
+	// How many SErrors taken in the kernel are only reported (vinix.serror=report).
+	serrors_left   = int(0)
+	// And how many reads of device registers that were refused get all ones.
+	refused_reads_left = int(0)
 	// The report is built in the static buffers above and printed a field at a
 	// time, so two CPUs faulting together would interleave into one unreadable
 	// line. Serialize the whole dump; a CPU that faulted can afford to wait for
@@ -49,6 +59,16 @@ fn fatal_put_str(s string) {
 			fatal_line[fatal_line_len] = s[i]
 			fatal_line_len++
 		}
+	}
+}
+
+// A fatal report goes straight to the screen. One the kernel lives on after goes
+// the way of every other line, into the boot log too.
+fn fatal_flush() {
+	if fatal_to_log {
+		print(unsafe { tos(&fatal_line[0], fatal_line_len) })
+	} else {
+		term.print(voidptr(&fatal_line[0]), u64(fatal_line_len))
 	}
 }
 
@@ -94,7 +114,54 @@ fn emit_fatal_line(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState) {
 	fatal_put_str(' el=0x')
 	fatal_put_hex(cpu.read_currentel())
 	fatal_put_str(' ***\n')
-	term.print(voidptr(&fatal_line[0]), u64(fatal_line_len))
+	fatal_flush()
+	emit_fatal_origin(gpr_state)
+}
+
+// Where the exception came from, which its pc does not tell of an SError: that one
+// arrives some time after the access at fault, and often only when a lock lets
+// interrupts in again. An Apple CPU up to the M3 recorded the address; and whoever
+// called the code that was interrupted may have made the access.
+fn emit_fatal_origin(gpr_state &cpulocal.GPRState) {
+	errors := cpu.apple_errors()
+	if errors.valid {
+		fatal_line_len = 0
+		fatal_put_str('*** cpu ')
+		fatal_put_hex(cpu.read_tpidr_el1())
+		fatal_put_str(if errors.performance { 'P' } else { 'E' })
+		fatal_put_str(' l2c status=0x')
+		fatal_put_hex(errors.l2c_status)
+		fatal_put_str(' address=0x')
+		fatal_put_hex(errors.l2c_address)
+		fatal_put_str(' info=0x')
+		fatal_put_hex(errors.l2c_info)
+		fatal_put_str(' lsu=0x')
+		fatal_put_hex(errors.lsu)
+		fatal_put_str(' fed=0x')
+		fatal_put_hex(errors.fed)
+		fatal_put_str(' mmu=0x')
+		fatal_put_hex(errors.mmu)
+		fatal_put_str(' ***\n')
+		fatal_flush()
+	}
+	// The kernel keeps frame pointers. Frames lie upwards on one stack; whatever
+	// does not is not followed.
+	mut frame := gpr_state.x29
+	mut low := gpr_state.sp
+	fatal_line_len = 0
+	fatal_put_str('*** called from')
+	for _ in 0 .. 10 {
+		if frame & 15 != 0 || frame < low || frame - low > 0x10000 || low < 0xffff000000000000 {
+			break
+		}
+		back := unsafe { *&u64(frame + 8) }
+		fatal_put_str(' 0x')
+		fatal_put_hex(back)
+		low = frame + 16
+		frame = unsafe { *&u64(frame) }
+	}
+	fatal_put_str(' ***\n')
+	fatal_flush()
 }
 
 pub fn initialise() {
@@ -182,6 +249,72 @@ fn from_userspace(gpr_state &cpulocal.GPRState) bool {
 	return gpr_state.pstate & 0xf == 0
 }
 
+// Report the next few SErrors the kernel takes rather than stop at the first, while
+// a driver is being brought up on an Apple machine: there the access at fault is
+// long past and, up to the M3, known by its address, and the code that was
+// interrupted is whole. An SError can only be taken with interrupts on, so this CPU
+// holds no lock.
+pub fn tolerate_serrors(count int) {
+	serrors_left = count
+	refused_reads_left = max_refused_reads
+}
+
+fn survive_serror(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState) bool {
+	if serrors_left <= 0 {
+		return false
+	}
+	if !cpu.on_apple_hardware() {
+		return false
+	}
+	// Read before the report, which takes a while, so that what is cleared
+	// after it is what it was about.
+	errors := cpu.apple_errors()
+	fatal_report_lock.acquire()
+	serrors_left--
+	fatal_to_log = true
+	emit_fatal_line(ec, esr, far, gpr_state)
+	print('*** carrying on (vinix.serror=report) ***\n')
+	fatal_to_log = false
+	fatal_report_lock.release()
+	cpu.clear_apple_errors(&errors)
+	return true
+}
+
+// The read of a device register that the device or the fabric refused, which an Apple
+// CPU reports as an external abort or a parity error. It is one instruction at the
+// start of a function (kio.S), so it can be given the answer a bus gives for nobody
+// there, all ones, for the driver to make out.
+fn survive_refused_read(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState) bool {
+	status := esr & 0x3f
+	if (status != 0x10 && status != 0x18) || esr & 0x40 != 0 || refused_reads_left <= 0 {
+		return false
+	}
+	pc := gpr_state.pc
+	if pc != u64(voidptr(C.vinix_mmio_read8)) && pc != u64(voidptr(C.vinix_mmio_read16))
+		&& pc != u64(voidptr(C.vinix_mmio_read32)) {
+		return false
+	}
+	if !cpu.on_apple_hardware() {
+		return false
+	}
+	errors := cpu.apple_errors()
+	refused_reads_left--
+	// The first few are told of. A driver that asks on gets its answers.
+	if refused_reads_left >= max_refused_reads - 4 {
+		fatal_report_lock.acquire()
+		fatal_to_log = true
+		emit_fatal_line(ec, esr, far, gpr_state)
+		print('*** the read gets all ones (vinix.serror=report) ***\n')
+		fatal_to_log = false
+		fatal_report_lock.release()
+	}
+	cpu.clear_apple_errors(&errors)
+	mut state := unsafe { &cpulocal.GPRState(gpr_state) }
+	state.x0 = 0xffffffff
+	state.pc = pc + 4
+	return true
+}
+
 // Called from vectors.S for synchronous exceptions
 @[export: 'exception__sync_handler']
 pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
@@ -200,6 +333,12 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 		}
 	}
 	ec := (esr >> 26) & 0x3f // Exception Class
+	if ec == 0x2f && !user_entry && survive_serror(ec, esr, far, gpr_state) {
+		return
+	}
+	if !user_entry && ec == 0x25 && survive_refused_read(ec, esr, far, gpr_state) {
+		return
+	}
 	if !user_entry && ec == 0x25 {
 		resume := memory.stack_guard_probe_fixup(gpr_state.pc, far)
 		if resume != 0 {
@@ -225,19 +364,19 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 		}
 		0x00, 0x07, 0x19, 0x1d { // Undefined or unavailable FP/SVE/SME instruction
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill), esr) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
 		0x2c { // Trapped floating-point exception
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigfpe)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigfpe), esr) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigfpe))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigfpe), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -247,10 +386,10 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 			// programs abort, so it arrives from ordinary applications rather
 			// than only from a debugger.
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigtrap)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigtrap), esr) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigtrap))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigtrap), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -267,10 +406,10 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 			// userspace fault here does, and it hides which program was at
 			// fault. Linux reports both as SIGBUS.
 			if from_userspace(gpr_state) {
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigbus)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigbus), esr) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigbus))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigbus), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
@@ -281,23 +420,34 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 				if emulate_id_register_read(esr, gpr_state) {
 					return
 				}
-				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill)) {
+				if userland.dispatch_sync_signal(gpr_state, u8(userland.sigill), esr) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigill), 0)
 			}
 			fault_handler(ec, esr, far, gpr_state)
 		}
 		0x20, 0x24 { // Instruction or Data Abort from a lower EL: userspace
+			status := esr & 0x3f
+			if status >= 0x04 && status <= 0x0f {
+				proc.account_task_perf_page_fault(far)
+			}
 			exhausted := memory.exhaustions()
-			mmap.pf_handler(gpr_state) or {
+			fault := mmap.pf_handler(gpr_state) or {
 				if memory.exhaustions() != exhausted && out_of_memory(gpr_state) {
 					return
 				}
-				if userland.dispatch_sync_fault(gpr_state, far, esr) {
+				if userland.dispatch_sync_fault(gpr_state, far, esr, u8(userland.sigsegv), 0) {
 					return
 				}
-				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigsegv))
+				terminate_faulting_process(ec, esr, far, gpr_state, u8(userland.sigsegv), 0)
+				return
+			}
+			if fault != .resolved {
+				signal := if fault == .beyond_eof { u8(userland.sigbus) } else { u8(userland.sigsegv) }
+				// BUS_ADRERR and SEGV_ACCERR both have code 2.
+				if userland.dispatch_sync_fault(gpr_state, far, esr, signal, 2) { return }
+				terminate_faulting_process(ec, esr, far, gpr_state, signal, 2)
 			}
 		}
 		0x21, 0x25 { // Instruction or Data Abort from the same EL: the kernel
@@ -310,12 +460,14 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 			// so the report itself faulted and the original branch was never
 			// named. The exception class already says which EL faulted.
 			exhausted := memory.exhaustions()
-			mmap.pf_handler(gpr_state) or {
+			fault := mmap.pf_handler(gpr_state) or {
 				if memory.exhaustions() != exhausted && out_of_memory(gpr_state) {
 					return
 				}
 				fault_handler(ec, esr, far, gpr_state)
+				return
 			}
+			if fault != .resolved { fault_handler(ec, esr, far, gpr_state) }
 		}
 		0x15 { // SVC from AArch64 (syscall)
 			// Handled separately
@@ -381,7 +533,7 @@ fn emulate_id_register_read(esr u64, gpr_state &cpulocal.GPRState) bool {
 // would let any crashing application take the system down with it, and a
 // multi-process browser crashes a renderer as a matter of course.
 @[noreturn]
-fn terminate_faulting_process(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState, signal u8) {
+fn terminate_faulting_process(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState, signal u8, code i32) {
 	mut current_thread := proc.current_thread()
 	mut name := c'?'
 	mut pid := -1
@@ -393,7 +545,7 @@ fn terminate_faulting_process(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRS
 	// reported, not a kernel bug being debugged.
 	C.printf(c'\n\e[31mfault\e[m: %s[%d] killed by signal %d (ec=0x%llx esr=0x%llx far=0x%llx pc=0x%llx)\n',
 		name, pid, int(signal), ec, esr, far, gpr_state.pc)
-	userland.exit_with_fatal_signal(signal)
+	userland.exit_with_hardware_fault(signal, gpr_state, code, far, esr)
 }
 
 fn dump_reg(name &u8, val u64) {

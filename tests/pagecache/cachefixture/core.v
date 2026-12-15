@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Independent native EXT2 read-ahead policy, data and retention workload.
 @[translated; has_globals]
 module cachefixture
@@ -122,6 +123,7 @@ pub fn entry() i32 {
 		mut before := metric(c'Cached:')
 		check(C.posix_fadvise(fd, 0, 128 * 1024, C.POSIX_FADV_WILLNEED) == 0, 74)
 		check(metric(c'Cached:') >= before + 64, 75)
+		check(metric(c'MemAvailable:') >= metric(c'MemFree:') + 64, 76)
 		C.puts(c'READAHEAD PASS: sequential windows, random suppression and explicit hints')
 		cold(fd, C.POSIX_FADV_RANDOM)
 		alias := C.dup(fd)

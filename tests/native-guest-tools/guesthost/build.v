@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module guesthost
 
 import fixturehost
@@ -19,7 +20,9 @@ pub fn compile_module(module_path string, object string, arch string, flags []st
 	mut options := flags.filter(it !in ['-static', '-nostdlib', '-pie']
 		&& !it.starts_with('-L') && !it.starts_with('-l') && !it.starts_with('-Wl,')
 		&& !it.starts_with('-fuse-ld='))
-	options << ['-Wno-unused-function', '-Wno-unused-parameter', '-fPIC', '-I', resolve(module_path)!,
+	// V's freestanding `string` typedef has a `char *` field while its literals
+	// are cast to `u8 *`; GCC (the x86 fixture compiler) rejects that pairing.
+	options << ['-Wno-unused-function', '-Wno-unused-parameter', '-Wno-pointer-sign', '-fPIC', '-I', resolve(module_path)!,
 		'-c', source, '-o', object]
 	run(options)!
 }
@@ -169,7 +172,9 @@ fn launch_at(_init string, archive string, state string, kernel_dir string, arch
 			'if=none,format=raw,readonly=on,file=' + iso + ',id=guest-iso', '-device', 'virtio-blk-device,drive=guest-iso',
 			'-device', 'virtio-keyboard-device', '-device', 'virtio-tablet-device', '-device', 'ramfb',
 			'-display', 'none', '-serial', 'mon:stdio', '-qmp', 'unix:' + state + '/qmp.sock,server=on,wait=off', '-no-reboot']
-		if !no_network && os.getenv('VINIX_QEMU_NETWORK') != '0' {
+		if no_network || os.getenv('VINIX_QEMU_NETWORK') == '0' {
+			command << ['-nic', 'none']
+		} else {
 			command << ['-netdev', 'user,id=net0', '-device', 'virtio-net-device,netdev=net0,mac=52:54:00:12:34:56']
 		}
 		return Launch{command, env}
@@ -190,6 +195,15 @@ fn launch_at(_init string, archive string, state string, kernel_dir string, arch
 	} else {
 		fixturehost.inherited_command_environment_preferred([repo + '/build-support/build-amd64-iso.sh'], env, policyhost.caller_arch())!
 	}
+	return x86_iso_launch_with_environment(iso, state, no_network, env)!
+}
+
+// Use the regular x86 guest configuration with an already prepared boot ISO.
+pub fn x86_iso_launch(iso string, state string, no_network bool) !Launch {
+	return x86_iso_launch_with_environment(iso, state, no_network, policyhost.environment())!
+}
+
+fn x86_iso_launch_with_environment(iso string, state string, no_network bool, env map[string]string) !Launch {
 	qemu := os.find_abs_path_of_executable(os.getenv_opt('VINIX_QEMU_X86_64') or { 'qemu-system-x86_64' })!
 	firmware := os.getenv_opt('VINIX_OVMF_CODE') or { os.dir(os.dir(qemu)) + '/share/qemu/edk2-x86_64-code.fd' }
 	mut command := [qemu, '-machine', 'q35,smm=off', '-accel', 'tcg', '-cpu', 'max', '-m', '1024',
@@ -200,13 +214,34 @@ fn launch_at(_init string, archive string, state string, kernel_dir string, arch
 	return Launch{command, env}
 }
 
+@[params]
+pub struct GuestOptions {
+pub:
+	numa       bool
+	nested_vmx bool
+}
+
+pub fn two_node_command(base []string) []string {
+	mut command := base.clone()
+	command[command.index('-m') + 1] = '2048'
+	command[command.index('-smp') + 1] = '4'
+	command << ['-object', 'memory-backend-ram,id=vinix-numa0,size=1024M', '-object',
+		'memory-backend-ram,id=vinix-numa1,size=1024M', '-numa',
+		'node,nodeid=0,cpus=0-1,memdev=vinix-numa0', '-numa',
+		'node,nodeid=1,cpus=2-3,memdev=vinix-numa1', '-numa', 'dist,src=0,dst=1,val=20']
+	return command
+}
+
 pub fn guest(source string, prebuilt string, state_arg string, kernel_arg string, arch string,
-	expected []string, failures []string, panic_mode bool, no_network bool, timeout int) !int {
-	return guest_with_cancel(source, prebuilt, state_arg, kernel_arg, arch, expected, failures, panic_mode, no_network, timeout, unsafe { nil })!
+	expected []string, failures []string, panic_mode bool, no_network bool, timeout int,
+	options GuestOptions) !int {
+	return guest_with_cancel(source, prebuilt, state_arg, kernel_arg, arch, expected, failures,
+		panic_mode, no_network, timeout, unsafe { nil }, options)!
 }
 
 pub fn guest_with_cancel(source string, prebuilt string, state_arg string, kernel_arg string, arch string,
-	expected []string, failures []string, panic_mode bool, no_network bool, timeout int, cancelled fn () bool) !int {
+	expected []string, failures []string, panic_mode bool, no_network bool, timeout int,
+	cancelled fn () bool, options GuestOptions) !int {
 	if cancelled != unsafe { nil } && cancelled() { return error('Guest run interrupted') }
 	if timeout <= 0 || expected.len == 0 || expected.any(it == '') {
 		return error('timeout and expected verdicts must be nonempty/positive')
@@ -240,6 +275,11 @@ pub fn guest_with_cancel(source string, prebuilt string, state_arg string, kerne
 	configured := launch(init, archive, state, kernel_dir, arch, no_network)!
 	if cancelled != unsafe { nil } && cancelled() { return error('Guest run interrupted') }
 	positive, negative := verdict_policy(expected, failures, panic_mode)
+	mut command := if options.numa { two_node_command(configured.command) } else { configured.command.clone() }
+	if options.nested_vmx {
+		command[command.index('-accel') + 1] = 'kvm'
+		command[command.index('-cpu') + 1] = 'host,vmx=on'
+	}
 	println('Guest artifacts: ' + state)
-	return boot_from_cancelled(configured.command, configured.env, state, positive, negative, timeout, true, '', cancelled)!
+	return boot_from_cancelled(command, configured.env, state, positive, negative, timeout, true, '', cancelled)!
 }

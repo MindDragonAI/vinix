@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sourcecommand
 
 import os
@@ -27,9 +28,9 @@ mut:
 
 pub fn spawn_pty(argv []string, environment map[string]string, directory string) !PtyChild {
 	if argv.len == 0 || argv.any(it.contains('\x00')) || directory.contains('\x00') { return error('invalid PTY command') }
-	mut arguments := []&char{}
-	for value in argv { arguments << unsafe { &char(value.str) } }
-	arguments << &char(unsafe { nil })
+	mut argv_pointers := []&char{}
+	for value in argv { argv_pointers << unsafe { &char(value.str) } }
+	argv_pointers << &char(unsafe { nil })
 	mut values := []string{}
 	for name, value in environment {
 		if name.contains_any('=\x00') || value.contains('\x00') { return error('invalid PTY environment') }
@@ -64,7 +65,7 @@ pub fn spawn_pty(argv []string, environment map[string]string, directory string)
 		if C.write(handshake[1], c'1', 1) != 1 { C._exit(127) }
 		C.close(handshake[1])
 		if directory != '' && C.chdir(directory.str) != 0 { C._exit(127) }
-		unsafe { C.execve(argv[0].str, arguments.data, envp.data) }
+		unsafe { C.execve(argv[0].str, argv_pointers.data, envp.data) }
 		C._exit(127)
 	}
 	mut child := PtyChild{int(pid), int(descriptor), false}
@@ -117,7 +118,7 @@ pub fn (child &PtyChild) read(mut buffer []u8, milliseconds int) !int {
 		result := C.poll(&descriptor, 1, milliseconds)
 		if result < 0 { if C.errno == C.EINTR { continue }; return os.error_posix() }
 		if result == 0 { return -1 }
-		count := unsafe { C.read(child.master, buffer.data, usize(buffer.len)) }
+		count := unsafe { C.read(child.master, buffer.data, uint(buffer.len)) }
 		if count < 0 {
 			if C.errno == C.EIO { return 0 }
 			if C.errno in [C.EINTR, C.EAGAIN, C.EWOULDBLOCK] { return -1 }
@@ -132,7 +133,7 @@ pub fn (child &PtyChild) write(bytes []u8) ! {
 	if child.retired { return error('PTY child is retired') }
 	mut offset := 0
 	for offset < bytes.len {
-		count := unsafe { C.write(child.master, &u8(bytes.data) + offset, usize(bytes.len - offset)) }
+		count := unsafe { C.write(child.master, &u8(bytes.data) + offset, uint(bytes.len - offset)) }
 		if count < 0 {
 			if C.errno == C.EINTR { continue }
 			if C.errno in [C.EAGAIN, C.EWOULDBLOCK] { time.sleep(time.millisecond); continue }

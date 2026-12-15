@@ -4,6 +4,7 @@ module pagecache
 
 import block.fence
 import errno
+import katomic
 import klock
 import memory
 import proc
@@ -72,6 +73,7 @@ mut:
 // pages, so each cached page took three contiguous physical pages: 12 KiB, in
 // runs that left memory too broken up for any larger allocation. There the
 // contents now take one page of their own; larger pages are shared.
+// See blocks.v.
 fn new_data() &u8 {
 	if page_size == page_bytes {
 		physical := memory.pmm_alloc_nozero_fallible(1)
@@ -80,7 +82,7 @@ fn new_data() &u8 {
 		}
 		return unsafe { &u8(u64(physical) + higher_half) }
 	}
-	return unsafe { &u8(memory.malloc_packed_fallible(page_bytes)) }
+	return alloc_block()
 }
 
 // A page that is in no cache yet, or nil when memory has run out.
@@ -102,8 +104,9 @@ fn free_page(page &Page) {
 	if page.data != unsafe { nil } {
 		if page_size == page_bytes {
 			memory.pmm_free(voidptr(u64(page.data) - higher_half), 1)
+			katomic.inc(mut &data_pages_freed)
 		} else {
-			unsafe { free(page.data) }
+			free_block(page.data)
 		}
 	}
 	unsafe { free(page) }
@@ -399,6 +402,64 @@ fn (mut this Cache) get(context voidptr, load IO, store IO, index u64, fill bool
 	return page
 }
 
+// read() for bytes the caller keeps a copy of for as long as it needs them, as
+// a file page mapped into processes is kept: a block the cache holds is read
+// from it, so what has not reached the device yet is seen, and one it does not
+// hold is read from the device straight into `buf` and not kept. Keeping it
+// held every mapped file twice: 22 MB of the QEMU desktop's 25 MB of cache
+// after boot were the blocks of its mapped programs and libraries. A block
+// only partly covered goes through the cache as read() has it. The cache's
+// lock is held throughout, so no write can slip in between.
+pub fn (mut this Cache) read_through(context voidptr, load IO, store IO, buf voidptr, loc u64, count u64, size u64) ?i64 {
+	this.l.acquire()
+	defer { this.l.release() }
+	this.bind(context, size) or { return none }
+	if !valid_range(loc, count, size) {
+		errno.set(errno.einval)
+		return none
+	}
+	mut done := u64(0)
+	for done < count {
+		index := (loc + done) / page_bytes
+		offset := (loc + done) % page_bytes
+		mut amount := page_bytes - offset
+		if amount > count - done { amount = count - done }
+		mut resident := this.resident_page(index)
+		if resident == unsafe { nil } && offset == 0 && amount == page_bytes {
+			// A run of whole blocks the cache does not hold, read at once.
+			mut run := u64(1)
+			for run < max_run_pages && done + (run + 1) * page_bytes <= count
+				&& this.resident_page(index + run) == unsafe { nil } {
+				run++
+			}
+			bytes := run * page_bytes
+			ret := load(context, voidptr(u64(buf) + done), index * page_bytes, bytes) or {
+				if done != 0 { return i64(done) }
+				return none
+			}
+			if ret != i64(bytes) {
+				errno.set(errno.eio)
+				if done != 0 { return i64(done) }
+				return none
+			}
+			done += bytes
+			continue
+		}
+		if resident == unsafe { nil } {
+			resident = this.get(context, load, store, index, true) or {
+				if done != 0 { return i64(done) }
+				return none
+			}
+		} else {
+			this.unlink(mut resident)
+			this.link_recent(mut resident)
+		}
+		unsafe { C.memcpy(voidptr(u64(buf) + done), &resident.data[offset], amount) }
+		done += amount
+	}
+	return i64(done)
+}
+
 // These are exact backing-store transfers, not file reads: an out-of-bounds
 // range is rejected rather than clipped at EOF. On an I/O error after progress,
 // return the completed prefix, as a Resource read/write would.
@@ -478,7 +539,7 @@ fn (mut this Cache) write_behind(context voidptr, store IO) {
 			return
 		}
 		if this.behind_run == unsafe { nil } {
-			this.behind_run = unsafe { malloc(isize(max_run_pages * page_bytes)) }
+			this.behind_run = unsafe { malloc(int(max_run_pages * page_bytes)) }
 		}
 		if this.behind_run == unsafe { nil } {
 			this.flush_page(mut oldest, context, store) or { return }
@@ -585,7 +646,7 @@ fn (mut this Cache) write_back(context voidptr, store IO, index u64) ? {
 		return
 	}
 	if this.sync_run == unsafe { nil } {
-		this.sync_run = unsafe { malloc(isize(max_run_pages * page_bytes)) }
+		this.sync_run = unsafe { malloc(int(max_run_pages * page_bytes)) }
 		if this.sync_run == unsafe { nil } {
 			this.l.release()
 			errno.set(errno.enomem)
@@ -707,19 +768,42 @@ pub fn (mut this Cache) prefetch(context voidptr, load IO, store IO, loc u64, co
 pub fn (mut this Cache) discard(loc u64, count u64) {
 	this.l.acquire()
 	defer { this.l.release() }
-	if !valid_range(loc, count, this.size) { return }
+	if count == 0 || !valid_range(loc, count, this.size) { return }
 	end := loc + count
+	// A short range, such as one freed filesystem block, is looked up page by
+	// page: walking the whole LRU for each of them, under this spinning lock,
+	// made deleting a large file cost a pass over every resident page per
+	// block.
+	first := loc / page_bytes
+	last := (end - 1) / page_bytes
+	if last - first < discard_lookup_pages {
+		for index := first; index <= last; index++ {
+			mut victim := this.resident_page(index)
+			if victim != unsafe { nil } && discardable(victim, loc, end) {
+				this.withdraw(mut victim)
+				free_page(victim)
+			}
+		}
+		return
+	}
 	mut page := this.lru_first
 	for page != unsafe { nil } {
 		mut victim := page
 		page = page.lru_next
-		start := victim.index * page_bytes
-		if !victim.dirty && !victim.writeback && start >= loc
-			&& start + victim.valid <= end {
+		if discardable(victim, loc, end) {
 			this.withdraw(mut victim)
 			free_page(victim)
 		}
 	}
+}
+
+// Up to this many pages, discard() looks each one up instead of walking the LRU.
+const discard_lookup_pages = u64(64)
+
+// A clean page, not in flight, lying wholly inside [loc, end).
+fn discardable(page &Page, loc u64, end u64) bool {
+	start := page.index * page_bytes
+	return !page.dirty && !page.writeback && start >= loc && start + page.valid <= end
 }
 
 // A journal has already made this complete page durable. Refresh existing

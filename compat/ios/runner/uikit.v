@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import math
@@ -36,12 +37,19 @@ fn make_string(text &char) u64 {
 
 // Store the byte count separately: NSString/CFString can contain U+0000.
 fn owned_string(text string) u64 {
+	// The source can borrow a mutable string's buffer. Object allocation can
+	// invoke application constructors, so finish reading it before allocation.
+	buffer := unsafe { &char(C.malloc(usize(text.len + 1))) }
+	if buffer == unsafe { nil } { panic('iOS: cannot allocate NSString') }
+	unsafe {
+		if text.len != 0 { C.memcpy(buffer, text.str, usize(text.len)) }
+		buffer[text.len] = 0
+	}
 	object := objc_allocate(ios_runtime.names['NSString'])
+	if object == 0 { unsafe { C.free(buffer) }; return 0 }
 	mut header := obj_header(object)
-	header.text = unsafe { &char(C.malloc(usize(text.len + 1))) }
-	if header.text == unsafe { nil } { panic('iOS: cannot allocate NSString') }
+	header.text = buffer
 	header.text_length = text.len
-	unsafe { C.memcpy(header.text, text.str, usize(text.len)); header.text[text.len] = 0 }
 	return object
 }
 
@@ -84,8 +92,14 @@ fn objc_dispatch(mut frame RegisterFrame, super_call u64) u64 {
 	}
 	objc_initialize(if object in ios_runtime.classes { object } else { read64(object) })
 	if super_call != 2 {
-		imp := native_method(cls, selector)
-		if imp != 0 { return imp }
+		if selector == 'isEqual:' {
+			method := objc_instance_method(cls, frame.x[1])
+			imp := objc_method_imp(method)
+			if imp != 0 && imp != u64(unsafe { voidptr(C.ios_objc_builtin) }) { return imp }
+		} else {
+			imp := native_method(cls, selector)
+			if imp != 0 { return imp }
+		}
 	}
 	info := ios_runtime.classes[cls] or { panic('iOS: message to an unknown class') }
 	if !framework_dispatch(object, selector, mut frame) {
@@ -95,22 +109,135 @@ fn objc_dispatch(mut frame RegisterFrame, super_call u64) u64 {
 }
 
 fn framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool {
+	if ui_screen_dispatch(object, selector, mut frame) { return true }
+	if ui_device_feedback_dispatch(object, selector, mut frame) { return true }
+	if snapshot_configuration_dispatch(object, selector, mut frame) { return true }
+	if match_request_dispatch(object, selector, mut frame) { return true }
+	if achievement_dispatch(object, selector, mut frame) { return true }
+	if achievement_description_dispatch(object, selector, mut frame) { return true }
+	if local_player_dispatch(object, selector, mut frame) { return true }
+	if gk_player_dispatch(object, selector, mut frame) { return true }
+	if turn_participant_dispatch(object, selector, mut frame) { return true }
+	if turn_match_dispatch(object, selector, mut frame) { return true }
+	if leaderboard_dispatch(object, selector, mut frame) { return true }
+	if text_field_dispatch(object, selector, mut frame) { return true }
+	if haptic_pattern_dispatch(object, selector, mut frame) { return true }
+	if haptic_event_dispatch(object, selector, mut frame) { return true }
+	if haptic_dynamic_parameter_dispatch(object, selector, mut frame) { return true }
+	if haptic_parameter_dispatch(object, selector, mut frame) { return true }
+	if long_press_descriptor_unsupported(selector) {
+		long_press_descriptor_require_recognition(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if tap_descriptor_unsupported(selector) {
+		tap_descriptor_require_recognition(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if rotation_descriptor_unsupported(selector) {
+		rotation_descriptor_require_recognition(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if pinch_descriptor_unsupported(selector) {
+		pinch_descriptor_require_recognition(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if pan_descriptor_unsupported(selector) {
+		pan_descriptor_require_recognition(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if text_input_dispatch(object, selector, mut frame) { return true }
+	if navigation_descriptor_unsupported(selector) {
+		navigation_descriptor_require_ui(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if selector == 'superclass' && object in ios_runtime.classes && av_player_family(object) {
+		frame.x[0] = objc_class_parent(object)
+		return true
+	}
+	if av_player_unsupported(selector) {
+		av_player_require_playback(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if selector == 'superclass' && object in ios_runtime.classes && storekit_purchase_family(object) {
+		frame.x[0] = objc_class_parent(object)
+		return true
+	}
+	if storekit_queue_dispatch(object, selector, mut frame) { return true }
+	if storekit_purchase_unsupported(selector) {
+		meta := object in ios_runtime.classes
+		cls := if meta { object } else { read64(object) }
+		if !storekit_queue_allows(ctext(u64(objc_class_name(cls))), meta, selector) {
+			storekit_purchase_require_operation(cls, selector)
+		}
+	}
+	if selector == 'superclass' && object in ios_runtime.classes && ns_proxy_family(object) {
+		frame.x[0] = objc_class_parent(object)
+		return true
+	}
+	if ns_proxy_unsupported(selector) {
+		ns_proxy_require_forwarding(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if selector == 'superclass' && object in ios_runtime.classes && swift_object_family(object) {
+		frame.x[0] = objc_class_parent(object)
+		return true
+	}
+	if swift_object_unsupported(selector) {
+		swift_object_require_storage(if object in ios_runtime.classes { object } else { read64(object) })
+	}
+	if constant_integer_dispatch(object, selector, mut frame) { return true }
 	if dispatch_objc_dispatch(object,selector,mut frame) { return true }
 	if ns_pool_dispatch(object, selector, mut frame) { return true }
 	if layout_dispatch(object, selector, mut frame) { return true }
 	if json_dispatch(object, selector, mut frame) { return true }
+	if ns_keyed_unarchiver_dispatch(object, selector, mut frame) { return true }
+	if ns_keyed_archiver_dispatch(object, selector, mut frame) { return true }
 	if ns_condition_dispatch(object, selector, mut frame) { return true }
+	if ns_lock_dispatch(object, selector, mut frame) { return true }
+	if ns_recursive_lock_dispatch(object, selector, mut frame) { return true }
 	if ns_thread_dispatch(object, selector, mut frame) { return true }
+	if ns_operation_dispatch(object, selector, mut frame) { return true }
+	if ns_invocation_dispatch(object, selector, mut frame) { return true }
 	if web_auth_dispatch(object, selector, mut frame) { return true }
 	if image_view_dispatch(object, selector, mut frame) { return true }
 	if game_keyboard_dispatch(object, selector, mut frame) { return true }
+	if gc_event_controller_dispatch(object, selector, mut frame) { return true }
+	if game_controller_dispatch(object, selector, mut frame) { return true }
+	if app_attest_dispatch(object, selector, mut frame) { return true }
+	if capture_discovery_dispatch(object, selector, mut frame) { return true }
+	if capture_audio_dispatch(object, selector, mut frame) { return true }
+	if audio_application_dispatch(object, selector, mut frame) { return true }
+	if storyboard_dispatch(object, selector, mut frame) { return true }
+	if gc_color_dispatch(object, selector, mut frame) { return true }
 	if ns_uuid_dispatch(object, selector, mut frame) { return true }
 	if ns_file_manager_dispatch(object, selector, mut frame) { return true }
 	if ns_process_info_dispatch(object, selector, mut frame) { return true }
 	if ns_date_dispatch(object, selector, mut frame) { return true }
+	if ns_date_formatter_dispatch(object, selector, mut frame) { return true }
+	if ns_number_formatter_dispatch(object, selector, mut frame) { return true }
+	if ns_bundle_resource_dispatch(object, selector, mut frame) { return true }
+	if un_trigger_dispatch(object, selector, mut frame) { return true }
+	if un_request_dispatch(object, selector, mut frame) { return true }
+	if un_center_dispatch(object, selector, mut frame) { return true }
+	if un_content_dispatch(object, selector, mut frame) { return true }
+	if un_sound_dispatch(object, selector, mut frame) { return true }
+	if un_attachment_dispatch(object, selector, mut frame) { return true }
+	if ns_cache_dispatch(object, selector, mut frame) { return true }
+	if ns_map_table_dispatch(object, selector, mut frame) { return true }
+	if telephony_dispatch(object, selector, mut frame) { return true }
+	if adsupport_dispatch(object, selector, mut frame) { return true }
+	if ui_feedback_dispatch(object, selector, mut frame) { return true }
+	if ns_credential_dispatch(object, selector, mut frame) { return true }
+	if ns_calendar_dispatch(object, selector, mut frame) { return true }
+	if ns_predicate_dispatch(object, selector, mut frame) { return true }
+	if ns_index_set_dispatch(object, selector, mut frame) { return true }
+	if ns_character_set_dispatch(object, selector, mut frame) { return true }
+	if ns_scanner_dispatch(object, selector, mut frame) { return true }
+	if ns_user_activity_dispatch(object, selector, mut frame) { return true }
+	if ns_notification_queue_dispatch(object, selector, mut frame) { return true }
+	if ns_url_query_item_dispatch(object, selector, mut frame) { return true }
 	if ns_timezone_dispatch(object, selector, mut frame) { return true }
 	if ns_input_stream_dispatch(object, selector, mut frame) { return true }
 	if connection_dispatch(object, selector, mut frame) { return true }
+	if url_session_dispatch(object, selector, mut frame) { return true }
+	if url_session_configuration_dispatch(object, selector, mut frame) { return true }
+	if url_session_task_dispatch(object, selector, mut frame) { return true }
+	if sort_descriptor_dispatch(object, selector, mut frame) { return true }
+	if regular_expression_dispatch(object, selector, mut frame) { return true }
+	if ns_string_character_search_dispatch(object, selector, mut frame) { return true }
+	if mutable_string_dispatch(object, selector, mut frame) { return true }
 	if cookie_dispatch(object, selector, mut frame) { return true }
 	if webkit_dispatch(object, selector, mut frame) { return true }
 	if http_url_dispatch(object, selector, mut frame) { return true }
@@ -121,6 +248,10 @@ fn framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool
 	if value_dispatch(object, selector, mut frame) { return true }
 	if image_dispatch(object, selector, mut frame) { return true }
 	if accessibility_dispatch(object, selector, mut frame) { return true }
+	if selector == 'methodSignatureForSelector:' || (selector == 'instanceMethodSignatureForSelector:' && object in ios_runtime.classes) {
+		frame.x[0] = ns_method_signature_lookup(object, frame.x[2], selector == 'instanceMethodSignatureForSelector:')
+		return true
+	}
 	if selector == 'self' { return true }
 	if selector == 'retain' { frame.x[0] = objc_retain(object); return true }
 	if selector == 'release' { objc_release(object); return true }
@@ -204,6 +335,9 @@ fn framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool
 	}
 	if objc_is_kind(object, ios_runtime.names['UIView']) {
 		match selector {
+			'clearsContextBeforeDrawing' { frame.x[0] = u64(!header.preserve_view_context); return true }
+			'setClearsContextBeforeDrawing:' { header.preserve_view_context = u8(frame.x[2]) == 0; return true }
+			'viewWithTag:' { frame.x[0] = ui_view_with_tag(object, i64(frame.x[2])); return true }
 			'window' {
 				mut view := object
 				frame.x[0] = 0
@@ -227,12 +361,9 @@ fn framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool
 			else {}
 		}
 	}
-	if objc_is_kind(object, ios_runtime.names['UIScreen']) && selector in ['scale', 'nativeScale'] {
-		frame_float_return(mut frame, 0, 1)
-		return true
-	}
 	if objc_is_kind(object, ios_runtime.names['UIResponder']) {
 		match selector {
+			'nextResponder' { frame.x[0] = ui_next_responder(object); return true }
 			'isFirstResponder' { frame.x[0] = u64(ios_runtime.first_responder == object); return true }
 			'resignFirstResponder' {
 				if ios_runtime.first_responder == object { ios_runtime.first_responder = 0 }
@@ -263,15 +394,8 @@ fn framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool
 		'presentedViewController' { frame.x[0] = header.fields[8] }
 		'presentingViewController' { frame.x[0] = header.presenter }
 		'viewDidLoad', 'viewDidLayoutSubviews' {}
-		'view' {
-			if header.fields[6] == 0 {
-				header.fields[6] = objc_allocate(ios_runtime.names['UIView'])
-				mut view := obj_header(header.fields[6])
-				view.frame = ObjRect{0, 0, 390, 680}
-			}
-			frame.x[0] = header.fields[6]
-		}
-		'setView:' { store_field(object, 6, frame.x[2]) }
+		'view' { frame.x[0] = ui_controller_view(object) }
+		'setView:' { ui_set_controller_view(object, frame.x[2]) }
 		'frame' { return_rect(mut frame, header.frame) }
 		'bounds' { return_rect(mut frame, ObjRect{0, 0, header.frame.width, header.frame.height}) }
 		'safeAreaInsets' { return_rect(mut frame, ObjRect{}) }
@@ -302,13 +426,14 @@ fn framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool
 			}
 			frame.x[0] = header.fields[index]
 		}
-		'setText:', 'setBackgroundColor:', 'setTextColor:', 'setFont:', 'setRootViewController:' {
+		'setRootViewController:' { ui_set_root_controller(object, frame.x[2]) }
+		'setText:', 'setBackgroundColor:', 'setTextColor:', 'setFont:' {
 			index := match selector {
 				'setText:' { 0 }
 				'setFont:' { 1 }
 				'setBackgroundColor:' { 2 }
 				'setTextColor:' { 3 }
-				else { 7 }
+				else { 3 }
 			}
 			store_field(object, index, frame.x[2])
 			if ios_runtime.trace && selector == 'setText:' {
@@ -342,10 +467,9 @@ fn framework_dispatch(object u64, selector string, mut frame RegisterFrame) bool
 			header.action = frame.x[3]
 		}
 		'makeKeyAndVisible' {
-			objc_release(ios_runtime.window)
-			ios_runtime.window = objc_retain(object)
+			objc_store_strong(unsafe { &ios_runtime.window }, object)
 			controller := header.fields[7]
-			ui_load_controller(controller)
+			if controller != 0 { ui_load_controller(controller) }
 		}
 		else { return false }
 	}
@@ -405,15 +529,22 @@ fn ui_application_main(argc int, argv &&char, principal u64, delegate_name u64) 
 
 fn ui_root_view() u64 {
 	controller := ui_current_controller()
+	// Apps may attach views directly and assign a root controller later.
+	if controller == 0 { return ios_runtime.window }
 	return obj_header(controller).fields[6]
 }
 
 fn ui_layout(width int, height int) {
-	if ios_runtime.window != 0 { mut window := obj_header(ios_runtime.window); window.frame.width = f64(width); window.frame.height = f64(height) }
+	if ios_runtime.window == 0 { return }
+	mut window := obj_header(ios_runtime.window)
+	window.frame.width = f64(width); window.frame.height = f64(height)
 	mut view := obj_header(ui_root_view())
 	view.frame = ObjRect{0, 0, f64(width), f64(height)}
-	invoke_void(ui_current_controller(), c'viewDidLayoutSubviews')
-	alert_layout(ui_current_controller())
+	controller := ui_current_controller()
+	if controller != 0 {
+		invoke_void(controller, c'viewDidLayoutSubviews')
+		alert_layout(controller)
+	}
 }
 
 fn ui_action(button u64) ! {

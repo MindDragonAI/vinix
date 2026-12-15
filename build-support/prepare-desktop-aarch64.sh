@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Prepare the required desktop layers on a fresh checkout. Optional language
 # runtimes and applications remain the responsibility of their own builders.
 set -euo pipefail
@@ -33,7 +33,8 @@ sysroot_ready() {
 }
 
 network_ready() {
-    has_executables "$NETWORK_STAGING" usr/bin/pkg sbin/apk &&
+    has_executables "$NETWORK_STAGING" bin/ping usr/bin/pkg sbin/apk usr/sbin/sshd usr/lib/ssh/sshd-session.pam &&
+        [ -s "$NETWORK_STAGING/etc/pam.d/vinix-sshd" ] &&
         [ -s "$NETWORK_STAGING/etc/vinix-pkg/base-world" ]
 }
 
@@ -66,7 +67,7 @@ if ! sysroot_ready; then
     require_default_staging "AArch64 sysroot" "$SYSROOT" "$USERLAND_BUILD_DIR/staging"
     NEED_USERLAND=1
 fi
-if ! archive_has ./usr/bin/vim; then
+if ! archive_has ./usr/bin/vim ./usr/bin/btop; then
     NEED_USERLAND=1
 fi
 NEED_NETWORK=0
@@ -87,23 +88,23 @@ if ! x11_ready; then
 fi
 if [ -n "${VINIX_UI2_SOURCE:-}" ]; then
     UI2_SOURCE="$VINIX_UI2_SOURCE"
-elif [ -f "$SCRIPT_DIR/../ui2/v.mod" ]; then
-    UI2_SOURCE="$SCRIPT_DIR/../ui2"
+elif [ -f "$SCRIPT_DIR/../ui/v.mod" ]; then
+    UI2_SOURCE="$SCRIPT_DIR/../ui"
 else
-    UI2_SOURCE="$SCRIPT_DIR/third_party/ui2"
+    UI2_SOURCE="$SCRIPT_DIR/third_party/ui"
     if [ ! -f "$UI2_SOURCE/v.mod" ]; then
         if [ -e "$UI2_SOURCE" ]; then
-            echo "ERROR: ui2 directory is incomplete: $UI2_SOURCE" >&2
+            echo "ERROR: ui directory is incomplete: $UI2_SOURCE" >&2
             exit 1
         fi
-        echo "==> Fetching ui2 for the desktop..."
+        echo "==> Fetching ui for the desktop..."
         mkdir -p "$SCRIPT_DIR/third_party"
-        git clone --depth 1 https://github.com/vlang/ui2 "$UI2_SOURCE"
+        git clone --depth 1 https://github.com/vlang/ui "$UI2_SOURCE"
     fi
 fi
-if [ ! -f "$UI2_SOURCE/v.mod" ] || [ ! -f "$UI2_SOURCE/ui/vml_compiled.v" ] ||
+if [ ! -f "$UI2_SOURCE/v.mod" ] || [ ! -f "$UI2_SOURCE/core/vml_compiled.v" ] ||
    [ ! -f "$UI2_SOURCE/examples/calculator/calculator.vml" ]; then
-    echo "ERROR: ui2 checkout needs current compile-time VML support: $UI2_SOURCE" >&2
+    echo "ERROR: ui checkout needs current compile-time VML support: $UI2_SOURCE" >&2
     echo "Update that checkout before running the desktop." >&2
     exit 1
 fi
@@ -117,7 +118,7 @@ build_userland() {
 if [ "$NEED_USERLAND" -eq 1 ]; then
     echo "==> Preparing the AArch64 base userland..."
     build_userland 1
-    if ! sysroot_ready || ! archive_has ./usr/bin/vim; then
+    if ! sysroot_ready || ! archive_has ./usr/bin/vim ./usr/bin/btop; then
         echo "ERROR: AArch64 userland builder did not publish a complete base and sysroot" >&2
         exit 1
     fi
@@ -137,11 +138,12 @@ fi
 # preparing layers, or when a pre-existing base predates X11 integration.
 if [ "$NEED_USERLAND" -eq 1 ] || [ "$NEED_NETWORK" -eq 1 ] ||
    [ "$NEED_X11" -eq 1 ] ||
-   ! archive_has ./usr/bin/Xorg ./usr/bin/Xvfb ./usr/bin/startx; then
+   ! archive_has ./usr/bin/Xorg ./usr/bin/Xvfb ./usr/bin/startx ./etc/pam.d/vinix-sshd; then
     echo "==> Assembling the desktop base userland..."
     build_userland 0
-    if ! archive_has ./usr/bin/vim ./usr/bin/Xorg ./usr/bin/Xvfb ./usr/bin/startx; then
-        echo "ERROR: rebuilt userland lacks the required desktop X11 runtime" >&2
+    if ! archive_has ./usr/bin/vim ./usr/bin/btop ./usr/bin/Xorg ./usr/bin/Xvfb ./usr/bin/startx \
+        ./etc/pam.d/vinix-sshd; then
+        echo "ERROR: rebuilt userland lacks required terminal, SSH or X11 tools" >&2
         exit 1
     fi
 fi

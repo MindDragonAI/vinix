@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import crypto.sha256
@@ -21,10 +22,10 @@ fn suite(repository string) !hwhost.Suite {
 		name: 'package-administrator'
 		guest: 'tests/accounts/guest'
 		module_paths: ['.', 'tools/accounts', 'tools/security-events', 'tools/keyring']
-		programs: [hwhost.Program{ source: 'tools/packages/main.v', path: 'usr/bin/vinix-package' },
-			hwhost.Program{ source: 'tools/accounts/authd.v', path: 'usr/sbin/vinix-authd' },
+		programs: [hwhost.Program{ source: 'tools/packages/main.v', path: 'usr/bin/vinix-package', flags: ['-enable-globals'] },
+			hwhost.Program{ source: 'tools/accounts/authd.v', path: 'usr/sbin/vinix-authd', flags: ['-enable-globals'] },
 			hwhost.Program{ source: 'tools/accounts/account.v', path: 'usr/sbin/vinix-account' },
-			hwhost.Program{ source: 'tools/accounts/session.v', path: 'usr/sbin/vinix-session' }]
+			hwhost.Program{ source: 'tools/accounts/session.v', path: 'usr/sbin/vinix-session', flags: ['-enable-globals'] }]
 		files: [hwhost.RootFile{ path: 'etc/passwd', text: 'root:x:0:0:root:/root:/bin/sh\n' },
 			hwhost.RootFile{ path: 'etc/group', text: 'root:x:0:\ntty:x:5:\n' },
 			hwhost.RootFile{ path: 'etc/vinix/auth.conf', text: 'scrypt_ln = 10\n' },
@@ -45,6 +46,7 @@ fn suite(repository string) !hwhost.Suite {
 				'PACKAGE DEPLOYMENT empty-offline formats-1-2 revoked-catalog authenticated-remove stale-refusal retained-data authorized-rollback PASS',
 				'PACKAGE VIEW ordinary-admin-standard complete-catalog installed-launch-fields typed-flags nested-refusal read-only PASS',
 				'PACKAGE POLICY ordinary-admin-standard public-read complete-impact literal-path password-role stale-file-refusal atomic-policy-only reload clean-runtime PASS',
+				'PACKAGE ADMIN receipt-bound media import, digest handoff and approved offline deployment PASS',
 				'PACKAGE ADMIN reviewed-remove rollback trust-revocation root-state audit no-password-log clean-runtime PASS', 'HWTEST PASS packages-admin'],
 			forbidden: ['V panic:', 'FAIL: fn main.qualify_package_admin'], ending: .poweroff, timeout: 300 }]
 	}
@@ -67,7 +69,8 @@ fn check() !int {
 	os.cp(options.kernel, kernel)!
 	hwhost.watch_interrupts()
 	guest_dir := work + '/guest'
-	guest := hwhost.build_program(host, repository + '/' + definition.guest, guest_dir, 'init', definition.module_paths)!
+	guest := hwhost.build_program_with_flags(host, repository + '/' + definition.guest, guest_dir,
+		'init', definition.module_paths, ['-enable-globals'])!
 	root := hwhost.build_extras(host, definition, guest_dir)!
 	mut artifacts := []Artifact{}
 	for role, path in {'kernel': kernel, 'guest-init': guest, 'package-service': root + '/usr/bin/vinix-package',

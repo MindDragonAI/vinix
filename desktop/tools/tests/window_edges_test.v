@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 
 fn edge_test_desktop() Desktop {
 	return Desktop{
@@ -61,10 +62,10 @@ fn test_all_window_edges_expose_axis_specific_grips() {
 			mut edges := 0
 			for child in frame.children {
 				if child.id in ['win.${id}.resize_n', 'win.${id}.resize_s'] {
-					assert child.cursor == ui2.cursor_resize_ns
+					assert child.cursor == ui.cursor_resize_ns
 					edges++
 				} else if child.id in ['win.${id}.resize_w', 'win.${id}.resize_e'] {
-					assert child.cursor == ui2.cursor_resize_ew
+					assert child.cursor == ui.cursor_resize_ew
 					edges++
 				}
 			}

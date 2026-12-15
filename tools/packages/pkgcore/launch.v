@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import os
 import tools.packages.appsdk
+import tools.packages.x11auth
 
 pub struct Launch {
 pub:
@@ -35,6 +37,24 @@ fn launch_unveil(mut args []string, path string, permissions string) {
 fn launch_environment(mut args []string, value string) {
 	args << '--env'
 	launch_take(mut args, value)
+}
+
+fn launch_x11(mut args []string, uid int, root string, system_owner u32) ! {
+	display := os.getenv('DISPLAY')
+	authority := os.getenv('XAUTHORITY')
+	defer { unsafe { display.free(); authority.free() } }
+	if uid != int(C.geteuid()) || !x11auth.admit(root.str, authority.str, display.str, u32(uid), system_owner) {
+		return error('graphical launch requires an authenticated private display owned by this account')
+	}
+	// Xlib's local socket and authority are the only X11 filesystem grants.
+	// Do not unveil the global socket directory or inherit an ambient authority.
+	number := unsafe { tos(display.str + 1, display.len - 1) }
+	socket := root + 'tmp/.X11-unix/X' + number
+	defer { unsafe { socket.free() } }
+	launch_unveil(mut args, socket, 'rw')
+	launch_unveil(mut args, authority, 'r')
+	launch_environment(mut args, 'DISPLAY=' + display)
+	launch_environment(mut args, 'XAUTHORITY=' + authority)
 }
 
 fn validate_launch_document(path string) ! {
@@ -119,13 +139,22 @@ fn application_launch_plan(config Config, directory string, state State, id stri
 	defer { if !accepted { appsdk.free_values(mut args) } }
 	// Advisory locks coordinate writes to already unveiled app data. They grant
 	// no additional paths or inherited descriptors; SQLite requires F_SETLK.
-	mut promises := []string{cap: 12}
+	mut promises := []string{cap: 15}
 	for value in ['stdio', 'rpath', 'wpath', 'cpath', 'flock', 'exec', 'prot_exec']! { promises << value.clone() }
 	defer { appsdk.free_values(mut promises) }
+	// Wine chmods its private server socket and prefix files. Real-root launch
+	// admits root-owned payloads before dropping identity; fattr does not let
+	// the application change their metadata through inherited/open descriptors.
+	if p.kind == 'windows' { promises << 'fattr' }
+	// Wine clients and their server pass descriptors over the private server
+	// socket (SCM_RIGHTS); without these promises the first request aborts.
+	if p.kind == 'windows' { promises << 'sendfd'; promises << 'recvfd' }
 	if input.terminal { promises << 'tty' }
 	if 'network' in p.permissions { promises << 'inet'; promises << 'dns' }
 	if 'process' in p.permissions { promises << 'proc' }
-	if 'display' in p.permissions && !input.window { promises << 'unix' }
+	// Child processes use socketpair and local RPC as well as fork/exec. This
+	// grants no extra paths; pathname sockets remain subject to unveil.
+	if 'process' in p.permissions || 'audio' in p.permissions || ('display' in p.permissions && !input.window) { promises << 'unix' }
 	args << '--promises'; args << promises.join(' ')
 	launch_unveil(mut args, app, 'rx')
 	launch_unveil(mut args, data, 'rwc')
@@ -172,12 +201,9 @@ fn application_launch_plan(config Config, directory string, state State, id stri
 	if input.terminal { launch_environment(mut args, 'TERM=linux') }
 	if input.window { launch_environment(mut args, if p.window_protocol == 1 { 'VINIX_WINDOW_PROTOCOL=1' } else { 'VINIX_WINDOW_PROTOCOL=2' }) }
 	if 'display' in p.permissions && !input.window {
-		launch_unveil(mut args, '/tmp/.X11-unix', 'rw')
-		display := os.getenv('DISPLAY')
-		defer { unsafe { display.free() } }
-		launch_environment(mut args, 'DISPLAY=' + display)
+		launch_x11(mut args, uid, '/', 0)!
 	}
-	if 'audio' in p.permissions { launch_unveil(mut args, '/dev/snd', 'rw') }
+	if 'audio' in p.permissions { launch_audio(mut args, id, uid, state.generation, p)! }
 	for document in input.documents {
 		validate_launch_document(document)!
 		if 'files' !in p.permissions { return error('${id}: file permission is not declared') }
@@ -210,7 +236,7 @@ pub fn run_application(config Config, directory string, id string, documents []s
 	}
 	guard.release()
 	defer { C.close(lease); close_decoded_state(state) }
-	return run_leased_application(config, directory, state, id, documents)
+	return run_leased_application(config, directory, state, id, documents, lease)
 }
 
 // The caller holds the package reader lock until this lease has been acquired.
@@ -236,11 +262,17 @@ fn generation_lease(directory string, architecture string, id string) !(State, i
 	return state, lease
 }
 
-fn run_leased_application(config Config, directory string, state State, id string, documents []string) !int {
-	return run_leased_mode(config, directory, state, id, LaunchInput{ documents: documents })
+fn run_leased_application(config Config, directory string, state State, id string, documents []string, lease int) !int {
+	return run_leased_mode_with_lease(config, directory, state, id, LaunchInput{ documents: documents }, lease)
 }
 
 fn run_leased_mode(config Config, directory string, state State, id string, input LaunchInput) !int {
+	return run_leased_mode_with_lease(config, directory, state, id, input, -1)
+}
+
+// The outer owner retains and closes this borrowed, already-verified shared
+// generation lease. It must not unlock/reuse it during synchronous execution.
+fn run_leased_mode_with_lease(config Config, directory string, state State, id string, input LaunchInput, lease int) !int {
 	uid := int(C.geteuid())
 	gid := int(C.getegid())
 	if uid == 0 || gid == 0 { return error('run applications from an ordinary user session') }
@@ -252,8 +284,18 @@ fn run_leased_mode(config Config, directory string, state State, id string, inpu
 	defer { unsafe { data.free(); home_prefix.free() } }
 	mut launch := application_launch_plan(config, directory, state, id, data, uid, gid, input)!
 	defer { launch.close() }
+	verify_launch_payloads(config, directory, state, id)!
+	prepare_launch_data(home, id, u32(uid))!
+	windows := state.packages.any(it.package.id == id && it.package.kind == 'windows')
+	return run_generation_launch(launch, windows, lease)
+}
+
+// Shared by actual execution and the pre-isolation audio admission. Holding
+// the caller's generation lease keeps this exact verified closure available.
+fn verify_launch_payloads(config Config, directory string, state State, id string) ! {
 	closure := application_closure(state, id)
 	defer { unsafe { (&array(&closure)).free() } }
+	require_publisher_keys(closure)!
 	number := state.generation.str()
 	generation := directory + '/generations/' + number
 	defer { unsafe { number.free(); generation.free() } }
@@ -275,6 +317,4 @@ fn run_leased_mode(config Config, directory string, state State, id string, inpu
 			return error('${installed.package.id}: installed application registration verification failed; use Repair installed or vinix-package repair')
 		}
 	}
-	prepare_launch_data(home, id, u32(uid))!
-	return run_launch_process(launch)
 }

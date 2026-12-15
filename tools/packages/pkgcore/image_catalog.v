@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import os
@@ -10,8 +11,8 @@ pub struct ImageApplications {
 	root string
 	architecture string
 	configuration string
-	device u64
-	inode u64
+	capture_device u64
+	capture_inode u64
 	text string
 	report_text string
 }
@@ -44,7 +45,7 @@ fn image_applications_action(root string, text string) !string {
 
 pub fn (configuration &ImageConfiguration) prepare_applications(repositories &ImageRepositories, required []string) !ImageApplications {
 	if required.len == 0 { return error('image applications require at least one application ID') }
-	return configuration.plan_inputs(repositories, required, '', ImageDeploymentOutput{})
+	return configuration.plan_inputs(repositories, DeploymentLock{ format: 1, packages: required }, '', ImageDeploymentOutput{})
 }
 
 pub fn (configuration &ImageConfiguration) prepare_application_file(repositories &ImageRepositories, source string) !ImageApplications {
@@ -60,25 +61,41 @@ pub fn (plan &ImageApplications) publish(repositories &ImageRepositories) !bool 
 
 fn (plan &ImageApplications) publish_with(repositories &ImageRepositories, options AtomicWriteOptions) !bool {
 	if plan.root == '' { return false } // no requirements were selected
-	if !image_configuration_root_matches(plan.root, plan.device, plan.inode)
-		|| repositories.root != plan.root || repositories.architecture != plan.architecture
-		|| repositories.configuration != plan.configuration || repositories.capture == '' {
+	if repositories.root != plan.root || repositories.architecture != plan.architecture
+		|| repositories.configuration != plan.configuration || repositories.capture == ''
+		|| repositories.capture_stage.device != plan.capture_device || repositories.capture_stage.inode != plan.capture_inode {
 		return error('image applications require their unchanged root and matching captured repositories')
 	}
 	repositories.current()!
 	target := plan.root + pkgprotocol.image_applications_path
 	bundle := plan.root + image_repositories_path
-	parent := os.dir(target)
-	defer { unsafe { target.free(); bundle.free(); parent.free() } }
+	defer { unsafe { target.free(); bundle.free() } }
+	parent, name := atomic_file_path(target)!
+	defer { unsafe { parent.free(); name.free() } }
 	// Both must already be published. Do not create a declaration pointing at
 	// missing trust or media, or initialize consumer package state.
 	image_configuration_architecture(plan.root, plan.architecture)!
+	ancestor := image_repositories_parents(plan.root)!
+	defer { unsafe { ancestor.free() } }
+	if ancestor != parent { return error('image application deployment requires its published repository directory') }
+	directory := open_atomic_parent(parent)!
+	defer { C.close(directory) }
+	bundle_directory := open_atomic_parent(bundle)!
+	defer { C.close(bundle_directory) }
 	repositories.verify(repositories.capture, 0o700)!
 	repositories.verify(bundle, 0o755)!
+	options.checkpoint('prepared', target)!
 	repositories.current()!
-	if image_applications_action(plan.root, plan.text)! == 'preserve' { return false }
-	disk_check(free_bytes(parent)!, u64(plan.text.len), 64 * 1024 * 1024)!
-	atomic_write_with(target, plan.text, AtomicWriteOptions{ ...options, exclusive: true })!
+	preserve := image_applications_action(plan.root, plan.text)! == 'preserve'
+	if !preserve { disk_check(free_bytes(parent)!, u64(plan.text.len), 64 * 1024 * 1024)! }
+	if !atomic_captured_parent_matches(parent, directory) {
+		return error('image application deployment parent changed during verification')
+	}
+	if !atomic_captured_parent_matches(bundle, bundle_directory) {
+		return error('published image repository directory changed during verification')
+	}
+	if preserve { return false }
+	atomic_write_at(parent, name, plan.text, AtomicWriteOptions{ ...options, exclusive: true, parent_fd: directory })!
 	return true
 }
 

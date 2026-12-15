@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
-import ui2
+import ui
 import tools.packages.pkgprotocol
 
 const software_saved_deployment_changed = 'saved deployment changed; save a new snapshot before exporting it'
@@ -9,6 +10,11 @@ const software_saved_deployment_changed = 'saved deployment changed; save a new 
 fn (mut a SoftwareApp) clear_mirror_source() {
 	unsafe { a.mirror_source.free(); a.mirror_source_sha256.free() }
 	a.mirror_source = ''; a.mirror_source_sha256 = ''
+	if a.mirror_from_media {
+		a.mirror_locked = false
+		a.mirror_lock_path.clear()
+	}
+	a.mirror_from_media = false
 }
 
 fn (a &SoftwareApp) mirror_review_running() bool {
@@ -83,12 +89,23 @@ fn (mut a SoftwareApp) stop_mirror_review() {
 }
 
 fn (mut a SoftwareApp) export_deployment_snapshot() {
-	if !a.snapshot_ready || a.snapshot_saved.packages == 0 { return }
+	if !a.snapshot_ready { return }
+	if a.snapshot_media {
+		if a.snapshot_media_saved.packages == 0 { return }
+		software_repository_text(mut a.deployment_path, a.snapshot_pending)
+		a.begin_saved_lock_export(a.snapshot_pending, a.snapshot_media_saved.sha256, true)
+	} else if a.snapshot_saved.packages > 0 {
+		a.begin_saved_lock_export(a.snapshot_pending, a.snapshot_saved.sha256, false)
+	}
+}
+
+fn (mut a SoftwareApp) begin_saved_lock_export(source string, sha256 string, from_media bool) {
 	// Capture receipt identity before retiring it. Choosing a destination does
 	// not acquire payloads or authorize publication; the full review still runs.
 	a.clear_mirror_source()
-	a.mirror_source = a.snapshot_pending.clone()
-	a.mirror_source_sha256 = a.snapshot_saved.sha256.clone()
+	a.mirror_source = source.clone()
+	a.mirror_source_sha256 = sha256.clone()
+	a.mirror_from_media = from_media
 	a.clear_deployment_snapshot()
 	a.clear_review()
 	a.repository_mode = false; a.deployment_mode = false; a.mirror_mode = true
@@ -164,7 +181,9 @@ fn (mut a SoftwareApp) begin_mirror_review() {
 	a.mirror_pending = path.clone()
 	a.focus = false
 	a.select_all = false
-	a.start(if a.mirror_locked {
+	a.start(if a.mirror_source_sha256 != '' {
+		['mirror-deployment-review', a.mirror_pending, a.mirror_lock_pending, a.mirror_source_sha256]
+	} else if a.mirror_locked {
 		['mirror-deployment-review', a.mirror_pending, a.mirror_lock_pending]
 	} else { ['mirror-review', a.mirror_pending, ...a.review_names] }, false)
 	if a.worker != unsafe { nil } {
@@ -256,6 +275,12 @@ fn (mut a SoftwareApp) handle_mirror(event_id string) {
 		return
 	}
 	match event_id {
+		'software.mirror.field' {
+			if a.mirror_locked {
+				a.mirror_lock_focus = !a.mirror_lock_focus
+				a.focus = false; a.select_all = false
+			}
+		}
 		'software.mirror.path' { a.focus = true; a.mirror_lock_focus = false; a.select_all = false }
 		'software.mirror.lock' {
 			if a.mirror_locked && a.mirror_source == '' { a.focus = true; a.mirror_lock_focus = true; a.select_all = false }
@@ -269,7 +294,11 @@ fn (mut a SoftwareApp) handle_mirror(event_id string) {
 			a.select_all = false
 		}
 		'software.mirror.review' { a.begin_mirror_review() }
-		'software.mirror.back' { a.clear_mirror_source(); a.mirror_mode = false; a.focus = false; a.select_all = false }
+		'software.mirror.back' {
+			a.deployment_mode = a.mirror_from_media
+			a.clear_mirror_source()
+			a.mirror_mode = false; a.focus = false; a.select_all = false
+		}
 		else {}
 	}
 }
@@ -318,10 +347,48 @@ fn (mut a SoftwareApp) mirror_field_paste(mut field []u8, input string) {
 	a.select_all = false
 }
 
-fn (a &SoftwareApp) build_mirror_compact(width int, height int) ui2.Element {
-	mut children := frame_elements(9)
+fn (a &SoftwareApp) build_mirror_compact(width int, height int) ui.Element {
+	mut children := frame_elements(10)
 	available := a.failure_pages.len > 0 && a.worker == unsafe { nil } && !a.details_mode
 	readable := a.mirror_review_readable() && !a.details_mode
+	if width < 320 || height < 240 {
+		children << software_label('Offline export · enlarge for details', 14, 8, width - 28, 28, false)
+		if a.mirror_review_running() {
+			children << software_button('software.mirror.stop', 'Stop review', 14, 46, width - 28)
+		} else if a.worker == unsafe { nil } {
+			children << software_button(if a.review != '' { 'software.cancel' } else { 'software.mirror.back' },
+				if a.review != '' { 'Cancel review' } else { 'Back to catalog' }, 14, 46, width - 28)
+		} else {
+			children << software_label('Wait for the export to finish.', 14, 46, width - 28, 28, false)
+		}
+		children << software_label(a.status, 14, 78, width - 28, if height > 86 { height - 86 } else { 1 }, false)
+		return ui.screen(app_surface, children)
+	}
+	if a.worker == unsafe { nil } && a.review == '' {
+		children << software_label('Export offline', 14, 8, width - 98, 28, false)
+		children << software_button('software.mirror.back', 'Back', width - 70, 8, 56)
+		source := a.mirror_locked && a.mirror_lock_focus
+		children << software_label(if source { if a.mirror_source != '' { 'Saved deployment source (fixed)' } else { 'Deployment lock file (absolute path)' } }
+			else { 'New export directory (absolute path)' }, 14, 42, width - 28, 18, false)
+		children << console_field(if source { 'software.mirror.lock' } else { 'software.mirror.path' },
+			if source { if a.mirror_source != '' { a.mirror_source } else { editor_bytes_text(a.mirror_lock_path) } }
+			else { editor_bytes_text(a.mirror_path) }, 14, 64, width - 28,
+			a.focus && (!source || a.mirror_source == ''))
+		button_width := (width - 40) / 2
+		if a.mirror_source != '' {
+			children << software_label('Saved source · fixed', 14, 104, button_width, 28, false)
+		} else {
+			children << software_button('software.mirror.scope', if a.mirror_locked { 'Deployment lock' }
+				else if a.mirror_all { 'Installed roots' } else { 'Selected app' }, 14, 104, if a.mirror_locked { button_width } else { width - 28 })
+		}
+		if a.mirror_locked {
+			children << software_button('software.mirror.field', if source { 'Destination' } else { 'Source file' }, 26 + button_width, 104, button_width)
+		}
+		children << software_button('software.mirror.review', 'Review export', 14, 140, button_width)
+		if available { children << software_button('software.failure', 'Failure details', 26 + button_width, 140, button_width) }
+		children << software_label(a.status, 14, 178, width - 28, height - 186, false)
+		return ui.screen(app_surface, children)
+	}
 	children << software_label('Offline export · enlarge to confirm', 14, 8, width - 28, 28, false)
 	if a.details_mode {
 		children << software_button('software.details.back', 'Back to review', 14, 46, if width > 202 { 174 } else { width - 28 })
@@ -343,10 +410,10 @@ fn (a &SoftwareApp) build_mirror_compact(width int, height int) ui2.Element {
 	footer := height - if progress { 88 } else { 98 }
 	y := if footer > minimum { footer } else { minimum }
 	children << software_label(a.status, 14, y, width - 28, if height > y + 8 { height - y - 8 } else { 1 }, false)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }
 
-fn (mut a SoftwareApp) build_mirror(width int, height int) ui2.Element {
+fn (mut a SoftwareApp) build_mirror(width int, height int) ui.Element {
 	a.initialize_mirror_field()
 	mut children := frame_elements(24)
 	children << software_label('Export offline repository', 14, 8, width - 28, 28, false)
@@ -394,10 +461,10 @@ fn (mut a SoftwareApp) build_mirror(width int, height int) ui2.Element {
 		} else { 'Exports current authenticated catalog versions and their complete dependency closure. Review publishers, permissions, licenses and disk requirements before confirming. The installed applications stay as they are.' }, 14, 258, width - 28, 72, false)
 		if a.worker == unsafe { nil } {
 			children << software_button('software.mirror.review', 'Review export', 14, 354, 150)
-			children << software_button('software.mirror.back', 'Back to catalog', 176, 354, 160)
+			children << software_button('software.mirror.back', if a.mirror_from_media { 'Back to deployment' } else { 'Back to catalog' }, 176, 354, 160)
 		}
 	}
 	if a.progress_seen { children << a.progress_bar(width, height) }
 	a.add_status_footer(mut children, width, height, true)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }

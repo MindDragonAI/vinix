@@ -1,12 +1,15 @@
 # Framebuffer windows
 
 An executable written in any language can open a normal Vinix desktop window
-without ui2, X11, or Wayland. Connect to the desktop's Unix stream socket,
+without ui, X11, or Wayland. Connect to the desktop's Unix stream socket,
 request a pixel buffer, map it with `mmap(MAP_SHARED)`, and draw XRGB pixels.
 The same socket is a waitable event descriptor for `poll`, `select`, or `epoll`.
 
-The default socket is `/run/vinix-session.<uid>/windows`. Both client and desktop
-honor `VINIX_WINDOW_SOCKET`; `VINIX_SESSION_RUNTIME` changes the `/run` base.
+The ordinary-account default socket is
+`/run/user/<uid>/vinix-session.<uid>/windows`; root uses
+`/run/vinix-session.0/windows`. Both client and desktop honor
+`VINIX_WINDOW_SOCKET`; `VINIX_SESSION_RUNTIME` preserves the explicit runtime
+base-directory override. The ordinary default validates its trusted parent chain.
 The desktop starts the service after user registration. Connections must belong
 to its user. A process can open multiple connections, one per window, and can
 start from a shell or any other launcher.
@@ -15,7 +18,7 @@ For C and other-language bindings, use the [C API and SDK](windowfb/capi/README.
 with [`vinix_window.h`](windowfb/capi/vinix_window.h), a shared/static library,
 opaque window handles, mapped pixel pointers, and a waitable event FD.
 
-The V client module is `desktop.windowfb`. It has no ui2 dependency:
+The V client module is `desktop.windowfb`. It has no ui dependency:
 
 ```v
 import desktop.windowfb
@@ -68,6 +71,7 @@ split or combine messages: accumulate the whole header and then its payload.
 | 13 CLOSE | either | All fields zero, no payload; close the window |
 | 14 SET_TITLE | app → desktop | All fields zero; new title payload, 1–128 bytes, no control characters |
 | 15 BUFFER_ACK | app → desktop | x/y = 0, value = offered generation, no payload; accept the replacement buffer |
+| 16 SET_MAXIMIZED | app → desktop | x/y = 0, value = 1 to maximize or 0 to restore; no payload |
 
 Buttons are 0 = none, 1 = left, 2 = middle, 3 = right, 4 = back.
 CREATE's feature mask is bit 0 (`1`) for replacement buffers and bit 1 (`2`)
@@ -145,10 +149,10 @@ and client sockets alongside input devices, so PRESENT wakes an idle desktop.
 ## Validation
 
 ```sh
-v -new-compiler desktop/windowfb/protocol_test.v
+v desktop/windowfb/protocol_test.v
 v run desktop/tools/test-framebuffer-windows.v
 VINIX_FRAMEBUFFER_KEEP=1 v run desktop/tools/test-framebuffer-windows.v --cross
-v -new-compiler -path '@vlib|@vmodules|.' -o framebuffer-demo examples/framebuffer
+v -path '@vlib|@vmodules|.' -o framebuffer-demo examples/framebuffer
 ```
 
 The host integration test covers shared pixels through the real compositor

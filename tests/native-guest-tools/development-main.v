@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import crypto.sha256
@@ -158,10 +159,6 @@ struct Receipt {
 
 fn digest(path string) !string { return sha256.sum(os.read_bytes(path)!).hex() }
 
-fn build_source(path string) bool {
-	return (path.ends_with('.v') && !path.ends_with('_test.v')) || path.ends_with('.h') || path.ends_with('/v.mod')
-}
-
 struct PackageProof {
 	signature string
 	object_sha256 string
@@ -228,6 +225,7 @@ fn run() !int {
 	if arch !in ['aarch64', 'x86_64'] { return error('unsupported architecture') }
 	reference := referencecore.options(os.getenv('VINIX_DEVELOPMENT_REFERENCE_SDK'),
 		os.getenv('VINIX_DEVELOPMENT_REFERENCE_PROFILES'), arch)!
+	x86_go_module := arch == 'x86_64' && 'go-module' in reference.profiles
 	jit_value := os.getenv('VINIX_DEVELOPMENT_REFERENCE_JIT')
 	if jit_value !in ['', '0', '1'] { return error('VINIX_DEVELOPMENT_REFERENCE_JIT must be 0 or 1') }
 	reference_jit := jit_value == '1'
@@ -245,13 +243,14 @@ fn run() !int {
 	}
 	kernel := os.real_path(os.args[2])
 	stage := os.real_path(os.args[3])
-	state := os.abs_path(os.args[4])
-	if os.exists(state) { return error('state directory must be new') }
+	requested_state := os.abs_path(os.args[4])
+	if os.exists(requested_state) || os.is_link(requested_state) { return error('state directory must be new') }
 	manifest := json2.decode[Stage](os.read_file(stage + '/development-tools.json')!, strict: true)!
 	if manifest.schema != 1 || !manifest.complete || manifest.architecture != arch {
 		return error('incomplete or wrong-architecture tools')
 	}
-	os.mkdir_all(state)!
+	os.mkdir_all(requested_state)!
+	state := os.real_path(requested_state)
 	os.mkdir_all(state + '/kernel/bin')!
 	os.cp(kernel + '/bin/vinix', state + '/kernel/bin/vinix')!
 	init := guesthost.compile_init(guesthost.root() + '/tests/development/guestfixture/core.v', state, arch, false)!
@@ -399,7 +398,7 @@ fn run() !int {
 				os.mkdir_all(root + '/bin')!
 				os.symlink('/opt/reference/bin/sh', root + '/bin/sh')!
 			} else if name !in ['java', 'javac', 'jar'] {
-				steps << BuildStep{ name: 'version-' + name, argv: ['{' + name + '}', ...referencecore.version_arguments(name)], artifacts: []string{} }
+				steps << BuildStep{ name: 'version-' + name, argv: referencecore.version_argv(name), artifacts: []string{} }
 			}
 		}
 		source := root + '/home/developer/reference-source'
@@ -410,7 +409,10 @@ fn run() !int {
 			artifacts: referencecore.artifacts(reference.profiles) }
 		mut tools := reference_tools.clone()
 		tools['qualifier'] = Pin{'/usr/bin/vinix-qualify', hashes['vinix-qualify']}
-		mut environment := { 'PATH': '/opt/reference/bin:/usr/bin:/bin', 'VINIX_QUALIFY_TIMEOUT_SECONDS': '600' }
+		mut environment := {
+			'PATH': '/opt/reference/bin:/usr/bin:/bin'
+			'VINIX_QUALIFY_TIMEOUT_SECONDS': referencecore.command_timeout_seconds(arch, reference.profiles).str()
+		}
 		if reference_ci {
 			tools['ci_proof'] = Pin{'/usr/bin/development-payload', digest(init)!}
 			environment['VINIX_DEVELOPMENT_PAYLOAD'] = 'ci-check'
@@ -429,7 +431,7 @@ fn run() !int {
 			inputs: [Pin{'/opt/reference', reference_hash}, Pin{'/lib', reference_runtime_hash}]
 			tools: tools
 			environment: environment
-			timeout_seconds: 1800
+			timeout_seconds: if x86_go_module { 2700 } else { 1800 }
 			steps: steps
 		}
 		plan_text := json2.encode(reference_plan)
@@ -495,8 +497,7 @@ fn run() !int {
 			userland := root + '/home/developer/native-source'
 			os.mkdir(userland)!
 			source_revision = sourcecore.revision(guesthost.root())!
-			sourcecore.export(guesthost.root(), source_revision, ['util-vinix', 'init',
-				'tools/packages/main.v', 'tools/packages/pkgcore', 'tools/packages/pkgprotocol', 'tools/packages/signing'], userland, build_source)!
+			sourcecore.export_native_userland(guesthost.root(), source_revision, userland)!
 			os.write_file(userland + '/SOURCE_REVISION', source_revision + '\n')!
 			os.write_file(userland + '/assert-failure.v', 'fn main() {\n    assert 1 == 2\n}\n')!
 			mut steps := []BuildStep{}
@@ -537,15 +538,15 @@ fn run() !int {
 			steps << BuildStep{ name: 'help-v', argv: [project_v, '--help'], artifacts: []string{} }
 			steps << BuildStep{
 				name: 'compile-package'
-				argv: [project_v, '-new-compiler', '-nocache', '-showcc', '-no-retry-compilation', '-no-parallel', '-no-memory-limit',
+				argv: [project_v, '-nocache', '-showcc', '-no-retry-compilation', '-no-parallel', '-no-memory-limit',
 					'-os', 'linux', '-arch', if arch == 'aarch64' { 'arm64' } else { 'amd64' }, '-musl', '-gc', 'none',
-					'-cc', '{cc}', '-path', '@vlib|{work}', '-o', '{work}/package-bin', '{work}/tools/packages/main.v']
+					'-cc', '{cc}', '-path', sourcecore.native_package_module_path('{work}'), '-o', '{work}/package-bin', '{work}/tools/packages/main.v']
 				artifacts: ['package-bin']
 			}
 			steps << BuildStep{ name: 'help-package', argv: ['{work}/package-bin', '--help'], artifacts: []string{} }
 			steps << BuildStep{
 				name: 'compile-assertion'
-				argv: [project_v, '-new-compiler', '-nocache', '-no-retry-compilation', '-no-parallel', '-no-memory-limit',
+				argv: [project_v, '-nocache', '-no-retry-compilation', '-no-parallel', '-no-memory-limit',
 					'-os', 'linux', '-arch', if arch == 'aarch64' { 'arm64' } else { 'amd64' }, '-musl', '-gc', 'none',
 					'-cc', '{cc}', '-o', '{work}/assert-bin', '{work}/assert-failure.v']
 				artifacts: ['assert-bin']
@@ -554,7 +555,7 @@ fn run() !int {
 				input := if name == 'init' { '/init' } else { '/util-vinix/' + name }
 				steps << BuildStep{
 					name: 'compile-' + name
-					argv: [project_v, '-new-compiler', '-nocache', '-no-retry-compilation', '-no-parallel',
+					argv: [project_v, '-nocache', '-no-retry-compilation', '-no-parallel',
 						'-no-memory-limit', '-os', 'vinix', '-arch', if arch == 'aarch64' { 'arm64' } else { 'amd64' },
 						'-musl', '-gc', 'none', '-cc', '{cc}', '-o', '{work}/' + name + '-bin', '{work}' + input]
 					artifacts: [name + '-bin']
@@ -605,6 +606,7 @@ fn run() !int {
 	mut command := launch.command.clone()
 	if arch == 'x86_64' {
 		if cpu := os.getenv_opt('VINIX_QEMU_CPU') { command[command.index('-cpu') + 1] = cpu }
+		if x86_go_module { command[command.index('-smp') + 1] = '4' }
 	}
 	if sdk_hash != '' || reference_hash != '' {
 		for i, argument in command { if argument == '-m' {
@@ -633,8 +635,12 @@ fn run() !int {
 	if 'lscpu-smoke' in hashes { expected << 'DEVELOPMENT CPU PASS:' }
 	if 'v-smoke' in hashes { expected << 'DEVELOPMENT V SMOKE PASS:' }
 	if 'vinix-desktop' in hashes { expected << 'DEVELOPMENT SERVICE LIFECYCLE PASS:' }
+	// Cold Go module workspaces compile the runtime, vet and testing packages
+	// under TCG. Leave room for both qualification steps and guest setup.
+	timeout := if selfhost_v { 7200 } else if x86_go_module { 2 * reference_plan.timeout_seconds + 300 }
+		else if v_root_hash != '' { 2400 } else { 900 }
 	result := guesthost.boot(command, launch.env, state, expected,
-		['DEVELOPMENT GUEST FAIL', 'KERNEL PANIC', 'vinix-native-fixture-secret'], if selfhost_v { 7200 } else if v_root_hash != '' { 2400 } else { 900 }, true)!
+		['DEVELOPMENT GUEST FAIL', 'KERNEL PANIC', 'vinix-native-fixture-secret'], timeout, true)!
 	mut receipts := map[string]string{}
 	for line in os.read_lines(state + '/serial.log')! {
 		if !line.starts_with('DEVELOPMENT RECEIPT ') { continue }

@@ -98,7 +98,7 @@ logout)
 	exit 0
 	;;
 check)
-	if ! runtime_output=$("$java_bin" -version 2>&1); then
+	if ! runtime_output=$(VINIX_ALLOW_WX=1 "$java_bin" -version 2>&1); then
 		echo "minecraft: Java failed to start: $runtime_output" >&2
 		exit 1
 	fi
@@ -253,18 +253,24 @@ fi
 # being loaded are Linux builds running on Vinix's Linux-compatible ABI, so
 # name that ABI for the libraries that ask.
 #
-# HotSpot's Linux port probes an RWX page during startup. Vinix keeps W^X as
-# the default for every other process; this exec-scoped opt-in enables only
-# this JVM and the children it deliberately starts. Generated HotSpot code is
-# not reliable on Vinix yet, so use the interpreter; Minecraft is slower to
-# start, but the official client and renderer run correctly.
+# HotSpot's Linux port probes an RWX page during startup. Request the JVM's
+# executable-memory exception when entering Java. OpenJDK 21 uses the C1
+# compiler so the integrated server can generate terrain in a reasonable
+# time. Other Java releases keep the existing interpreter mode.
 #
 # Alpine's jspawnhelper uses a private pipe handshake that Vinix does not yet
 # implement. Force Java's direct fork path so Minecraft's host probes and
 # integrated-server helpers can start reliably.
-export VINIX_ALLOW_WX=1
-exec "$java_bin" \
-	-Xint \
+# Expand the arguments before requesting executable memory. The sed processes
+# used for expansion run outside the approved JVM mount.
+jvm_args=$(expand "$MC_JVM_ARGS")
+game_args=$(expand "$game_args_template")
+jvm_mode=-Xint
+if [ "${MC_JAVA_MAJOR:-21}" = 21 ]; then
+	jvm_mode=-XX:TieredStopAtLevel=1
+fi
+VINIX_ALLOW_WX=1 exec "$java_bin" \
+	"$jvm_mode" \
 	-XX:ActiveProcessorCount=1 \
 	"-Xmx$memory" \
 	-XX:+UseSerialGC \
@@ -275,8 +281,8 @@ exec "$java_bin" \
 	-Dorg.lwjgl.freetype.libname=/usr/lib/libfreetype.so.6 \
 	-Dorg.lwjgl.harfbuzz.libname=/usr/lib/libharfbuzz.so.0 \
 	${glfw_override:+"$glfw_override"} \
-	$(expand "$MC_JVM_ARGS") \
+	$jvm_args \
 	-cp "$MC_CLASSPATH" \
 	"$MC_MAIN_CLASS" \
-	$(expand "$game_args_template") \
+	$game_args \
 	$host_resolution_args

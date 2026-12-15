@@ -38,7 +38,7 @@ if [ -f /.vinix-image-id ]; then
 	mount -t tmpfs tmpfs /run || fail "could not mount temporary runtime storage"
 	mount -t tmpfs tmpfs /tmp || fail "could not mount temporary X11 storage"
 fi
-mkdir -p /run/user/0
+mkdir -p /run/user/0 /run/vinix-hosted-x11
 mkdir -p /tmp/.X11-unix
 chmod 1777 /tmp /dev/shm /tmp/.X11-unix
 
@@ -79,6 +79,10 @@ echo "VINIX STEAM PASS: IPv4 recvmsg ancillary length"
 /bin/busybox timeout 5 /usr/bin/steam-syscall-probe ppoll || fail "empty ppoll sleep failed"
 echo "VINIX STEAM PASS: empty ppoll sleeps"
 
+# The native Steam runtime launcher starts by creating a signalfd.
+/usr/bin/steam-syscall-probe signalfd || fail "signalfd descriptor creation failed"
+echo "VINIX STEAM PASS: signalfd descriptor creation"
+
 # Chromium creates shared-memory segments above 16 MiB. They must live on
 # tmpfs: devtmpfs regular files grow as one contiguous allocation and can
 # stall when its heap cannot extend one to the requested size.
@@ -93,19 +97,19 @@ else
 fi
 
 display=:99
-surface=/tmp/vinix-steam
+surface=/run/vinix-hosted-x11/steam-$$
+export XAUTHORITY="$surface/Xauthority"
 steam_log=/tmp/steam.log
 # The bridge treats end of file on stdin as "the window closed", so its input
-# pipe has to stay open for as long as the test runs. The disk image already
-# contains an installed client; skip its full checksum and updater passes so
-# this boot measures UI startup within the VM timeout.
+# pipe has to stay open for as long as the test runs. Let the hosted launcher
+# update a fresh client and choose the launch flags for an installed client.
 cat > /tmp/steam-test-fast <<'STEAM_TEST_FAST'
 #!/bin/sh
 # This VM has no udev joystick service. Avoid SDL's repeated HIDAPI scan while
 # the web UI initializes.
 export SDL_JOYSTICK_HIDAPI=0
 export SDL_JOYSTICK_DISABLE_UDEV=1
-exec /usr/bin/steam-hosted -noverifyfiles -nobootstrapperupdate
+exec /usr/bin/steam-hosted
 STEAM_TEST_FAST
 chmod 0755 /tmp/steam-test-fast
 sleep 3600 | /usr/bin/vinix-wine-host "$display" "$surface" 1280x900x24 \
@@ -165,6 +169,7 @@ if [ "$mapped" = true ]; then
 	if grep -Eq 'Fatal [Ee]rror:|Fatal assert; application exiting|Could not load module|Failed to load steamui\.so|qemu: uncaught target signal' "$steam_log" 2>/dev/null; then
 		fail "the mapped window is a client startup error"
 	fi
+	cat "$window_log"
 	echo "VINIX STEAM PASS: client window mapped after ${i}s"
 	echo "VINIX STEAM TEST: PASS"
 elif [ "$exited" = true ]; then

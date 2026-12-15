@@ -1,10 +1,10 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Cross-compile the Vinix desktop environment for aarch64 and stage it into an
 # initramfs that boots straight into it.
 #
 # Usage: ./scripts/build-desktop-aarch64.sh [--no-initramfs] [--compact-initramfs]
 #        [--with-firefox] [--with-libreoffice] [--with-minecraft] [--with-opengothic] [--with-dota2] [--with-asahi-gpu] [--with-x86-translation] [--with-roblox] [--wifi-bundle=DIR]
-#        [--with-python] [--with-v] [--with-oh-my-zsh]
+#        [--with-python] [--with-v] [--with-oh-my-zsh] [--with-vendetta|--without-vendetta]
 # Set V or VINIX_V_COMPILER to a V executable or checkout directory to select
 # a compiler explicitly (for example V=~/code/v/v).
 #
@@ -20,10 +20,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 if [ -n "${VINIX_UI2_SOURCE:-}" ]; then
     UI2_SOURCE="$VINIX_UI2_SOURCE"
-elif [ -f "$SCRIPT_DIR/../ui2/v.mod" ]; then
-    UI2_SOURCE="$SCRIPT_DIR/../ui2"
+elif [ -f "$SCRIPT_DIR/../ui/v.mod" ]; then
+    UI2_SOURCE="$SCRIPT_DIR/../ui"
 else
-    UI2_SOURCE="$SCRIPT_DIR/third_party/ui2"
+    UI2_SOURCE="$SCRIPT_DIR/third_party/ui"
 fi
 
 BUILD_DIR="$SCRIPT_DIR/build"
@@ -34,6 +34,10 @@ APP_CACHE_DIR="${VINIX_AARCH64_APP_CACHE:-$SCRIPT_DIR/build-aarch64-desktop-apps
 USERLAND_BUILD_DIR="${VINIX_AARCH64_USERLAND_BUILD_DIR:-$SCRIPT_DIR/build-aarch64-userland}"
 SYSROOT="${VINIX_AARCH64_SYSROOT:-$USERLAND_BUILD_DIR/staging}"
 DEVTOOLS_ARCHIVE="${VINIX_AARCH64_DEVTOOLS_ARCHIVE:-$USERLAND_BUILD_DIR/alpine-devtools.tar}"
+ALPINE_UTILITIES_RECEIPT="usr/share/vinix/provenance/alpine-utilities.json"
+OH_MY_ZSH_RECEIPT="usr/share/vinix/provenance/oh-my-zsh.json"
+OH_MY_ZSH_NOTICE="usr/share/licenses/oh-my-zsh/LICENSE.txt"
+ALPINE_MINIROOTFS_RECEIPT="usr/share/vinix/provenance/alpine-minirootfs.json"
 LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}"
 if [ ! -x "$LLVM_BIN/clang" ]; then
     LLVM_CLANG="$(command -v clang || true)"
@@ -48,6 +52,7 @@ fi
 # time, which pull in sync.stdatomic.
 CC_SHIM="$SCRIPT_DIR/build-support/aarch64-cc-shim"
 BASE_INITRAMFS="$SCRIPT_DIR/build-support/init-aarch64/initramfs.tar"
+CODEX_BUILD_DIR="${VINIX_CODEX_BUILD_DIR:-$SCRIPT_DIR/build-aarch64-codex}"
 # Overridable so a test can build an image of its own without replacing the one
 # the deployment scripts and the QEMU desktop runner boot.
 DESKTOP_INITRAMFS="${VINIX_DESKTOP_INITRAMFS:-$SCRIPT_DIR/build-support/init-aarch64/initramfs-desktop.tar}"
@@ -112,17 +117,22 @@ path_generation() {
 }
 
 write_staging_cache_manifest() {
-    local input
+    local input package_key vendetta_key codex_key
 
     # Change this when the immutable-layer assembly logic changes. Desktop
     # source and launcher edits are refreshed below without restaging 6+ GiB.
-    printf 'version=11\n'
+    printf 'version=12\n'
     printf 'compact=%s\n' "$COMPACT_INITRAMFS"
     printf 'python=%s\n' "$WITH_PYTHON"
     printf 'v=%s\n' "$WITH_V"
     printf 'oh_my_zsh=%s\n' "$WITH_OH_MY_ZSH"
     printf 'firefox=%s\n' "$WITH_FIREFOX"
     printf 'x11=%s\n' "$WITH_X11"
+    if [ "$WITH_VENDETTA" -eq 1 ]; then
+        vendetta_key="$("$SCRIPT_DIR/build-support/content-key" "$SCRIPT_DIR/build-support/vendetta")" || return
+        printf 'vendetta=%s\n' "$vendetta_key"
+        printf 'vendetta-compiler=%s\n' "$(path_generation "$V")"
+    fi
     printf 'chromium=%s\n' "$WITH_CHROMIUM"
     printf 'libreoffice=%s\n' "$WITH_LIBREOFFICE"
     printf 'minecraft=%s\n' "$WITH_MINECRAFT"
@@ -134,8 +144,22 @@ write_staging_cache_manifest() {
     printf 'qemu_system=%s\n' "$WITH_QEMU_SYSTEM"
     printf 'android=%s\n' "$WITH_ANDROID"
     printf 'roblox=%s\n' "$WITH_ROBLOX"
+    codex_key="$("$SCRIPT_DIR/build-support/content-key" "$SCRIPT_DIR/build-support/stage-codex.v" \
+        "$SCRIPT_DIR/build-support/alpinecore")" || return
+    printf 'cli-tools=%s\ncodex=%s\n' "$codex_key" "$WITH_CODEX"
+    printf 'cli-tools-alpine=%q %q\n' "${ALPINE_MIRROR:-}" "${ALPINE_BRANCH:-}"
+    if [ "$WITH_CODEX" -eq 1 ]; then
+        printf 'codex-inputs=%q %q %q\n' "${CODEX_VERSION:-}" "${CODEX_URL:-}" "${CODEX_SHA256:-}"
+        if [ -n "${VINIX_CODEX_STAGING:-}" ]; then
+            printf 'codex-staging=%s:%s\n' "$VINIX_CODEX_STAGING" "$(path_generation "$VINIX_CODEX_STAGING")"
+        fi
+    fi
+    package_key="$("$SCRIPT_DIR/build-support/content-key" --package-image aarch64)" || return
+    printf 'package-image=%s\n' "$package_key"
     for input in \
         "$BASE_INITRAMFS" "$DEVTOOLS_ARCHIVE" "$SYSROOT" \
+        "$SYSROOT/$ALPINE_UTILITIES_RECEIPT" \
+        "$SYSROOT/$OH_MY_ZSH_RECEIPT" "$SYSROOT/$OH_MY_ZSH_NOTICE" \
         "$PYTHON_STAGING" "$NETWORK_TOOLS_STAGING" "$X11_STAGING" \
         "$VLANG_STAGING" \
         "$FIREFOX_STAGING" "$CHROMIUM_STAGING" "$LIBREOFFICE_STAGING" \
@@ -165,6 +189,12 @@ merge_staging_tree() {
     done < <(find "$overlay" -mindepth 1 -print0)
 
     cp -a "$overlay/." "$STAGING/"
+
+    # A layer built in a VM with umask 002 (the Asahi Mesa one is) brings
+    # group-writable directories, and cp -a keeps them. No image directory is
+    # writable by group or others except sticky ones such as /tmp, and the
+    # account staging below refuses to install under one.
+    find "$STAGING" -type d -perm +022 ! -perm -1000 -exec chmod go-w {} +
 }
 
 # Images leave the browser out unless --with-firefox asks for it: the first-run
@@ -172,6 +202,7 @@ merge_staging_tree() {
 remove_firefox_browser() {
     rm -rf "$STAGING/usr/lib/firefox-esr" "$STAGING/usr/lib/firefox" \
         "$STAGING/usr/bin/firefox-esr" "$STAGING/usr/bin/firefox" \
+        "$STAGING/usr/share/vinix/provenance/alpine-firefox.json" \
         "$STAGING"/usr/share/applications/firefox*.desktop \
         "$STAGING"/usr/share/icons/hicolor/*/apps/firefox* \
         "$STAGING"/usr/share/metainfo/*firefox*
@@ -240,11 +271,13 @@ build_x11_bundle() {
         done
     fi
     install_x11_runtime "$root"
-    (cd "$root" && find . ! -type d) | while IFS= read -r path; do
-        if [ -e "$STAGING/$path" ] || [ -L "$STAGING/$path" ]; then
-            rm -f "$root/$path"
-        fi
-    done
+    if [ "$WITH_STEAM" -eq 0 ]; then
+        (cd "$root" && find . ! -type d) | while IFS= read -r path; do
+            if [ -e "$STAGING/$path" ] || [ -L "$STAGING/$path" ]; then
+                rm -f "$root/$path"
+            fi
+        done
+    fi
     find "$root" -depth -type d -empty -delete
     if [ ! -x "$root/usr/bin/Xvfb" ] || [ ! -x "$root/usr/bin/vinix-wine-host" ]; then
         echo "ERROR: the X11 bundle has no Xvfb or vinix-wine-host" >&2
@@ -277,6 +310,8 @@ WITH_MINECRAFT=0
 WITH_OPENGOTHIC=0
 WITH_FIREFOX=0
 WITH_X11=0
+WITH_VENDETTA=
+WITH_CODEX=1
 # Python, V with TCC, and Oh My Zsh: a full image keeps them, a compact one
 # only on request.
 WITH_PYTHON=
@@ -287,6 +322,7 @@ REFRESH_STAGING="${VINIX_REFRESH_DESKTOP_STAGING:-0}"
 # below for why its mere presence on disk must not select it.
 WITH_ASAHI_GPU="${VINIX_WITH_ASAHI_GPU:-0}"
 WIFI_BUNDLE="${VINIX_WIFI_BUNDLE:-}"
+N1_FIRMWARE="${VINIX_N1_FIRMWARE:-}"
 for arg in "$@"; do
     case "$arg" in
         --no-initramfs) MAKE_INITRAMFS=0 ;;
@@ -303,6 +339,9 @@ for arg in "$@"; do
         --with-opengothic) WITH_OPENGOTHIC=1 ;;
         --with-firefox) WITH_FIREFOX=1 ;;
         --with-x11) WITH_X11=1 ;;
+        --with-vendetta) WITH_VENDETTA=1 ;;
+        --without-vendetta) WITH_VENDETTA=0 ;;
+        --without-codex) WITH_CODEX=0 ;;
         --with-python) WITH_PYTHON=1 ;;
         --with-v) WITH_V=1 ;;
         --with-oh-my-zsh) WITH_OH_MY_ZSH=1 ;;
@@ -310,9 +349,10 @@ for arg in "$@"; do
         --without-firefox) WITH_FIREFOX=0 ;;
         --with-asahi-gpu) WITH_ASAHI_GPU=1 ;;
         --wifi-bundle=*) WIFI_BUNDLE="${arg#*=}" ;;
+        --n1-firmware=*) N1_FIRMWARE="${arg#*=}" ;;
         --help|-h)
-            echo "usage: $0 [--no-initramfs] [--compact-initramfs] [--with-firefox] [--with-chromium] [--with-libreoffice] [--with-minecraft] [--with-opengothic] [--with-dota2] [--with-asahi-gpu] [--with-x86-translation] [--with-steam] [--with-qemu-system] [--with-android] [--with-roblox] [--wifi-bundle=DIR] [--with-python] [--with-v] [--with-oh-my-zsh]"
-            echo "  --compact-initramfs stages the desktop, pkg and GCC"
+            echo "usage: $0 [--no-initramfs] [--compact-initramfs] [--with-firefox] [--with-chromium] [--with-libreoffice] [--with-minecraft] [--with-opengothic] [--with-dota2] [--with-asahi-gpu] [--with-x86-translation] [--with-steam] [--with-qemu-system] [--with-android] [--with-roblox] [--wifi-bundle=DIR] [--n1-firmware=FILE] [--with-python] [--with-v] [--with-oh-my-zsh] [--with-vendetta|--without-vendetta] [--without-codex]"
+            echo "  --compact-initramfs stages the desktop, pkg, GCC and Vendetta"
             echo "  --with-python adds Python 3 to a compact image; otherwise pkg install python3"
             echo "  --with-v adds the V compiler with TCC to a compact image, with the desktop"
             echo "      sources vinix-desktop-build rebuilds the desktop from"
@@ -322,6 +362,9 @@ for arg in "$@"; do
             echo "  --with-x11 keeps X11 in a compact image; otherwise pkg installs it with the"
             echo "      first graphical application, and VINIX_X11_BUNDLE=FILE.tar.gz writes that"
             echo "      bundle (the options for applications that need X11 imply it)"
+            echo "  --with-vendetta adds the native Vinix player to a full image"
+            echo "  --without-vendetta omits the player from a compact image"
+            echo "  --without-codex omits Codex CLI and its private runtime"
             echo "  --with-chromium adds a previously staged Chromium; otherwise it is a pkg install"
             echo "  --with-libreoffice adds a previously staged LibreOffice; otherwise it is a pkg install"
             echo "  --with-minecraft adds a previously staged Minecraft; otherwise it is a pkg install"
@@ -334,8 +377,10 @@ for arg in "$@"; do
             echo "  --with-android adds Android Translation Layer and any staged APKs"
             echo "  --with-roblox adds native ATL/ART and the Roblox launchers; supply your own ARM64 APK"
             echo "  --wifi-bundle stages a tools/m1-wifi/package output and loads it before the desktop"
+            echo "  --n1-firmware stages a tools/apple-n1/firmware output, the Wi-Fi firmware of an M5"
             echo "  VINIX_REFRESH_DESKTOP_STAGING=1 discards the cached assembled layers"
             echo "  VINIX_AARCH64_APP_CACHE changes the persistent desktop binary cache"
+            echo "  SOURCE_DATE_EPOCH sets the desktop's embedded build time"
             exit 0
             ;;
         *)
@@ -344,6 +389,18 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+DESKTOP_BUILD_EPOCH=""
+DESKTOP_C_FLAGS=(-D_GNU_SOURCE)
+if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
+    DESKTOP_BUILD_EPOCH="$(env -u SOURCE_DATE_EPOCH "$SCRIPT_DIR/build-support/run-v-tool.sh" \
+        "$SCRIPT_DIR/build-support/desktop-build-epoch.v" "$SOURCE_DATE_EPOCH")"
+    DESKTOP_C_FLAGS+=("-ffile-prefix-map=$SCRIPT_DIR=/usr/src/vinix"
+        "-ffile-prefix-map=$BUILD_DIR=/usr/src/vinix/build")
+fi
+
+# M1 desktop deployments consume the compact image, just like arm64 ISOs.
+WITH_VENDETTA="${WITH_VENDETTA:-$COMPACT_INITRAMFS}"
 
 # X11 serves only the Linux applications the desktop hosts on Xvfb; native
 # applications, and OpenGL through a GPU driver's EGL, do without it. A compact
@@ -376,8 +433,8 @@ case "$REFRESH_STAGING" in
 esac
 
 if [ "$MAKE_INITRAMFS" -eq 0 ] &&
-   { [ -n "$WIFI_BUNDLE" ] || [ "$WITH_X86_TRANSLATION" -eq 1 ] || [ "$WITH_STEAM" -eq 1 ] || [ "$WITH_DOTA2" -eq 1 ] || [ "$WITH_QEMU_SYSTEM" -eq 1 ] || [ "$WITH_ANDROID" -eq 1 ] || [ "$WITH_ROBLOX" -eq 1 ]; }; then
-    echo "ERROR: --wifi-bundle, --with-x86-translation, --with-steam, --with-dota2, --with-qemu-system, --with-android and --with-roblox require initramfs generation" >&2
+   { [ -n "$WIFI_BUNDLE" ] || [ -n "$N1_FIRMWARE" ] || [ "$WITH_X86_TRANSLATION" -eq 1 ] || [ "$WITH_STEAM" -eq 1 ] || [ "$WITH_DOTA2" -eq 1 ] || [ "$WITH_QEMU_SYSTEM" -eq 1 ] || [ "$WITH_ANDROID" -eq 1 ] || [ "$WITH_ROBLOX" -eq 1 ]; }; then
+    echo "ERROR: --wifi-bundle, --n1-firmware, --with-x86-translation, --with-steam, --with-dota2, --with-qemu-system, --with-android and --with-roblox require initramfs generation" >&2
     exit 1
 fi
 
@@ -388,6 +445,17 @@ if [ -n "$WIFI_BUNDLE" ]; then
             exit 1
         fi
     done
+fi
+
+if [ -n "$N1_FIRMWARE" ]; then
+    case "${N1_FIRMWARE##*/}" in
+        [jk][0-9]*-ftab.bin) ;;
+        *) echo "ERROR: $N1_FIRMWARE is not named <model>-ftab.bin, as tools/apple-n1/firmware names it" >&2; exit 1 ;;
+    esac
+    if [ ! -f "$N1_FIRMWARE" ]; then
+        echo "ERROR: there is no $N1_FIRMWARE" >&2
+        exit 1
+    fi
 fi
 
 # Every desktop variant uses the same generated C, compiled binaries, assembled
@@ -447,30 +515,30 @@ while ! ln -s "$$" "$DESKTOP_BUILD_LOCK" 2>/dev/null; do
 done
 trap release_desktop_build_lock EXIT
 
-archive_has_member() {
+archive_has_members() {
     local archive="$1"
-    local member="$2"
-    [ -f "$archive" ] && tar tf "$archive" "$member" >/dev/null 2>&1
+    shift
+    [ -f "$archive" ] && tar tf "$archive" "$@" >/dev/null 2>&1
 }
 
 # The desktop runner normally reuses the assembled userland because rebuilding
 # every language and application layer is much slower than iterating on ui2.
 # Refresh it once when a checkout adds a new required base package, rather than
 # failing late after the desktop binaries have already been compiled. Compact
-# images obtain Vim from the development-tools archive; full images obtain it
-# from the complete base archive.
+# images obtain Vim and btop from the development-tools archive.
 if [ "$MAKE_INITRAMFS" -eq 1 ]; then
-    VIM_ARCHIVE="$BASE_INITRAMFS"
+    TOOLS_ARCHIVE="$BASE_INITRAMFS"
     if [ "$COMPACT_INITRAMFS" -eq 1 ]; then
-        VIM_ARCHIVE="$DEVTOOLS_ARCHIVE"
+        TOOLS_ARCHIVE="$DEVTOOLS_ARCHIVE"
     fi
-    if ! archive_has_member "$VIM_ARCHIVE" ./usr/bin/vim; then
-        echo "==> AArch64 userland predates the required Vim package; rebuilding it..."
+    if ! archive_has_members "$TOOLS_ARCHIVE" ./usr/bin/vim ./usr/bin/btop; then
+        echo "==> AArch64 userland is missing Vim or btop; rebuilding it..."
         VINIX_AARCH64_USERLAND_BUILD_DIR="$USERLAND_BUILD_DIR" \
         VINIX_AARCH64_INITRAMFS="$BASE_INITRAMFS" \
+        VINIX_STAGE_CODEX="$WITH_CODEX" \
             "$SCRIPT_DIR/scripts/build-userland-aarch64.sh"
-        if ! archive_has_member "$VIM_ARCHIVE" ./usr/bin/vim; then
-            echo "ERROR: rebuilt AArch64 userland still has no executable /usr/bin/vim" >&2
+        if ! archive_has_members "$TOOLS_ARCHIVE" ./usr/bin/vim ./usr/bin/btop; then
+            echo "ERROR: rebuilt AArch64 userland is missing Vim or btop in $TOOLS_ARCHIVE" >&2
             exit 1
         fi
     fi
@@ -513,18 +581,18 @@ fi
 # The desktop is built on ui2's declarative element tree. It is not vendored;
 # check it out beside the sources and point V's module path at it.
 if [ ! -f "$UI2_SOURCE/v.mod" ]; then
-    echo "ERROR: ui2 not found at $UI2_SOURCE. Clone it at third_party/ui2:"
-    echo "    git clone https://github.com/vlang/ui2 third_party/ui2"
+    echo "ERROR: ui not found at $UI2_SOURCE. Clone it at third_party/ui:"
+    echo "    git clone https://github.com/vlang/ui third_party/ui"
     exit 1
 fi
 
 # Calculator uses the v3 compiler's direct `$vml` lowering. Check the renamed
 # API explicitly so an old QML checkout fails before the compiler does.
-if [ ! -f "$UI2_SOURCE/ui/vml_compiled.v" ] || \
+if [ ! -f "$UI2_SOURCE/core/vml_compiled.v" ] || \
    [ ! -f "$UI2_SOURCE/examples/calculator/calculator.vml" ]; then
-    echo "ERROR: this ui2 checkout has no compile-time VML support."
+    echo "ERROR: this ui checkout has no compile-time VML support."
     echo "Update the checkout:"
-    echo "    git -C third_party/ui2 pull"
+    echo "    git -C third_party/ui pull"
     exit 1
 fi
 
@@ -535,12 +603,12 @@ fi
 
 mkdir -p "$BUILD_DIR"
 
-# `$vml` starts from ui2.bounds(), while a Linux-headless module deliberately
+# `$vml` starts from ui.bounds(), while a Linux-headless module deliberately
 # has no platform window. Build against a disposable module overlay that adds
 # Vinix's bounds bridge without modifying the upstream checkout.
 UI2_MODULES="$BUILD_DIR/vmodules"
 "$SCRIPT_DIR/desktop/tools/stage_ui2" \
-    "$UI2_MODULES/ui2" "$UI2_SOURCE" \
+    "$UI2_MODULES/ui" "$UI2_SOURCE" \
     "$SCRIPT_DIR/desktop/tools/ui2_headless_bounds.v"
 
 # ── Stage the sources ──
@@ -559,9 +627,16 @@ APP_SRC="$BUILD_DIR/app-src"
     "$SCRIPT_DIR/desktop/execinfocore" "$BUILD_DIR/execinfo.c" --arch arm64 \
     --header "$BUILD_DIR/execinfo_compat.h"
 rm -f "$APP_SRC/gpu_present.h"
+# VINIX_DESKTOP_STARTUP_TRACE=1 has the desktop print each startup stage to its
+# console, for a machine where it starts and never draws.
+DESKTOP_STARTUP_TRACE="${VINIX_DESKTOP_STARTUP_TRACE:-0}"
+STARTUP_TRACE_FLAGS=""
+if [ "$DESKTOP_STARTUP_TRACE" = 1 ]; then
+    STARTUP_TRACE_FLAGS="-d desktop_startup_trace"
+fi
 "$SCRIPT_DIR/build-support/compile-v-module" \
     "$SCRIPT_DIR/desktop/gpucore" "$BUILD_DIR/gpu-present-soft.c" --arch arm64 \
-    --header "$APP_SRC/gpu_present.h"
+    --header "$APP_SRC/gpu_present.h" $STARTUP_TRACE_FLAGS
 "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/stage-v-runtime.v" "$BUILD_DIR/v-runtime"
 
 # Keep the compositor executable outside build/, just like the standalone
@@ -572,12 +647,13 @@ mkdir -p "$DESKTOP_CACHE_DIR"
 V_REAL="$("$SCRIPT_DIR/build-support/android/native-tool" resolve "$V")"
 LLD_FOR_CACHE="$(command -v "${LD_LLD:-ld.lld}" || true)"
 DESKTOP_CACHE_ARGS=(
-    --state "$DESKTOP_CACHE_DIR/.build-key" --staging "$DESKTOP_CACHE_DIR"
-    --value desktop-aarch64-command-v2
-    --source "$APP_SRC" --source "$UI2_MODULES/ui2"
+    --staging "$DESKTOP_CACHE_DIR"
+    --value desktop-aarch64-command-v3
+    --source "$APP_SRC" --source "$UI2_MODULES/ui"
     --source "$V_REAL" --vlib "$(dirname "$V_REAL")/vlib"
     --source "$CC_SHIM"
     --source "$SCRIPT_DIR/desktop/execinfocore" --source "$SCRIPT_DIR/desktop/gpucore"
+    --source "$SCRIPT_DIR/gfx"
     --source "$SCRIPT_DIR/build-support/stage-v-runtime.v" --source "$BUILD_DIR/v-runtime"
     --source "$SCRIPT_DIR/build-support/compile-v-module"
     --metadata "$LLVM_BIN/clang" --metadata "$LLVM_BIN/llvm-strip"
@@ -587,47 +663,53 @@ DESKTOP_CACHE_ARGS=(
     --metadata "$SYSROOT/usr/lib/libm.a" --metadata "$GCCLIB/crtbeginT.o"
     --metadata "$GCCLIB/crtend.o" --metadata "$GCCLIB/libgcc.a"
     --metadata "$GCCLIB/libgcc_eh.a"
-    --executable vinix-desktop
 )
 if [ -n "$LLD_FOR_CACHE" ]; then
     DESKTOP_CACHE_ARGS+=(--metadata "$LLD_FOR_CACHE")
 fi
-GPU_CACHE_AVAILABLE=0
+# The Asahi Mesa runtime is for applications that use OpenGL, and for drawing
+# the desktop through it when Settings asks for that. The desktop draws and
+# presents with gfx (gfx/README.md): vinix-desktop is static and links no Mesa,
+# EGL or LLVM, and vinix-desktop-mesa, built below for an image with Mesa, is the
+# same program with gfx's Mesa backend, which the first one becomes.
+ASAHI_MESA_AVAILABLE=0
 if [ -f "$ASAHI_STAGING/usr/lib/libEGL.so" ] &&
    [ -f "$ASAHI_STAGING/usr/lib/libGLESv2.so" ] &&
-   [ -f "$ASAHI_STAGING/usr/include/EGL/egl.h" ] &&
-   [ -f "$GPU_SYSROOT/usr/lib/Scrt1.o" ]; then
-    GPU_CACHE_AVAILABLE=1
-    DESKTOP_CACHE_ARGS+=(
-        --value gpu-enabled --executable vinix-desktop-gpu
-        --source "$SCRIPT_DIR/desktop/gpucore"
-        --metadata "$ASAHI_STAGING/usr/lib" --metadata "$ASAHI_STAGING/usr/include"
-        --metadata "$GPU_SYSROOT/usr/lib" --metadata "$GPU_SYSROOT/usr/include"
-    )
-else
-    DESKTOP_CACHE_ARGS+=(--value gpu-unavailable)
+   [ -f "$ASAHI_STAGING/usr/include/EGL/egl.h" ]; then
+    ASAHI_MESA_AVAILABLE=1
 fi
+DESKTOP_CACHE_ARGS+=(--value gfx-presentation --value "startup-trace=$DESKTOP_STARTUP_TRACE")
+DESKTOP_CACHE_ARGS+=(--value "build-epoch=${DESKTOP_BUILD_EPOCH:-local-clock}")
+MESA_DESKTOP=0
+if [ "$ASAHI_MESA_AVAILABLE" -eq 1 ] && [ "$WITH_ASAHI_GPU" -eq 1 ]; then
+    MESA_DESKTOP=1
+fi
+MESA_DESKTOP_CACHE_ARGS=(
+    "${DESKTOP_CACHE_ARGS[@]}" --state "$DESKTOP_CACHE_DIR/.mesa-build-key"
+    --value mesa-v1 --executable vinix-desktop-mesa
+    --metadata "$ASAHI_STAGING/usr/include" --metadata "$ASAHI_STAGING/usr/lib"
+    --metadata "$GPU_SYSROOT/usr/include" --metadata "$GPU_SYSROOT/usr/lib"
+)
+DESKTOP_CACHE_ARGS+=(--state "$DESKTOP_CACHE_DIR/.build-key" --executable vinix-desktop)
 DESKTOP_CACHE_HIT=0
 if "$SCRIPT_DIR/build-support/staging-cache" check "${DESKTOP_CACHE_ARGS[@]}"; then
     DESKTOP_CACHE_HIT=1
     cp -a "$DESKTOP_CACHE_DIR/vinix-desktop" "$BUILD_DIR/vinix-desktop"
-    if [ "$GPU_CACHE_AVAILABLE" -eq 1 ]; then
-        cp -a "$DESKTOP_CACHE_DIR/vinix-desktop-gpu" "$BUILD_DIR/vinix-desktop-gpu"
-    fi
     echo "==> Reusing cached AArch64 desktop executable"
 fi
 
 # ── V -> C ──
-# -gc none because Vinix has no Boehm GC, and -d ui2_headless so importing ui2
+# -gc none because Vinix has no Boehm GC, and -d ui_headless so importing ui2
 # brings in its declarative core without its gg/Sokol backend.
 if [ "$DESKTOP_CACHE_HIT" -eq 0 ]; then
     echo "==> Translating V to C..."
     # The generated ui2/VML program is large enough to cross V3's general-purpose
     # 10176 MiB watchdog while it is still making forward declarations. This is a
     # host-side release build, so let the machine's own memory limit govern it.
-    "$V" -new-compiler -no-memory-limit -os linux -arch arm64 -gc none -manualfree -enable-globals -prod \
+    "$V" -no-memory-limit -os linux -arch arm64 -gc none -manualfree -enable-globals -prod \
         -d glibc \
-        -d ui2_headless \
+        -d ui_headless \
+        -d "vinix_build_epoch=${DESKTOP_BUILD_EPOCH:-$(date +%s)}" \
         -path "@vlib|$UI2_MODULES|@vmodules|$SCRIPT_DIR|$SCRIPT_DIR/third_party|$SCRIPT_DIR/tools/accounts" \
         -o "$BUILD_DIR/desktop.c" "$APP_SRC"
 
@@ -636,11 +718,13 @@ if [ "$DESKTOP_CACHE_HIT" -eq 0 ]; then
     "$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
         -isystem "$CC_SHIM" \
         -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
-        -I "$APP_SRC" \
-        -D_GNU_SOURCE -O2 -fno-stack-protector -w \
+        -I "$APP_SRC" -I "$BUILD_DIR/v-runtime" \
+        "${DESKTOP_C_FLAGS[@]}" -O2 -fno-stack-protector -w \
         "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
         "$BUILD_DIR/desktop.c" "$BUILD_DIR/execinfo.c" "$BUILD_DIR/gpu-present-soft.c" \
         "$BUILD_DIR/v-runtime/segfault_handler_nix.c" \
+        "$BUILD_DIR/v-runtime/execute_capture_nix.c" \
+        "$BUILD_DIR/v-runtime/fontstash_impl.c" \
         -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
         "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
         -fuse-ld=lld -B"$LLVM_BIN" \
@@ -650,67 +734,47 @@ if [ "$DESKTOP_CACHE_HIT" -eq 0 ]; then
     echo "    $BUILD_DIR/vinix-desktop ($(file_size "$BUILD_DIR/vinix-desktop") bytes)"
 fi
 
-# Mesa is a dynamic runtime, so keep the always-bootable static desktop and
-# build a second executable only when the exact Asahi userspace is available.
-# Both binaries use the same generated compositor. Separate V presenter modules
-# provide the software stubs and the optional EGL implementation. The UI is
-# still rasterized into its Canvas on the CPU; EGL/GLES moves scaling and
-# presentation to AGX before the unavoidable firmware-framebuffer readback.
-GPU_DESKTOP_BUILT=0
-if [ "$GPU_CACHE_AVAILABLE" -eq 1 ]; then
-    if [ "$DESKTOP_CACHE_HIT" -eq 1 ]; then
-        echo "==> Reusing cached GPU-enabled desktop executable"
-        GPU_DESKTOP_BUILT=1
-    else
-        "$SCRIPT_DIR/build-support/compile-v-module" \
-            "$SCRIPT_DIR/desktop/gpucore" "$BUILD_DIR/gpu-present.c" --arch arm64 \
-            -d gpu_presenter_enabled
-        echo "==> Compiling the GPU-enabled desktop for aarch64-linux-musl..."
-        # Keep the large generated compositor at a fixed address. Building it as
-        # PIE creates more than 8,000 relative relocations which musl has to write
-        # before main(), needlessly exercising thousands of VM faults on the
-        # native multi-core boot path. Mesa and EGL remain ordinary shared
-        # libraries; only the executable itself is non-PIE.
-        "$LLVM_BIN/clang" --target=aarch64-linux-musl \
-            --sysroot="$GPU_SYSROOT" --gcc-install-dir="$GCCLIB" -static-libgcc \
-            -isystem "$CC_SHIM" \
-            -I "$APP_SRC" -I "$ASAHI_STAGING/usr/include" \
-            -D_GNU_SOURCE -O2 -fno-pie -no-pie -fno-stack-protector -w \
-            "$BUILD_DIR/desktop.c" "$BUILD_DIR/execinfo.c" \
-            "$BUILD_DIR/v-runtime/segfault_handler_nix.c" \
-            "$BUILD_DIR/gpu-present.c" \
-            -L"$ASAHI_STAGING/usr/lib" \
-            -Wl,-rpath-link,"$ASAHI_STAGING/usr/lib" \
-            -Wl,-dynamic-linker,/lib/ld-musl-aarch64.so.1 \
-            -lEGL -lGLESv2 -ldl -lpthread -lgcc_eh -lm \
-            -fuse-ld=lld -B"$LLVM_BIN" \
-            -o "$BUILD_DIR/vinix-desktop-gpu"
-        "$LLVM_BIN/llvm-strip" "$BUILD_DIR/vinix-desktop-gpu"
-        GPU_DESKTOP_ELF_TYPE="$("$LLVM_BIN/llvm-readelf" -h \
-            "$BUILD_DIR/vinix-desktop-gpu" | awk '$1 == "Type:" { print $2; exit }')"
-        if [ "$GPU_DESKTOP_ELF_TYPE" != "EXEC" ]; then
-            echo "ERROR: GPU desktop must be a fixed-address ELF executable; got $GPU_DESKTOP_ELF_TYPE" >&2
-            exit 1
-        fi
-        echo "    $BUILD_DIR/vinix-desktop-gpu ($(file_size "$BUILD_DIR/vinix-desktop-gpu") bytes)"
-        GPU_DESKTOP_BUILT=1
-        if [ ! -f "$ASAHI_STAGING/usr/share/vinix/mesa-x11-egl" ] &&
-           [ ! -f "$ASAHI_STAGING/usr/share/vinix/asahi-x11-egl" ]; then
-            echo "    NOTE: this Mesa staging predates X11/GBM support; rebuild it for Firefox acceleration"
-        fi
-    fi
-else
-    echo "==> Asahi EGL staging not found; keeping the static software desktop only"
-fi
-
 if [ "$DESKTOP_CACHE_HIT" -eq 0 ]; then
     cp -a "$BUILD_DIR/vinix-desktop" "$DESKTOP_CACHE_DIR/vinix-desktop.tmp"
     mv -f "$DESKTOP_CACHE_DIR/vinix-desktop.tmp" "$DESKTOP_CACHE_DIR/vinix-desktop"
-    if [ "$GPU_DESKTOP_BUILT" -eq 1 ]; then
-        cp -a "$BUILD_DIR/vinix-desktop-gpu" "$DESKTOP_CACHE_DIR/vinix-desktop-gpu.tmp"
-        mv -f "$DESKTOP_CACHE_DIR/vinix-desktop-gpu.tmp" "$DESKTOP_CACHE_DIR/vinix-desktop-gpu"
-    fi
     "$SCRIPT_DIR/build-support/staging-cache" record "${DESKTOP_CACHE_ARGS[@]}"
+fi
+
+# ── The desktop with Mesa ──
+if [ "$MESA_DESKTOP" -eq 1 ]; then
+    if "$SCRIPT_DIR/build-support/staging-cache" check "${MESA_DESKTOP_CACHE_ARGS[@]}"; then
+        cp -a "$DESKTOP_CACHE_DIR/vinix-desktop-mesa" "$BUILD_DIR/vinix-desktop-mesa"
+        echo "==> Reusing cached AArch64 desktop executable with Mesa"
+    else
+        echo "==> Building the desktop with Mesa..."
+        "$V" -no-memory-limit -os linux -arch arm64 -gc none -manualfree -enable-globals -prod \
+            -d glibc \
+            -d ui_headless -d gfx_mesa \
+            -d "vinix_build_epoch=${DESKTOP_BUILD_EPOCH:-$(date +%s)}" \
+            -path "@vlib|$UI2_MODULES|@vmodules|$SCRIPT_DIR|$SCRIPT_DIR/third_party|$SCRIPT_DIR/tools/accounts" \
+            -o "$BUILD_DIR/desktop-mesa.c" "$APP_SRC"
+        # A fixed-address executable: as PIE it would have thousands of relative
+        # relocations, which musl writes before main().
+        "$LLVM_BIN/clang" --target=aarch64-linux-musl \
+            --sysroot="$GPU_SYSROOT" --gcc-install-dir="$GCCLIB" -static-libgcc \
+            -isystem "$CC_SHIM" \
+            -I "$APP_SRC" -I "$BUILD_DIR/v-runtime" -I "$ASAHI_STAGING/usr/include" \
+            -DEGL_NO_X11 "${DESKTOP_C_FLAGS[@]}" -O2 -fno-pie -no-pie -fno-stack-protector -w \
+            "$BUILD_DIR/desktop-mesa.c" "$BUILD_DIR/execinfo.c" "$BUILD_DIR/gpu-present-soft.c" \
+            "$BUILD_DIR/v-runtime/segfault_handler_nix.c" \
+            "$BUILD_DIR/v-runtime/execute_capture_nix.c" \
+            "$BUILD_DIR/v-runtime/fontstash_impl.c" \
+            -L"$ASAHI_STAGING/usr/lib" -Wl,-rpath-link,"$ASAHI_STAGING/usr/lib" \
+            -Wl,-dynamic-linker,/lib/ld-musl-aarch64.so.1 \
+            -lEGL -lGLESv2 -ldl -lpthread -lgcc_eh -lm \
+            -fuse-ld=lld -B"$LLVM_BIN" \
+            -o "$BUILD_DIR/vinix-desktop-mesa"
+        "$LLVM_BIN/llvm-strip" "$BUILD_DIR/vinix-desktop-mesa"
+        echo "    $BUILD_DIR/vinix-desktop-mesa ($(file_size "$BUILD_DIR/vinix-desktop-mesa") bytes)"
+        cp -a "$BUILD_DIR/vinix-desktop-mesa" "$DESKTOP_CACHE_DIR/vinix-desktop-mesa.tmp"
+        mv -f "$DESKTOP_CACHE_DIR/vinix-desktop-mesa.tmp" "$DESKTOP_CACHE_DIR/vinix-desktop-mesa"
+        "$SCRIPT_DIR/build-support/staging-cache" record "${MESA_DESKTOP_CACHE_ARGS[@]}"
+    fi
 fi
 
 VFLAGS="${VFLAGS:-} -nocache" V="$V" "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/desktop/tools/build-services.v" \
@@ -743,8 +807,12 @@ if [ "$WITH_X11" -eq 1 ] || [ -n "$X11_BUNDLE" ]; then
     sh "$SCRIPT_DIR/build-support/xorg-server/build-wine-host.sh" aarch64 \
         "$X11_STAGING" "$SYSROOT"
 fi
-if [ ! -x "$NETWORK_TOOLS_STAGING/usr/bin/pkg" ] ||
+if [ ! -x "$NETWORK_TOOLS_STAGING/bin/ping" ] ||
+   [ ! -x "$NETWORK_TOOLS_STAGING/usr/bin/pkg" ] ||
    [ ! -x "$NETWORK_TOOLS_STAGING/sbin/apk" ] ||
+   [ ! -x "$NETWORK_TOOLS_STAGING/usr/sbin/sshd" ] ||
+   [ ! -x "$NETWORK_TOOLS_STAGING/usr/lib/ssh/sshd-session.pam" ] ||
+   [ ! -s "$NETWORK_TOOLS_STAGING/etc/pam.d/vinix-sshd" ] ||
    [ ! -s "$NETWORK_TOOLS_STAGING/etc/vinix-pkg/base-world" ]; then
     echo "ERROR: desktop needs the package layer in $NETWORK_TOOLS_STAGING" >&2
     echo "Run ./scripts/build-network-tools-aarch64.sh first." >&2
@@ -939,6 +1007,7 @@ REUSE_STAGING=0
 if [ "$REFRESH_STAGING" -eq 0 ] &&
    [ -d "$STAGING" ] && [ -f "$STAGING_CACHE" ] &&
    cmp -s "$STAGING_CACHE_EXPECTED" "$STAGING_CACHE" &&
+   { [ "$WITH_CODEX" -eq 0 ] || [ -x "$STAGING/usr/bin/codex" ]; } &&
    [ -x "$STAGING/bin/busybox" ] && [ -x "$STAGING/usr/bin/gcc" ]; then
     REUSE_STAGING=1
     echo "    reusing staged base/application layers"
@@ -977,7 +1046,13 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
             echo "Run ./scripts/build-userland-aarch64.sh first." >&2
             exit 1
         fi
-        tar xf "$BASE_INITRAMFS" -C "$STAGING" ./bin/busybox
+        # sshd needs the Alpine account database, including its dedicated
+        # privilege-separation user, even on a compact image.
+        base_members=(./bin/busybox ./etc/passwd ./etc/group ./etc/shadow)
+        if archive_has_members "$BASE_INITRAMFS" "./$ALPINE_MINIROOTFS_RECEIPT"; then
+            base_members+=("./$ALPINE_MINIROOTFS_RECEIPT")
+        fi
+        tar xf "$BASE_INITRAMFS" -C "$STAGING" "${base_members[@]}"
         tar xf "$DEVTOOLS_ARCHIVE" -C "$STAGING"
 
         # The terminal runs zsh, which the developer-tools archive does not carry.
@@ -988,10 +1063,12 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
         # so without it the terminal only ever printed a loader error. V probes
         # `ldd --version` to select its musl builtins; keep that tiny helper too,
         # otherwise ordinary debug builds incorrectly emit glibc backtrace calls.
+        # The utilities receipt follows these files from the same sysroot.
         for zsh_path in bin/zsh bin/zsh-* etc/zsh usr/lib/zsh usr/share/zsh \
             usr/lib/libcap.so.2 usr/lib/libcap.so.2.* \
             usr/bin/ldd \
-            root/.zshrc root/.oh-my-zsh; do
+            root/.zshrc root/.oh-my-zsh "$ALPINE_UTILITIES_RECEIPT" \
+            "$OH_MY_ZSH_RECEIPT" "$OH_MY_ZSH_NOTICE"; do
             for zsh_source in "$SYSROOT"/$zsh_path; do
                 [ -e "$zsh_source" ] || continue
                 zsh_relative="${zsh_source#"$SYSROOT/"}"
@@ -1043,7 +1120,7 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
         for applet in \
             ash awk basename cat chgrp chmod chown cmp comm cp cut date dd df dirname \
             dmesg du echo env expr false find grep head hostname id kill ln ls mkdir \
-            mknod mktemp mount mv ping printf ps pwd readlink rm rmdir sed seq sh \
+            mknod mktemp mount mv printf ps pwd readlink rm rmdir sed seq sh \
             sleep sort stat sync tail tar tee touch tr true uname uniq wc which \
             whoami xargs; do
             ln -sf busybox "$STAGING/bin/$applet"
@@ -1173,9 +1250,13 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
         # Valve's runtime scripts start with #!/bin/bash. An image without a
         # bash of its own gets one that runs the Debian bash through the
         # translator; an installed native bash is left alone.
-        if [ ! -e "$STAGING/bin/bash" ] && [ ! -e "$STAGING/usr/bin/bash" ]; then
+        if [ ! -x "$STAGING/bin/bash" ]; then
             install -m755 "$STEAM_STAGING/usr/libexec/vinix-steam/bash" \
                 "$STAGING/bin/bash"
+        fi
+        # Valve's launcher also uses #!/usr/bin/env bash on restart.
+        if [ ! -e "$STAGING/usr/bin/env" ] && [ ! -L "$STAGING/usr/bin/env" ]; then
+            ln -s ../../bin/busybox "$STAGING/usr/bin/env"
         fi
     fi
 
@@ -1186,21 +1267,6 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
     if [ "$WITH_ANDROID" -eq 1 ]; then
         echo "==> Staging Android Translation Layer"
         merge_staging_tree "$ANDROID_STAGING"
-        # ART initializes java.lang.System through libc's getpwuid_r. Compact
-        # images otherwise omit the account database, which aborts Java before
-        # the APK starts. Preserve any accounts already supplied by the image.
-        mkdir -p "$STAGING/etc"
-        for account_file in passwd group; do
-            if [ ! -e "$STAGING/etc/$account_file" ]; then
-                if [ -f "$SYSROOT/etc/$account_file" ]; then
-                    install -m644 "$SYSROOT/etc/$account_file" "$STAGING/etc/$account_file"
-                elif [ "$account_file" = passwd ]; then
-                    printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' > "$STAGING/etc/passwd"
-                else
-                    printf '%s\n' 'root:x:0:' > "$STAGING/etc/group"
-                fi
-            fi
-        done
     fi
 
     if [ "$WITH_ROBLOX" -eq 1 ]; then
@@ -1236,7 +1302,7 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
     # context and gets EGL_BAD_MATCH, having rendered fine before. Selecting it
     # from the mere presence of the staging directory is what made that happen
     # silently, with no commit to point at.
-    if [ "$GPU_DESKTOP_BUILT" -eq 1 ] && [ "$WITH_ASAHI_GPU" -eq 1 ]; then
+    if [ "$ASAHI_MESA_AVAILABLE" -eq 1 ] && [ "$WITH_ASAHI_GPU" -eq 1 ]; then
         merge_staging_tree "$ASAHI_STAGING"
 
         # The X11 layer supplies a generic LLVM-backed Mesa closure for QEMU.
@@ -1306,6 +1372,19 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
             /lib/ld-musl-aarch64.so.1 /lib/ld-chromium.so.1
         touch "$chromium_runtime/.complete"
     fi
+
+    if [ "$WITH_CODEX" -eq 1 ]; then
+        # Compact images and cached base archives may lack the Codex runtime.
+        "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/stage-codex.v" \
+            aarch64 "$STAGING" "$CODEX_BUILD_DIR"
+    else
+        # A full image can inherit Codex from an earlier base userland build.
+        rm -rf "${STAGING:?}/usr/lib/codex" "$STAGING/usr/bin/codex" \
+            "$STAGING/usr/bin/codex-code-mode-host" "$STAGING/root/codex-smoke"
+        # FuseCode's project search also uses ripgrep.
+        "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/stage-codex.v" \
+            aarch64 "$STAGING" "$CODEX_BUILD_DIR" --tools-only
+    fi
 fi
 
 # What images leave out of the layers above, trimmed after them so that a
@@ -1334,18 +1413,21 @@ rm -f "$STAGING"/usr/lib/libOSMesa.so* "$STAGING"/usr/lib/libGLU.so* \
 # The userland installs Oh My Zsh for root (build-support/stage-oh-my-zsh.sh).
 if [ "$WITH_OH_MY_ZSH" -eq 0 ]; then
     rm -rf "$STAGING/root/.oh-my-zsh" "$STAGING/root/zsh-smoke.sh"
+    rm -f "$STAGING/$OH_MY_ZSH_RECEIPT" "$STAGING/$OH_MY_ZSH_NOTICE"
     install -m644 "$SCRIPT_DIR/build-support/zshrc" "$STAGING/root/.zshrc"
 fi
 
 # These files are owned by this checkout, not by a compiled staging layer, so
 # refresh them even when the expensive tree above is reused.
+mkdir -p "$STAGING/etc/zsh/zshrc.d"
+install -m644 "$SCRIPT_DIR"/build-support/zshrc.d/*.zsh "$STAGING/etc/zsh/zshrc.d/"
 if [ "$COMPACT_INITRAMFS" -eq 0 ] && [ -x "$HYPRLAND_STAGING/usr/bin/start-hyprland-vinix" ]; then
     install -m755 "$SCRIPT_DIR/build-support/hyprland/start-hyprland-vinix" \
         "$STAGING/usr/bin/start-hyprland-vinix"
     install -m644 "$SCRIPT_DIR/build-support/hyprland/foot.ini" \
         "$STAGING/root/.config/foot/foot.ini"
 fi
-if [ "$GPU_DESKTOP_BUILT" -eq 1 ] && [ "$WITH_ASAHI_GPU" -eq 1 ]; then
+if [ "$ASAHI_MESA_AVAILABLE" -eq 1 ] && [ "$WITH_ASAHI_GPU" -eq 1 ]; then
     # The Mesa layer carries the compiled test and a convenience copy of its
     # source, but that layer can legitimately predate this checkout.  Keep the
     # source used by --rebuild beside the current smoke launcher so hardware
@@ -1355,6 +1437,119 @@ if [ "$GPU_DESKTOP_BUILT" -eq 1 ] && [ "$WITH_ASAHI_GPU" -eq 1 ]; then
         "$STAGING/usr/bin/run-m1-agx-smoke"
     "$SCRIPT_DIR/gl-triangle/stage" \
         "$STAGING/usr/share/examples/gl-triangle" --arch arm64
+    # The layer's gl-triangle-agx is as old as the layer. Build the program
+    # that the source just staged is for; its libraries are the layer's.
+    echo "==> Building gl-triangle-agx..."
+    "$LLVM_BIN/clang" --target=aarch64-linux-musl \
+        --sysroot="$GPU_SYSROOT" --gcc-install-dir="$GCCLIB" -static-libgcc \
+        -isystem "$CC_SHIM" -I"$ASAHI_STAGING/usr/include" -DEGL_NO_X11 \
+        -D__vinix__ -D_GNU_SOURCE -O2 -fwrapv -fno-strict-aliasing \
+        -fno-pie -no-pie -fno-stack-protector -w \
+        "$STAGING/usr/share/examples/gl-triangle/egl_triangle.c" \
+        -L"$ASAHI_STAGING/usr/lib" -Wl,-rpath-link,"$ASAHI_STAGING/usr/lib" \
+        -Wl,-dynamic-linker,/lib/ld-musl-aarch64.so.1 \
+        -lEGL -lGLESv2 -Wl,--no-as-needed -lvinix-agx-fault -Wl,--as-needed \
+        -ldl -lpthread -lm -fuse-ld=lld -B"$LLVM_BIN" \
+        -o "$STAGING/usr/bin/gl-triangle-agx"
+    "$LLVM_BIN/llvm-strip" "$STAGING/usr/bin/gl-triangle-agx"
+fi
+# Init starts this beside the desktop: a desktop with no first frame after
+# 45 seconds gets the kernel's thread dump on the console, which is the only
+# way to see where it stopped on a machine with no serial port.
+echo "==> Building vinix-desktop-watchdog..."
+"$V" -os linux -arch arm64 -gc none -manualfree -d no_backtrace -d no_segfault_handler \
+    -o "$BUILD_DIR/desktop-watchdog.c" "$SCRIPT_DIR/build-support/init-aarch64/desktopwatch/main.v"
+mkdir -p "$STAGING/usr/libexec"
+"$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
+    -isystem "$CC_SHIM" -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
+    -D_GNU_SOURCE -O2 -fno-stack-protector -w \
+    "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
+    "$BUILD_DIR/desktop-watchdog.c" \
+    -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
+    "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
+    -fuse-ld=lld -B"$LLVM_BIN" -o "$STAGING/usr/libexec/vinix-desktop-watchdog"
+"$LLVM_BIN/llvm-strip" "$STAGING/usr/libexec/vinix-desktop-watchdog"
+if [ "$WITH_ASAHI_GPU" -eq 1 ]; then
+    # gfx's own hardware check (gfx/tools/agxcheck.v): the Apple GPU backend
+    # names the GPU, allocates GPU buffer objects, draws into them and compares
+    # every pixel with the CPU backend. Run `gfx-agxcheck` in a Terminal.
+    echo "==> Building gfx-agxcheck..."
+    "$V" -os linux -arch arm64 -gc none -manualfree -d no_backtrace -d no_segfault_handler \
+        -path "@vlib|@vmodules|$SCRIPT_DIR" -o "$BUILD_DIR/gfx-agxcheck.c" \
+        "$SCRIPT_DIR/gfx/tools/agxcheck.v"
+    mkdir -p "$STAGING/usr/bin"
+    "$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
+        -isystem "$CC_SHIM" -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
+        -D_GNU_SOURCE -O2 -fno-stack-protector -w \
+        "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
+        "$BUILD_DIR/gfx-agxcheck.c" \
+        -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
+        "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
+        -fuse-ld=lld -B"$LLVM_BIN" -o "$STAGING/usr/bin/gfx-agxcheck"
+    "$LLVM_BIN/llvm-strip" "$STAGING/usr/bin/gfx-agxcheck"
+    # gfx/tools/gpucheck.v draws random pictures on the GPU, through gfx's own
+    # backend and through Mesa, compares every pixel and times both.
+    echo "==> Building gfx-gpucheck..."
+    "$V" -os linux -arch arm64 -gc none -manualfree -d no_backtrace -d no_segfault_handler \
+        -path "@vlib|@vmodules|$SCRIPT_DIR" -o "$BUILD_DIR/gfx-gpucheck.c" \
+        "$SCRIPT_DIR/gfx/tools/gpucheck.v"
+    "$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
+        -isystem "$CC_SHIM" -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
+        -D_GNU_SOURCE -O2 -fno-stack-protector -w \
+        "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
+        "$BUILD_DIR/gfx-gpucheck.c" \
+        -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
+        "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
+        -fuse-ld=lld -B"$LLVM_BIN" -o "$STAGING/usr/bin/gfx-gpucheck"
+    "$LLVM_BIN/llvm-strip" "$STAGING/usr/bin/gfx-gpucheck"
+    "$V" -os linux -arch arm64 -gc none -manualfree -d no_backtrace -d no_segfault_handler \
+        -d gfx_mesa -path "@vlib|@vmodules|$SCRIPT_DIR" -o "$BUILD_DIR/gfx-gpucheck-mesa.c" \
+        "$SCRIPT_DIR/gfx/tools/gpucheck.v"
+    "$LLVM_BIN/clang" --target=aarch64-linux-musl \
+        --sysroot="$GPU_SYSROOT" --gcc-install-dir="$GCCLIB" -static-libgcc \
+        -isystem "$CC_SHIM" -I"$ASAHI_STAGING/usr/include" -DEGL_NO_X11 \
+        -D_GNU_SOURCE -O2 -fno-pie -no-pie -fno-stack-protector -w \
+        "$BUILD_DIR/gfx-gpucheck-mesa.c" \
+        -L"$ASAHI_STAGING/usr/lib" -Wl,-rpath-link,"$ASAHI_STAGING/usr/lib" \
+        -Wl,-dynamic-linker,/lib/ld-musl-aarch64.so.1 \
+        -lEGL -lGLESv2 -ldl -lpthread -lgcc_eh -lm -fuse-ld=lld -B"$LLVM_BIN" \
+        -o "$STAGING/usr/bin/gfx-gpucheck-mesa"
+    "$LLVM_BIN/llvm-strip" "$STAGING/usr/bin/gfx-gpucheck-mesa"
+    # gl-triangle-agx shows its frame with this, in a window of the desktop.
+    echo "==> Building gl-show-frame..."
+    "$V" -os linux -arch arm64 -gc none -manualfree -d no_backtrace -d no_segfault_handler \
+        -path "@vlib|@vmodules|$SCRIPT_DIR" -o "$BUILD_DIR/gl-show-frame.c" \
+        "$SCRIPT_DIR/gl-triangle/showframe"
+    "$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
+        -isystem "$CC_SHIM" -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
+        -D_GNU_SOURCE -O2 -fno-stack-protector -w \
+        "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
+        "$BUILD_DIR/gl-show-frame.c" \
+        -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
+        "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
+        -fuse-ld=lld -B"$LLVM_BIN" -o "$STAGING/usr/bin/gl-show-frame"
+    "$LLVM_BIN/llvm-strip" "$STAGING/usr/bin/gl-show-frame"
+    # The M1 GPU's acceptance report, and the action that lets an administrator
+    # make it as root: nobody logs in as root.
+    echo "==> Building gpucheck..."
+    "$V" -os linux -arch arm64 -gc none -d no_backtrace -d no_segfault_handler \
+        -o "$BUILD_DIR/gpucheck.c" "$SCRIPT_DIR/tools/gpucheck/gpucheck.v"
+    "$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
+        -isystem "$CC_SHIM" -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
+        -D_GNU_SOURCE -O2 -fno-stack-protector -w \
+        "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
+        "$BUILD_DIR/gpucheck.c" \
+        -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
+        "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
+        -fuse-ld=lld -B"$LLVM_BIN" -o "$STAGING/usr/bin/gpucheck"
+    "$LLVM_BIN/llvm-strip" "$STAGING/usr/bin/gpucheck"
+    mkdir -p "$STAGING/usr/share/vinix/actions"
+    install -m644 "$SCRIPT_DIR/tools/gpucheck/gpu-check.action" \
+        "$STAGING/usr/share/vinix/actions/gpu-check"
+else
+    rm -f "$STAGING/usr/bin/gfx-agxcheck" "$STAGING/usr/bin/gl-show-frame" \
+        "$STAGING/usr/bin/gpucheck" "$STAGING/usr/share/vinix/actions/gpu-check" \
+        "$STAGING/usr/bin/gfx-gpucheck" "$STAGING/usr/bin/gfx-gpucheck-mesa"
 fi
 mkdir -p "$STAGING/sbin" "$STAGING/usr/bin" "$STAGING/usr/share/vinix" \
     "$STAGING/root" "$STAGING/dev" "$STAGING/proc" "$STAGING/sys" "$STAGING/tmp" \
@@ -1667,13 +1862,17 @@ if [ "$WITH_ROBLOX" -eq 1 ]; then
 fi
 if [ "$WITH_STEAM" -eq 1 ]; then
     for command_path in usr/bin/qemu-i386 usr/bin/qemu-x86_64 usr/bin/steam \
-        usr/bin/steam-smoke usr/libexec/vinix-steam/root/usr/bin/bash \
+        usr/bin/steam-hosted usr/bin/steam-smoke usr/libexec/vinix-steam/root/usr/bin/bash \
         usr/libexec/vinix-steam/root/lib/ld-linux.so.2 bin/bash; do
         if [ ! -e "$STAGING/$command_path" ]; then
             echo "ERROR: Steam desktop is missing /$command_path" >&2
             exit 1
         fi
     done
+    if [ ! -e "$STAGING/usr/bin/env" ] && [ ! -L "$STAGING/usr/bin/env" ]; then
+        echo "ERROR: Steam desktop is missing /usr/bin/env" >&2
+        exit 1
+    fi
     if [ ! -f "$STAGING/usr/lib/steam/bootstraplinux_ubuntu12_32.tar.xz" ]; then
         echo "ERROR: Steam desktop is missing Valve's bootstrap archive" >&2
         exit 1
@@ -1720,11 +1919,13 @@ install -m755 "$BUILD_DIR/vinix-desktop" \
 # stale suite.
 rm -f "$STAGING/usr/bin/voffice-calc" "$STAGING/usr/bin/voffice-writer"
 rm -rf "$STAGING/usr/bin/assets" "$STAGING/usr/bin/translations"
-if [ "$GPU_DESKTOP_BUILT" -eq 1 ]; then
-    cp "$BUILD_DIR/vinix-desktop-gpu" "$STAGING/usr/bin/vinix-desktop-gpu"
-    chmod +x "$STAGING/usr/bin/vinix-desktop-gpu"
+# The desktop used to have a second, Mesa-linked executable. A staging tree
+# reused from an older build may still carry it; init would prefer it.
+rm -f "$STAGING/usr/bin/vinix-desktop-gpu"
+if [ "$MESA_DESKTOP" -eq 1 ]; then
+    install -m755 "$BUILD_DIR/vinix-desktop-mesa" "$STAGING/usr/bin/vinix-desktop-mesa"
 else
-    rm -f "$STAGING/usr/bin/vinix-desktop-gpu"
+    rm -f "$STAGING/usr/bin/vinix-desktop-mesa"
 fi
 cp "$BUILD_DIR/wifi-ctl" "$STAGING/usr/bin/wifi-ctl"
 chmod +x "$STAGING/sbin/init" "$STAGING/usr/bin/vinix-desktop" \
@@ -1748,6 +1949,26 @@ for app_name in vinix-files vinix-calculator vinix-terminal vinix-settings \
     ln -sf vinix-desktop "$STAGING/usr/bin/$app_name"
 done
 
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/witty" \
+    aarch64 "$LLVM_BIN/clang" "$SYSROOT" "$GCCLIB" \
+    "${VINIX_WITTY_CACHE:-$APP_CACHE_DIR/witty}" "$STAGING"
+
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/fusecode" \
+    aarch64 "$V" "$LLVM_BIN/clang" "$SYSROOT" "$UI2_SOURCE" \
+    "${VINIX_FUSECODE_CACHE:-$APP_CACHE_DIR/fusecode}" "$STAGING"
+
+vox_requirement=optional
+if [ "${VINIX_REQUIRE_VOX:-0}" = 1 ] ||
+   { [ "$COMPACT_INITRAMFS" -eq 1 ] && [ -d "${VINIX_VOX_SOURCE:-$HOME/code/vox}" ]; }; then
+    vox_requirement=required
+fi
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/vox/stage.v" \
+    aarch64 "$STAGING" "$vox_requirement"
+
+VINIX_UI2_SOURCE="$UI2_SOURCE" "$SCRIPT_DIR/build-support/run-v-tool.sh" \
+    "$SCRIPT_DIR/desktop/tools/build-airdrop.v" arm64 "$STAGING/usr/bin/vinix-airdrop" \
+    "$LLVM_BIN/clang" "$SYSROOT" "$GCCLIB"
+
 # Images carry no dictionary data (29 MiB); the Dictionary app says so.
 rm -rf "$STAGING/usr/share/vinix/dictionary"
 
@@ -1763,6 +1984,13 @@ if [ -n "$WIFI_BUNDLE" ]; then
     if [ -f "$WIFI_BUNDLE/provenance.json" ]; then
         cp "$WIFI_BUNDLE/provenance.json" "$STAGING/usr/share/vinix/wifi/provenance.json"
     fi
+fi
+
+rm -rf "$STAGING/lib/firmware/apple/centauri"
+if [ -n "$N1_FIRMWARE" ]; then
+    echo "==> Staging the selected N1 firmware..."
+    mkdir -p "$STAGING/lib/firmware/apple/centauri"
+    cp "$N1_FIRMWARE" "$STAGING/lib/firmware/apple/centauri/${N1_FIRMWARE##*/}"
 fi
 
 # ── Wallpapers ──
@@ -1789,20 +2017,8 @@ fi
 DESKTOP_DEV_ROOT="$STAGING/usr/share/vinix/desktop-dev"
 rm -rf "$DESKTOP_DEV_ROOT"
 if [ "$WITH_V" -eq 1 ]; then
-    mkdir -p "$DESKTOP_DEV_ROOT/desktop"
-    cp -L "$APP_SRC"/*.v "$APP_SRC"/*.vml "$APP_SRC"/*.h \
-        "$BUILD_DIR/execinfo.c" "$BUILD_DIR/gpu-present-soft.c" \
-        "$SCRIPT_DIR/desktop/README.md" "$DESKTOP_DEV_ROOT/desktop/"
-    cp -a "$SCRIPT_DIR/desktop/execinfocore" "$SCRIPT_DIR/desktop/gpucore" "$DESKTOP_DEV_ROOT/desktop/"
-    mkdir -p "$DESKTOP_DEV_ROOT/vmodules/ui2"
-    cp -aL "$UI2_MODULES/ui2/." "$DESKTOP_DEV_ROOT/vmodules/ui2/"
     VFLAGS="${VFLAGS:-} -nocache" "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/desktop/tools/build-services.v" \
-        --client-modules-only --staging="$STAGING"
-    if [ ! -f "$DESKTOP_DEV_ROOT/desktop/main.v" ] || \
-       [ ! -f "$DESKTOP_DEV_ROOT/vmodules/ui2/v.mod" ]; then
-        echo "ERROR: system desktop development tree is incomplete" >&2
-        exit 1
-    fi
+        --desktop-dev-build="$BUILD_DIR" --staging="$STAGING"
     "$SCRIPT_DIR/build-support/content-key" \
         "$DESKTOP_DEV_ROOT/desktop" "$DESKTOP_DEV_ROOT/vmodules" \
         > "$DESKTOP_DEV_ROOT/.source-version"
@@ -1845,20 +2061,34 @@ fi
 # only this comparatively small mutable set; layer changes are already covered
 # by the generation manifest above.
 CONTENT_KEY_EXPECTED="$(mktemp "$BUILD_DIR/.initramfs-root.content-key.XXXXXX")"
-if [ "$GPU_DESKTOP_BUILT" -eq 1 ]; then
-    GPU_CONTENT_KEY_INPUT="$BUILD_DIR/vinix-desktop-gpu"
-else
-    GPU_CONTENT_KEY_INPUT="$BUILD_DIR/.vinix-desktop-gpu-not-built"
+MESA_DESKTOP_CONTENT="$BUILD_DIR/.vinix-desktop-mesa-not-built"
+if [ "$MESA_DESKTOP" -eq 1 ]; then
+    MESA_DESKTOP_CONTENT="$BUILD_DIR/vinix-desktop-mesa"
 fi
 CONTENT_KEY_INPUTS=(
     "$BUILD_DIR/services"
     "$BUILD_DIR/desktop-init"
     "$BUILD_DIR/vinix-desktop"
-    "$GPU_CONTENT_KEY_INPUT"
+    "$MESA_DESKTOP_CONTENT"
     "$BUILD_DIR/wifi-ctl"
+    "$STAGING/usr/bin/vinix-airdrop"
+    "$STAGING/usr/bin/witty"
+    "$STAGING/usr/share/witty"
+    "$STAGING/usr/share/terminfo/w/witty"
+    "$STAGING/usr/share/terminfo/x/xterm-witty"
     "$BUILD_DIR/wallpapers"
     "$SCRIPT_DIR/desktop"
     "$SCRIPT_DIR/build-support/security-tools"
+    "$STAGING/etc/vinix-packages/config.json"
+    "$STAGING/usr/share/vinix-packages/applications.json"
+    "$STAGING/usr/share/licenses/vinix-packages"
+    "$STAGING/usr/share/vinix/actions/packages-change"
+    "$STAGING/usr/share/vinix/actions/packages-launch"
+    "$STAGING/usr/share/applications/vinix-packages"
+    "$STAGING/usr/bin/vinix-package"
+    "$STAGING/usr/bin/vinix-software"
+    "$STAGING/usr/sbin/vinix-session"
+    "$STAGING/usr/libexec/vinix/vinix-linux-runner"
     "$SCRIPT_DIR/build-support/stage-uname.sh"
     "$SCRIPT_DIR/build-support/stage-identity.v"
     "$SCRIPT_DIR/build-support/identitycore"
@@ -1879,6 +2109,7 @@ CONTENT_KEY_INPUTS=(
     "$SCRIPT_DIR/build-support/musl/alpine"
     "$SCRIPT_DIR/build-support/musl/alpine-1.2.6"
     "$STAGING/usr/share/vinix/musl-build.json"
+    "$STAGING/usr/share/vinix/provenance/musl.json"
     "$STAGING/usr/bin/run-ios"
     "$STAGING/usr/bin/run-ios-gles"
     "$STAGING/usr/lib/vinix/ios-gles"
@@ -1896,6 +2127,7 @@ CONTENT_KEY_INPUTS=(
     "$SCRIPT_DIR/build-support/vinix-pkg"
     "$SCRIPT_DIR/build-support/v-command"
     "$SCRIPT_DIR/build-support/zshrc"
+    "$STAGING/etc/zsh/zshrc.d"
     "$SCRIPT_DIR/build-support/vinix-desktop-build"
     "$SCRIPT_DIR/build-support/vinix-desktop-reload"
     "$SCRIPT_DIR/build-support/vinix-host-sync"
@@ -1930,6 +2162,9 @@ CONTENT_KEY_INPUTS=(
     "$SCRIPT_DIR/build-support/steam"
     "$SCRIPT_DIR/gl-triangle/run-m1-agx-smoke"
     "$SCRIPT_DIR/gl-triangle/eglcore"
+    "$SCRIPT_DIR/gl-triangle/showframe"
+    "$SCRIPT_DIR/tools/gpucheck"
+    "$SCRIPT_DIR/desktop/windowfb"
     "$SCRIPT_DIR/gl-triangle/glutcore"
     "$SCRIPT_DIR/gl-triangle/legacycore"
     "$SCRIPT_DIR/gl-triangle/gl_v.h"
@@ -1955,6 +2190,25 @@ CONTENT_KEY_INPUTS=(
 if [ -n "$WIFI_BUNDLE" ]; then
     CONTENT_KEY_INPUTS+=("$WIFI_BUNDLE")
 fi
+if [ -n "$N1_FIRMWARE" ]; then
+    CONTENT_KEY_INPUTS+=("$N1_FIRMWARE")
+fi
+if [ -x "$STAGING/usr/bin/fusecode" ]; then
+    CONTENT_KEY_INPUTS+=("$STAGING/usr/bin/fusecode" "$STAGING/usr/libexec/vinix-fusecode/fusecode" \
+        "$STAGING/usr/libexec/vinix-fusecode/build-key" "$STAGING/usr/bin/assets/fusecode.png")
+fi
+if [ -x "$STAGING/usr/bin/vox" ]; then
+    CONTENT_KEY_INPUTS+=("$STAGING/usr/bin/vox" "$STAGING/usr/libexec/vinix-vox")
+fi
+NATIVE_DESKTOP_PROVENANCE="$STAGING/usr/share/vinix/provenance/native-desktop.json"
+if [ -n "${VINIX_AARCH64_NATIVE_DESKTOP_RECEIPT:-}" ]; then
+    mkdir -p "$(dirname "$NATIVE_DESKTOP_PROVENANCE")"
+    install -m644 "$VINIX_AARCH64_NATIVE_DESKTOP_RECEIPT" "$NATIVE_DESKTOP_PROVENANCE"
+    CONTENT_KEY_INPUTS+=("$NATIVE_DESKTOP_PROVENANCE")
+else
+    # A reused staging tree may still carry a receipt from an earlier build.
+    rm -f "$NATIVE_DESKTOP_PROVENANCE"
+fi
 "$SCRIPT_DIR/build-support/content-key" \
     "${CONTENT_KEY_INPUTS[@]}" > "$CONTENT_KEY_EXPECTED"
 if [ "$WITH_STEAM" -eq 1 ]; then
@@ -1970,6 +2224,14 @@ printf 'release=%s\n' "${VINIX_RELEASE:-}" >> "$CONTENT_KEY_EXPECTED"
 # Against the finished tree, so the bundle leaves out everything it has.
 if [ -n "$X11_BUNDLE" ]; then
     build_x11_bundle
+fi
+
+if [ "$WITH_VENDETTA" -eq 1 ] && { [ "$REUSE_STAGING" -eq 0 ] ||
+    [ ! -x "$STAGING/usr/libexec/vinix-vendetta/vendetta" ]; }; then
+    "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/vendetta" \
+        aarch64 "$V" "$LLVM_BIN/clang" "$SYSROOT" \
+        "${VINIX_VENDETTA_CACHE:-$APP_CACHE_DIR/vendetta}" "$STAGING"
+    REUSE_STAGING=0
 fi
 
 if [ "$REUSE_STAGING" -eq 1 ] &&

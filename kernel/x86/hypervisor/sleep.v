@@ -11,8 +11,8 @@
 // operation with the kernel still counting on it, so each enters again, with
 // the region it was given at boot, when it is back.
 //
-// A virtual machine's control structure is cleared after every run (see
-// Vm.run()), so nothing of a machine that is not running lives in the
+// Each vCPU's control structure is cleared after its run, so nothing of a
+// machine that is not running lives in the
 // processor, and nothing of it is lost.
 //
 // None of this has executed: no emulator this kernel is tested in has VT-x.

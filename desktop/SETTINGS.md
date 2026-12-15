@@ -5,7 +5,7 @@
 All desktop preferences use **one file**, `/root/.vinix-desktop-settings`:
 window-button side, taskbar grouping and optional buttons, taskbar clock format,
 seconds, date and weekday, theme, system language, wallpaper colour and image, keyboard layouts,
-the idle timeouts, lid action and power profile, and scale. It is a versioned,
+the idle timeouts, lid action and power profile, pointer speed, and scale. It is a versioned,
 human-readable snapshot, for example:
 
 ```ini
@@ -30,6 +30,8 @@ display_off_after=never
 sleep_after=never
 lid_action=suspend
 power_profile=auto
+pointer_speed=100
+renderer=auto
 ```
 
 `scale` is `auto`, `1` (100%) or `2` (200%). The other choices are `right`/`left`,
@@ -50,7 +52,10 @@ with only `keyboard_layouts` types with the first listed. Both default to `us`.
 one of `1`, `2`, `5`, `10`, `15`, `30` and `60` minutes; when both are times
 the display's may not be the later. `lid_action` is `suspend` (the default) or
 `ignore`, and `power_profile` is `auto` (the default), `performance`,
-`balanced` or `power_saver`. See [Power](#power).
+`balanced` or `power_saver`. See [Power](#power). `pointer_speed` is one of
+`50`, `75`, `100` (the default), `150`, `200`, `300` and `400`; see
+[Mouse & trackpad](#mouse--trackpad). `renderer` is `auto`, `gfx`, `mesa` or
+`software`. See [Graphics](#graphics).
 
 The compositor loads the snapshot before allocating its canvas or launching
 applications. After accepting Settings changes and applying any scale change,
@@ -116,12 +121,11 @@ record.
 
 ## Taskbar controls
 
-The **Taskbar** category contains window grouping plus **Window Overview button**
-and **Workspace buttons**. The two optional controls each have a **Show** / **Hide**
-choice. Both default to hidden, including when an older preferences file omits
-the keys. Hiding them gives their space back to
-the window buttons. **Super+Ctrl+Up** still opens Window Overview, and
-**Super+1..4** still switches workspaces.
+The **Taskbar** category contains window grouping and two checkboxes,
+**Window Overview button** and **Workspace buttons**. Both default to unchecked,
+including when an older preferences file omits the keys. Hiding them gives
+their space back to the window buttons. **Super+Ctrl+Up** still opens Window
+Overview, and **Super+1..4** still switches workspaces.
 
 The choices use `taskbar_show_overview` and `taskbar_show_workspaces` in the
 saved snapshot, each `true` or `false`. They take effect immediately and
@@ -140,7 +144,7 @@ calendar date and abbreviated weekday, so it can show `Thu 1 Jan`, `1 Jan`,
 `Thu`, or nothing. These settings affect the taskbar clock only; the standalone
 Clock application keeps its own full clock presentation.
 
-All four choices take effect immediately. The Settings pane is built with ui2
+All four choices take effect immediately. The Settings pane is built with ui
 labels and buttons, and the Settings process returns the changed preference
 state over the desktop application protocol. The compositor invalidates its
 cached taskbar clock text and the next frame uses the new format. The choices
@@ -214,14 +218,54 @@ swapped. And because Option and Alt are the same byte, Option chords that a
 layout gives a character no longer reach applications as Meta (Alt-q, for
 example, types `@` in German).
 
+## Mouse & trackpad
+
+**Pointer speed** is how far the pointer moves for the same motion of a
+trackpad or mouse: 50%, 75%, 100% (the default), 150%, 200%, 300% or 400%.
+The kernel applies it where relative motion is added up into the position
+`/dev/pointer` reports, so the pointer still reaches every edge of the screen
+at any speed: the Apple SPI touchpad (whose gains of 8 for a finger and 32 for
+its boot-mouse reports it scales), PS/2 and USB mice and touchpads on x86-64,
+and VirtIO and USB relative mice on AArch64. A slow speed keeps the fraction it
+has not yet moved, so slow motion is not lost. Absolute pointers are not
+changed: the tablet QEMU gives a virtual machine follows the host's own
+pointer, and the host's setting is the one that counts there.
+
+`/dev/pointer` takes two ioctls, on both architectures, whose argument is the
+value itself rather than a pointer to it: `0x56500001` sets the speed (25 to
+400 percent, anything else is `EINVAL`) and `0x56500002` returns it. The speed
+belongs to the machine, not to the descriptor. The kernel forgets it when it
+stops, so the desktop sets the saved speed again as it starts, where it
+differs. Settings sets it the moment a speed is chosen and shows and saves what
+the kernel then reports. A kernel without the ioctls has no speed to offer, and
+the pane says so; a desktop older than the Settings beside it cannot save the
+speed, and the pane asks for the desktop to be restarted. The speed travels in
+the application protocol above the performance profile, in the same field, so
+an older peer still reads its profile and its answers leave the speed alone.
+
+`pointer_client.v` asks the kernel, `settings_pointer.v` draws the pane, and
+`tools/tests/pointer_speed_test.v` checks the preference, the protocol field,
+the requests sent to `/dev/pointer` and the pane against a stand-in kernel.
+
 ## Wi-Fi
 
 Select **Wi-Fi** to inspect `/dev/wlan0`. After the experimental Apple Wi-Fi
 driver has been enabled with the exact kernel argument `vinix.apple_wifi=1` and
 matching BCM4378 firmware has been loaded, Settings can turn the firmware radio
-on or off, start an asynchronous scan, and list the networks found. Results are
-shown strongest first with security, channel and RSSI. **Refresh** rereads the
+on or off and scan for networks. Results are shown strongest first with security,
+channel and RSSI. Select **Connect** beside a network and enter its Wi-Fi password
+if prompted. The password is masked and is cleared when submitted or cancelled.
+The status follows authentication. After the link comes up, the driver attaches
+it to the system IP stack and requests a DHCP lease. **Refresh** rereads the
 driver without starting a scan.
+
+On M1 with BCM4378, a successful connection replaces the last saved network
+for your account. With a persistent home, the desktop tries to reconnect to
+that network when you sign in after reboot. Run `wifi-ctl forget` to clear
+the saved connection.
+
+BCM4378 and Apple N1 require a secured network. QCA9377 also supports open
+networks. To switch networks on BCM4378, turn Wi-Fi off and on, then scan again.
 
 The normal `desktop` deployment enables Wi-Fi without the other optional Apple
 drivers; `desktop-drivers` enables them all. The desktop image includes
@@ -230,10 +274,8 @@ drivers; `desktop-drivers` enables them all. The desktop image includes
 Firmware is not included, but a package created with `tools/m1-wifi/package`
 can be staged and loaded before the desktop starts by building with
 `--wifi-bundle=/path/to/wifi-bundle` (or the `VINIX_WIFI_BUNDLE` environment
-variable). Firmware packaging/manual loading and WPA2 credential entry remain
-in `wifi-ctl`; selecting a network in Settings does not join it. The
-device currently provides raw Ethernet rather than IPv4/IPv6 sockets, so a
-successful association is not yet ordinary Internet connectivity. See
+variable). `wifi-ctl` still handles manual firmware loading and command-line
+connections. See
 [`../tests/m1-wifi/README.md`](../tests/m1-wifi/README.md) for bring-up and
 hardware limitations.
 
@@ -279,19 +321,20 @@ refreshes at most once per second using the desktop's clock repaint.
 
 The percentage is a linear position in the device's advertised writable nit
 range: 0% selects `min_nits`, 100% selects `max_nits`. **0% does not turn off the
-panel.** No M1 panel maximum is hardcoded, and there is no software-dimming
-fallback. The requested and actual nit values are displayed separately;
-`pending=1` is shown as pending, not as proof the display changed. An unknown
+panel.** The driver can advertise a lower writable limit when panel firmware
+rejects the maximum listed in the device tree. The requested and actual nit
+values are displayed separately, and `pending=1` marks a queued update. An unknown
 level is not silently replaced by a default: the bar can select an explicit
 level, but relative +/- controls remain disabled until a level is known.
 
 ### Current hardware limitation
 
-The real t8103 internal-panel backend is opt-in with `vinix.apple_dcp=1` (or the
-deployment script's `--apple-dcp` switch). After its RTKit/IOMFB handshake,
-Vinix creates `/dev/apple-panel-bl` and Settings enables these controls. Without
-that option, on unsupported firmware/topology, or after a transport fault,
-Settings shows **Brightness driver not available** with disabled controls. See
+The standard M1 EFI desktop profiles set `vinix.apple_dcp=1` for the built-in
+display on a base M1 (t8103). Limine offers **Vinix without Apple DCP** as a
+recovery entry if the panel goes blank during boot.
+After a successful RTKit/IOMFB handshake Vinix creates `/dev/apple-panel-bl`
+and enables the brightness controls. Settings shows **Brightness control is
+unavailable** when the device is absent. See
 [`../tools/apple-backlight/README.md`](../tools/apple-backlight/README.md) for
 the hardware scope and diagnostic boot messages.
 
@@ -301,6 +344,39 @@ responses and I/O failures are displayed; none causes a default brightness
 write. Every action rereads status and bounds, including when an old hit target
 was clicked after device loss. Writes are one whole decimal nit command; a
 positive short write is an error and its suffix is never retried as a command.
+
+## Graphics
+
+**What draws the desktop** offers four choices, saved as `renderer`:
+
+| Choice | `renderer=` | What draws |
+| --- | --- | --- |
+| Automatic | `auto` | The first of the three below that works. |
+| Vinix gfx | `gfx` | gfx on the GPU, with no Mesa: the M1's G13 for now. |
+| Mesa (OpenGL ES) | `mesa` | gfx through Mesa's driver for the GPU. |
+| Software | `software` | The CPU. |
+
+The page also says what draws now and on which device, and why when that is not
+what was chosen. A choice applies at once, except Mesa: it is another executable,
+`/usr/bin/vinix-desktop-mesa`, so the page offers to restart the desktop, which
+closes the open windows. Mesa cannot be chosen where that executable is not
+installed; images built with `--with-asahi-gpu` have it.
+
+A GPU draws a test picture first, and the desktop compares every pixel of it with
+what the CPU draws. One that gets it wrong, reports an error or does not answer in
+two seconds is not used. One that fails later hands the screen back to the CPU,
+and the page shows what it reported. While a GPU is started, and until it has
+drawn three frames, its name is in `.vinix-renderer-starting` in the home
+directory, so a machine that stops there does not try the same again at its next
+start; choosing it again in Settings does. Automatic leaves the GPU alone when that
+file cannot be written. The login screen and first-run setup are always drawn by
+the CPU.
+
+The desktop publishes its state for this page in
+`/run/user/<uid>/vinix-desktop-renderer` (`/run/vinix-desktop-renderer` for root).
+`VINIX_GFX=cpu`, `agx`, `mesa` or `record` in the desktop's environment overrides
+the choice. `tools/tests/renderer_test.v` checks the choice, the page, and that a
+scene recorded for a GPU has the pixels it has drawn at once.
 
 ## Power
 
@@ -401,8 +477,13 @@ starts. A refused write is reported under the control and changes no setting.
 translation and the taskbar's input menu, and `settings_keyboard.v` the
 Keyboard pane; the input-source names and preference codes are in
 `settings_model.v`.
-`settings_app.v` implements `NativeApp`; its categories and controls are ui2
-elements (`ui2.view`, `ui2.label`, `ui2.button` and friends). `app.v` registers
+`settings_sidebar.v` owns the sidebar: the scrolling list of categories, and
+beside each its icon, drawn by `tools/genicons.v` and carried by the compositor.
+A Settings published to an older running desktop sees that it lacks them
+(`app_extended_settings_icons`) and lists text alone. A new category needs an
+icon there, in `assets/` and in `app_icon_test.v`.
+`settings_app.v` implements `NativeApp`; its categories and controls are ui
+elements (`ui.view`, `ui.label`, `ui.button` and friends). `app.v` registers
 the launcher, and `settings_model.v` holds the shared preference data while
 `settings.v` holds the themes. `preferences.v` owns the complete file schema and
 `preferences.c.v` its vlib file I/O, durability bridge and legacy migration.
@@ -440,11 +521,11 @@ windows display and update the same requested value.
 ```sh
 V=/path/to/v sh tools/apple-backlight/test.sh
 V=/path/to/v sh desktop/tools/test-settings.sh
-# Without ui2, explicitly select only the client and POSIX tests:
+# Without ui, explicitly select only the client and POSIX tests:
 CLIENTS_ONLY=1 V=/path/to/v sh desktop/tools/test-settings.sh
 ```
 
-The runner requires V and, for UI tests, `third_party/ui2`; it does not silently
+The runner requires V and, for UI tests, `third_party/ui`; it does not silently
 skip missing dependencies. `VFLAGS` can select the compiler/backend or
 sanitizers. Settings regression cases cover both scale choices, stale scale hit
 targets, MacBook/low-density defaults, odd-size logical extents, taskbar clock

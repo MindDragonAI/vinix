@@ -121,9 +121,8 @@ fn (mut d Desktop) apply_requested_scale() {
 
 	// Cancel reversible manipulation before translating its original frame.
 	d.close_window_actions()
-	old_pixels := d.canvas.pixels
-	d.canvas = new_scaled_canvas(new_width, new_height, desktop_physical_width, desktop_physical_height, target)
-	unsafe { free(voidptr(old_pixels)) }
+	d.canvas.release()
+	d.canvas = new_screen_canvas(new_width, new_height, desktop_physical_width, desktop_physical_height, target)
 	// The pointer's backing was in the old canvas' pixels, and the faces were
 	// rasterised for the old scale.
 	d.cursor_backing.box = DamageRect{}
@@ -167,6 +166,9 @@ fn (mut d Desktop) apply_requested_scale() {
 			window_x, window_y := desktop_clamp_scaled_position(d.windows[i].x, d.windows[i].y, d.windows[i].width, d.windows[i].height, new_width, new_height, d.taskbar_height())
 			d.windows[i].x = window_x
 			d.windows[i].y = window_y
+		}
+		if d.mobile_layout() {
+			d.fit_mobile_window(i)
 		}
 	}
 

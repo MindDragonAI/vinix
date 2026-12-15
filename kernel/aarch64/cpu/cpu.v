@@ -503,6 +503,100 @@ pub fn read_daif() u64 {
 	return ret
 }
 
+// On an Apple machine itself, rather than in a virtual machine on one: only there
+// does the kernel run at EL2.
+pub fn on_apple_hardware() bool {
+	return read_currentel() == 2 && (read_midr_el1() >> 24) & 0xff == 0x61
+}
+
+// The first CPU whose error registers iBoot leaves locked is the M4's, part 0x52;
+// the last whose it does not, the M3 Max's, 0x49. Locked, reading one is an
+// exception, and they are read where an exception is being reported.
+const first_locked_part = u64(0x50)
+
+fn apple_errors_locked() bool {
+	return (read_midr_el1() >> 4) & 0xfff >= first_locked_part
+}
+
+// What an Apple CPU knows of the access that ended in an SError or an external
+// abort. A hypervisor does not let these registers through, and the M4 and later
+// have them locked.
+pub struct AppleErrors {
+pub mut:
+	valid       bool
+	performance bool
+	l2c_status  u64
+	l2c_address u64
+	l2c_info    u64
+	lsu         u64
+	fed         u64
+	mmu         u64
+}
+
+pub fn apple_errors() AppleErrors {
+	mut errors := AppleErrors{}
+	if !on_apple_hardware() || apple_errors_locked() {
+		return errors
+	}
+	mut mpidr := u64(0)
+	mut a := u64(0)
+	mut b := u64(0)
+	mut c := u64(0)
+	asm volatile aarch64 {
+		mrs mpidr, mpidr_el1
+		; =r (mpidr)
+	}
+	asm volatile aarch64 {
+		mrs a, s3_3_c15_c8_0
+		mrs b, s3_3_c15_c9_0
+		mrs c, s3_3_c15_c10_0
+		; =r (a)
+		  =r (b)
+		  =r (c)
+	}
+	errors.valid = true
+	errors.l2c_status = a
+	errors.l2c_address = b
+	errors.l2c_info = c
+	errors.performance = mpidr & 0x10000 != 0
+	if errors.performance {
+		asm volatile aarch64 {
+			mrs a, s3_3_c15_c0_0
+			mrs b, s3_4_c15_c0_0
+			mrs c, s3_6_c15_c0_0
+			; =r (a)
+			  =r (b)
+			  =r (c)
+		}
+	} else {
+		asm volatile aarch64 {
+			mrs a, s3_3_c15_c2_0
+			mrs b, s3_4_c15_c0_2
+			mrs c, s3_6_c15_c2_0
+			; =r (a)
+			  =r (b)
+			  =r (c)
+		}
+	}
+	errors.lsu = a
+	errors.fed = b
+	errors.mmu = c
+	return errors
+}
+
+// Acknowledge what was reported: the flags are cleared by writing them back.
+pub fn clear_apple_errors(errors &AppleErrors) {
+	status := errors.l2c_status
+	if errors.valid && status != 0 {
+		asm volatile aarch64 {
+			msr s3_3_c15_c8_0, status
+			isb
+			; ; r (status)
+			; memory
+		}
+	}
+}
+
 pub fn read_currentel() u64 {
 	mut ret := u64(0)
 	asm volatile aarch64 {
@@ -675,6 +769,26 @@ pub fn tlbi_vaae1(addr u64) {
 }
 
 // Interrupt state management (replaces x86 cli/sti/pushf)
+// Preserve every DAIF mask bit across a short CPU-local critical section.
+pub fn interrupt_save() u64 {
+	mut saved := u64(0)
+	asm volatile aarch64 {
+		mrs saved, daif
+		msr daifset, 0xf
+		; =r (saved)
+		; ; memory
+	}
+	return saved
+}
+
+pub fn interrupt_restore(saved u64) {
+	asm volatile aarch64 {
+		msr daif, saved
+		; ; r (saved)
+		; memory
+	}
+}
+
 pub fn interrupt_state() bool {
 	mut daif_val := u64(0)
 	asm volatile aarch64 {
@@ -768,6 +882,12 @@ fn restore_fpu_state(state voidptr) {
 pub const psci_system_off = u64(0x84000008)
 pub const psci_system_reset = u64(0x84000009)
 
+__global psci_uses_smc = false
+
+pub fn configure_psci_smc() {
+	psci_uses_smc = true
+}
+
 fn C.vinix_psci_hvc(function_id u64) u64
 
 fn C.vinix_psci_smc(function_id u64) u64
@@ -789,7 +909,7 @@ pub fn psci_call(function_id u64) {
 	// hvc issued from EL2 is taken to EL2, which is this kernel itself, so it
 	// would land in the early fault vectors and look like a crash rather than
 	// a PSCI call. Only a kernel at EL1 has a hypervisor below to answer it.
-	if current_el() >= 2 {
+	if psci_uses_smc || current_el() >= 2 {
 		C.vinix_psci_smc(function_id)
 		return
 	}

@@ -15,9 +15,9 @@ import katomic
 import socket.inet
 import socket.public as sock_pub
 
-// A small NETLINK_ROUTE (rtnetlink) socket. It reports the interfaces, their
-// addresses and routes: lo, and eth0 once a network driver has attached and
-// DHCP has configured it. That is what `ip addr` and `ip route` ask, and what
+// A small NETLINK_ROUTE (rtnetlink) socket. It reports lo and the currently
+// attached eth0, along with their addresses and routes. This is what
+// `ip addr` and `ip route` ask for, and what
 // runc asks when it brings lo up in a container (RTM_GETLINK by name, then an
 // RTM_NEWLINK). Unsupported changes fail with EOPNOTSUPP: acknowledging a
 // change that did not reach the stack would mislead network administrators.
@@ -30,6 +30,7 @@ const rtm_newlink = u16(16)
 const rtm_getlink = u16(18)
 const rtm_setlink = u16(19)
 const rtm_newaddr = u16(20)
+const rtm_deladdr = u16(21)
 const rtm_getaddr = u16(22)
 const rtm_newroute = u16(24)
 const rtm_getroute = u16(26)
@@ -39,6 +40,8 @@ const nlm_f_request = u16(1)
 const nlm_f_multi = u16(2)
 const nlm_f_ack = u16(4)
 const nlm_f_dump = u16(0x300) // NLM_F_ROOT | NLM_F_MATCH
+const msg_peek = 0x02
+const msg_trunc = 0x20
 
 const af_inet = u8(2)
 const af_inet6 = u8(10)
@@ -47,6 +50,7 @@ const eopnotsupp = 95
 
 // Operational states.
 const if_oper_unknown = u8(0)
+const if_oper_down = u8(2)
 const if_oper_up = u8(6)
 
 // Attribute types.
@@ -72,6 +76,7 @@ const rt_scope_universe = u8(0)
 const rt_scope_link = u8(253)
 const rt_scope_host = u8(254)
 const rtprot_kernel = u8(2)
+const rtprot_static = u8(4)
 const rtprot_dhcp = u8(16)
 const rtn_unicast = u8(1)
 
@@ -86,6 +91,8 @@ pub mut:
 pub struct NetlinkSocket {
 pub mut:
 	kernel_charge kbudget.Charge
+	network &proc.Namespace = unsafe { nil }
+	loopback_opener_admin bool
 	receive_reservation int = 262144
 	stat     stat.Stat
 	refcount int
@@ -102,7 +109,8 @@ pub mut:
 	rx            [][]u8
 	receive_limit int = 262144
 	send_limit    int = 262144
-	queued_bytes  int
+	queued_bytes  int // Readable datagrams and active reservations.
+	receive_space eventstruct.Event
 	// The interface box its descriptor is made with, freed with the socket.
 	box &resource.Resource = unsafe { nil }
 }
@@ -120,8 +128,17 @@ pub fn create(@type int, protocol int) ?&NetlinkSocket {
 		return none
 	}
 	charge := proc.reserve_kernel(.socket, 2 * 262144 + 8192)?
+	proc.lock_table()
+	mut network := inet.current_network_namespace()
+	private := !proc.is_initial_namespace(network)
+	if private { proc.get_namespace(mut network) }
+	admin := private && proc.has_namespace_capability(proc.current_thread().process,
+		proc.cap_net_admin, network.owner_user)
+	proc.unlock_table()
 	mut s := &NetlinkSocket{
 		kernel_charge: charge
+		network: network
+		loopback_opener_admin: admin
 		protocol: protocol
 		status:   file.pollout
 	}
@@ -229,7 +246,9 @@ fn put_link(mut m []u8, iface inet.Interface, seq u32, pid u32, multi bool) {
 	put_attr_u32(mut m, ifla_mtu, iface.mtu)
 	put_attr_u32(mut m, ifla_txqlen, iface.txqlen)
 	put_attr_u8(mut m, ifla_operstate, if iface.kind == inet.arphrd_ether {
-		if_oper_up
+		if iface.flags & inet.iff_lower_up != 0 { if_oper_up } else { if_oper_down }
+	} else if iface.flags & inet.iff_up == 0 {
+		if_oper_down
 	} else {
 		if_oper_unknown
 	})
@@ -250,7 +269,7 @@ fn put_address(mut m []u8, iface inet.Interface, seq u32, pid u32) {
 	// ifaddrmsg.
 	m << af_inet
 	m << inet.prefix_length(iface.netmask)
-	m << if loopback { ifa_f_permanent } else { u8(0) }
+	m << if loopback || iface.static_ipv4 { ifa_f_permanent } else { u8(0) }
 	m << if loopback { rt_scope_host } else { rt_scope_universe }
 	put_u32(mut m, iface.index)
 	put_attr_u32(mut m, ifa_address, iface.address)
@@ -281,7 +300,7 @@ fn put_route(mut m []u8, iface inet.Interface, seq u32, pid u32, default_route b
 	m << u8(0) // rtm_src_len
 	m << u8(0) // rtm_tos
 	m << rt_table_main
-	m << if default_route { rtprot_dhcp } else { rtprot_kernel }
+	m << if !default_route { rtprot_kernel } else if iface.static_ipv4 { rtprot_static } else { rtprot_dhcp }
 	m << if default_route { rt_scope_universe } else { rt_scope_link }
 	m << rtn_unicast
 	put_u32(mut m, 0) // rtm_flags
@@ -310,12 +329,8 @@ fn requested_link(list []inet.Interface, request voidptr, length u64) ?inet.Inte
 			break
 		}
 		if read_u16(request, off + 2) == ifla_ifname {
-			name := unsafe { tos_clone(&u8(u64(request) + off + 4)) }
-			defer {
-				unsafe { name.free() }
-			}
 			for iface in list {
-				if iface.name == name {
+				if attribute_name_is(request, off, attr_len, iface.name) {
 					return iface
 				}
 			}
@@ -357,13 +372,18 @@ fn put_done(mut m []u8, seq u32, pid u32) {
 }
 
 // Turn one request datagram into its reply datagram and queue it.
-fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64) bool {
+fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64, admin bool) bool {
 	// Queued on rx, or freed here when empty; read() and recvmsg() free it.
 	// Nothing slices it, so growing can free each outgrown block.
 	scratch := proc.reserve_kernel(.scratch, u64(this.receive_reservation) * 2 + 65536) or { return false }
 	defer { kbudget.release(scratch) }
 	mut reply := []u8{cap: 1024} @[freed]
 	reply.flags |= .noslices
+	mut network := this.network
+	private := !proc.is_initial_namespace(network)
+	if private { network.lock.acquire() }
+	defer { if private { network.lock.release() } }
+	mut loopback := inet.loopback_state(network)
 	mut off := u64(0)
 	for off + 16 <= count {
 		msg_len := read_u32(buf, off)
@@ -383,14 +403,14 @@ fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64) bool {
 		// RTM_GET* types are the ones that are 2 mod 4.
 		is_get := msg_type >= rtm_newlink && msg_type & 3 == 2
 		if msg_type == rtm_getlink && is_dump {
-			list := inet.interfaces()
+			list := inet.interfaces_in_namespace(network, loopback)
 			for iface in list {
 				put_link(mut reply, iface, seq, pid, true)
 			}
 			unsafe { list.free() }
 			put_done(mut reply, seq, pid)
 		} else if msg_type == rtm_getlink {
-			list := inet.interfaces()
+			list := inet.interfaces_in_namespace(network, loopback)
 			if iface := requested_link(list, req, u64(msg_len)) {
 				put_link(mut reply, iface, seq, pid, false)
 			} else {
@@ -399,12 +419,12 @@ fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64) bool {
 			unsafe { list.free() }
 		} else if msg_type == rtm_getaddr && is_dump {
 			family := if msg_len > 16 { unsafe { *(&u8(u64(req) + 16)) } } else { u8(0) }
-			list := inet.interfaces()
+			list := inet.interfaces_in_namespace(network, loopback)
 			for iface in list {
 				if iface.address != 0 && (family == 0 || family == af_inet) {
 					put_address(mut reply, iface, seq, pid)
 				}
-				if family == 0 || family == af_inet6 {
+				if !private && (family == 0 || family == af_inet6) {
 					for slot := u32(0); slot < 6; slot++ {
 						if address := inet.ipv6_address(iface.index, slot) {
 							put_ipv6_address(mut reply, iface.index, address, seq, pid)
@@ -413,9 +433,17 @@ fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64) bool {
 				}
 			}
 			unsafe { list.free() }
+			if private && loopback & inet.iff_up != 0 && (family == 0 || family == af_inet6) {
+				put_ipv6_address(mut reply, 1, inet.IPv6InterfaceAddress{
+					bytes: [u8(0), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]!
+					prefix: 128
+					flags: ifa_f_permanent
+					scope: rt_scope_host
+				}, seq, pid)
+			}
 			put_done(mut reply, seq, pid)
 		} else if msg_type == rtm_getroute && is_dump {
-			list := inet.interfaces()
+			list := inet.interfaces_in_namespace(network, loopback)
 			for iface in list {
 				if iface.kind != inet.arphrd_ether || iface.address == 0 {
 					continue
@@ -433,6 +461,15 @@ fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64) bool {
 		} else if is_get {
 			// A lookup that is not answered would leave its caller waiting.
 			put_ack(mut reply, seq, pid, -eopnotsupp, req, u64(msg_len))
+		} else if private && msg_type in [rtm_newlink, rtm_setlink, rtm_newaddr, rtm_deladdr]! {
+			code := if admin {
+				loopback_change(msg_type, msg_flags, req, u64(msg_len), unsafe { &loopback })
+			} else {
+				-i32(errno.eperm)
+			}
+			if code != 0 || msg_flags & nlm_f_ack != 0 {
+				put_ack(mut reply, seq, pid, code, req, u64(msg_len))
+			}
 		} else {
 			// Failed requests always receive NLMSG_ERROR, even without NLM_F_ACK.
 			// No mutable interface/route API exists yet; never report a change
@@ -442,16 +479,19 @@ fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64) bool {
 		if reply.cap > this.receive_limit { unsafe { reply.free() }; return false }
 		off += u64((msg_len + 3) & u32(0xfffffffc))
 	}
-	if reply.len == 0 {
-		unsafe { reply.free() }
-		return true
-	}
 	// Charge retained capacity plus reply-array metadata, so tiny requests
 	// cannot keep a kilobyte allocation for every 36-byte error indefinitely.
 	charge := reply.cap + 64
-	if charge > this.receive_limit || this.queued_bytes > this.receive_limit - charge {
+	if reply.len > 0 && (charge > this.receive_limit || this.queued_bytes > this.receive_limit - charge) {
 		unsafe { reply.free() }
 		return false
+	}
+	// A rejected write must not change state. Publish only once its reply, if
+	// any, fits in the socket's queue.
+	if private { katomic.store(mut &network.net_loopback, loopback) }
+	if reply.len == 0 {
+		unsafe { reply.free() }
+		return true
 	}
 	this.queued_bytes += charge
 	this.rx.flags |= .noslices
@@ -465,6 +505,13 @@ fn (mut this NetlinkSocket) handle_request(buf voidptr, count u64) bool {
 // ── resource methods ─────────────────────────────────────────────────────────
 
 fn (mut this NetlinkSocket) write(_handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
+	mut admin := false
+	if this.loopback_opener_admin {
+		proc.lock_table()
+		admin = proc.has_namespace_capability(proc.current_thread().process, proc.cap_net_admin,
+			this.network.owner_user)
+		proc.unlock_table()
+	}
 	this.l.acquire()
 	defer {
 		this.l.release()
@@ -473,21 +520,19 @@ fn (mut this NetlinkSocket) write(_handle voidptr, buf voidptr, _loc u64, count 
 		errno.set(errno.emsgsize)
 		return none
 	}
-	if !this.handle_request(buf, count) {
+	if !this.handle_request(buf, count, admin) {
 		errno.set(errno.enobufs)
 		return none
 	}
 	return i64(count)
 }
 
-fn (mut this NetlinkSocket) read(_handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
+fn (mut this NetlinkSocket) lock_reply(_handle voidptr) ? {
 	this.l.acquire()
-	defer {
-		this.l.release()
-	}
 	handle := unsafe { &file.Handle(_handle) }
 	for this.rx.len == 0 {
 		if _handle != unsafe { nil } && handle.flags & resource.o_nonblock != 0 {
+			this.l.release()
 			errno.set(errno.ewouldblock)
 			return none
 		}
@@ -498,19 +543,32 @@ fn (mut this NetlinkSocket) read(_handle voidptr, buf voidptr, _loc u64, count u
 		}
 		this.l.acquire()
 	}
-	mut datagram := this.rx[0]
-	this.queued_bytes -= datagram.cap + 64
+}
+
+fn (mut this NetlinkSocket) consume_reply_locked(mut datagram []u8) {
+	this.release_receive_charge_locked(datagram.cap + 64)
 	this.rx.delete(0)
 	if this.rx.len == 0 {
 		this.status &= ~file.pollin
 	}
-	mut n := u64(datagram.len)
-	if n > count {
-		n = count
-	}
-	unsafe { C.memcpy(buf, datagram.data, n) }
 	unsafe { datagram.free() }
-	return i64(n)
+}
+
+fn (mut this NetlinkSocket) read(_handle voidptr, buf voidptr, _loc u64, count u64) ?i64 {
+	return this.read_datagram(_handle, buf, count, 0)
+}
+
+pub fn (mut this NetlinkSocket) read_datagram(_handle voidptr, buf voidptr, count u64, flags int) ?i64 {
+	this.lock_reply(_handle)?
+	defer { this.l.release() }
+	mut datagram := this.rx[0]
+	length := u64(datagram.len)
+	copied := if length < count { length } else { count }
+	if copied != 0 { unsafe { C.memcpy(buf, datagram.data, copied) } }
+	if flags & msg_peek == 0 {
+		this.consume_reply_locked(mut datagram)
+	}
+	return i64(if flags & msg_trunc != 0 { length } else { copied })
 }
 
 pub fn (mut this NetlinkSocket) bind(_handle voidptr, _addr voidptr, addrlen u32) ? {
@@ -539,50 +597,30 @@ pub fn (mut this NetlinkSocket) sockname(_handle voidptr, _addr voidptr, addrlen
 }
 
 pub fn (mut this NetlinkSocket) recvmsg(_handle voidptr, msg &sock_pub.MsgHdr, flags int) ?u64 {
-	mut count := u64(0)
-	for i := u64(0); i < msg.msg_iovlen; i++ {
-		count += unsafe { msg.msg_iov[i].iov_len }
-	}
-
-	this.l.acquire()
-	handle := unsafe { &file.Handle(_handle) }
-	for this.rx.len == 0 {
-		if _handle != unsafe { nil } && handle.flags & resource.o_nonblock != 0 {
-			this.l.release()
-			errno.set(errno.ewouldblock)
-			return none
-		}
-		this.l.release()
-		event.await_one(mut this.event, true) or {
-			errno.set(errno.eintr)
-			return none
-		}
-		this.l.acquire()
-	}
+	// iproute2 first requests the length with an empty MSG_PEEK|MSG_TRUNC
+	// receive. Keep the queued array and its budget charge until a real read.
+	this.lock_reply(_handle)?
+	defer { this.l.release() }
 	mut datagram := this.rx[0]
-	this.queued_bytes -= datagram.cap + 64
-	this.rx.delete(0)
-	if this.rx.len == 0 {
-		this.status &= ~file.pollin
-	}
-	this.l.release()
-
 	// Scatter the datagram across the caller's iovecs.
+	length := u64(datagram.len)
 	mut transferred := u64(0)
-	mut left := u64(datagram.len)
+	mut left := length
 	for i := u64(0); i < msg.msg_iovlen; i++ {
 		if left == 0 {
 			break
 		}
 		iov := unsafe { &msg.msg_iov[i] }
 		n := if iov.iov_len < left { iov.iov_len } else { left }
-		unsafe { C.memcpy(iov.iov_base, voidptr(u64(datagram.data) + transferred), n) }
+		if n != 0 {
+			unsafe { C.memcpy(iov.iov_base, voidptr(u64(datagram.data) + transferred), n) }
+		}
 		transferred += n
 		left -= n
 	}
 	unsafe {
 		msg.msg_controllen = 0
-		msg.msg_flags = if left > 0 { 0x20 } else { 0 } // MSG_TRUNC
+		msg.msg_flags = if left > 0 { msg_trunc } else { 0 }
 	}
 	// Every reply comes from the kernel, port 0. iproute2 and busybox ip skip
 	// any message whose sender has another port, so leaving the caller's
@@ -590,8 +628,10 @@ pub fn (mut this NetlinkSocket) recvmsg(_handle voidptr, msg &sock_pub.MsgHdr, f
 	if msg.msg_name != unsafe { nil } {
 		write_kernel_source(msg.msg_name, unsafe { &msg.msg_namelen })
 	}
-	unsafe { datagram.free() }
-	return transferred
+	if flags & msg_peek == 0 {
+		this.consume_reply_locked(mut datagram)
+	}
+	return if flags & msg_trunc != 0 { length } else { transferred }
 }
 
 pub fn (mut this NetlinkSocket) connect(_handle voidptr, _addr voidptr, addrlen u32) ? {
@@ -660,7 +700,9 @@ pub fn (mut this NetlinkSocket) setsockopt(_handle voidptr, level int, optname i
 			if !proc.grow_kernel(mut this.kernel_charge, u64(limit - this.receive_reservation) * 2) { return none }
 			this.receive_reservation = limit
 		}
+		previous := this.receive_limit
 		this.receive_limit = limit
+		if limit > previous { event.trigger(mut this.receive_space, true) }
 	}
 }
 
@@ -685,16 +727,20 @@ pub fn write_kernel_source(addr voidptr, addrlen &u32) {
 
 fn (mut this NetlinkSocket) ioctl(handle voidptr, request u64, argp voidptr) ?int {
 	if inet.is_interface_ioctl(request) {
-		return inet.interface_ioctl(request, argp)
+		return inet.interface_ioctl_in_namespace(this.network, request, argp)
 	}
 	return resource.default_ioctl(handle, request, argp)
 }
 
 fn (mut this NetlinkSocket) unref(_handle voidptr) ? {
+	// A capacity waiter keeps the socket, but must look up the descriptor
+	// again when the last reference to its original file description closes.
+	if _handle != unsafe { nil } { event.trigger(mut this.receive_space, true) }
 	if katomic.dec(mut &this.refcount) {
 		return
 	}
 	kbudget.release(this.kernel_charge)
+	proc.put_namespace(mut this.network)
 	// The last descriptor is gone, and with it anything that could still be
 	// waiting for a reply. runc opens one of these for every container.
 	for i in 0 .. this.rx.len {
@@ -715,4 +761,64 @@ fn (mut this NetlinkSocket) unlink(_handle voidptr) ? {}
 
 fn (mut this NetlinkSocket) mmap(_handle voidptr, _page u64, _flags int) voidptr {
 	return 0
+}
+
+// Receive space can be held by a registered notification before its datagram
+// becomes readable. The notification owns this buffer and its socket pin.
+pub struct ReservedDatagram {
+mut:
+	data []u8
+}
+
+pub fn prepare_kernel_datagram(data voidptr, length int) ReservedDatagram {
+	mut payload := []u8{len: length} @[freed]
+	unsafe { C.memcpy(payload.data, data, length) }
+	return ReservedDatagram{data: unsafe { payload }}
+}
+
+pub fn (mut datagram ReservedDatagram) free() {
+	unsafe { datagram.data.free() }
+}
+
+pub fn (mut this NetlinkSocket) try_reserve_datagram(datagram &ReservedDatagram) (bool, u64) {
+	charge := datagram.data.cap + 64
+	this.l.acquire()
+	defer { this.l.release() }
+	if this.queued_bytes != 0 && this.queued_bytes > this.receive_limit - charge {
+		return false, event.generation(mut this.receive_space)
+	}
+	this.queued_bytes += charge
+	return true, 0
+}
+
+pub fn (mut this NetlinkSocket) wait_receive_space(generation u64) ? {
+	event.await_one_from_generation(mut this.receive_space, true, generation) or {
+		errno.set(u64(proc.interrupted_errno))
+		return none
+	}
+}
+
+fn (mut this NetlinkSocket) release_receive_charge_locked(charge int) {
+	this.queued_bytes -= charge
+	event.trigger(mut this.receive_space, true)
+}
+
+pub fn (mut this NetlinkSocket) discard_reserved_datagram(mut datagram ReservedDatagram) {
+	this.l.acquire()
+	this.release_receive_charge_locked(datagram.data.cap + 64)
+	this.l.release()
+	datagram.free()
+}
+
+// Publish the existing reservation. Even a new, smaller receive limit does
+// not discard it. The final byte carries the kernel caller's result.
+pub fn (mut this NetlinkSocket) queue_reserved_datagram(mut datagram ReservedDatagram, result u8) {
+	datagram.data[datagram.data.len - 1] = result
+	this.l.acquire()
+	this.rx.flags |= .noslices
+	// Transfer the buffer header, as handle_request does.
+	this.rx.insert(this.rx.len, unsafe { &datagram.data })
+	this.status |= file.pollin
+	event.trigger(mut this.event, false)
+	this.l.release()
 }

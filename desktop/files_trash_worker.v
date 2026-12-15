@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import json2
@@ -79,7 +80,7 @@ fn (mut a FilesContextApp) start_trash_empty() ! {
 
 fn (mut a FilesContextApp) poll_trash_empty() bool {
 	mut exited := false
-	mut status := 0
+	mut status := i32(0)
 	if a.worker_pid > 0 && C.waitpid(a.worker_pid, unsafe { &status }, C.WNOHANG) == a.worker_pid { a.worker_pid = 0; exited = true }
 	path := a.job_path + '.report'
 	defer { unsafe { path.free() } }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module sessioncore
 
 pub const max_notifications = 64
@@ -155,6 +156,19 @@ pub fn (mut n Notifications) tick(epoch i64, monotonic i64) bool {
 pub fn (mut n Notifications) dismiss(id i64) bool {
 	for i in 0 .. n.count {
 		if n.items[i].id == id {
+			n.items[i].read = true
+			n.items[i].dismissed = true
+			return true
+		}
+	}
+	return false
+}
+
+// An application may withdraw only its own keyed notification. Compositor
+// dismissal remains the separate operation that accepts a global numeric ID.
+pub fn (mut n Notifications) withdraw(owner string, key string) bool {
+	for i in 0 .. n.count {
+		if !n.items[i].dismissed && n.items[i].owner.str() == owner && n.items[i].key.str() == key {
 			n.items[i].read = true
 			n.items[i].dismissed = true
 			return true

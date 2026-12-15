@@ -1,6 +1,6 @@
 # Vinix Installer for Apple M1
 
-This is a native macOS app written in V with ui2. It discovers the internal
+This is a native macOS app written in V with ui. It discovers the internal
 startup disk and m1n1-bootable external USB disks, asks for an allocation, and
 drives the supported Asahi installation machinery with a Vinix boot payload.
 
@@ -10,10 +10,10 @@ M2, M3, M4, M5, Intel, virtual disks, and unsupported external-disk topologies.
 
 ## Build
 
-Only V and ui2 are needed to build the small network installer:
+Only V and ui are needed to build the small network installer:
 
 ```sh
-git clone https://github.com/vlang/ui2 third_party/ui2
+git clone https://github.com/vlang/ui third_party/ui
 make macos-installer
 open "build/vinix-installer/Vinix Installer.app"
 ```
@@ -28,8 +28,10 @@ Limine and explicitly bundle the payload:
 
 ```sh
 ./scripts/build-limine-aarch64.sh
+PROD=1 ./scripts/build-aarch64.sh --no-userland --no-iso
 ./scripts/build-desktop-aarch64.sh --compact-initramfs
-./scripts/build-macos-installer.sh --with-payload
+VINIX_INSTALLER_KERNEL="$PWD/build-aarch64-kernel/bin/vinix" \
+    ./scripts/build-macos-installer.sh --with-payload
 ```
 
 Set `VINIX_INSTALLER_PAYLOAD_DIR` with `--with-payload` to bundle a previously
@@ -37,7 +39,8 @@ packaged directory containing `BOOTAA64.EFI`, `limine.conf`, `vinix`, and
 `initramfs.tar`.
 
 After rebuilding the OS image, package its downloadable payload with
-`make macos-installer-payload`. Copy the printed checksum to `PAYLOAD_SHA256`
+`VINIX_INSTALLER_KERNEL="$PWD/build-aarch64-kernel/bin/vinix" make macos-installer-payload`.
+Copy the printed checksum to `PAYLOAD_SHA256`
 in `fetch-vinix-payload.sh` and the printed byte count to
 `payload_download_bytes` in `main.v`, rebuild the small app, then replace the
 payload asset and its `.sha256` file on the rolling release.
@@ -46,7 +49,7 @@ Every installer-source change on GitHub builds the small DMG on an Apple Silicon
 Commits to `master` replace `Vinix-Installer-M1.dmg` and its checksum on the
 rolling `m1-installer-latest` release. The permanent download URL is:
 
-<https://github.com/vlang/vinix/releases/download/m1-installer-latest/Vinix-Installer-M1.dmg>
+<https://github.com/vinixorg/vinix/releases/download/m1-installer-latest/Vinix-Installer-M1.dmg>
 
 The app is ad-hoc signed for local development. Public distribution still
 requires signing with a Developer ID certificate and Apple notarization.
@@ -75,12 +78,24 @@ usable macOS space, and any APFS or snapshot constraint stops the install before
 partitioning. An external install erases that entire selected disk; the native
 confirmation names it explicitly.
 
-The selected allocation contains a 2.5 GB stub macOS installation and a paired,
-expandable FAT32 EFI system partition. The ESP receives m1n1 stage 2, U-Boot,
-device trees, extracted Apple firmware, Limine, and Vinix. The desktop still
-runs from its initramfs; the extra ESP capacity keeps the user-selected
-allocation reserved for Vinix without claiming that the experimental ANS
-writable-root path is production ready.
+Choose **Install on the internal SSD** to keep files, settings and apps across
+boots. The allocation contains the 2.5 GB macOS stub, a 4 GB EFI System
+Partition (ESP), and a dedicated system partition that takes the remaining
+space. Asahi creates the partitions and prepares the ESP. On the first Vinix
+boot, Vinix formats the new system partition as VJFS and copies the desktop
+onto it. Subsequent boots use it as the writable root. The installer binds the
+boot entry to the new partition's unique GPT identifier.
+
+Choose **Run from initramfs** for a temporary desktop session. This keeps the
+macOS stub and expandable ESP layout and is also available for supported
+external USB disks. Changes made in this mode are lost at restart. Both modes
+keep m1n1 stage 2, U-Boot, device trees, extracted Apple firmware, Limine, and
+the boot files on the ESP.
+
+SSD mode requires an updated M1 payload. Until the rolling download has been
+rebuilt from this source, use the offline build above or point
+`VINIX_INSTALLER_PAYLOAD` at an SSD-capable payload. An older kernel is refused
+before the installer asks for administrator access.
 
 Disk mutation and boot-policy authentication are performed by the upstream
 [Asahi installer](https://github.com/AsahiLinux/asahi-installer). The wrapper
@@ -89,6 +104,34 @@ package before running either. Administrator and Apple machine-owner passwords
 are read by the upstream terminal UI and are never passed through the V app.
 The first-party policy is implemented in [V](asahipolicy/README.md). The verified
 upstream archive retains its own third-party CPython framework and modules.
+
+## Startup branding
+
+New installs appear as **Vinix** with the Vinix V icon in Startup Options.
+Both m1n1 stages use a black splash. The installer generates the icon and
+blanks the recognized splash pixels in the verified upstream images before
+starting disk preparation.
+
+For a Vinix installation that reuses a Fedora or Asahi boot entry, macOS owns
+the existing name and icon. In macOS, use `diskutil apfs listVolumeGroups` to
+identify its APFS stub System volume. Match the ESP against the `chainload=`
+PARTUUID in that stub's `Finish Installation.app/Contents/Resources/boot.bin`.
+Copy that stage 1 boot object and the matching ESP's `m1n1/boot.bin` to a backup
+directory, then prepare replacements from those copies:
+
+```sh
+v -gc none -o /tmp/vinix-auto installer/macos/native-auto
+/tmp/vinix-auto --prepare-branding /path/to/stage1.bin /path/to/stage2.bin /path/to/new-candidate
+```
+
+The command produces `logo.icns`, `m1n1-stage1.bin`, and `m1n1-stage2.bin`.
+It accepts the installer images and the Fedora v1.4.21 splash layout read
+back from the M1. It stops on unknown image layouts. From macOS, back up and
+replace `.VolumeIcon.icns` on the mounted stub, then rename that System volume
+to `Vinix` with `diskutil rename <stub-system-device> Vinix`. Save the stage 2
+candidate as `m1n1/boot.bin` on the matching ESP. Install the stage 1 candidate
+using `kmutil configure-boot` in the stub's paired Recovery as described in
+the [m1n1 installation guide](https://asahilinux.org/docs/sw/m1n1-user-guide/#stage-1-as-fuos).
 
 ## First boot
 
@@ -102,6 +145,13 @@ terminal prints these instructions before asking to shut down:
 
 If the install is run from the paired recovery environment and can finish in
 one stage, it offers a restart and still prints the startup-options instruction.
+
+For an SSD installation, choose **Vinix on SSD** in Limine and keep the Mac
+connected to power while it copies the system. If the first boot is interrupted,
+choose **Vinix on SSD** again to retry. The **Run Vinix from initramfs** boot
+entry starts the temporary desktop without enabling SSD access. Use it if the
+SSD boot reports an error. Physical SSD installation requires an original M1
+and is still experimental. See [ANS storage documentation](../../docs/apple-ans-rw-root.md).
 
 ## Verification
 

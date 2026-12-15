@@ -103,7 +103,7 @@ fn pledge_needs(nr u64, a [6]u64) u64 {
 		// msync, mlock, munlock, mlockall, munlockall, mincore, madvise,
 		// remap_file_pages, mbind, get_mempolicy, set_mempolicy.
 		227...237 { pledge_stdio }
-		238, 239, 424, 434, 440, 448 { p_proc } // migrate_pages, move_pages, pidfd_*, process_madvise, process_mrelease
+		238, 239, 241, 424, 434, 440, 448 { p_proc } // migrate_pages, move_pages, perf_event_open, pidfd_*, process_madvise, process_mrelease
 		// Vinix: set_tls, sigentry, mimmutable, minherit.
 		245, 246, 247, 250 { pledge_stdio }
 		248 { pledge_always } // pledge: only ever narrows
@@ -122,6 +122,7 @@ fn pledge_needs(nr u64, a [6]u64) u64 {
 		289, 290 { pledge_stdio } // pkey_alloc, pkey_free
 		291 { pledge_stdio } // statx: judged once the file is found
 		293 { pledge_stdio } // rseq
+		428 { if a[2] & 1 == 0 { pledge_stdio } else { pledge_never } } // open_tree with path policy
 		435 { pledge_unsupported } // clone3
 		436 { pledge_stdio } // close_range
 		437, 439 { pledge_stdio } // openat2, faccessat2: judged once the file is found
@@ -140,6 +141,7 @@ fn pledge_needs(nr u64, a [6]u64) u64 {
 // the call was refused with.
 fn pledge_entry(mut t proc.Thread, gpr &cpulocal.GPRState, nr u64) u64 {
 	t.pledge_syscall = i64(nr)
+	t.pledge_argument = gpr.x1
 	code := pledge_verdict(pledge_needs(nr, [gpr.x0, gpr.x1, gpr.x2, gpr.x3, gpr.x4, gpr.x5]!))
 	if code == 0 {
 		return nr

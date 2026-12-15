@@ -7,6 +7,8 @@
 @[has_globals]
 module main
 
+import gfx
+
 const xwd_image_prefix = 'xwd:'
 const office_xwd_image_prefix = 'xwd-office:'
 // Office 2013 draws its ribbon and start-page controls through transparent
@@ -96,19 +98,32 @@ fn mapped_surface(path string) ?XwdSurface {
 		}
 	}
 	surface := open_xwd_surface(path)?
-	// One live application per hosted window, and a window that closes leaves
-	// its path behind; a handful of entries covers every desktop, and the
-	// oldest is dropped rather than grown into.
+	// Limit the mappings kept while hosted windows are drawing.
 	if mapped_surfaces.len >= 4 {
-		mapped_surfaces[0].surface.close()
-		unsafe { mapped_surfaces[0].path.free() }
-		mapped_surfaces.delete(0)
+		drop_mapped_surface(0)
 	}
 	mapped_surfaces << MappedSurface{
 		path:    path.clone()
 		surface: surface
 	}
 	return surface
+}
+
+fn drop_mapped_surface(index int) {
+	mapped_surfaces[index].surface.close()
+	unsafe { mapped_surfaces[index].path.free() }
+	mapped_surfaces.delete(index)
+}
+
+// A stopped X server removes its framebuffer from the runtime directory.
+// Nothing can draw it again, so let go of the mapping and its file pages.
+fn prune_mapped_surfaces() {
+	for i := mapped_surfaces.len - 1; i >= 0; i-- {
+		if _ := desktop_stat(mapped_surfaces[i].path) {
+			continue
+		}
+		drop_mapped_surface(i)
+	}
 }
 
 fn open_xwd_surface(path string) ?XwdSurface {
@@ -165,7 +180,7 @@ fn open_xwd_surface_access(path string, writable bool) ?XwdSurface {
 			&& blue_mask == 0xff && pixel_offset % 4 == 0 && bytes_per_line % 4 == 0
 		mapping:        mapping
 		size:           info.size
-		pixels:         unsafe { &u8(usize(mapping) + usize(pixel_offset)) }
+		pixels:         unsafe { &u8(uint(mapping) + uint(pixel_offset)) }
 		width:          int(width)
 		height:         int(height)
 		bytes_per_line: int(bytes_per_line)
@@ -223,11 +238,12 @@ fn obs_capture_presented(canvas &Canvas) {
 		|| surface.height != obs_capture_height {
 		return
 	}
-	if surface.width == canvas.physical_width && surface.height == canvas.physical_height {
+	if surface.width == canvas.physical_width && surface.height == canvas.physical_height
+		&& !canvas.scanout_10bit {
 		for y := 0; y < surface.height; y++ {
 			unsafe {
 				vmemcpy(&surface.pixels[y * surface.bytes_per_line],
-					&canvas.pixels[y * canvas.stride], usize(surface.width * 4))
+					&canvas.pixels[y * canvas.stride], surface.width * 4)
 			}
 		}
 		return
@@ -237,7 +253,7 @@ fn obs_capture_presented(canvas &Canvas) {
 		row := unsafe { &u32(&surface.pixels[y * surface.bytes_per_line]) }
 		for x := 0; x < surface.width; x++ {
 			source_x := x * canvas.physical_width / surface.width
-			unsafe { row[x] = canvas.pixels[source_y * canvas.stride + source_x] }
+			unsafe { row[x] = canvas.pixel_at(source_y * canvas.stride + source_x) }
 		}
 	}
 }
@@ -384,26 +400,36 @@ fn (surface &XwdSurface) direct_pixel(x int, y int) u32 {
 // decision is taken per row: the rows clear of them are written straight into
 // the canvas, and the rest keep the general blend.
 fn (mut canvas Canvas) blit_direct_surface(surface &XwdSurface, x int, y int, width int, height int) {
+	window := gfx.Rect{x, y, width, height}
+	visible := canvas.surface_blit_clip(window)
+	if visible.is_empty() {
+		return
+	}
+	first_column := visible.x - x
+	end_column := first_column + visible.w
 	unscaled := width == surface.width && height == surface.height
+	// Runs of plain rows go to gfx as one copy or scale each: unscaled at any
+	// canvas scale, scaled on a 1x canvas. The rest blend a pixel at a time.
+	image := gfx.wrap(surface.pixels, surface.width, surface.height, surface.bytes_per_line / 4,
+		.xrgb8888)
+	use_gfx := surface.bytes_per_line % 4 == 0 && (unscaled || canvas.scale == 1)
+	mut run_start := 0
+	mut run_rows := 0
 	step_x := if width > 1 { (surface.width - 1) * 65536 / (width - 1) } else { 0 }
 	step_y := if height > 1 { (surface.height - 1) * 65536 / (height - 1) } else { 0 }
-	for destination_y := 0; destination_y < height; destination_y++ {
-		// The direct row path addresses backing pixels. At HiDPI the arguments
-		// are logical, so use blend_pixel to expand them onto the denser canvas.
-		plain := canvas.scale == 1 && canvas.clip_is_plain(x, y + destination_y, width, 1)
+	for destination_y in visible.y - y .. visible.y + visible.h - y {
+		if use_gfx && canvas.clip_is_plain(visible.x, y + destination_y, visible.w, 1) {
+			if run_rows == 0 {
+				run_start = destination_y
+			}
+			run_rows++
+			continue
+		}
+		canvas.flush_surface_run(&image, window, visible, unscaled, run_start, run_rows)
+		run_rows = 0
 		if unscaled {
-			source_row := destination_y * surface.bytes_per_line
-			if plain {
-				destination_row := (y + destination_y) * canvas.stride + x
-				for column := 0; column < width; column++ {
-					unsafe {
-						canvas.pixels[destination_row + column] = *(&u32(&surface.pixels[source_row + column * 4])) & 0x00ffffff
-					}
-				}
-			} else {
-				for column := 0; column < width; column++ {
-					canvas.blend_pixel(x + column, y + destination_y, surface.direct_pixel(column, destination_y), 255)
-				}
+			for column in first_column .. end_column {
+				canvas.blend_pixel(x + column, y + destination_y, surface.direct_pixel(column, destination_y), 255)
 			}
 			continue
 		}
@@ -416,9 +442,8 @@ fn (mut canvas Canvas) blit_direct_surface(surface &XwdSurface, x int, y int, wi
 		source_y := fixed_y >> 16
 		next_y := if source_y + 1 < surface.height { source_y + 1 } else { source_y }
 		fraction_y := u32(fixed_y & 0xffff) >> 8
-		destination_row := (y + destination_y) * canvas.stride + x
-		mut fixed_x := 0
-		for destination_x := 0; destination_x < width; destination_x++ {
+		mut fixed_x := first_column * step_x
+		for destination_x in first_column .. end_column {
 			if destination_x + 1 == width {
 				fixed_x = (surface.width - 1) * 65536
 			}
@@ -426,15 +451,31 @@ fn (mut canvas Canvas) blit_direct_surface(surface &XwdSurface, x int, y int, wi
 			next_x := if source_x + 1 < surface.width { source_x + 1 } else { source_x }
 			fraction_x := u32(fixed_x & 0xffff) >> 8
 			color := xwd_bilinear_color(surface.direct_pixel(source_x, source_y), surface.direct_pixel(next_x, source_y), surface.direct_pixel(source_x, next_y), surface.direct_pixel(next_x, next_y), fraction_x, fraction_y)
-			if plain {
-				unsafe {
-					canvas.pixels[destination_row + destination_x] = color
-				}
-			} else {
-				canvas.blend_pixel(x + destination_x, y + destination_y, color, 255)
-			}
+			canvas.blend_pixel(x + destination_x, y + destination_y, color, 255)
 			fixed_x += step_x
 		}
+	}
+	canvas.flush_surface_run(&image, window, visible, unscaled, run_start, run_rows)
+}
+
+// Intersect the rectangular bounds before testing which rows touch a rounded
+// corner. Damage beside the moving window can cut through another surface.
+fn (canvas &Canvas) surface_blit_clip(window gfx.Rect) gfx.Rect {
+	clip := canvas.clip
+	return window.intersect(gfx.Rect{clip.x, clip.y, clip.w, clip.h})
+}
+
+// flush_surface_run draws a run of plain rows of a surface window through gfx.
+fn (mut canvas Canvas) flush_surface_run(image &gfx.Texture, window gfx.Rect, visible gfx.Rect,
+	unscaled bool, first int, count int) {
+	if count == 0 {
+		return
+	}
+	if unscaled {
+		canvas.copy_surface_rect(image, window.x, window.y,
+			gfx.Rect{visible.x - window.x, first, visible.w, count})
+	} else {
+		canvas.bilinear_surface_rect(image, window, gfx.Rect{visible.x, window.y + first, visible.w, count})
 	}
 }
 

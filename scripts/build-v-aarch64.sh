@@ -1,15 +1,17 @@
-#!/bin/bash
-# Cross-build the current pinned V compiler for Vinix/AArch64 (or amd64, with
+#!/usr/bin/env bash
+# Cross-build the latest V compiler for Vinix/AArch64 (or amd64, with
 # VINIX_ARCH=x86_64 as scripts/build-v-amd64.sh sets it) and stage the matching vlib
 # tree. The resulting layer is merged into every desktop image,
 # so V programs and vinix-desktop itself can be built natively inside Vinix.
+# The source is the commit the host compiler's checkout is on (find-v.sh),
+# taken with git archive, so edits in progress there stay out of the layer.
+# VINIX_V_COMMIT or VINIX_V_SOURCE select another one.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 . "$SCRIPT_DIR/build-support/find-v.sh"
 
 VINIX_ARCH="${VINIX_ARCH:-aarch64}"
-TCC_ALPINE_VERSION=0.9.27_git20250619-r1
 case "$VINIX_ARCH" in
     aarch64)
         ARCH_DIR=aarch64
@@ -17,10 +19,6 @@ case "$VINIX_ARCH" in
         FILE_ARCH='ARM aarch64'
         USERLAND_DIR="${VINIX_AARCH64_USERLAND_BUILD_DIR:-$SCRIPT_DIR/build-aarch64-userland}"
         SYSROOT="${VINIX_AARCH64_SYSROOT:-$USERLAND_DIR/staging}"
-        TCC_PACKAGE_SHA256=5329d1702d2a7ff39efdab46b915308d1479a37595619a9002ec4b3e35eba209
-        TCC_DEV_PACKAGE_SHA256=c68f967def600a0e877ca8941354b987a67ad17695e6b962f64847dd8069fe37
-        TCC_LIBS_PACKAGE_SHA256=b46e95d8dc6e643b836ea3809d964f9c0628adc621602c29d94207d99a9e1e7c
-        TCC_STATIC_PACKAGE_SHA256=50e4866cb072e898643e178d78b974fc6e04e88f45f18ebfdc3bb2f11ca86c2a
         ;;
     x86_64)
         ARCH_DIR=amd64
@@ -28,10 +26,6 @@ case "$VINIX_ARCH" in
         FILE_ARCH='x86-64'
         USERLAND_DIR="${VINIX_AMD64_USERLAND_BUILD_DIR:-$SCRIPT_DIR/build-amd64-userland}"
         SYSROOT="${VINIX_AMD64_SYSROOT:-$USERLAND_DIR/staging}"
-        TCC_PACKAGE_SHA256=91be3c8254290b61c0deaf49c48e43c180a6bb9e4c88aac6bcde5e42c10c9bc5
-        TCC_DEV_PACKAGE_SHA256=ac024039585653b6a3a903a60029e067ac5bba4f86472f3c0dc2360c72dfb349
-        TCC_LIBS_PACKAGE_SHA256=ac5642a8707efbd721173a18b216eff5519ef766ad58b12a67777c6bb507c230
-        TCC_STATIC_PACKAGE_SHA256=45db2c2096bcff86be76d61f3dcb5ae84f118a880e81cb2a3b44011980feade7
         ;;
     *)
         echo "ERROR: unsupported VINIX_ARCH: $VINIX_ARCH" >&2
@@ -42,44 +36,11 @@ BUILD_DIR="${VINIX_V_BUILD_DIR:-$SCRIPT_DIR/build-$ARCH_DIR-v}"
 STAGING="$BUILD_DIR/staging"
 DOWNLOADS="$BUILD_DIR/downloads"
 LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}"
-V_COMMIT="${VINIX_V_COMMIT:-${V_COMMIT:-4c70190a5059f5b4bfc977f55bb0a6d2c9917dd8}}"
+V_CHECKOUT="$(dirname "$V")"
+V_COMMIT="${VINIX_V_COMMIT:-${V_COMMIT:-}}"
 V_SOURCE="${VINIX_V_SOURCE:-}"
 CC_SHIM="$SCRIPT_DIR/build-support/aarch64-cc-shim"
 TCC_ALPINE_REPOSITORY="${VINIX_TCC_ALPINE_REPOSITORY:-https://dl-cdn.alpinelinux.org/alpine/v3.24/community/$VINIX_ARCH}"
-TCC_PACKAGE="tcc-$TCC_ALPINE_VERSION.apk"
-TCC_DEV_PACKAGE="tcc-dev-$TCC_ALPINE_VERSION.apk"
-TCC_LIBS_PACKAGE="tcc-libs-$TCC_ALPINE_VERSION.apk"
-TCC_STATIC_PACKAGE="tcc-libs-static-$TCC_ALPINE_VERSION.apk"
-
-sha256_file() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
-    else
-        shasum -a 256 "$1" | awk '{print $1}'
-    fi
-}
-
-fetch_alpine_tcc_package() {
-    local package="$1"
-    local expected_sha256="$2"
-    local archive="$DOWNLOADS/$package"
-    local archive_tmp actual_sha256
-    if [ ! -f "$archive" ]; then
-        echo "==> Fetching Alpine TCC package $package..."
-        archive_tmp="$archive.tmp.$$"
-        trap 'rm -f "$archive_tmp"' EXIT
-        curl -fL --retry 3 "$TCC_ALPINE_REPOSITORY/$package" -o "$archive_tmp"
-        mv -f "$archive_tmp" "$archive"
-        trap - EXIT
-    fi
-    actual_sha256="$(sha256_file "$archive")"
-    if [ "$actual_sha256" != "$expected_sha256" ]; then
-        echo "ERROR: Alpine TCC package checksum mismatch: $archive" >&2
-        echo "Expected: $expected_sha256" >&2
-        echo "Actual:   $actual_sha256" >&2
-        exit 1
-    fi
-}
 
 if [ ! -x "$LLVM_BIN/clang" ]; then
     host_clang="$(command -v clang || true)"
@@ -111,58 +72,62 @@ if [ -n "$V_SOURCE" ]; then
         exit 1
     fi
 else
-    archive="$DOWNLOADS/v-$V_COMMIT.tar.gz"
-    SOURCE_DIR="$BUILD_DIR/source-$V_COMMIT"
-    if [ ! -f "$archive" ]; then
-        echo "==> Fetching V $V_COMMIT..."
-        archive_tmp="$archive.tmp.$$"
-        trap 'rm -f "$archive_tmp"' EXIT
-        curl -fL --retry 3 \
-            "https://github.com/vlang/v/archive/$V_COMMIT.tar.gz" \
-            -o "$archive_tmp"
-        mv -f "$archive_tmp" "$archive"
-        trap - EXIT
+    if [ -z "$V_COMMIT" ]; then
+        V_COMMIT="$(git -C "$V_CHECKOUT" rev-parse HEAD 2>/dev/null)" || {
+            echo "ERROR: $V is not in a git checkout; set VINIX_V_COMMIT or VINIX_V_SOURCE" >&2
+            exit 1
+        }
     fi
+    SOURCE_DIR="$BUILD_DIR/source-$V_COMMIT"
     if [ ! -f "$SOURCE_DIR/cmd/v/v.v" ]; then
         source_tmp="$BUILD_DIR/.source-$V_COMMIT.tmp.$$"
         rm -rf "$source_tmp"
         mkdir -p "$source_tmp"
-        tar xzf "$archive" --strip-components=1 -C "$source_tmp"
+        if git -C "$V_CHECKOUT" cat-file -e "$V_COMMIT^{commit}" 2>/dev/null; then
+            echo "==> Taking V $V_COMMIT from $V_CHECKOUT..."
+            git -C "$V_CHECKOUT" archive "$V_COMMIT" | tar -x -C "$source_tmp"
+        else
+            archive="$DOWNLOADS/v-$V_COMMIT.tar.gz"
+            if [ ! -f "$archive" ]; then
+                echo "==> Fetching V $V_COMMIT..."
+                archive_tmp="$archive.tmp.$$"
+                trap 'rm -f "$archive_tmp"' EXIT
+                curl -fL --retry 3 \
+                    "https://github.com/vlang/v/archive/$V_COMMIT.tar.gz" \
+                    -o "$archive_tmp"
+                mv -f "$archive_tmp" "$archive"
+                trap - EXIT
+            fi
+            tar xzf "$archive" --strip-components=1 -C "$source_tmp"
+        fi
         rm -rf "$SOURCE_DIR"
         mv "$source_tmp" "$SOURCE_DIR"
     fi
 fi
 
-fetch_alpine_tcc_package "$TCC_PACKAGE" "$TCC_PACKAGE_SHA256"
-fetch_alpine_tcc_package "$TCC_DEV_PACKAGE" "$TCC_DEV_PACKAGE_SHA256"
-fetch_alpine_tcc_package "$TCC_LIBS_PACKAGE" "$TCC_LIBS_PACKAGE_SHA256"
-fetch_alpine_tcc_package "$TCC_STATIC_PACKAGE" "$TCC_STATIC_PACKAGE_SHA256"
-
-# Apply the small Vinix compatibility patches to a private source copy. This
-# keeps VINIX_V_SOURCE untouched and ensures both the bootstrap compiler and
-# the sources later consumed by `v self` contain the same fixes.
-PREPARED_SOURCE="$BUILD_DIR/source-vinix-$V_COMMIT"
-rm -rf "$PREPARED_SOURCE"
-mkdir -p "$PREPARED_SOURCE"
-cp -a "$SOURCE_DIR/cmd" "$SOURCE_DIR/vlib" "$SOURCE_DIR/thirdparty" "$PREPARED_SOURCE/"
-install -m644 "$SOURCE_DIR/GNUmakefile" "$PREPARED_SOURCE/GNUmakefile"
-install -m644 "$SOURCE_DIR/v.mod" "$PREPARED_SOURCE/v.mod"
-patch -d "$PREPARED_SOURCE" -p0 < "$SCRIPT_DIR/build-support/v-no-parallel-native-inputs.patch"
-patch -d "$PREPARED_SOURCE" -p0 < "$SCRIPT_DIR/build-support/v-serial-driver.patch"
-SOURCE_DIR="$PREPARED_SOURCE"
+tcc_work="$(mktemp -d "$DOWNLOADS/.alpine-tcc.XXXXXX")"
+trap 'rm -rf "$tcc_work"' EXIT
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/prepare-tcc-alpine.v" \
+    "$VINIX_ARCH" "$TCC_ALPINE_REPOSITORY" "$DOWNLOADS" "$tcc_work"
 
 echo "==> Translating V $V_COMMIT for $VINIX_ARCH-linux-musl..."
 # The compiler itself uses the mature hosted Linux/musl runtime. The installed
 # `v` command supplies Vinix as the default output target, so programs use the
 # Vinix-specific runtime paths while this large self-hosted compiler retains the
 # process and allocator behavior already exercised by the desktop build.
-"$V" -new-compiler -no-memory-limit -cross -os linux -arch "$V_ARCH" -musl \
-    -gc none -no-parallel -o "$BUILD_DIR/v.c" "$SOURCE_DIR/cmd/v"
+# -d v3_no_parallel builds the compiler without its worker threads (transform,
+# markused and cgen lanes, native inputs), which stay off on Vinix until
+# their threading is qualified there; the `v self` flags in v-command keep it.
+"$V" -no-memory-limit -cross -os linux -arch "$V_ARCH" -musl \
+    -gc none -no-parallel -d v3_no_parallel -o "$BUILD_DIR/v.c" "$SOURCE_DIR/cmd/v"
 
-# V3 records @VMODROOT and @VEXEROOT as C string constants. A compiler copied
-# away from its checkout would otherwise keep looking for vlib in the host's
-# build directory. Rewrite only complete V string constants so the installed
-# compiler resolves its matching runtime tree beside itself.
+# V records @VMODROOT and @VEXEROOT, and paths under them such as the C
+# runtime files it compiles in, as C string constants. A compiler copied away
+# from its checkout would otherwise keep looking for vlib in the host's build
+# directory. Rewrite only complete V string constants, the root and paths
+# under it, so the installed compiler resolves its runtime tree beside itself.
+# Current V writes them as _SL(id, "...", length); older V as {"...", n, 1}.
+# The #include lines stay: they are for compiling v.c here.
 relocate_v_root() {
     old_root="$1"
     [ "$old_root" = "/usr/lib/vlang" ] && return
@@ -171,8 +136,10 @@ relocate_v_root() {
             $from = quotemeta($ENV{"V_RELOCATE_FROM"});
             $to = $ENV{"V_RELOCATE_TO"};
             $to_len = length($to);
+            $delta = length($to) - length($ENV{"V_RELOCATE_FROM"});
         }
         $count += s/\{"$from", \d+, 1\}/\{"$to", $to_len, 1\}/g;
+        $count += s/_SL\((\w+), "$from((?:\/[^"]*)?)", (\d+)\)/"_SL($1, \"$to$2\", " . ($3 + $delta) . ")"/ge;
         END { exit($count > 0 ? 0 : 1); }
     ' "$BUILD_DIR/v.c"; then
         echo "ERROR: V did not embed its source root as expected: $old_root" >&2
@@ -184,15 +151,21 @@ physical_source_dir="$(cd "$SOURCE_DIR" && pwd -P)"
 if [ "$physical_source_dir" != "$SOURCE_DIR" ]; then
     relocate_v_root "$physical_source_dir"
 fi
-if ! grep -Fq '{"/usr/lib/vlang", 14, 1}' "$BUILD_DIR/v.c"; then
+if ! grep -Fq '{"/usr/lib/vlang", 14, 1}' "$BUILD_DIR/v.c" &&
+    ! grep -Fq ', "/usr/lib/vlang", 14)' "$BUILD_DIR/v.c"; then
     echo "ERROR: failed to relocate V's embedded installation root" >&2
     exit 1
 fi
+for root in "$SOURCE_DIR" "$physical_source_dir"; do
+    if grep -Eq "^_SL\\(\\w+, \"$root(/|\")" "$BUILD_DIR/v.c"; then
+        echo "ERROR: V still names its build tree in a string constant: $root" >&2
+        exit 1
+    fi
+done
 
-# V's native-input preprocessing must obey -no-parallel in the generated
-# bootstrap too. The check makes patch/source drift fail during the build.
-if ! grep -Fq 'bool native_inputs_overlap = !current_no_parallel && driver__should_overlap_v3_native_inputs(' "$BUILD_DIR/v.c"; then
-    echo "ERROR: V native-input serialisation patch is missing from generated C" >&2
+# The compiler must be the serial build; V lists the defines it was built with.
+if ! grep -Eq '^//     Turned ON custom defines: (.*,)?v3_no_parallel(,|$)' "$BUILD_DIR/v.c"; then
+    echo "ERROR: the V compiler was not built with -d v3_no_parallel" >&2
     exit 1
 fi
 
@@ -225,10 +198,9 @@ install -m644 "$SOURCE_DIR/v.mod" "$STAGING/usr/lib/vlang/v.mod"
 # the Mach-O compatibility path and never return. Replace those host-generated
 # artifacts with Alpine's native TCC packages below.
 rm -rf "$STAGING/usr/lib/vlang/thirdparty/tcc"
-for package in "$TCC_PACKAGE" "$TCC_DEV_PACKAGE" "$TCC_LIBS_PACKAGE" "$TCC_STATIC_PACKAGE"; do
-    tar xzf "$DOWNLOADS/$package" -C "$STAGING"
-done
-rm -f "$STAGING/.PKGINFO" "$STAGING/.SIGN"*
+while IFS=$'\t' read -r repository package; do
+    tar xzf "$tcc_work/payloads/$package.tar.gz" -C "$STAGING"
+done < "$tcc_work/tcc-packages"
 # Alpine's TCC stddef.h declares wchar_t before including musl headers but
 # does not set the guard musl uses to avoid declaring it again. This is an
 # incompatible signed/unsigned redeclaration on AArch64. Keep the official
@@ -263,6 +235,10 @@ if [ ! -f "$STAGING/usr/lib/libtcc.so" ] || \
     echo "ERROR: native TCC or V self-host sources are incomplete" >&2
     exit 1
 fi
+
+install -m644 "$tcc_work/tcc-packages" "$BUILD_DIR/tcc-packages"
+mkdir -p "$STAGING/usr/share/vinix/provenance"
+install -m644 "$tcc_work/alpine-tcc.json" "$STAGING/usr/share/vinix/provenance/alpine-tcc.json"
 
 echo "    compiler: $(du -h "$STAGING/usr/lib/vlang/v" | cut -f1)"
 echo "    layer:    $(du -sh "$STAGING" | cut -f1)"

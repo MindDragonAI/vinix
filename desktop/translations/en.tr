@@ -661,6 +661,21 @@ New Folder
 files.quicklook.cannot_preview
 Unable to preview this file.
 -----
+files.quicklook.items
+{0} item|{0} items
+-----
+files.quicklook.mono
+Mono
+-----
+files.quicklook.open
+Open
+-----
+files.quicklook.open_preview
+Open with Preview
+-----
+files.quicklook.stereo
+Stereo
+-----
 files.quicklook.truncated
 Showing the beginning of the file
 -----
@@ -955,6 +970,9 @@ Date & Time
 settings.category.display
 Display
 -----
+settings.category.graphics
+Graphics
+-----
 settings.category.keyboard
 Keyboard
 -----
@@ -1040,7 +1058,7 @@ settings.display.built_in
 Built-in display
 -----
 settings.display.dcp_required
-DCP backend integration is still required.
+M1 built-in display: enable Apple DCP at boot.
 -----
 settings.display.enlarge
 Enlarge Settings to show its controls.
@@ -1058,7 +1076,7 @@ settings.display.error.permission
 Permission denied. Brightness control requires write access.
 -----
 settings.display.error.unavailable
-Brightness driver not available.
+Brightness control is unavailable.
 -----
 settings.display.pending
 Brightness request pending in the display driver.
@@ -1095,6 +1113,60 @@ Unavailable
 -----
 settings.display.unknown
 Unknown
+-----
+settings.graphics.heading
+What draws the desktop
+-----
+settings.graphics.note
+The desktop, its windows and their text are drawn by one of these.
+-----
+settings.graphics.automatic
+Automatic
+-----
+settings.graphics.automatic_note
+The GPU when it works, otherwise the CPU
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+Vinix's own graphics API on the GPU, no Mesa
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+Mesa's driver for the GPU, more memory
+-----
+settings.graphics.software
+Software
+-----
+settings.graphics.software_note
+The CPU draws everything
+-----
+settings.graphics.restart_desktop
+Restart the desktop to choose this.
+-----
+settings.graphics.unknown
+The desktop did not say what it draws with.
+-----
+settings.graphics.now
+Drawing now
+-----
+settings.graphics.device
+Device
+-----
+settings.graphics.cpu
+CPU
+-----
+settings.graphics.mesa_restart
+Mesa draws once the desktop has restarted. That closes open windows.
+-----
+settings.graphics.restart
+Restart desktop
+-----
+settings.graphics.problem
+The chosen renderer is not in use:
 -----
 settings.keyboard.layout.french
 French
@@ -1166,7 +1238,7 @@ settings.theme.macos_note_1
 Light grey windows with the title centred, three
 -----
 settings.theme.macos_note_2
-coloured discs at the leading edge, and a dock.
+coloured discs at the leading edge.
 -----
 settings.theme.note
 How windows and the taskbar are drawn.
@@ -1211,7 +1283,7 @@ settings.wifi.enlarge
 Enlarge Settings to show its controls.
 -----
 settings.wifi.error.disabled
-Turn Wi-Fi on before scanning.
+Turn Wi-Fi on first.
 -----
 settings.wifi.error.invalid
 Invalid Wi-Fi driver response.
@@ -1230,6 +1302,36 @@ Wi-Fi device not available. Boot with vinix.apple_wifi=1.
 -----
 settings.wifi.hidden_network
 <Hidden network>
+-----
+settings.wifi.join.button
+Connect
+-----
+settings.wifi.join.cancel
+Cancel
+-----
+settings.wifi.join.password
+Wi-Fi password
+-----
+settings.wifi.join.password_hint
+Use 8–63 printable ASCII characters.
+-----
+settings.wifi.join.unavailable
+Wi-Fi is unavailable for connecting.
+-----
+settings.wifi.join.gone
+This network is no longer available. Scan again.
+-----
+settings.wifi.join.failed
+Could not connect to this network.
+-----
+settings.wifi.join.save_failed
+Connected, but the network could not be saved.
+-----
+settings.wifi.join.unsupported
+This adapter requires a secured network.
+-----
+settings.wifi.join.unsupported_short
+Unsupported
 -----
 settings.wifi.list.driver_error
 Wi-Fi stopped after a driver error; reboot to retry.
@@ -1286,7 +1388,7 @@ settings.wifi.signal
 {0} dBm
 -----
 settings.wifi.state.authenticated
-Wi-Fi link authenticated.
+Connected to Wi-Fi.
 -----
 settings.wifi.state.connecting
 Connecting to a Wi-Fi network...
@@ -1622,7 +1724,7 @@ window.notes.line_3
 Layout and hit testing come from a
 -----
 window.notes.line_4
-ui2 element tree, rebuilt each frame.
+ui element tree, rebuilt each frame.
 -----
 window.outdated
 Vinix Update
@@ -1890,7 +1992,13 @@ android.exited
 The Android APK has exited.
 -----
 activity.column.cpu_time
-CPU time (s)
+CPU Time
+-----
+activity.column.gpu
+% GPU
+-----
+activity.column.gpu_time
+GPU Time
 -----
 activity.column.ppid
 Parent PID
@@ -1949,6 +2057,9 @@ Battery charge: {0}
 activity.energy.current
 Current: {0} A
 -----
+activity.energy.package_power
+CPU package power (RAPL): {0}
+-----
 activity.energy.power
 Battery power: {0} W
 -----
@@ -2000,6 +2111,9 @@ Executable:
 activity.inspector.export
 Save report
 -----
+activity.inspector.export_rates
+Save rates
+-----
 activity.inspector.export_failed
 Could not save the report.
 -----
@@ -2012,6 +2126,24 @@ Unavailable (closed or permission denied)
 activity.inspector.files
 Files / Sockets
 -----
+activity.inspector.files.soft_limit
+Soft open-file limit: {0}
+-----
+activity.inspector.files.hard_limit
+Hard open-file limit: {0}
+-----
+activity.inspector.files.filesystem_uid
+Filesystem UID: {0}
+-----
+activity.inspector.files.filesystem_gid
+Filesystem GID: {0}
+-----
+activity.inspector.files.umask
+File creation mask: {0}
+-----
+activity.inspector.files.unlimited
+Unlimited
+-----
 activity.inspector.files_unavailable
 Open files unavailable (process exited or access denied).
 -----
@@ -2020,6 +2152,27 @@ Memory maps:
 -----
 activity.inspector.memory
 Memory
+-----
+activity.inspector.memory.locked
+Locked memory: {0}
+-----
+activity.inspector.memory.locked_soft
+Soft locked-memory limit: {0}
+-----
+activity.inspector.memory.locked_hard
+Hard locked-memory limit: {0}
+-----
+activity.inspector.memory.address_soft
+Soft address-space limit: {0}
+-----
+activity.inspector.memory.address_hard
+Hard address-space limit: {0}
+-----
+activity.inspector.memory.minor_faults
+Minor page faults: {0}
+-----
+activity.inspector.memory.major_faults
+Major page faults: {0}
 -----
 activity.inspector.memory_unavailable
 Memory maps unavailable (process exited or access denied).
@@ -2150,6 +2303,12 @@ Search name or PID
 activity.sort_by.cpu_time
 Sort by CPU time
 -----
+activity.sort_by.gpu
+Sort by GPU usage
+-----
+activity.sort_by.gpu_time
+Sort by GPU time
+-----
 activity.sort_by.ppid
 Sort by parent PID
 -----
@@ -2210,6 +2369,222 @@ Resources
 activity.view.startup
 Startup
 -----
+activity.view.groups
+Groups
+-----
+activity.groups.scope
+GPU time uses sampled members
+-----
+activity.groups.skipped
+Skipped processes: {0}
+-----
+activity.groups.live_count
+Direct / subtree
+-----
+activity.groups.sampled_count
+Sampled processes
+-----
+activity.groups.rss
+Sampled RSS
+-----
+activity.groups.live_memory
+Charged memory
+-----
+activity.groups.memory_peak
+Peak charged memory
+-----
+activity.groups.memory_anonymous
+Anonymous charge
+-----
+activity.groups.memory_kernel
+Kernel reservations
+-----
+activity.groups.memory_anonymous_paged
+Paged anonymous charge
+-----
+activity.groups.live_cpu
+Group CPU time
+-----
+activity.groups.cpu_utilization
+Group CPU %
+-----
+activity.groups.sampled_cpu
+Sampled CPU time
+-----
+activity.groups.memory_pressure
+Memory pressure
+-----
+activity.groups.cpu_throttles
+CPU throttle events
+-----
+activity.groups.cpu_user_time
+User CPU time
+-----
+activity.groups.cpu_system_time
+System CPU time
+-----
+activity.groups.cpu_throttle_time
+Scheduled CPU throttle time
+-----
+activity.groups.descendants
+Descendant groups
+-----
+activity.groups.descendant_limit
+Descendant limit
+-----
+activity.groups.depth_limit
+Depth limit
+-----
+activity.groups.local_freeze
+Local freeze
+-----
+activity.groups.effective_freeze
+Effective freeze
+-----
+activity.groups.population
+Population
+-----
+activity.groups.populated
+Populated
+-----
+activity.groups.empty
+Empty
+-----
+activity.groups.available_controllers
+Available controllers
+-----
+activity.groups.enabled_controllers
+Enabled for child groups
+-----
+activity.groups.configured_cpus
+Configured CPUs
+-----
+activity.groups.configured_memory_nodes
+Configured memory nodes
+-----
+activity.groups.inherited
+Inherited
+-----
+activity.groups.effective_cpus
+Effective CPUs
+-----
+activity.groups.effective_memory_nodes
+Effective memory nodes
+-----
+activity.groups.freeze_on
+On
+-----
+activity.groups.freeze_off
+Off
+-----
+activity.groups.cpu_quota
+CPU quota
+-----
+activity.groups.cpu_period
+CPU period
+-----
+activity.groups.cpu_periods_elapsed
+CPU periods elapsed
+-----
+activity.groups.disk_read_ops
+Disk read operations
+-----
+activity.groups.disk_write_ops
+Disk write operations
+-----
+activity.groups.disk_read_rate
+Disk read rate
+-----
+activity.groups.disk_write_rate
+Disk write rate
+-----
+activity.groups.disk_read_ops_rate
+Disk read ops/s
+-----
+activity.groups.disk_write_ops_rate
+Disk write ops/s
+-----
+activity.groups.disk_read_device
+Top disk for reads
+-----
+activity.groups.disk_write_device
+Top disk for writes
+-----
+activity.rate.small_count
+<0.1
+-----
+activity.groups.disk_limit_devices
+Devices with local I/O limits
+-----
+activity.groups.disk_limit_types
+Local I/O limit types
+-----
+activity.groups.disk_limit_byte_rate
+Byte rate
+-----
+activity.groups.disk_limit_operation_rate
+Operation rate
+-----
+activity.groups.disk_limit_both_rates
+Byte and operation rates
+-----
+activity.groups.disk_limit_none
+None
+-----
+activity.groups.io_throttles
+Disk throttle events
+-----
+activity.groups.memory_high
+Memory high threshold
+-----
+activity.groups.memory_limit
+Memory limit
+-----
+activity.groups.memory_high_events
+Memory high events
+-----
+activity.groups.memory_limit_events
+Memory limit events
+-----
+activity.groups.memory_oom_events
+Out of memory events
+-----
+activity.groups.memory_oom_targets
+OOM kill targets
+-----
+activity.groups.memory_oom_policy
+OOM policy
+-----
+activity.groups.memory_oom_largest_process
+Largest process
+-----
+activity.groups.memory_oom_whole_group
+Whole group
+-----
+activity.groups.swap
+Swap usage
+-----
+activity.groups.swap_limit
+Swap limit
+-----
+activity.groups.swap_limit_events
+Swap limit denials
+-----
+activity.groups.tasks
+Subtree tasks
+-----
+activity.groups.task_limit
+Group task limit
+-----
+activity.groups.task_peak
+Peak tasks
+-----
+activity.groups.task_denials
+Quota denials
+-----
+activity.groups.unlimited
+Unlimited
+-----
 activity.startup.launch_ms
 {0} ms
 -----
@@ -2264,6 +2639,111 @@ Process I/O counters are unavailable.
 activity.inspector.io.unknown
 Unknown
 -----
+activity.inspector.diagnostics
+History
+-----
+activity.inspector.resource_group
+Resource group: {0}
+-----
+activity.inspector.cpu_affinity
+Leader CPU affinity: {0}
+-----
+activity.inspector.scheduling.policy
+Leader scheduling policy: {0}
+-----
+activity.inspector.scheduling.nice
+Leader nice value: {0}
+-----
+activity.inspector.scheduling.realtime_priority
+Leader real-time priority: {0}
+-----
+activity.inspector.security.no_new_privs
+No new privileges: {0}
+-----
+activity.inspector.security.seccomp
+Seccomp mode: {0}
+-----
+activity.inspector.security.filters
+Seccomp filters: {0}
+-----
+activity.inspector.security.on
+On
+-----
+activity.inspector.security.off
+Off
+-----
+activity.inspector.security.strict
+Strict
+-----
+activity.inspector.security.filter
+Filter
+-----
+activity.inspector.capabilities.inheritable
+Inheritable capabilities: {0}
+-----
+activity.inspector.capabilities.permitted
+Permitted capabilities: {0}
+-----
+activity.inspector.capabilities.effective
+Effective capabilities: {0}
+-----
+activity.inspector.capabilities.bounding
+Bounding capabilities: {0}
+-----
+activity.inspector.capabilities.ambient
+Ambient capabilities: {0}
+-----
+activity.inspector.oom_adjustment
+OOM adjustment: {0}
+-----
+activity.inspector.exited
+Process exited. Showing the readings retained by Activity Monitor.
+-----
+activity.inspector.history
+Latest activity samples
+-----
+activity.inspector.history_time
+{0} since monitoring began
+-----
+activity.inspector.history_usage
+CPU time {0} · GPU time {1} · Memory {2}
+-----
+activity.inspector.history_resident_change
+Resident memory change {0}
+-----
+activity.inspector.history_cpu_times
+User CPU {0} s · System CPU {1} s
+-----
+activity.inspector.history_cpu_rates
+User CPU usage {0} · System CPU usage {1}
+-----
+activity.inspector.history_cpu_percent
+{0}%
+-----
+activity.inspector.history_gpu_percent
+GPU engine usage {0}% (100% = one engine)
+-----
+activity.inspector.final_usage
+At exit · CPU time {0} · GPU time {1} · Peak memory {2}
+-----
+activity.inspector.history_counters
+Received {0} B · Sent {1} B · Event wakeups {2}
+-----
+activity.inspector.idle_dispatches
+Dispatches from idle {0}
+-----
+activity.inspector.history_rates
+Event wakeups {0} · Dispatches from idle {1}
+-----
+activity.inspector.history_disk_rates
+Disk read {0} · Disk write {1}
+-----
+activity.inspector.history_network_rates
+Network received {0} · Network sent {1}
+-----
+activity.inspector.history_page_fault_rates
+Minor page faults {0} · Major page faults {1}
+-----
 activity.search.done
 Close search
 -----
@@ -2290,6 +2770,15 @@ Clear history (Ctrl-L)
 -----
 activity.history.cleared
 Resource history cleared
+-----
+activity.history.keep
+Keep resource history
+-----
+activity.history.stop
+Stop keeping history
+-----
+activity.history.unavailable
+Private resource history is unavailable
 -----
 activity.filter.inactive
 Inactive Processes
@@ -4744,6 +5233,15 @@ Sleep
 start.restart
 Restart
 -----
+start.restart_macos
+Restart into macOS
+-----
+start.restart_vinix
+Restart into Vinix
+-----
+power.restart_targets_unavailable
+Startup disk selection is unavailable.
+-----
 power.sleep_failed
 This computer could not go to sleep.
 -----
@@ -4947,3 +5445,237 @@ Log Off
 -----
 start.xp.internet
 Internet
+-----
+app_selection.release.heading
+Release applications
+-----
+app_selection.release.intro
+Review the complete application set declared by this release.
+-----
+app_selection.release.removals
+The proposal may remove other installed packages.
+-----
+app_selection.release.confirm
+Nothing changes until you confirm in Software.
+-----
+app_selection.release.review
+Review release applications
+-----
+app_selection.release.skip
+Skip for now
+-----
+app_selection.release.save_failed
+Your choice could not be saved. Check your home folder and try again.
+-----
+wine.package.starting
+Starting application…
+-----
+wine.package.missing
+The signed package launcher is unavailable.
+-----
+wine.package.exited
+The application has closed. See its private launch log for diagnostics.
+-----
+wine.package.back
+Back to Software
+-----
+settings.category.pointer
+Mouse & trackpad
+-----
+settings.pointer.speed
+Pointer speed
+-----
+settings.pointer.speed_note
+How far the pointer moves for the same motion. 100% is the default.
+-----
+settings.pointer.tablet_note
+Trackpads and mice only: in a virtual machine the pointer follows the host.
+-----
+settings.pointer.unavailable
+This system cannot change the pointer speed.
+-----
+settings.pointer.failed
+The pointer speed could not be changed.
+-----
+settings.pointer.restart
+Restart the desktop to change the pointer speed.
+-----
+tray.share.title
+Screen sharing
+-----
+tray.share.active_short
+Sharing screen
+-----
+tray.share.description
+Let one viewer see your desktop.
+-----
+tray.share.invite
+Invite an SSH viewer
+-----
+tray.share.waiting
+Waiting for a viewer over SSH.
+-----
+tray.share.waiting_remaining
+Waiting for SSH. {0} left.
+-----
+tray.share.cancel
+Cancel invitation
+-----
+tray.share.viewer
+A viewer connected as this account.
+-----
+tray.share.confirm
+Share your screen with this viewer?
+-----
+tray.share.confirm_remaining
+Share your screen? {0} left.
+-----
+tray.share.approve
+Share screen
+-----
+tray.share.approve_timed
+Share screen (15 min)
+-----
+tray.share.limit_view
+End in 15 min
+-----
+tray.share.shorten_view
+End in 5 min
+-----
+tray.share.transfers.cancel
+Cancel all transfers
+-----
+tray.share.timed_active
+Timed sharing. View only.
+-----
+tray.share.timed_remaining
+View only. {0} remaining.
+-----
+tray.share.video.pause
+Pause video
+-----
+tray.share.video.resume
+Resume video
+-----
+tray.share.video.paused
+Video paused
+-----
+tray.share.video.paused_remaining
+Video paused. {0} left.
+-----
+tray.share.deny
+Deny
+-----
+tray.share.active
+Your screen is shared in view-only mode.
+-----
+tray.share.stop
+Stop sharing
+-----
+tray.share.failed
+Could not open a screen sharing socket.
+-----
+tray.share.control
+Share with control (5 min)
+-----
+tray.share.control_active
+Viewer controls the keyboard and pointer.
+-----
+tray.share.control_revoked
+Control returned. Still sharing.
+-----
+tray.share.control_short
+Control
+-----
+tray.share.text.send
+Send clipboard text
+-----
+tray.share.text.cancel_send
+Cancel clipboard send
+-----
+tray.share.text.receive
+Receive viewer text
+-----
+tray.share.text.cancel_receive
+Cancel clipboard receive
+-----
+tray.share.text.discard
+Discard viewer text
+-----
+tray.share.text.copy
+Copy viewer text
+-----
+tray.share.text.waiting
+Waiting for viewer text.
+-----
+tray.share.text.failed
+Clipboard transfer failed.
+-----
+tray.share.file.offer
+Offer a file
+-----
+tray.share.file.cancel
+Cancel file offer
+-----
+tray.share.file.waiting
+Waiting for download.
+-----
+tray.share.file.sending
+Sending file…
+-----
+tray.share.file.complete
+File sent.
+-----
+tray.share.file.failed
+File transfer failed.
+-----
+tray.share.file.invalid
+Choose a regular file up to 8 MiB.
+-----
+tray.share.upload.receive
+Receive a file
+-----
+tray.share.upload.cancel
+Cancel incoming file
+-----
+tray.share.upload.waiting
+Waiting for the viewer’s file.
+-----
+tray.share.upload.ready
+File ready to save.
+-----
+tray.share.upload.save
+Save received file
+-----
+tray.share.upload.invalid
+Choose a new name in a folder you own.
+-----
+tray.share.upload.failed
+File upload failed or expired.
+-----
+tray.share.upload.saved
+Received file saved.
+-----
+tray.share.audio.allow
+Allow one audio clip
+-----
+tray.share.audio.cancel
+Cancel viewer audio
+-----
+tray.share.audio.waiting
+Waiting for the viewer’s audio clip.
+-----
+tray.share.audio.waiting_remaining
+Waiting for audio ({0} left).
+-----
+tray.share.audio.playing
+Playing viewer audio.
+-----
+tray.share.audio.complete
+Audio clip played.
+-----
+tray.share.audio.failed
+Audio transfer failed.
+-----
+tray.share.audio.expired
+Audio approval expired.

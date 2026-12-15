@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import os
 import time
 
 pub const image_repositories_path = '/usr/share/vinix-packages/repositories'
+const max_image_repository_indexes = 4096
+const image_repository_directory_names = ['usr', 'share', 'vinix-packages']!
 
 struct ImageRepository {
 	id string
 	text string
 	signature string
 	index Index
+	reviewed_origin string
+}
+
+pub struct ImageRepositoryIndex {
+pub:
+	id string
+	index_sha256 string
+	origin string // When supplied, require this exact reviewed HTTPS URL.
 }
 
 // Owns a private, authenticated capture, independent of later source edits.
@@ -23,6 +34,7 @@ pub struct ImageRepositories {
 	device u64
 	inode u64
 	needed u64
+	archived_at i64
 mut:
 	// capture borrows the owned guard's path; the guard alone closes it.
 	capture string
@@ -34,10 +46,17 @@ struct ImageRepositoriesOptions {
 	available_space fn (string) !u64 = free_bytes
 	checkpoint fn (string, string) ! = mirror_no_checkpoint
 	temporary_directory fn () string = import_temporary_directory
+	scratch string
 	flush fn (int) int = atomic_flush
+	required_indexes []ImageRepositoryIndex
+	archived_at i64
 }
 
 fn image_repository_objects(index Index) !map[string]Payload {
+	return signed_release_objects(index, max_files)
+}
+
+fn signed_release_objects(index Index, limit int) !map[string]Payload {
 	mut objects := map[string]Payload{}
 	mut accepted := false
 	defer { if !accepted { unsafe { objects.free() } } }
@@ -47,7 +66,7 @@ fn image_repository_objects(index Index) !map[string]Payload {
 				return error('image repository has inconsistent authenticated object lengths')
 			}
 			objects[payload.sha256] = payload
-			if objects.len > max_files { return error('image repository exceeds the bundled object limit') }
+			if limit > 0 && objects.len > limit { return error('image repository exceeds the bundled object limit') }
 		}
 	}
 	accepted = true
@@ -115,13 +134,21 @@ fn (plan &ImageRepositories) current() ! {
 }
 
 fn (plan &ImageRepositories) verify(directory string, mode u32) ! {
+	plan.verify_at(directory, mode, 0)!
+}
+
+fn release_index_time(archived_at i64) i64 {
+	return if archived_at == 0 { time.now().unix() } else { archived_at }
+}
+
+fn (plan &ImageRepositories) verify_at(directory string, mode u32, archived_at i64) ! {
 	if directory == plan.capture && plan.capture != '' { plan.capture_stage.check()! }
 	mut entries := map[string]u64{}
 	defer { unsafe { entries.free() } }
 	for repository in plan.repositories { entries[repository.id] = 0 }
 	export_stage_directory(directory, entries, mode)!
 	for repository in plan.repositories {
-		if repository.index.expires <= time.now().unix() { return error('image repository expired after preparation; obtain a current signed release') }
+		if repository.index.expires <= release_index_time(archived_at) { return error('image repository expired after preparation; obtain a current signed release') }
 		path := directory + '/' + repository.id
 		defer { unsafe { path.free() } }
 		objects := image_repository_objects(repository.index)!
@@ -134,13 +161,69 @@ pub fn (configuration &ImageConfiguration) prepare_repositories(source string) !
 	return configuration.prepare_repositories_with(source, ImageRepositoriesOptions{})
 }
 
+// Pin the authenticated index bytes for selected bundled publishers before
+// copying any repository into the private capture.
+pub fn (configuration &ImageConfiguration) prepare_repositories_for_indexes(source string,
+	required []ImageRepositoryIndex) !ImageRepositories {
+	return configuration.prepare_repositories_with(source, ImageRepositoriesOptions{ required_indexes: required })
+}
+
+// A reviewed file names one repository ID and index digest per line, followed
+// by the HTTPS URL for hosted pins. Entries borrow the captured file bytes.
+pub fn (configuration &ImageConfiguration) prepare_repositories_for_index_file(source string,
+	index_file string, scratch string) !ImageRepositories {
+	if index_file == '' { return configuration.prepare_repositories_in(source, scratch) }
+	text := read_metadata(index_file)!
+	defer { unsafe { text.free() } }
+	mut required := []ImageRepositoryIndex{}
+	unsafe { required.flags |= .noslices }
+	defer { unsafe { (&array(&required)).free() } }
+	mut start := 0
+	for end in 0 .. text.len + 1 {
+		if end < text.len && text[end] != `\n` { continue }
+		if start == text.len { break }
+		length := end - start - if end < text.len && end > start && text[end - 1] == `\r` { 1 } else { 0 }
+		line := unsafe { tos(text.str + start, length) }
+		separator := line.index(' ') or { -1 }
+		if separator < 1 || required.len == max_image_repository_indexes {
+			return error('image repository index file requires an ID and lowercase SHA-256 digest with an optional HTTPS origin per line, up to 4096 indexes')
+		}
+		digest_end := line.index_after(' ', separator + 1) or { line.len }
+		if digest_end == line.len - 1 {
+			return error('image repository index file requires a valid HTTPS origin after the digest')
+		}
+		required << ImageRepositoryIndex{
+			id: unsafe { tos(line.str, separator) }
+			index_sha256: unsafe { tos(line.str + separator + 1, digest_end - separator - 1) }
+			origin: if digest_end < line.len {
+				unsafe { tos(line.str + digest_end + 1, line.len - digest_end - 1) }
+			} else { '' }
+		}
+		start = end + 1
+	}
+	if required.len == 0 { return error('image repository index file must name at least one index') }
+	return configuration.prepare_repositories_with(source, ImageRepositoriesOptions{
+		required_indexes: required
+		scratch: scratch
+	})
+}
+
+// Capture into a caller-selected scratch filesystem for temporary image checks.
+pub fn (configuration &ImageConfiguration) prepare_repositories_in(source string, scratch string) !ImageRepositories {
+	return configuration.prepare_repositories_with(source, ImageRepositoriesOptions{ scratch: scratch })
+}
+
 fn (configuration &ImageConfiguration) prepare_repositories_with(source string, options ImageRepositoriesOptions) !ImageRepositories {
-	if source == '' { return ImageRepositories{} }
+	if source == '' {
+		if options.required_indexes.len != 0 { return error('required image repository indexes need a signed bundle') }
+		return ImageRepositories{}
+	}
 	if !image_configuration_root_matches(configuration.root, configuration.device, configuration.inode) { return error('package image root changed before repository preparation') }
 	text := if configuration.existing { read_metadata(configuration.path)! } else { configuration.text.clone() }
 	mut plan := ImageRepositories{ root: configuration.root.clone(), configuration: text,
 		configuration_existing: configuration.existing, architecture: configuration.architecture.clone(),
-		device: configuration.device, inode: configuration.inode, needed: 4 * 1024 * 1024 }
+		device: configuration.device, inode: configuration.inode, needed: 4 * 1024 * 1024,
+		archived_at: options.archived_at }
 	mut accepted := false
 	defer { if !accepted { plan.close() } }
 	unsafe { plan.repositories.flags |= .noslices }
@@ -163,28 +246,53 @@ fn (configuration &ImageConfiguration) prepare_repositories_with(source string, 
 	defer { unsafe { expected.free() } }
 	for repository in config.repositories {
 		url := 'file://' + image_repositories_path + '/' + repository.id
-		defer { unsafe { url.free() } }
-		if repository.url == url { expected[repository.id] = 0 }
+		path := physical + '/' + repository.id
+		defer { unsafe { url.free(); path.free() } }
+		if repository.url == url || (repository.url.starts_with('https://') && publisher_entry_exists(path)) {
+			expected[repository.id] = 0
+		}
 	}
-	if expected.len == 0 { return error('image repository bundle needs explicitly configured file repositories under ' + image_repositories_path) }
+	if expected.len == 0 { return error('image repository bundle needs configured HTTPS or image file repositories') }
+	mut reviewed := map[string]ImageRepositoryIndex{}
+	defer { unsafe { reviewed.free() } }
+	for required in options.required_indexes {
+		if !identifier(required.id) || !digest_valid(required.index_sha256) {
+			return error('required image repository index needs a repository ID and lowercase SHA-256 digest')
+		}
+		if required.origin != '' && !valid_release_origin(required.origin) {
+			return error('required image repository index needs a valid HTTPS origin: ${required.id}')
+		}
+		if required.id in reviewed { return error('duplicate required image repository index: ${required.id}') }
+		if required.id !in expected { return error('required image repository is not bundled: ${required.id}') }
+		reviewed[required.id] = required
+	}
 	export_stage_directory(physical, expected, 0)!
 	mut needed := u64(4 * 1024 * 1024)
 	for repository in config.repositories {
 		if repository.id !in expected { continue }
+		required := reviewed[repository.id]
+		if required.origin != '' && required.origin != repository.url {
+			return error('bundled image repository URL differs from the reviewed HTTPS origin: ${repository.id}')
+		}
 		path := physical + '/' + repository.id
 		defer { unsafe { path.free() } }
 		index_path := path + '/index.json'
 		signature_path := path + '/index.sig'
 		defer { unsafe { index_path.free(); signature_path.free() } }
 		index_text := read_metadata(index_path)!
-		mut item := ImageRepository{ id: repository.id.clone(), text: index_text }
+		mut item := ImageRepository{ id: repository.id.clone(), text: index_text, reviewed_origin: required.origin.clone() }
 		mut transferred := false
-		defer { if !transferred { unsafe { item.id.free(); item.text.free(); item.signature.free() }; close_decoded_index(item.index) } }
+		defer { if !transferred { unsafe { item.id.free(); item.text.free(); item.signature.free(); item.reviewed_origin.free() }; close_decoded_index(item.index) } }
 		signature := read_metadata(signature_path)!
 		defer { unsafe { signature.free() } }
 		item = ImageRepository{ ...item, signature: signature.trim_space() }
-		index := verify_index(repository, item.text, item.signature, time.now().unix())!
+		index := verify_index(repository, item.text, item.signature, release_index_time(options.archived_at))!
 		item = ImageRepository{ ...item, index: index }
+		if required.index_sha256 != '' {
+			actual := index_digest(item.text)
+			defer { unsafe { actual.free() } }
+			if actual != required.index_sha256 { return error('bundled image repository index differs from the reviewed digest: ${repository.id}') }
+		}
 		release_closures(index, repository.public_key)!
 		for p in index.packages { check_policy(p, config.policy)! }
 		objects := image_repository_objects(index)!
@@ -199,7 +307,7 @@ fn (configuration &ImageConfiguration) prepare_repositories_with(source string, 
 	// Check both filesystems before making a potentially large private capture.
 	ancestor := image_repositories_parents(plan.root)!
 	defer { unsafe { ancestor.free() } }
-	temporary_path := options.temporary_directory()
+	temporary_path := if options.scratch == '' { options.temporary_directory() } else { options.scratch.clone() }
 	defer { unsafe { temporary_path.free() } }
 	temporary := publisher_real_path(temporary_path)!
 	defer { unsafe { temporary.free() } }
@@ -230,13 +338,29 @@ fn (plan &ImageRepositories) capture_from(source string, options ImageRepositori
 		defer { unsafe { input.free(); target.free() } }
 		image_repository_copy(input, target, item)!
 	}
-	plan.verify(capturing.path, 0o700)!
+	plan.verify_at(capturing.path, 0o700, options.archived_at)!
 	options.checkpoint('captured', capturing.path)!
 	capturing.check()!
-	plan.verify(capturing.path, 0o700)!
+	plan.verify_at(capturing.path, 0o700, options.archived_at)!
 }
 
 pub fn (plan &ImageRepositories) publish() !bool { return plan.publish_with(ImageRepositoriesOptions{}) }
+
+// Open the selected range of package directories through an already held
+// ancestor. Only the remaining components may need to be created.
+fn open_image_repository_directories(ancestor int, start int, end int, create bool) !int {
+	mut directory := C.openat(ancestor, c'.', C.O_RDONLY | C.O_DIRECTORY | C.O_CLOEXEC | C.O_NOFOLLOW)
+	if directory < 0 { return error('cannot retain image repository ancestor') }
+	mut accepted := false
+	defer { if !accepted { C.close(directory) } }
+	for i in start .. end {
+		next := open_image_package_directory(directory, image_repository_directory_names[i], create, 'repository')!
+		C.close(directory)
+		directory = next
+	}
+	accepted = true
+	return directory
+}
 
 fn (plan &ImageRepositories) publish_with(options ImageRepositoriesOptions) !bool {
 	if plan.capture == '' { return false }
@@ -247,12 +371,45 @@ fn (plan &ImageRepositories) publish_with(options ImageRepositoriesOptions) !boo
 	target := plan.root + image_repositories_path
 	parent := os.dir(target)
 	defer { unsafe { target.free(); parent.free() } }
-	if image_configuration_exists(target)! { plan.verify(target, 0o755)!; return false }
+	root := capture_prepared_root(plan.root, 'image repositories')!
+	defer { C.close(root) }
+	mut info := C.stat{}
+	if C.fstat(root, unsafe { &info }) != 0 || u64(info.st_dev) != plan.device || u64(info.st_ino) != plan.inode {
+		return error('package image root changed before repository publication')
+	}
+	depth := ancestor.count('/') - plan.root.count('/')
+	ancestor_fd := open_image_repository_directories(root, 0, depth, false)!
+	defer { C.close(ancestor_fd) }
+	if !atomic_captured_parent_matches(ancestor, ancestor_fd) {
+		return error('image repository ancestor changed before publication')
+	}
+	if image_configuration_exists(target)! {
+		if ancestor != parent { return error('image repository parent appeared during publication; retry') }
+		directory := open_image_package_directory(ancestor_fd, 'repositories', false, 'repository')!
+		defer { C.close(directory) }
+		if !atomic_captured_parent_matches(target, directory) {
+			return error('published image repository directory changed before verification')
+		}
+		plan.verify(target, 0o755)!
+		options.checkpoint('verified-existing', target)!
+		plan.current()!
+		checked := image_repositories_parents(plan.root)!
+		unsafe { checked.free() }
+		if !atomic_captured_parent_matches(parent, ancestor_fd) || !atomic_captured_parent_matches(target, directory) {
+			return error('published image repository directory changed during verification')
+		}
+		return false
+	}
 	disk_check(options.available_space(ancestor)!, plan.needed, 64 * 1024 * 1024)!
-	make_package_directories(parent, 0o755)!
+	plan.current()!
 	checked := image_repositories_parents(plan.root)!
 	unsafe { checked.free() }
-	mut exporting := create_export_stage(parent, '.vinix-image-repositories', 'image repositories')!
+	if !atomic_captured_parent_matches(ancestor, ancestor_fd) {
+		return error('image repository ancestor changed before publication')
+	}
+	directory := open_image_repository_directories(ancestor_fd, depth, image_repository_directory_names.len, true)!
+	defer { C.close(directory) }
+	mut exporting := create_export_stage_with_parent(parent, '.vinix-image-repositories', 'image repositories', directory)!
 	defer { exporting.close() }
 	plan.write_stage(target, options, mut exporting) or { return exporting.failure(err) }
 	return true
@@ -271,12 +428,13 @@ fn (plan &ImageRepositories) write_stage(target string, options ImageRepositorie
 	exporting.check()!
 	plan.verify(plan.capture, 0o700)!
 	plan.verify(stage, 0o700)!
+	exporting.check()!
+	if C.fchmod(exporting.root, 0o755) != 0 { return error('cannot set published image repository directory mode') }
+	sync_directory(stage)!
+	plan.verify(stage, 0o755)!
 	plan.current()!
 	checked_parent := image_repositories_parents(plan.root)!
 	unsafe { checked_parent.free() }
-	os.chmod(stage, 0o755)!
-	sync_directory(stage)!
-	plan.verify(stage, 0o755)!
 	exporting.publish_with(target, options.flush)!
 }
 
@@ -300,7 +458,7 @@ pub fn (mut plan ImageRepositories) close() {
 
 fn (mut plan ImageRepositories) close_metadata() {
 	for item in plan.repositories {
-		unsafe { item.id.free(); item.text.free(); item.signature.free() }
+		unsafe { item.id.free(); item.text.free(); item.signature.free(); item.reviewed_origin.free() }
 		close_decoded_index(item.index)
 	}
 	plan.capture_stage.close()

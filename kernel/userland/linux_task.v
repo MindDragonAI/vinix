@@ -10,10 +10,12 @@ module userland
 import errno
 import event
 import event.eventstruct
+import file
 import futex
 import katomic
 import memory.mmap
 import proc
+import resource
 import usercopy
 
 // clone(2) flags. Only the ones that change what we build are listed.
@@ -21,6 +23,7 @@ pub const clone_vm = u64(0x00000100)
 pub const clone_fs = u64(0x00000200)
 pub const clone_files = u64(0x00000400)
 pub const clone_sighand = u64(0x00000800)
+pub const clone_sysvsem = u64(0x00040000)
 pub const clone_vfork = u64(0x00004000)
 pub const clone_thread = u64(0x00010000)
 
@@ -50,6 +53,14 @@ const wcontinued = 8
 
 const wnowait = 0x01000000
 
+// All published Vinix child exit notifications currently use SIGCHLD.
+// __WALL requests that same child set, including the caller's trace stops.
+const wall = 0x40000000
+
+// wait4 observes ptrace stops with or without WUNTRACED. waitid requires
+// WSTOPPED even for a traced child. This flag stays inside the waiter.
+const wait_trace_stops = 0x10000000
+
 // waitid(2) id types.
 const p_all = 0
 
@@ -57,10 +68,13 @@ const p_pid = 1
 
 const p_pgid = 2
 
+const p_pidfd = 3
+
 // siginfo si_code values for SIGCHLD.
 const cld_exited = 1
 
 const cld_killed = 2
+const cld_dumped = 3
 
 // Robust futex list, as laid out by glibc/musl.
 const robust_list_head_size = u64(24)
@@ -167,6 +181,20 @@ fn import_clone3_tid_vector(args &CloneArgs, size u64) u64 {
 	return 0
 }
 
+// A private address space inherits the caller's alternate signal stack.
+// CLONE_VM clears it unless CLONE_VFORK also suspends the parent.
+fn inherit_clone_altstack(mut child proc.Thread, source &proc.Thread, flags u64) {
+	if flags & (clone_vm | clone_vfork) == clone_vm {
+		child.sigaltstack_sp = 0
+		child.sigaltstack_size = 0
+		child.sigaltstack_flags = 2
+	} else {
+		child.sigaltstack_sp = source.sigaltstack_sp
+		child.sigaltstack_size = source.sigaltstack_size
+		child.sigaltstack_flags = source.sigaltstack_flags
+	}
+}
+
 // CLONE_CLEAR_SIGHAND resets the child's private copy before it can run.
 // Linux preserves SIG_IGN but clears every action's flags, restorer and mask.
 fn reset_clone_sighand(mut child proc.Thread, flags u64) {
@@ -235,7 +263,7 @@ fn valid_clone_pid_namespace(flags u64) bool {
 fn clone_ipc_failure(flags u64) u64 {
 	pair := proc.clone_newipc | u64(0x00040000)
 	if flags & pair != pair || flags & proc.clone_newuser != 0 { return 0 }
-	if !proc.current_has_capability(proc.cap_sys_admin) { return errno.eperm }
+	if !proc.has_own_capability(proc.current_thread().process, proc.cap_sys_admin) { return errno.eperm }
 	return errno.einval
 }
 
@@ -439,8 +467,13 @@ fn abandon_robust_futex(tid int, address u64, pi bool, pending bool) {
 
 // Selector semantics shared by wait4() and waitid(): >0 one pid, 0 the caller's
 // process group, -1 any child, < -1 the process group -pid.
-// `pid` is as the caller's pid namespace numbers processes and groups.
-fn child_matches(current_process &proc.Process, child &proc.Process, pid int) bool {
+// `pid` is as the caller's pid namespace numbers processes and groups. A
+// non-null target is pinned by a P_PIDFD waiter and selects that exact object,
+// even if a sibling reaps it and its numeric pid is reused while we sleep.
+fn child_matches(current_process &proc.Process, child &proc.Process, pid int, target &proc.Process) bool {
+	if target != unsafe { nil } {
+		return child == target
+	}
 	if pid == -1 {
 		return true
 	}
@@ -469,9 +502,10 @@ struct ChildChange {
 	status int
 	epoch  u64
 	err    u64
+	traced bool
 }
 
-fn C.__builtin_alloca(usize) voidptr
+fn C.__builtin_alloca(uint) voidptr
 
 fn wake_child_waiters(mut parent proc.Process) {
 	parent.children_lock.acquire()
@@ -485,13 +519,13 @@ fn wake_child_waiters(mut parent proc.Process) {
 	parent.children_lock.release()
 }
 
-fn scan_child_change(mut parent proc.Process, pid int, options int) ChildChange {
+fn scan_child_change(mut parent proc.Process, pid int, target &proc.Process, options int) ChildChange {
 	// The parent list owns a child until its exclusive wait claim is committed.
 	// Unlike a raw process-table snapshot, a claimed child cannot be reaped and
 	// freed while a copy-out faults or another sibling is waiting.
 	mut matches := false
 	for mut child in parent.children {
-		if !child_matches(parent, child, pid) { continue }
+		if !child_matches(parent, child, pid, target) { continue }
 		child.job_lock.acquire()
 		if child.wait_reaped {
 			child.job_lock.release()
@@ -505,9 +539,16 @@ fn scan_child_change(mut parent proc.Process, pid int, options int) ChildChange 
 		mut kind := 0
 		mut status := 0
 		mut epoch := u64(0)
+		mut traced := false
 		if options & wexited != 0 && child.wait_exit_ready {
 			kind = wexited
 			status = child.status
+		} else if options & (wstopped | wait_trace_stops) != 0
+			&& child.trace_wait_epoch != 0 && child.tracer_id == parent.accounting_id {
+			kind = wstopped
+			status = (child.trace_wait_code << 8) | 0x7f
+			epoch = child.trace_wait_epoch
+			traced = true
 		} else if options & wstopped != 0 && child.wait_stop_epoch != 0 {
 			kind = wstopped
 			status = (child.wait_stop_signal << 8) | 0x7f
@@ -521,14 +562,14 @@ fn scan_child_change(mut parent proc.Process, pid int, options int) ChildChange 
 			child.wait_busy = true
 			proc.pin_process(child)
 			child.job_lock.release()
-			return ChildChange{ child: child, kind: kind, status: status, epoch: epoch }
+			return ChildChange{ child: child, kind: kind, status: status, epoch: epoch, traced: traced }
 		}
 		child.job_lock.release()
 	}
 	return ChildChange{ err: if matches { u64(0) } else { errno.echild } }
 }
 
-fn take_child_change(mut parent proc.Process, pid int, options int) ChildChange {
+fn take_child_change(mut parent proc.Process, pid int, target &proc.Process, options int) ChildChange {
 	// alloca stays in this frame until listeners detach and the intrusive link
 	// is removed. Taking &ChildWaiter{} or a promoted fixed array would leak.
 	mut waiter := unsafe { &ChildWaiter(C.__builtin_alloca(sizeof(ChildWaiter))) }
@@ -536,7 +577,7 @@ fn take_child_change(mut parent proc.Process, pid int, options int) ChildChange 
 	mut interrupted := false
 	for {
 		parent.children_lock.acquire()
-		result := scan_child_change(mut parent, pid, options)
+		result := scan_child_change(mut parent, pid, target, options)
 		if result.child != unsafe { nil } || result.err != 0 || options & wnohang != 0 || interrupted {
 			parent.children_lock.release()
 			if interrupted && result.child == unsafe { nil } && result.err == 0 {
@@ -584,8 +625,12 @@ fn finish_child_change(mut parent proc.Process, change ChildChange, consume bool
 		if change.kind == wexited {
 			child.wait_reaped = true
 			reap = true
-		} else if change.kind == wstopped && child.wait_stop_epoch == change.epoch {
-			child.wait_stop_epoch = 0
+		} else if change.kind == wstopped {
+			if change.traced {
+				if child.trace_wait_epoch == change.epoch { child.trace_wait_epoch = 0 }
+			} else if child.wait_stop_epoch == change.epoch {
+				child.wait_stop_epoch = 0
+			}
 		} else if change.kind == wcontinued && child.wait_continue_epoch == change.epoch {
 			child.wait_continue_epoch = 0
 		}
@@ -628,11 +673,11 @@ pub fn syscall_wait4(_ voidptr, pid_word u64, status_ptr u64, options_word u64, 
 	options := int(i32(options_word))
 	mut current_process := proc.current_thread().process
 
-	if options & ~(wnohang | wstopped | wcontinued) != 0 { return errno.err, errno.einval }
+	if options & ~(wnohang | wstopped | wcontinued | wall) != 0 { return errno.err, errno.einval }
 	// Its negation is undefined in Linux's signed pid_t. Invalid options take
 	// precedence, then this selector returns ESRCH instead of scanning children.
 	if pid == -2147483648 { return errno.err, errno.esrch }
-	change := take_child_change(mut current_process, pid, options | wexited)
+	change := take_child_change(mut current_process, pid, unsafe { nil }, options | wexited | wait_trace_stops)
 	if change.child == unsafe { nil } {
 		if change.err != 0 { return errno.err, change.err }
 		return 0, 0
@@ -708,11 +753,20 @@ pub fn syscall_waitid(_ voidptr, idtype_word u64, id_word u64, infop u64, option
 
 	// Linux requires an explicit set of child states to report.
 	if options & (wexited | wstopped | wcontinued) == 0
-		|| options & ~(wnohang | wexited | wstopped | wcontinued | wnowait) != 0 {
+		|| options & ~(wnohang | wexited | wstopped | wcontinued | wnowait | wall) != 0 {
 		return empty_waitid_result(infop, errno.einval)
 	}
 
 	mut pid := 0
+	mut target := &proc.Process(unsafe { nil })
+	mut descriptor := &file.FD(unsafe { nil })
+	mut nonblocking := false
+	defer {
+		// Both final releases can acquire the process-table lock. No child,
+		// descriptor or process-table lock remains held on any return path.
+		if target != unsafe { nil } { proc.unpin_process(target) }
+		if descriptor != unsafe { nil } { descriptor.unref() }
+	}
 	match idtype {
 		p_all {
 			pid = -1
@@ -729,14 +783,46 @@ pub fn syscall_waitid(_ voidptr, idtype_word u64, id_word u64, infop u64, option
 			}
 			pid = if id == 0 { 0 } else { -int(id) }
 		}
+		p_pidfd {
+			if id > u64(0x7fffffff) {
+				return empty_waitid_result(infop, errno.einval)
+			}
+			descriptor = file.fd_from_fdnum(unsafe { nil }, int(id)) or {
+				return empty_waitid_result(infop, errno.ebadf)
+			}
+			mut res := descriptor.handle.resource
+			if mut res is proc.PidFile {
+				descriptor.handle.l.acquire()
+				nonblocking = descriptor.handle.flags & resource.o_nonblock != 0
+				descriptor.handle.l.release()
+				proc.lock_table()
+				target = proc.pidfd_target_locked(res)
+				// The descriptor reference keeps the identity record alive;
+				// this separate pin keeps the exact Process alive through a
+				// concurrent reap, the blocking wait and every copyout path.
+				if target != unsafe { nil } { proc.pin_process(target) }
+				proc.unlock_table()
+				if target == unsafe { nil } {
+					return empty_waitid_result(infop, errno.echild)
+				}
+			} else {
+				return empty_waitid_result(infop, errno.ebadf)
+			}
+		}
 		else {
 			return empty_waitid_result(infop, errno.einval)
 		}
 	}
 
-	change := take_child_change(mut current_process, pid, options)
+	// O_NONBLOCK forces a scan without sleeping. An explicit WNOHANG still
+	// returns an empty successful result; only an implicit scan returns EAGAIN.
+	wait_options := if nonblocking { options | wnohang } else { options }
+	change := take_child_change(mut current_process, pid, target, wait_options)
 	if change.child == unsafe { nil } {
-		return empty_waitid_result(infop, change.err)
+		error := if change.err == 0 && nonblocking && options & wnohang == 0 {
+			u64(errno.eagain)
+		} else { change.err }
+		return empty_waitid_result(infop, error)
 	}
 
 	child := change.child
@@ -754,13 +840,13 @@ pub fn syscall_waitid(_ voidptr, idtype_word u64, id_word u64, infop u64, option
 		si_status: i32((status >> 8) & 0xff)
 	}
 	if change.kind == wstopped {
-		info.si_code = 5 // CLD_STOPPED
-		info.si_status = i32((status >> 8) & 0xff)
+		info.si_code = if change.traced { i32(4) } else { i32(5) } // CLD_TRAPPED or CLD_STOPPED
+		info.si_status = i32(status >> 8)
 	} else if change.kind == wcontinued {
 		info.si_code = 6 // CLD_CONTINUED
 		info.si_status = i32(sigcont)
 	} else if status & 0x7f != 0 {
-		info.si_code = i32(cld_killed)
+		info.si_code = if status & wait_core_dumped != 0 { i32(cld_dumped) } else { i32(cld_killed) }
 		info.si_status = i32(status & 0x7f)
 	}
 

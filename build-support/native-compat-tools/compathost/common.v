@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module compathost
 
 import fixturehost
@@ -61,6 +62,7 @@ fn command_checked(args []string, family string) !int {
 		'n64-bridge' { return n64_bridge(args)! }
 		'security-compile' { return security_compile(args)! }
 		'x11-compile' { return x11_compile(args)! }
+		'x11-build' { return x11_build(args)! }
 		'security-stage' { return stage_command(args, true)! }
 		'volume-stage' { return stage_command(args, false)! }
 		'volume-host' { return volume_host(args)! }
@@ -71,7 +73,7 @@ fn command_checked(args []string, family string) !int {
 		'mac-host' { return security_host(args, 'mac')! }
 		'sandbox-host' { return security_host(args, 'sandbox')! }
 		'audit-host' { return security_host(args, 'audit')! }
-		'process-smp', 'scheduler-qos', 'tlb', 'memory-retention' { return process_command(args, family)! }
+		'process-smp', 'scheduler-qos', 'tlb', 'memory-retention', 'syscall-retention' { return process_command(args, family)! }
 		'listen-backlog' { return backlog_command(args)! }
 		'resource-open', 'proc-thread-lock', 'proc-map-lookup', 'kernel-retention' { return inspection_command(args, family)! }
 		'aarch64-sigreturn' { return sigreturn_command(args)! }

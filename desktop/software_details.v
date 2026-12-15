@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import encoding.utf8
-import ui2
+import ui
 
 struct SoftwareDetailsPage {
 	section int
@@ -28,6 +29,7 @@ fn (mut a SoftwareApp) clear_details() {
 	a.details_compact_page = 0; a.details_compact_mode = false
 	a.details_mode = false; a.details_review = false
 	a.report_reader_mode = false
+	a.repository_browse_index = -1
 	a.details_section = 0; a.details_page = 0
 	for index in 0 .. 6 { a.details_starts[index] = -1 }
 }
@@ -330,7 +332,7 @@ fn (mut a SoftwareApp) anchor_details_compact_page() {
 	}
 }
 
-fn (mut a SoftwareApp) build_details_compact(width int, height int) ui2.Element {
+fn (mut a SoftwareApp) build_details_compact(width int, height int) ui.Element {
 	a.details_compact_mode = true
 	a.anchor_details_compact_page()
 	mut children := frame_elements(10)
@@ -339,7 +341,7 @@ fn (mut a SoftwareApp) build_details_compact(width int, height int) ui2.Element 
 	children << software_button('software.details.back', 'Back', if width > back_width + 28 { width - back_width - 14 } else { 14 }, 8, back_width)
 	if width < 180 || height < 220 {
 		children << software_label('Enlarge to read package details.', 14, 46, content_width, 28, false)
-		return ui2.screen(app_surface, children)
+		return ui.screen(app_surface, children)
 	}
 	children << software_label(software_details_titles[a.details_section], 14, 46, content_width, 28, false)
 	button_width := (width - 42) / 2
@@ -352,10 +354,10 @@ fn (mut a SoftwareApp) build_details_compact(width int, height int) ui2.Element 
 	}
 	children << software_button('software.details.previous', 'Previous', 14, height - 36, button_width)
 	children << software_button('software.details.next', 'Next', width - 14 - button_width, height - 36, button_width)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }
 
-fn (mut a SoftwareApp) build_details(width int, height int) ui2.Element {
+fn (mut a SoftwareApp) build_details(width int, height int) ui.Element {
 	if width < 640 || height < 610 { return a.build_details_compact(width, height) }
 	a.details_compact_mode = false
 	mut children := frame_elements(32)
@@ -374,5 +376,5 @@ fn (mut a SoftwareApp) build_details(width int, height int) ui2.Element {
 	children << software_button('software.details.previous', 'Previous', 14, height - 138, 100)
 	children << software_button('software.details.next', 'Next', 126, height - 138, 100)
 	children << software_label(if a.details_review { 'Browse each package, then return to the review to confirm or cancel.' } else { 'Browse all pages for complete descriptions, provenance, permissions, licensing and diagnostics.' }, 14, height - 98, width - 28, 90, false)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }

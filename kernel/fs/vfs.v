@@ -6,8 +6,10 @@ import resource
 import stat
 import katomic
 import klock
+import memory.mmap
 import proc
 import file
+import drm
 import errno
 import security
 import ioctl
@@ -29,6 +31,9 @@ pub const seek_hole = 4
 pub const resolve_no_xdev = u64(0x01)
 pub const resolve_no_magiclinks = u64(0x02)
 pub const resolve_no_symlinks = u64(0x04)
+pub const resolve_beneath = u64(0x08)
+// Resolve as if the descriptor's directory were the root (openat2).
+pub const resolve_in_root = u64(0x10)
 
 pub interface FileSystem {
 mut:
@@ -86,9 +91,17 @@ pub mut:
 	parent_held u32
 	// A removed directory keeps its namespace resource reference until reap.
 	directory_resource bool
+	// The retired queue node owns its resource until its last use and grace.
+	retained_resource bool
+	// Active and still-reachable detached mounts of this mqueue inode.
+	mqueue_views u64
 	directory_released u64
 	overlay_refs  int
 	mount_covered bool
+	// Set on a directory whose entries are still only on its disk: ext2 reads a
+	// directory in when it is first looked in rather than the whole volume at
+	// mount. See ensure_loaded().
+	unloaded u32
 }
 
 __global (
@@ -98,14 +111,33 @@ __global (
 	filesystems map[string]&FileSystem
 )
 
+// Read a directory's entries in from its filesystem if that has not been done
+// yet. Looking a name up does it; so must anything that looks at what a
+// directory holds as a whole (its being empty, a listing, an overlay's merge),
+// which a walk does not: a walk loads the directory it looks a name up in,
+// not the one it ends at. Never called with children_lock held.
+pub fn ensure_loaded(node &VFSNode) bool {
+	if node == unsafe { nil } || katomic.load(&node.unloaded) == 0 {
+		return true
+	}
+	node.filesystem.populate(node)
+	// Still unloaded: reading it failed, and errno says why. The directory
+	// must not then pass for empty, nor a name in it for absent.
+	return katomic.load(&node.unloaded) == 0
+}
+
 // Protect map storage separately from the VFS writer lock. Path walkers also
 // run inside writer operations, so they cannot acquire vfs_lock recursively.
 // Only copy pointers or change map storage here; callbacks and node retirement
 // run after unlocking. The removed-node grace period protects copied pointers.
 fn lookup_child_synced(node &VFSNode, name string) &VFSNode {
+	if is_mqueue_directory(node) && name != '.' && name != '..' {
+		return mqueue_lookup(node, name)
+	}
 	if is_procfs_resource(node.resource) || is_sysfs_resource(node.resource) {
 		return lookup_child(node, name)
 	}
+	if !ensure_loaded(node) { return unsafe { nil } }
 	children_lock.acquire()
 	child := lookup_child(node, name)
 	children_lock.release()
@@ -113,9 +145,11 @@ fn lookup_child_synced(node &VFSNode, name string) &VFSNode {
 }
 
 fn directory_snapshot_synced(node &VFSNode) ([]string, []&VFSNode) {
+	if is_mqueue_directory(node) { return []string{}, mqueue_snapshot(node) }
 	if is_procfs_resource(node.resource) || is_sysfs_resource(node.resource) {
 		return directory_snapshot(node)
 	}
+	ensure_loaded(node)
 	children_lock.acquire()
 	names, nodes := directory_snapshot(node)
 	children_lock.release()
@@ -161,7 +195,8 @@ pub fn add_filesystem(filesystem &FileSystem, identifier string) {
 pub fn initialise() {
 	vfs_root = create_node(&TmpFS(unsafe { nil }), &VFSNode(unsafe { nil }), '', false)
 	file.on_handle_released(release_handle_node)
-	proc.on_directory_released(directory_releasing)
+	mmap.on_executable_node(retain_handle_node, release_handle_node)
+	proc.on_directory_released(node_reference_releasing)
 	file.on_mount_flags(raw_mount_flags)
 	file.on_mount_writer_released(release_mount_writer)
 
@@ -173,6 +208,9 @@ pub fn initialise() {
 	filesystems['procfs'] = &ProcFS{}
 	filesystems['sysfs'] = &SysFS{}
 	filesystems['cgroup2'] = &CGroupFS{}
+	filesystems['9p'] = &NinePFS{}
+	filesystems['smb2'] = &SMB2FS{}
+	filesystems['nfs'] = &NFSFS{}
 	init_mount_tables()
 }
 
@@ -187,14 +225,18 @@ fn reduce_node_bounded(node &VFSNode, follow_symlinks bool, depth int, effective
 }
 
 fn reduce_node_on_mount(node &VFSNode, follow_symlinks bool, depth int, effective bool, identity &lib.MountContext) &VFSNode {
-	return reduce_node_resolved(node, follow_symlinks, depth, effective, identity, 0)
+	return reduce_node_resolved(node, follow_symlinks, depth, effective, identity, 0, unsafe { nil })
 }
 
-fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effective bool, identity &lib.MountContext, resolve u64) &VFSNode {
+fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effective bool, identity &lib.MountContext, resolve u64, boundary &VFSNode) &VFSNode {
 	if depth > 64 { errno.set(errno.eloop); return unsafe { nil } }
 	if node == unsafe { nil } { errno.set(errno.enoent); return unsafe { nil } }
+	if node.resource != unsafe { nil } && voidptr(node.resource) == voidptr(retired_mqueue_resource) {
+		errno.set(errno.enoent)
+		return unsafe { nil }
+	}
 	if unsafe { node.redir != 0 } {
-		return reduce_node_resolved(node.redir, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(node.redir, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	previous_mount := lib.mount_context_top(identity)
 	if !self_mount_at(node, identity) { return unsafe { nil } }
@@ -203,7 +245,7 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 	if mounted != unsafe { nil } {
 		if resolve & resolve_no_xdev != 0 { errno.set(errno.exdev); return unsafe { nil } }
 		if !mount_at(node, mounted, identity) { return unsafe { nil } }
-		return reduce_node_resolved(mounted, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(mounted, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	// Check the inode actually being followed, including links reached inside
 	// another link's target. A separate pathname precheck races with rename.
@@ -221,27 +263,38 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 			errno.set(errno.eloop)
 			return unsafe { nil }
 		}
+		// A magic link can lead anywhere: a lookup scoped to a root refuses it
+		// (Linux returns EXDEV).
+		if resolve & (resolve_in_root | resolve_beneath) != 0 {
+			errno.set(errno.exdev)
+			return unsafe { nil }
+		}
 		target := magic_link_mount(node, identity)
 		if target == unsafe { nil } { return unsafe { nil } }
 		if !resolve_mount_allowed(resolve, previous_mount, identity) { return unsafe { nil } }
-		return reduce_node_resolved(target, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(target, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	if follow_symlinks && procfs_is_dynamic_link(node) {
 		// /proc/self and /proc/thread-self name the reading process, so their
-		// target cannot be a string stored on the node.
+		// target cannot be a string stored on the node. In a BENEATH walk,
+		// only aliases rooted at the original procfs descriptor may be followed.
+		if resolve & resolve_beneath != 0 && node.parent != boundary {
+			errno.set(errno.exdev)
+			return unsafe { nil }
+		}
 		target := procfs_dynamic_link_target(node)
 		if target.len == 0 {
 			errno.set(errno.enoent)
 			return unsafe { nil }
 		}
-		_, next_node, _ := walk_path_resolved(node.parent, target, depth + 1, effective, identity, resolve)
+		_, next_node, _ := walk_path_bounded(node.parent, target, depth + 1, effective, identity, resolve, boundary)
 		// Made afresh for every walk through the link, and nothing the walk
 		// returned points into it.
 		unsafe { target.free() }
 		if unsafe { next_node == 0 } {
 			return unsafe { nil }
 		}
-		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	// A descriptor that no name leads to is reached through the link itself.
 	if follow_symlinks && is_anonymous_descriptor_link(node) {
@@ -249,9 +302,17 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 			errno.set(errno.eloop)
 			return unsafe { nil }
 		}
+		if resolve & (resolve_in_root | resolve_beneath) != 0 {
+			errno.set(errno.exdev)
+			return unsafe { nil }
+		}
 		return unsafe { node }
 	}
 	if node.symlink_target.len != 0 && follow_symlinks == true {
+		if resolve & resolve_beneath != 0 {
+			errno.set(errno.eopnotsupp)
+			return unsafe { nil }
+		}
 		// Resolving a link reads its contents even when the target is public.
 		mac_node(node, proc.mac_read) or { return unsafe { nil } }
 		target := node.symlink_target
@@ -260,7 +321,7 @@ fn reduce_node_resolved(node &VFSNode, follow_symlinks bool, depth int, effectiv
 		if unsafe { next_node == 0 } {
 			return unsafe { nil }
 		}
-		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve)
+		return reduce_node_resolved(next_node, follow_symlinks, depth + 1, effective, identity, resolve, boundary)
 	}
 	return unsafe { node }
 }
@@ -280,6 +341,10 @@ fn walk_path_on_mount(parent &VFSNode, path string, depth int, effective bool, i
 }
 
 fn walk_path_resolved(parent &VFSNode, path string, depth int, effective bool, identity &lib.MountContext, resolve u64) (&VFSNode, &VFSNode, string) {
+	return walk_path_bounded(parent, path, depth, effective, identity, resolve, unsafe { nil })
+}
+
+fn walk_path_bounded(parent &VFSNode, path string, depth int, effective bool, identity &lib.MountContext, resolve u64, boundary &VFSNode) (&VFSNode, &VFSNode, string) {
 	if depth > 64 { errno.set(errno.eloop); return unsafe { nil }, unsafe { nil }, '' }
 	if path.len > 4096 { errno.set(errno.einval); return unsafe { nil }, unsafe { nil }, '' }
 	if path.len == 0 {
@@ -287,14 +352,18 @@ fn walk_path_resolved(parent &VFSNode, path string, depth int, effective bool, i
 		return unsafe { nil }, unsafe { nil }, ''
 	}
 	mut index := u64(0)
-	mut current_node := reduce_node_resolved(parent, false, depth + 1, effective, identity, resolve)
+	mut current_node := reduce_node_resolved(parent, false, depth + 1, effective, identity, resolve, boundary)
 	if current_node == unsafe { nil } { return unsafe { nil }, unsafe { nil }, '' }
 
 	if path[index] == `/` {
+		if boundary != unsafe { nil } {
+			errno.set(errno.exdev)
+			return unsafe { nil }, unsafe { nil }, ''
+		}
 		previous_mount := lib.mount_context_top(identity)
 		root := root_with_context(identity) or { return unsafe { nil }, unsafe { nil }, '' }
 		if !resolve_mount_allowed(resolve, previous_mount, identity) { return unsafe { nil }, unsafe { nil }, '' }
-		current_node = reduce_node_resolved(root, false, depth + 1, effective, identity, resolve)
+		current_node = reduce_node_resolved(root, false, depth + 1, effective, identity, resolve, boundary)
 		for path[index] == `/` {
 			if index == u64(path.len) - 1 {
 				return current_node, current_node, ''
@@ -319,7 +388,7 @@ fn walk_path_resolved(parent &VFSNode, path string, depth int, effective bool, i
 
 		last := index == u64(path.len)
 
-		current_node = reduce_node_resolved(current_node, false, depth + 1, effective, identity, resolve)
+		current_node = reduce_node_resolved(current_node, false, depth + 1, effective, identity, resolve, boundary)
 		if current_node == unsafe { nil } { return unsafe { nil }, unsafe { nil }, '' }
 
 		if current_node == unsafe { nil } || current_node.resource == unsafe { nil }
@@ -330,6 +399,10 @@ fn walk_path_resolved(parent &VFSNode, path string, depth int, effective bool, i
 		check_access(current_node, access_exec, effective) or { return unsafe { nil }, unsafe { nil }, '' }
 		mut new_node := &VFSNode(unsafe { nil })
 		if elem_str == '..' {
+			if current_node == boundary {
+				errno.set(errno.exdev)
+				return unsafe { nil }, unsafe { nil }, ''
+			}
 			// The way out of a directory depends on how it was reached: see
 			// logical_parent().
 			previous_mount := lib.mount_context_top(identity)
@@ -337,9 +410,12 @@ fn walk_path_resolved(parent &VFSNode, path string, depth int, effective bool, i
 			if parent_node == unsafe { nil } { return unsafe { nil }, unsafe { nil }, '' }
 			if !resolve_mount_allowed(resolve, previous_mount, identity) { return unsafe { nil }, unsafe { nil }, '' }
 			new_node = reduce_node_resolved(parent_node, false, depth + 1,
-				effective, identity, resolve)
+			effective, identity, resolve, boundary)
 		} else {
-			overlay_lookup_refresh(current_node)
+			// A directory that could not be read in fails the walk with its
+			// errno: its names are not absent.
+			if !ensure_loaded(current_node) { return unsafe { nil }, unsafe { nil }, '' }
+			if !overlay_lookup_refresh(current_node) { return unsafe { nil }, unsafe { nil }, '' }
 			child := lookup_child_synced(current_node, elem_str)
 			if child == unsafe { nil } {
 				errno.set(errno.enoent)
@@ -350,7 +426,7 @@ fn walk_path_resolved(parent &VFSNode, path string, depth int, effective bool, i
 			}
 
 			new_node = reduce_node_resolved(child, false,
-				depth + 1, effective, identity, resolve)
+				depth + 1, effective, identity, resolve, boundary)
 		}
 
 		if last == true {
@@ -361,7 +437,7 @@ fn walk_path_resolved(parent &VFSNode, path string, depth int, effective bool, i
 		current_node = new_node
 
 		if stat.islnk(current_node.resource.stat.mode) {
-			current_node = reduce_node_resolved(current_node, true, depth + 1, effective, identity, resolve)
+			current_node = reduce_node_resolved(current_node, true, depth + 1, effective, identity, resolve, boundary)
 			if voidptr(current_node) == unsafe { nil } {
 				return unsafe { nil }, unsafe { nil }, ''
 			}
@@ -642,12 +718,18 @@ pub fn unlink(parent &VFSNode, name string, remove_dir bool) ? {
 fn unlink_on_mount(parent &VFSNode, name string, remove_dir bool, identity &lib.MountContext, explicit_identity bool) ? {
 	vfs_lock.acquire()
 	defer { vfs_lock.release() }
+	unlink_on_mount_locked(parent, name, remove_dir, identity, explicit_identity, unsafe { nil })?
+}
+
+fn unlink_on_mount_locked(parent &VFSNode, name string, remove_dir bool, identity &lib.MountContext,
+	explicit_identity bool, expected &VFSNode) ? {
 	// Internal callers infer a route under the lock. Syscall callers retain
 	// the directory and attachment captured together before the walk.
 	if !explicit_identity && !starting_mount(parent, identity) { return none }
 	// Nothing here keeps the final component, so it stays a view into `name`.
 	mut parent_of_tgt, mut node, basename := walk_path_on_mount(parent, name, 0, true, identity)
 	if node == unsafe { nil } || parent_of_tgt == unsafe { nil } { return none }
+	if expected != unsafe { nil } && voidptr(node) != voidptr(expected) { return none }
 	if managed_volume_node(node) { errno.set(errno.ebusy); return none }
 	if !policy_check_name(parent_of_tgt, basename, proc.policy_create) { return none }
 	if read_only_on_mount(node, identity) || read_only_on_mount(parent_of_tgt, identity)
@@ -658,7 +740,12 @@ fn unlink_on_mount(parent &VFSNode, name string, remove_dir bool, identity &lib.
 	may_remove(parent_of_tgt, node)?
 	if basename == '.' || basename == '..' || basename == '' { errno.set(errno.einval); return none }
 	// Something mounted here, in this or any other namespace, keeps the name.
-	if basename in parent_of_tgt.children {
+	if is_mqueue_directory(parent_of_tgt) {
+		if mqueue_child_mounted_on(mqueue_lookup(parent_of_tgt, basename)) {
+			errno.set(errno.ebusy)
+			return none
+		}
+	} else if basename in parent_of_tgt.children {
 		covered := unsafe { parent_of_tgt.children[basename] }
 		if covered.mountpoint != unsafe { nil } || covered.ns_mounts > 0 {
 			errno.set(errno.ebusy)
@@ -676,6 +763,7 @@ fn unlink_on_mount(parent &VFSNode, name string, remove_dir bool, identity &lib.
 		if is_cgroup_resource(node.resource) {
 			cgroup_may_remove(node)?
 		}
+		if !ensure_loaded(node) { return none }
 		if node.children.len > 2 { errno.set(errno.enotempty); return none }
 	}
 	if parent_of_tgt.overlay != unsafe { nil } {
@@ -686,6 +774,7 @@ fn unlink_on_mount(parent &VFSNode, name string, remove_dir bool, identity &lib.
 		inotify_forget(node)
 		return
 	}
+	if is_mqueue_directory(parent_of_tgt) { return mqueue_unlink(parent_of_tgt, node) }
 	// A read-only or failing backend must leave the namespace intact.
 	node.resource.unlink(voidptr(node))?
 	// Establish the orphan's parent pin before the map can appear empty to
@@ -761,22 +850,6 @@ pub fn create_with_resource(parent &VFSNode, name string, mode u32, res &resourc
 		overlay_replace_resource(mut node, res)
 	} else { node.resource = unsafe { res } }
 	return node
-}
-
-// Replace a small regular file from a kernel service.  DHCP uses this after
-// the initramfs is mounted to publish its resolver list to libc; keeping the
-// VFS mechanics here avoids exposing vfs_root outside the fs module.
-pub fn write_kernel_file(path string, data voidptr, length u64) bool {
-	mut node := get_node(vfs_root, path, false) or {
-		create(vfs_root, path, stat.ifreg | 0o644) or { return false }
-	}
-	mut res := node.resource
-	if !stat.isreg(res.stat.mode) {
-		return false
-	}
-	res.grow(unsafe { nil }, length) or { return false }
-	res.write(unsafe { nil }, data, 0, length) or { return false }
-	return true
 }
 
 pub fn internal_create(parent &VFSNode, name string, mode u32) ?&VFSNode {
@@ -855,6 +928,9 @@ fn internal_create_resolved_locked(parent &VFSNode, name string, mode u32, acces
 	if !attr_allows_dir_add(parent_of_tgt_node) { return none }
 	require_access(parent_of_tgt_node, access_write | access_exec)?
 	require_linked(parent_of_tgt_node)?
+	if is_mqueue_directory(parent_of_tgt_node) {
+		return mqueue_create(parent_of_tgt_node, basename, mode, apply_umask)
+	}
 	charge := proc.reserve_kernel(.file, 8192 + u64(basename.len) * 2)?
 	mut charge_transferred := false
 	defer { if !charge_transferred { kbudget.release(charge) } }
@@ -899,7 +975,7 @@ fn internal_create_resolved_locked(parent &VFSNode, name string, mode u32, acces
 	return target_node
 }
 
-fn fdnum_create_from_node(mut node VFSNode, flags int, oldfd int, specific bool, identity &lib.MountContext, created bool) ?int {
+fn fd_create_from_node(mut node VFSNode, flags int, identity &lib.MountContext, created bool) ?&file.FD {
 	current_process := proc.current_thread().process
 	if node.seat && !proc.seat_may_open() {
 		security.event(security.event_seat, true, 0, node.name)
@@ -910,10 +986,25 @@ fn fdnum_create_from_node(mut node VFSNode, flags int, oldfd int, specific bool,
  mut node_transferred := false
  defer { if !node_transferred { release_handle_node(voidptr(node)) } }
  mut node_resource := node.resource
+ if node_resource != unsafe { nil } && voidptr(node_resource) == voidptr(retired_mqueue_resource) {
+  errno.set(errno.enoent)
+  return none
+ }
  retain_open_origin(mut node_resource)?
  mut origin_transferred := false
  defer { if !origin_transferred { resource.release_resource(mut node_resource) } }
-	mut opened_resource := resource.open_resource(mut node_resource, flags) or { return none }
+	if !cgroup_device_open_permitted(mut node_resource, flags) {
+		errno.set(errno.eperm)
+		return none
+	}
+	// O_PATH names the node without opening it: no device or FIFO open runs,
+	// as Linux skips f_op->open. bubblewrap binds /dev/tty from an O_PATH
+	// descriptor in a process with no controlling terminal.
+	mut opened_resource := if flags & resource.o_path != 0 {
+		resource.OpenedResource{resource: node_resource}
+	} else {
+		resource.open_resource(mut node_resource, flags) or { return none }
+	}
 	// Keep nsfs pins on the shared open description, including O_PATH. A
 	// concrete dispatch avoids boxing another interface on every open.
 	if mut node_resource is NsFSResource {
@@ -933,9 +1024,16 @@ fn fdnum_create_from_node(mut node VFSNode, flags int, oldfd int, specific bool,
 		origin_transferred = true
 	}
 	mut fd := file.fd_create_from_opened(opened_resource, flags) or { return none }
+	if flags & resource.o_path == 0 {
+		if mut node_resource is SysFSResource {
+			node_resource.capture_user_namespace(mut fd.handle, current_process)
+		} else if mut node_resource is ProcFSResource {
+			node_resource.capture_tcp_view(mut fd.handle, current_process)
+		}
+	}
 	fd.handle.created = created
-	fd.handle.mac_device = stat.ischr(node.resource.stat.mode) || stat.isblk(node.resource.stat.mode)
-	fd.handle.mac_block_device = stat.isblk(node.resource.stat.mode)
+	fd.handle.mac_device = stat.ischr(node_resource.stat.mode) || stat.isblk(node_resource.stat.mode)
+	fd.handle.mac_block_device = stat.isblk(node_resource.stat.mode)
 	fd.handle.seat_gated = node.seat
 	fd.handle.seat_owner = current_process.login_session
 	fd.handle.node = voidptr(node)
@@ -944,7 +1042,7 @@ fn fdnum_create_from_node(mut node VFSNode, flags int, oldfd int, specific bool,
  if !origin_transferred { fd.handle.origin_resource = node_resource }
  origin_transferred = true
 	access := flags & resource.o_accmode
-	if flags & resource.o_path == 0 && stat.isreg(node.resource.stat.mode)
+	if flags & resource.o_path == 0 && stat.isreg(node_resource.stat.mode)
 		&& (access == resource.o_wronly || access == resource.o_rdwr) {
 		writer := retain_mount_writer(identity) or {
 			fd.unref()
@@ -952,12 +1050,10 @@ fn fdnum_create_from_node(mut node VFSNode, flags int, oldfd int, specific bool,
 		}
 		fd.handle.mount_writer = writer
 	}
-	return file.fdnum_create_from_fd(current_process, fd, oldfd, specific) or {
-		// In particular, roll back a /dev/ptmx allocation or slave-open count if
-		// the process descriptor table is full.
-		fd.unref()
-		return none
+	if fd.handle.mac_device {
+		drm.add_client(mut fd.handle, current_process)
 	}
+	return fd
 }
 
 // PATH_MAX: the longest path a syscall takes, its terminator included.
@@ -1106,6 +1202,18 @@ fn readlink_node(node &VFSNode, buf voidptr, limit u64) (u64, u64) {
 		return errno.err, follow_error
 	}
 
+	if descriptor := procfs_anonymous_descriptor(node) {
+		mut fd := procfs_pin_descriptor(descriptor.pid, descriptor.fdnum) or {
+			return errno.err, errno.get()
+		}
+		defer { fd.unref() }
+		mut res := fd.handle.resource
+		mut target := [drm.prime_link_capacity]u8{}
+		if length := drm.prime_link_target(mut res, unsafe { &target[0] }) {
+			return copy_link_target(unsafe { &target[0] }, length, buf, limit)
+		}
+	}
+
 	if procfs_is_dynamic_link(node) {
 		self_target := procfs_dynamic_link_target(node)
 		defer {
@@ -1114,33 +1222,53 @@ fn readlink_node(node &VFSNode, buf voidptr, limit u64) (u64, u64) {
 		if self_target.len == 0 {
 			return errno.err, errno.enoent
 		}
-		mut self_copy := u64(self_target.len)
-		if self_copy > limit {
-			self_copy = limit
-		}
-		if !usercopy.copy_to_user(u64(buf), self_target.str, self_copy) {
-			return errno.err, errno.efault
-		}
-		return self_copy, 0
+		return copy_link_target(self_target.str, u64(self_target.len), buf, limit)
 	}
 
+	target := node.symlink_target
+	return copy_link_target(target.str, u64(target.len), buf, limit)
+}
+
+fn copy_link_target(target &u8, length u64, buf voidptr, limit u64) (u64, u64) {
 	// readlink(2) does not terminate the buffer, and reports only the bytes it
 	// placed there. Counting the NUL made every caller see a target one byte
 	// longer than it is.
-	mut to_copy := u64(node.symlink_target.len)
-	if to_copy > limit {
-		to_copy = limit
-	}
-
-	if !usercopy.copy_to_user(u64(buf), node.symlink_target.str, to_copy) {
+	to_copy := if length > limit { limit } else { length }
+	if !usercopy.copy_to_user(u64(buf), target, to_copy) {
 		return errno.err, errno.efault
 	}
-
 	return to_copy, 0
 }
 
 pub fn syscall_openat(gpr_state voidptr, dirfd int, path charptr, flags int, mode u32) (u64, u64) {
 	return syscall_openat_resolved(gpr_state, dirfd, path, flags, mode, 0)
+}
+
+// Resolve existing names on one mount. The directory boundary, its descendants
+// and the final node remain coherent while rename and mount writers wait for
+// the VFS lock. The open owns a node reference before writers can proceed.
+fn open_beneath_node(dirfd int, path string, follow_links bool, identity &lib.MountContext, resolve u64) ?&VFSNode {
+	if path[0] == `/` {
+		errno.set(errno.exdev)
+		return none
+	}
+	vfs_lock.acquire()
+	defer { vfs_lock.release() }
+	parent := parent_and_mount_for(dirfd, path, identity)?
+	boundary := reduce_node_resolved(parent, false, 0, true, identity, resolve, unsafe { nil })
+	if boundary == unsafe { nil } { return none }
+	// The link-following subset is limited to a real procfs root and its
+	// synthetic relative aliases. Generic symlink walks remain unsupported.
+	if resolve & resolve_no_symlinks == 0 && !is_procfs_root(boundary) {
+		errno.set(errno.eopnotsupp)
+		return none
+	}
+	_, found, _ := walk_path_bounded(boundary, path, 0, true, identity, resolve, boundary)
+	if found == unsafe { nil } { return none }
+	node := reduce_node_resolved(found, follow_links, 0, true, identity, resolve, boundary)
+	if node == unsafe { nil } { return none }
+	retain_handle_node(voidptr(node))
+	return node
 }
 
 pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_flags int, mode u32, resolve u64) (u64, u64) {
@@ -1155,7 +1283,12 @@ pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_fl
 	if flags & (resource.o_creat | resource.o_directory) == (resource.o_creat | resource.o_directory) {
 		return errno.err, errno.einval
 	}
-	if resolve & ~(resolve_no_xdev | resolve_no_magiclinks | resolve_no_symlinks) != 0 {
+	if resolve & ~(resolve_no_xdev | resolve_no_magiclinks | resolve_no_symlinks | resolve_beneath | resolve_in_root) != 0 {
+		return errno.err, errno.eopnotsupp
+	}
+	beneath := resolve & resolve_beneath != 0
+	if beneath && (resolve & resolve_no_xdev == 0 || resolve & (resolve_no_symlinks | resolve_no_magiclinks) == 0
+		|| flags & resource.o_creat != 0) {
 		return errno.err, errno.eopnotsupp
 	}
 	mut current_thread := proc.current_thread()
@@ -1177,13 +1310,36 @@ pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_fl
 		return errno.err, errno.enoent
 	}
 
-	open_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
-	parent := parent_and_mount_for(dirfd, path, open_mount) or { return errno.err, errno.get() }
-	parent_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
-	lib.copy_mount_context(parent_mount, open_mount)
+	// RESOLVE_IN_ROOT: for this walk the calling thread sees the descriptor's
+	// directory as its root, as if chrooted there: an absolute path or link
+	// starts from it and `..` stops at it (root_with_context, calling_root).
+	defer {
+		current_thread.resolve_root = unsafe { nil }
+		current_thread.resolve_root_mount = unsafe { nil }
+	}
+	if resolve & resolve_in_root != 0 {
+		root_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
+		root := parent_and_mount_for(dirfd, '.', root_mount) or { return errno.err, errno.get() }
+		if root.resource == unsafe { nil } || !stat.isdir(root.resource.stat.mode) {
+			return errno.err, errno.enotdir
+		}
+		current_thread.resolve_root = voidptr(root)
+		current_thread.resolve_root_mount = voidptr(root_mount)
+	}
 
-	creat_flags := flags & resource.file_creation_flags_mask
+	open_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
 	require_directory := path[path.len - 1] == `/`
+	creat_flags := flags & resource.file_creation_flags_mask
+	exclusive_create := creat_flags & (resource.o_creat | resource.o_excl) == (resource.o_creat | resource.o_excl)
+	// A trailing slash makes the last name a directory component; NOFOLLOW
+	// only controls a final basename, and cannot return that symlink itself.
+	follow_links := (flags & resource.o_nofollow == 0 && !exclusive_create) || require_directory
+	parent := if beneath { unsafe { &VFSNode(nil) } } else {
+		parent_and_mount_for(dirfd, path, open_mount) or { return errno.err, errno.get() }
+	}
+	parent_mount := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
+	if !beneath { lib.copy_mount_context(parent_mount, open_mount) }
+
 	if require_directory && creat_flags & resource.o_creat != 0 {
 		// Resolve the prefix first so missing/non-directory prefixes retain
 		// their errors. open(O_CREAT) cannot create a regular name ending '/'.
@@ -1191,39 +1347,39 @@ pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_fl
 		if prefix == unsafe { nil } { return errno.err, errno.get() }
 		return errno.err, errno.eisdir
 	}
-	// A trailing slash makes the last name a directory component; NOFOLLOW
-	// only controls a final basename, and cannot return that symlink itself.
-	exclusive_create := creat_flags & (resource.o_creat | resource.o_excl) == (resource.o_creat | resource.o_excl)
-	follow_links := (flags & resource.o_nofollow == 0 && !exclusive_create) || require_directory
-
 	mut created := false
-	mut node := get_node_resolved(parent, path, follow_links, open_mount, resolve) or {
-		if creat_flags & resource.o_creat == 0 {
+	mut node := if beneath {
+		open_beneath_node(dirfd, path, follow_links, open_mount, resolve) or {
 			return errno.err, errno.get()
 		}
-		if errno.get() != errno.enoent {
-			return errno.err, errno.get()
-		}
-		// The Alpine package database creates executables directly with openat;
-		// preserve the requested permission bits instead of forcing every new
-		// regular file to 0644.
-		created = true
-		lib.copy_mount_context(open_mount, parent_mount)
-		new_node := internal_create_resolved(parent, path,
-			stat.ifreg | (mode & 0o7777), policy_open_access(flags), open_mount, resolve, follow_links) or {
-			// Another creator can publish after the initial lookup. A plain
-			// O_CREAT open then uses that file; O_EXCL still reports EEXIST.
-			if errno.get() != errno.eexist || creat_flags & resource.o_excl != 0 {
+	} else {
+		get_node_resolved(parent, path, follow_links, open_mount, resolve) or {
+			if creat_flags & resource.o_creat == 0 || errno.get() != errno.enoent {
 				return errno.err, errno.get()
 			}
-			created = false
+			// The Alpine package database creates executables directly with openat;
+			// preserve the requested permission bits instead of forcing every new
+			// regular file to 0644.
+			created = true
 			lib.copy_mount_context(open_mount, parent_mount)
-			get_node_resolved(parent, path, follow_links, open_mount, resolve) or {
-				return errno.err, errno.get()
+			new_node := internal_create_resolved(parent, path,
+				stat.ifreg | (mode & 0o7777), policy_open_access(flags), open_mount, resolve, follow_links) or {
+				// Another creator can publish after the initial lookup. A plain
+				// O_CREAT open then uses that file; O_EXCL still reports EEXIST.
+				if errno.get() != errno.eexist || creat_flags & resource.o_excl != 0 {
+					return errno.err, errno.get()
+				}
+				created = false
+				lib.copy_mount_context(open_mount, parent_mount)
+				get_node_resolved(parent, path, follow_links, open_mount, resolve) or {
+					return errno.err, errno.get()
+				}
 			}
+			new_node
 		}
-		new_node
 	}
+	pinned_node := node
+	defer { if beneath { release_handle_node(voidptr(pinned_node)) } }
 	if !created && creat_flags & resource.o_creat != 0 && creat_flags & resource.o_excl != 0 {
 		return errno.err, errno.eexist
 	}
@@ -1238,9 +1394,11 @@ pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_fl
 
 	// O_PATH|O_NOFOLLOW holds the link itself, including dangling and procfs
 	// magic links. Following it here would replace the requested inode.
-	node = reduce_node_resolved(node, follow_links, 0, true, open_mount, resolve)
-	if unsafe { node == 0 } {
-		return errno.err, errno.get()
+	if !beneath {
+		node = reduce_node_resolved(node, follow_links, 0, true, open_mount, resolve, unsafe { nil })
+		if unsafe { node == 0 } {
+			return errno.err, errno.get()
+		}
 	}
 	// A file the call just made was judged by its name before it was made.
 	if !created && !policy_check(node, policy_open_access(flags)) {
@@ -1309,17 +1467,54 @@ pub fn syscall_openat_resolved(_ voidptr, dirfd int, _path charptr, requested_fl
 		retain_mount_writer(open_mount) or { return errno.err, errno.get() }
 	} else { unsafe { nil } }
 	defer { release_mount_writer(write_mount) }
+	// Copy-up and O_TRUNC can mutate before the open description exists.
+	// Keep a write claim on the original inode through either operation.
+	mut before := unsafe { &resource.TextAccess(C.vinix_stack_alloc(sizeof(resource.TextAccess))) }
+	unsafe { *before = resource.TextAccess{} }
+	mut original := &resource.Resource(unsafe { nil })
+	defer {
+		if original != unsafe { nil } {
+			before.release()
+			resource.release_resource(mut original)
+		}
+	}
+	if flags & resource.o_path == 0 && stat.isreg(node.resource.stat.mode)
+		&& (flags & resource.o_trunc != 0 || (node.overlay != unsafe { nil } && flags & 3 != 0)) {
+		original = node.resource
+		resource.retain_resource(mut original)
+		before.acquire(original, false) or { return errno.err, errno.get() }
+	}
 	// A file on an overlay opened to be written is copied up first, so the
 	// writes land in the upper layer.
 	if node.overlay != unsafe { nil } && stat.isreg(node.resource.stat.mode)
 		&& flags & resource.o_path == 0 && ((flags & 3) != 0 || flags & resource.o_trunc != 0) {
 		overlay_copy_up(node) or { return errno.err, errno.get() }
 	}
+	mut upper := unsafe { &resource.TextAccess(C.vinix_stack_alloc(sizeof(resource.TextAccess))) }
+	unsafe { *upper = resource.TextAccess{} }
+	mut upper_resource := &resource.Resource(unsafe { nil })
+	defer {
+		if upper_resource != unsafe { nil } {
+			upper.release()
+			resource.release_resource(mut upper_resource)
+		}
+	}
+	if original != unsafe { nil } && node.resource != original {
+		upper_resource = node.resource
+		resource.retain_resource(mut upper_resource)
+		upper.acquire(upper_resource, false) or { return errno.err, errno.get() }
+	}
 	if flags & resource.o_trunc != 0 && stat.isreg(node.resource.stat.mode) {
 		mut res := node.resource
 		res.grow(unsafe { nil }, 0) or { return errno.err, errno.get() }
 	}
-	fdnum := fdnum_create_from_node(mut node, flags, 0, false, open_mount, created) or { return errno.err, errno.get() }
+	mut fd := fd_create_from_node(mut node, flags, open_mount, created) or { return errno.err, errno.get() }
+	fdnum := file.fdnum_create_from_fd(process, fd, 0, false) or {
+		// Roll back a device open if the descriptor table could not publish it.
+		failure := errno.get()
+		fd.unref()
+		return errno.err, failure
+	}
 	inotify_emit(node, '', in_open, 0)
 
 	return u64(fdnum), 0
@@ -1380,14 +1575,10 @@ fn open_anonymous_descriptor(descriptor AnonymousDescriptor, flags int) (u64, u6
 }
 
 // stat(2) of the same: what the descriptor is open on.
-fn stat_anonymous_descriptor(descriptor AnonymousDescriptor, statbuf &stat.Stat) (u64, u64) {
+fn stat_anonymous_descriptor(descriptor AnonymousDescriptor, statbuf &stat.Stat, mount_info &StatMount) (u64, u64) {
 	mut fd := anonymous_descriptor_fd(descriptor) or { return errno.err, errno.get() }
 	defer { fd.unref() }
-	fd.handle.mac_check(proc.mac_inspect) or { return errno.err, errno.get() }
-	unsafe {
-		*statbuf = fd.handle.resource.stat
-	}
-	return 0, 0
+	return stat_description(mut fd.handle, statbuf, mount_info)
 }
 
 pub fn syscall_read(_ voidptr, fdnum int, buf voidptr, count u64) (u64, u64) {
@@ -1426,6 +1617,7 @@ pub fn read_pinned_descriptor(mut fd file.FD, buf voidptr, count u64, to_user bo
 	if access != resource.o_rdonly && access != resource.o_rdwr {
 		return errno.err, errno.ebadf
 	}
+	if fd.handle.resource is resource.NoByteIOResource { return errno.err, errno.einval }
 	ret := if to_user {
 		fd.handle.read_to_user(u64(buf), count) or { return errno.err, errno.get() }
 	} else {
@@ -1471,6 +1663,7 @@ pub fn write_pinned_descriptor(mut fd file.FD, buf voidptr, count u64, from_user
 	if access != resource.o_wronly && access != resource.o_rdwr {
 		return errno.err, errno.ebadf
 	}
+	if fd.handle.resource is resource.NoByteIOResource { return errno.err, errno.einval }
 	ret := if from_user {
 		fd.handle.write_from_user(u64(buf), count) or { return errno.err, errno.get() }
 	} else {
@@ -1525,6 +1718,9 @@ pub fn syscall_ioctl(_ voidptr, fdnum int, _request u64, argp voidptr) (u64, u64
 	mut fd := file.fd_from_fdnum(unsafe { nil }, fdnum) or { return errno.err, errno.get() }
 	defer {
 		fd.unref()
+	}
+	if fd.handle.flags & resource.o_path != 0 {
+		return errno.err, errno.ebadf
 	}
 	fd.handle.mac_check(proc.mac_ioctl) or { return errno.err, errno.get() }
 	if storage_request(request) {
@@ -1713,6 +1909,10 @@ fn faccess_node(node &VFSNode, mode u32, effective bool, identity &lib.MountCont
 }
 
 pub fn syscall_fstatat(_ voidptr, dirfd int, _path charptr, statbuf &stat.Stat, flags int) (u64, u64) {
+	return stat_at(dirfd, _path, statbuf, flags, unsafe { nil })
+}
+
+pub fn stat_at(dirfd int, _path charptr, statbuf &stat.Stat, flags int, mount_info &StatMount) (u64, u64) {
 	mut current_thread := proc.current_thread()
 	mut process := current_thread.process
 
@@ -1722,61 +1922,47 @@ pub fn syscall_fstatat(_ voidptr, dirfd int, _path charptr, statbuf &stat.Stat, 
 		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
 	}
 
-	current_process := proc.current_thread().process
-
 	path := user_path(_path) or { return errno.err, errno.get() }
 	defer {
 		unsafe { path.free() }
 	}
 
-	mut statsrc := &stat.Stat(unsafe { nil })
-
+	identity := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
 	if path.len == 0 {
 		if flags & at_empty_path == 0 {
 			return errno.err, errno.enoent
 		}
 
 		if is_fdcwd(dirfd) {
-			node := unsafe { &VFSNode(proc.current_directory_of(current_process)) }
+			node := parent_and_mount_for(dirfd, path, identity) or { return errno.err, errno.get() }
 			mac_node(node, proc.mac_inspect) or { return errno.err, errno.get() }
-			statsrc = &node.resource.stat
-		} else {
-			// The lookup holds the descriptor, which has to be given back.
-			mut fd := file.fd_from_fdnum(current_process, dirfd) or {
-				return errno.err, errno.get()
-			}
-			fd.handle.mac_check(proc.mac_inspect) or { fd.unref(); return errno.err, errno.get() }
-			unsafe {
-				*statbuf = fd.handle.resource.stat
-			}
-			fd.unref()
-			return 0, 0
+			capture_stat_mount(mount_info, identity, voidptr(node))
+			mut res := node.resource
+			return stat_path_resource(mut res, statbuf)
 		}
-	} else {
-		parent := get_parent_dir(dirfd, path) or { return errno.err, errno.get() }
-
-		follow_links := flags & at_symlink_nofollow == 0
-
-		node := get_node(parent, path, follow_links) or { return errno.err, errno.get() }
-		if !policy_check(node, proc.policy_inspect) {
-			return errno.err, errno.get()
-		}
-		if follow_links {
-			if descriptor := procfs_anonymous_descriptor(node) {
-				return stat_anonymous_descriptor(descriptor, statbuf)
-			}
-		}
-
-		statsrc = &node.resource.stat
+		return stat_fd(dirfd, statbuf, mount_info)
 	}
-
-	unsafe {
-		*statbuf = *statsrc
+	parent := parent_and_mount_for(dirfd, path, identity) or { return errno.err, errno.get() }
+	follow_links := flags & at_symlink_nofollow == 0
+	node := get_node_with_credentials_on_mount(parent, path, follow_links, true, identity) or {
+		return errno.err, errno.get()
 	}
-	return 0, 0
+	if !policy_check(node, proc.policy_inspect) { return errno.err, errno.get() }
+	if follow_links {
+		if descriptor := procfs_anonymous_descriptor(node) {
+			return stat_anonymous_descriptor(descriptor, statbuf, mount_info)
+		}
+	}
+	capture_stat_mount(mount_info, identity, voidptr(node))
+	mut res := node.resource
+	return stat_path_resource(mut res, statbuf)
 }
 
 pub fn syscall_fstat(_ voidptr, fdnum int, statbuf &stat.Stat) (u64, u64) {
+	return stat_fd(fdnum, statbuf, unsafe { nil })
+}
+
+pub fn stat_fd(fdnum int, statbuf &stat.Stat, mount_info &StatMount) (u64, u64) {
 	mut current_thread := proc.current_thread()
 	mut process := current_thread.process
 
@@ -1789,12 +1975,7 @@ pub fn syscall_fstat(_ voidptr, fdnum int, statbuf &stat.Stat) (u64, u64) {
 	defer {
 		fd.unref()
 	}
-	fd.handle.mac_check(proc.mac_inspect) or { return errno.err, errno.get() }
-
-	unsafe {
-		*statbuf = fd.handle.resource.stat
-	}
-	return 0, 0
+	return stat_description(mut fd.handle, statbuf, mount_info)
 }
 
 pub fn syscall_linkat(_ voidptr, olddirfd int, _oldpath charptr, newdirfd int, _newpath charptr, flags int) (u64, u64) {
@@ -1959,6 +2140,81 @@ pub fn syscall_fchmodat(_ voidptr, dirfd int, _path charptr, mode u32) (u64, u64
 	return 0, 0
 }
 
+// fchmodat2(dirfd, path, mode, flags): Linux 6.6's fchmodat with flags. Only
+// AT_SYMLINK_NOFOLLOW and AT_EMPTY_PATH are known (EINVAL otherwise, checked
+// before anything else). Linux never changes a symbolic link's mode: naming
+// one without following it is EOPNOTSUPP, as is an O_PATH descriptor of one,
+// after the read-only and immutable checks and before ownership, the order of
+// its notify_change. AT_EMPTY_PATH with an empty path changes dirfd's own
+// file, an O_PATH descriptor's included. The mode is a 16-bit umode_t.
+pub fn syscall_fchmodat2(_ voidptr, dirfd_word u64, _path charptr, mode_word u64, flags_word u64) (u64, u64) {
+	flags := u32(flags_word)
+	if flags & ~u32(at_symlink_nofollow | at_empty_path) != 0 {
+		return errno.err, errno.einval
+	}
+	dirfd := int(i32(u32(dirfd_word)))
+	mode := u32(u16(mode_word))
+	path := user_path(_path) or { return errno.err, errno.get() }
+	defer {
+		unsafe { path.free() }
+	}
+	if path.len == 0 && flags & at_empty_path == 0 {
+		return errno.err, errno.enoent
+	}
+	if path.len == 0 && dirfd != at_fdcwd {
+		mut fd := file.fd_from_fdnum(unsafe { nil }, dirfd) or { return errno.err, errno.ebadf }
+		defer {
+			fd.unref()
+		}
+		fd.handle.mac_check(proc.mac_metadata) or { return errno.err, errno.get() }
+		if fd.handle.node != unsafe { nil } {
+			node := unsafe { &VFSNode(fd.handle.node) }
+			if read_only_on_description(node, &fd.handle.mount) { return errno.err, errno.erofs }
+			if !attr_allows_metadata(node) { return errno.err, errno.get() }
+		}
+		if stat.islnk(fd.handle.resource.stat.mode) { return errno.err, errno.eopnotsupp }
+		if !owns_resource(fd.handle.resource.stat.uid) {
+			return errno.err, errno.eperm
+		}
+		mut res := handle_resource_to_change(fd.handle.node, fd.handle.resource) or {
+			return errno.err, errno.get()
+		}
+		resource.set_mode(mut res, chmod_permissions(mode, res.stat.gid)) or { return errno.err, errno.get() }
+		if fd.handle.node != unsafe { nil } {
+			inotify_emit(unsafe { &VFSNode(fd.handle.node) }, '', in_attrib, 0)
+		}
+		return 0, 0
+	}
+	// An empty path at AT_FDCWD is the working directory.
+	target := if path.len == 0 { '.' } else { path }
+	identity := unsafe { &lib.MountContext(C.vinix_stack_alloc(sizeof(lib.MountContext))) }
+	parent := parent_and_mount_for(dirfd, target, identity) or { return errno.err, errno.get() }
+	held := retain_path_target_on_mount(parent, target, flags & at_symlink_nofollow == 0, identity) or {
+		return errno.err, errno.get()
+	}
+	defer { release_path_target(held) }
+	mut node := held.node
+	if !policy_check(node, proc.policy_fattr) {
+		return errno.err, errno.get()
+	}
+	if read_only_on_mount(node, identity) {
+		return errno.err, errno.erofs
+	}
+	if !attr_allows_metadata(node) {
+		return errno.err, errno.get()
+	}
+	if stat.islnk(node.resource.stat.mode) {
+		return errno.err, errno.eopnotsupp
+	}
+	if !owns_resource(node.resource.stat.uid) {
+		return errno.err, errno.eperm
+	}
+	mut node_resource := resource_to_change(node) or { return errno.err, errno.get() }
+	resource.set_mode(mut node_resource, chmod_permissions(mode, node_resource.stat.gid)) or { return errno.err, errno.get() }
+	inotify_emit(node, '', in_attrib, 0)
+	return 0, 0
+}
+
 pub fn syscall_chdir(_ voidptr, _path charptr) (u64, u64) {
 	mut current_thread := proc.current_thread()
 	mut process := current_thread.process
@@ -2025,7 +2281,9 @@ pub fn syscall_readdir(_ voidptr, fdnum int, mut buf stat.Dirent) (u64, u64) {
 	mut dir_node := unsafe { &VFSNode(dir_handle.node) }
 
 	if dir_handle.dirlist_valid == false {
-		overlay_lookup_refresh(dir_node)
+		if !overlay_lookup_refresh(dir_node) { return errno.err, errno.get() }
+		// A directory that could not be read in is not listed as empty.
+		if !ensure_loaded(dir_node) { return errno.err, errno.get() }
 		mut names, mut nodes := directory_snapshot_synced(dir_node)
 		defer {
 			unsafe {
@@ -2147,7 +2405,10 @@ pub fn syscall_seek(_ voidptr, fdnum int, offset i64, whence int) (u64, u64) {
 	defer {
 		fd.unref()
 	}
+	return seek_pinned_descriptor(fd, offset, whence)
+}
 
+pub fn seek_pinned_descriptor(fd &file.FD, offset i64, whence int) (u64, u64) {
 	mut handle := fd.handle
 	// O_PATH retains a pathname without granting seek access, including for
 	// otherwise seekable nodes. Refuse it before policy/type/argument checks.
@@ -2156,9 +2417,20 @@ pub fn syscall_seek(_ voidptr, fdnum int, offset i64, whence int) (u64, u64) {
 	if whence < seek_set || whence > seek_hole { return errno.err, errno.einval }
 	handle.mac_check(proc.mac_inspect) or { return errno.err, errno.get() }
 
-	handle.l.acquire()
-	defer {
-		handle.l.release()
+	sleepable := handle.io_enter() or { return errno.err, errno.get() }
+	defer { handle.io_leave(sleepable) }
+
+	mut backing := handle.resource
+	if mut backing is resource.SeekableResource {
+		seekable := resource.SeekableResource(backing)
+		stack_seekable := unsafe { &seekable }
+		if sleepable { handle.l.release() }
+		result := stack_seekable.seek_offset(offset, whence) or {
+			if sleepable { handle.l.acquire() }
+			return errno.err, errno.get()
+		}
+		if sleepable { handle.l.acquire() }
+		return result, 0
 	}
 
 	match handle.resource.stat.mode & stat.ifmt {
@@ -2338,8 +2610,8 @@ fn rename_on_mount(oldparent &VFSNode, oldpath string, newparent &VFSNode, newpa
 			errno.set(errno.exdev)
 			return none
 		}
-		old_parent_of.filesystem.rename(old_parent_of, old_basename, new_parent_of,
-			new_basename, flags)?
+		guarded := rename_before_publish(mut old_parent_of.filesystem, old_parent_of,
+			old_basename, old_node, new_parent_of, new_basename, new_node, flags)?
 
 		children_lock.acquire()
 		unsafe {
@@ -2349,6 +2621,7 @@ fn rename_on_mount(oldparent &VFSNode, oldpath string, newparent &VFSNode, newpa
 		children_lock.release()
 		adopt(mut old_node, mut new_parent_of, new_basename.clone())
 		adopt(mut new_node, mut old_parent_of, old_basename.clone())
+		rename_after_publish(mut old_parent_of.filesystem, guarded)
 		first_cookie := inotify_next_cookie()
 		old_dir_flag := if stat.isdir(old_node.resource.stat.mode) { in_isdir } else { u32(0) }
 		new_dir_flag := if stat.isdir(new_node.resource.stat.mode) { in_isdir } else { u32(0) }
@@ -2394,6 +2667,7 @@ fn rename_on_mount(oldparent &VFSNode, oldpath string, newparent &VFSNode, newpa
 			errno.set(errno.enotdir)
 			return none
 		}
+		if new_is_dir && !ensure_loaded(new_node) { return none }
 		if new_is_dir && new_node.children.len > 2 {
 			errno.set(errno.enotempty)
 			return none
@@ -2414,8 +2688,8 @@ fn rename_on_mount(oldparent &VFSNode, oldpath string, newparent &VFSNode, newpa
 
 	// Give an on-disk filesystem the complete validated operation before the
 	// in-memory namespace changes. RAM filesystems use a no-op implementation.
-	old_parent_of.filesystem.rename(old_parent_of, old_basename, new_parent_of,
-		new_basename, flags)?
+	guarded := rename_before_publish(mut old_parent_of.filesystem, old_parent_of,
+		old_basename, old_node, new_parent_of, new_basename, new_node, flags)?
 
 	// Publish the replacement before retiring its old node, without deleting
 	// the destination key. Keep source deletion under the same map lock: its
@@ -2436,6 +2710,7 @@ fn rename_on_mount(oldparent &VFSNode, oldpath string, newparent &VFSNode, newpa
 	old_parent_of.children.delete(old_basename)
 	children_lock.release()
 	adopt(mut old_node, mut new_parent_of, new_basename.clone())
+	rename_after_publish(mut old_parent_of.filesystem, guarded)
 
 	if unsafe { new_node != 0 } {
 		// The filesystem rename hook already removed the destination name. Drop
@@ -2613,40 +2888,26 @@ pub fn syscall_truncate(_ voidptr, _path charptr, length i64) (u64, u64) {
 	mut res := node.resource
 
 	check_access(node, access_write, true) or { return errno.err, errno.get() }
+	mut original := unsafe { &resource.TextAccess(C.vinix_stack_alloc(sizeof(resource.TextAccess))) }
+	unsafe { *original = resource.TextAccess{} }
+	original.acquire(held.res, false) or { return errno.err, errno.get() }
+	defer { original.release() }
 	res = resource_to_change(node) or { return errno.err, errno.get() }
+	mut upper := unsafe { &resource.TextAccess(C.vinix_stack_alloc(sizeof(resource.TextAccess))) }
+	unsafe { *upper = resource.TextAccess{} }
+	changed := res != held.res
+	if changed { resource.retain_resource(mut res) }
+	defer {
+		if changed {
+			upper.release()
+			resource.release_resource(mut res)
+		}
+	}
+	if changed { upper.acquire(res, false) or { return errno.err, errno.get() } }
 
 	res.grow(unsafe { nil }, u64(length)) or { return errno.err, errno.get() }
 
 	return 0, 0
-}
-
-// fchownat / fchown. Ownership is recorded and nothing consults it yet, but a
-// caller that sets it and reads it back should see what it wrote rather than be
-// told the call worked and find nothing changed.
-fn set_owner(mut res resource.Resource, uid u32, gid u32) {
-	// -1 means "leave this one alone", as it does for chown(2) everywhere.
-	if uid != u32(0xffffffff) {
-		res.stat.uid = uid
-	}
-	if gid != u32(0xffffffff) {
-		res.stat.gid = gid
-	}
-	if uid != u32(0xffffffff) || gid != u32(0xffffffff) {
-		res.stat.mode &= ~u32(0o6000)
-	}
-}
-
-fn change_owner(mut res resource.Resource, uid u32, gid u32) ? {
-	old_uid := res.stat.uid
-	old_gid := res.stat.gid
-	old_mode := res.stat.mode
-	set_owner(mut res, uid, gid)
-	resource.persist_metadata(mut res) or {
-		res.stat.uid = old_uid
-		res.stat.gid = old_gid
-		res.stat.mode = old_mode
-		return none
-	}
 }
 
 pub fn syscall_fchownat(_ voidptr, dirfd int, _path charptr, uid u32, gid u32, flags int) (u64, u64) {
@@ -2672,11 +2933,12 @@ pub fn syscall_fchownat(_ voidptr, dirfd int, _path charptr, uid u32, gid u32, f
 			if read_only_on_description(node, &fd.handle.mount) { return errno.err, errno.erofs }
 			if !attr_allows_metadata(node) { return errno.err, errno.get() }
 		}
-		if !may_chown(res.stat.uid, uid, gid) {
+		global_uid, global_gid := chown_ids(uid, gid) or { return errno.err, errno.get() }
+		if !may_chown(res.stat.uid, global_uid, global_gid) {
 			return errno.err, errno.eperm
 		}
 		res = handle_resource_to_change(fd.handle.node, res) or { return errno.err, errno.get() }
-		change_owner(mut res, uid, gid) or { return errno.err, errno.get() }
+		change_owner(mut res, global_uid, global_gid) or { return errno.err, errno.get() }
 		if fd.handle.node != unsafe { nil } {
 			inotify_emit(unsafe { &VFSNode(fd.handle.node) }, '', in_attrib, 0)
 		}
@@ -2696,12 +2958,13 @@ pub fn syscall_fchownat(_ voidptr, dirfd int, _path charptr, uid u32, gid u32, f
 	if read_only_on_mount(node, identity) { return errno.err, errno.erofs }
 	if !attr_allows_metadata(node) { return errno.err, errno.get() }
 	mut res := node.resource
-	if !may_chown(res.stat.uid, uid, gid) {
+	global_uid, global_gid := chown_ids(uid, gid) or { return errno.err, errno.get() }
+	if !may_chown(res.stat.uid, global_uid, global_gid) {
 		return errno.err, errno.eperm
 	}
 	res = resource_to_change(node) or { return errno.err, errno.get() }
 
-	change_owner(mut res, uid, gid) or { return errno.err, errno.get() }
+	change_owner(mut res, global_uid, global_gid) or { return errno.err, errno.get() }
 	inotify_emit(node, '', in_attrib, 0)
 
 	return 0, 0
@@ -2720,11 +2983,12 @@ pub fn syscall_fchown(_ voidptr, fdnum int, uid u32, gid u32) (u64, u64) {
 		if read_only_on_description(node, &fd.handle.mount) { return errno.err, errno.erofs }
 		if !attr_allows_metadata(node) { return errno.err, errno.get() }
 	}
-	if !may_chown(res.stat.uid, uid, gid) {
+	global_uid, global_gid := chown_ids(uid, gid) or { return errno.err, errno.get() }
+	if !may_chown(res.stat.uid, global_uid, global_gid) {
 		return errno.err, errno.eperm
 	}
 	res = handle_resource_to_change(fd.handle.node, res) or { return errno.err, errno.get() }
-	change_owner(mut res, uid, gid) or { return errno.err, errno.get() }
+	change_owner(mut res, global_uid, global_gid) or { return errno.err, errno.get() }
 	if fd.handle.node != unsafe { nil } {
 		inotify_emit(unsafe { &VFSNode(fd.handle.node) }, '', in_attrib, 0)
 	}
@@ -2757,7 +3021,7 @@ pub fn syscall_statfs(_ voidptr, _path charptr, buf u64) (u64, u64) {
 
 	mut res := node.resource
 	if !fill_statfs_resource(mut res, buf, statfs_flags(mount_flags(identity), node.read_only)) {
-		return errno.err, errno.efault
+		return errno.err, errno.get()
 	}
 
 	return 0, 0
@@ -2774,7 +3038,7 @@ pub fn syscall_fstatfs(_ voidptr, fdnum int, buf u64) (u64, u64) {
 	node := unsafe { &VFSNode(fd.handle.node) }
 	backend_readonly := node != unsafe { nil } && node.read_only
 	if !fill_statfs_resource(mut res, buf, statfs_flags(raw_mount_flags(&fd.handle.mount), backend_readonly)) {
-		return errno.err, errno.efault
+		return errno.err, errno.get()
 	}
 	return 0, 0
 }
@@ -2789,7 +3053,7 @@ fn statfs_flags(policy u64, backend_readonly bool) u64 {
 }
 
 fn fill_statfs_resource(mut res resource.Resource, buf u64, flags u64) bool {
-	info := resource.filesystem_stat(mut res)
+	info := resource.filesystem_stat(mut res) or { return false }
 	mut raw := [15]u64{}
 	raw[0] = info.@type
 	raw[1] = info.bsize
@@ -2798,11 +3062,21 @@ fn fill_statfs_resource(mut res resource.Resource, buf u64, flags u64) bool {
 	raw[4] = info.bavail
 	raw[5] = info.files
 	raw[6] = info.ffree
+	// Linux stores f_fsid as two native 32-bit words, low word first.
+	fsid := unsafe { &u32(&raw[7]) }
+	unsafe {
+		fsid[0] = u32(info.fsid)
+		fsid[1] = u32(info.fsid >> 32)
+	}
 	raw[8] = info.namelen
 	raw[9] = info.frsize
 	raw[10] = info.flags | flags
 
-	return usercopy.copy_to_user(buf, voidptr(&raw[0]), sizeof(u64) * 15)
+	if !usercopy.copy_to_user(buf, voidptr(&raw[0]), sizeof(u64) * 15) {
+		errno.set(errno.efault)
+		return false
+	}
+	return true
 }
 
 pub const utime_now = i64(0x3fffffff)
@@ -2910,20 +3184,7 @@ pub fn set_file_times(dirfd int, _path charptr, requested [2]time.TimeSpec, flag
 	}
 
 	res = handle_resource_to_change(voidptr(node), res) or { return errno.err, errno.get() }
-	old_atim := res.stat.atim
-	old_mtim := res.stat.mtim
-	old_ctim := res.stat.ctim
-	if requested[0].tv_nsec != utime_omit {
-		res.stat.atim = if requested[0].tv_nsec == utime_now { now } else { requested[0] }
-	}
-	if requested[1].tv_nsec != utime_omit {
-		res.stat.mtim = if requested[1].tv_nsec == utime_now { now } else { requested[1] }
-	}
-	res.stat.ctim = now
-	resource.persist_metadata(mut res) or {
-		res.stat.atim = old_atim
-		res.stat.mtim = old_mtim
-		res.stat.ctim = old_ctim
+	apply_file_times(mut res, requested, now) or {
 		return errno.err, errno.get()
 	}
 	if node != unsafe { nil } {
@@ -2938,8 +3199,7 @@ pub fn syscall_sync(_ voidptr) (u64, u64) {
 	return 0, 0
 }
 
-// Serves both syncfs(2) and sync_file_range(2): the extra arguments of the
-// latter describe a range to push out, and there is nothing held back to push.
+// syncfs(2) asks the filesystem containing this descriptor to flush.
 pub fn syscall_syncfs(_ voidptr, fdnum int) (u64, u64) {
 	mut fd := file.fd_from_fdnum(unsafe { nil }, fdnum) or { return errno.err, errno.ebadf }
 	fd.unref()
@@ -2955,41 +3215,60 @@ pub fn parent_dir_for(dirfd int, path string) ?&VFSNode {
 	return get_parent_dir(dirfd, path)
 }
 
-// memfd_create(name, flags): an anonymous file, backed by tmpfs, that exists
-// only as long as a descriptor names it.
+// memfd_create(name, flags): a tmpfs file with no directory entry.
 pub const mfd_cloexec = 0x0001
 
 pub const mfd_allow_sealing = 0x0002
 
+const mfd_exec = 0x0010
+const mfd_noexec_seal = 0x0008
+const memfd_name_max = 249 // 255-byte name, less the "memfd:" prefix
+
 pub fn syscall_memfd_create(_ voidptr, name u64, flags u32) (u64, u64) {
-	if flags & ~u32(mfd_cloexec | mfd_allow_sealing) != 0 {
+	if flags & ~u32(mfd_cloexec | mfd_allow_sealing | mfd_exec | mfd_noexec_seal) != 0
+		|| flags & u32(mfd_exec | mfd_noexec_seal) == u32(mfd_exec | mfd_noexec_seal) {
 		return errno.err, errno.einval
 	}
-	if name == 0 {
-		return errno.err, errno.efault
-	}
-
-	// The name is only for show -- Linux surfaces it through /proc -- but the
-	// pointer still has to be readable, so a caller passing a bad one is told.
-	mut first := u8(0)
-	if !usercopy.copy_from_user(voidptr(&first), name, 1) {
-		return errno.err, errno.efault
-	}
-	shown := optional_user_string(charptr(name), 249)
-
-	mut res := create_anonymous(0o777) or { return errno.err, errno.get() }
-	// Linux shmem files start with the creator's credentials, mode 0777
-	// independent of umask, and no directory links. Browsers reduce the mode
-	// and reopen the same inode read-only through /proc/self/fd.
 	process := proc.current_thread().process
-	res.stat.uid = process.euid
-	res.stat.gid = process.egid
+	scope := proc.memfd_noexec_scope(process.ns.pid)
+	explicit_exec := flags & u32(mfd_exec) != 0
+	if explicit_exec && scope == proc.memfd_noexec_enforced {
+		return errno.err, errno.eacces
+	}
+	noexec := flags & u32(mfd_noexec_seal) != 0 || (!explicit_exec && scope >= proc.memfd_noexec_default)
+	shown := usercopy.copy_cstring_from_user(name, memfd_name_max + 1) or {
+		code := errno.get()
+		return errno.err, if code == errno.enametoolong { errno.einval } else { code }
+	}
+	defer { unsafe { shown.free() } }
+
+	// Reserve the number before creating the backing file. Keep the slot
+	// private until /proc can resolve the descriptor's vnode.
+	reservation := unsafe { &file.FdReservation(C.vinix_stack_alloc(sizeof(file.FdReservation))) }
+	unsafe { *reservation = file.FdReservation{} }
+	file.reserve_fd(unsafe { nil }, reservation) or { return errno.err, errno.get() }
+	defer { file.cancel_fd_reservation(reservation) }
+
+	mode := if noexec { u32(0o666) } else { u32(0o777) }
+	mut res := create_anonymous(mode) or { return errno.err, errno.get() }
+	defer {
+		res.unref(unsafe { nil }) or {}
+	}
+	// Linux shmem files start with the creator's filesystem ids and no
+	// directory links. The mode is independent of umask.
+	res.stat.uid = process.fsuid
+	res.stat.gid = process.fsgid
 	res.stat.nlink = 0
 	if mut res is TmpFSResource {
 		res.memfd = true
-		// Without MFD_ALLOW_SEALING the one seal a memfd starts with is the
-		// one that forbids adding any other.
-		res.seals = if flags & u32(mfd_allow_sealing) != 0 { u32(0) } else { f_seal_seal }
+		res.seals = if noexec {
+			// NOEXEC_SEAL also allows callers to add further seals.
+			f_seal_exec
+		} else if flags & u32(mfd_allow_sealing) != 0 {
+			u32(0)
+		} else {
+			f_seal_seal
+		}
 	}
 
 	// memfd_create hands back a descriptor open for reading and writing. Saying
@@ -3000,35 +3279,23 @@ pub fn syscall_memfd_create(_ voidptr, name u64, flags u32) (u64, u64) {
 		open_flags |= resource.o_cloexec
 	}
 
-	fdnum := file.fdnum_create_from_resource(unsafe { nil }, mut res, open_flags, 0, false) or {
-		saved := errno.get()
-		res.unref(unsafe { nil }) or {}
-		unsafe { shown.free() }
-		return errno.err, saved
-	}
+	mut fd := file.fd_create_from_resource(mut res, open_flags) or { return errno.err, errno.get() }
 	// A node that is in no directory. It is what /proc/self/fd/N leads to, and
 	// it is what lets execveat(2) -- or an exec of that /proc path -- run the
 	// file, which is how runc starts its init from a sealed copy of itself.
 	// With no name to lead to it, it goes once its descriptors and any
 	// process running it have; see removed.v.
 	node_name := 'memfd:${shown}' @[freed]
-	unsafe { shown.free() }
 	mut node := create_node(unsafe { filesystems['tmpfs'] }, unsafe { nil }, node_name, false)
 	node.resource = res
 	node.orphan = true
-	// Drop the reference create_anonymous() handed us once the descriptor holds
-	// its own. Keeping both left every memfd alive after its last descriptor and
-	// mapping were gone: runc's 10 MiB copy of itself, for every container.
-	defer {
-		res.unref(unsafe { nil }) or {}
-	}
-	mut fd := file.fd_from_fdnum(unsafe { nil }, fdnum) or { return u64(fdnum), 0 }
-	fd.handle.mac_device = stat.ischr(node.resource.stat.mode) || stat.isblk(node.resource.stat.mode)
-	fd.handle.mac_block_device = stat.isblk(node.resource.stat.mode)
 	fd.handle.node = voidptr(node)
-	fd.handle.mount.depth = 0
-	katomic.inc(mut &node.handles)
-	fd.unref()
+	retain_handle_node(voidptr(node))
+	fdnum := file.fdnum_install_reserved_fd(reservation, fd) or {
+		code := errno.get()
+		fd.unref()
+		return errno.err, code
+	}
 
 	return u64(fdnum), 0
 }

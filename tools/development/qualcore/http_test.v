@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module qualcore
 
 import os
@@ -51,5 +52,39 @@ fn test_http_transport_failure_identifies_request_without_credentials() {
 	} else {
 		assert err.msg().contains('HTTP GET /index.html response: incomplete HTTP response headers')
 		assert !err.msg().contains('private-authorization') && !err.msg().contains('private-body')
+	}
+}
+
+fn observe_unready_http_server(pid int, opaque voidptr) ! {
+	address := unsafe { *&string(opaque) }
+	context := HttpSession{address: address, authorization: 'private-authorization',
+		deadline: time.sys_mono_now() + u64(time.second)}
+	check_http_server(pid, unsafe { &context })!
+}
+
+fn test_http_readiness_timeout_preserves_the_transport_failure() {
+	root := sourcecommand.temporary('vinix-http-readiness')!
+	defer { os.rmdir_all(root) or {} }
+	// Keep the port reserved without a listening server.
+	mut socket := net.new_tcp_socket(.ip)!
+	defer { net.close(socket.handle) or {} }
+	socket.bind('127.0.0.1:0')!
+	address := '127.0.0.1:' + socket.address()!.port()!.str()
+	mut expected_code := 0
+	if mut connected := net.dial_tcp(address) {
+		connected.close()!
+		assert false, 'connected to the non-listening readiness test port'
+	} else {
+		expected_code = err.code()
+	}
+	assert expected_code != 0
+	if _ := sourcecommand.run_logged_owned(['/bin/sleep', '30'], os.environ(), unsafe { nil },
+		root + '/server.log', false, root, observe_unready_http_server, unsafe { &address }, 0.1) {
+		assert false, 'HTTP readiness accepted a port without a listener'
+	} else {
+		assert err.msg().contains('HTTP server readiness deadline expired'), err.msg()
+		assert err.msg().contains('HTTP POST /cgi-bin/api connect'), err.msg()
+		assert !err.msg().contains('private-authorization')
+		assert err.code() == expected_code
 	}
 }

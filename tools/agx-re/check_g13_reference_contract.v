@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import g13contract
@@ -57,6 +58,21 @@ fn main() {
 		}
 		println('Asahi Linux ${g13contract.git_revision(asahi)}:')
 		for result in asahi_results { println('  ok  ${result}') }
+		tlb_results := g13contract.check_tlb_reference(asahi, g13layout.repo_root()) or {
+			eprintln('G13 reference contract failed: ${err}')
+			exit(1)
+		}
+		for result in tlb_results { println('  ok  ${result}') }
+		queue_results := g13contract.check_queue_recovery_reference(asahi, g13layout.repo_root()) or {
+			eprintln('G13 reference contract failed: ${err}')
+			exit(1)
+		}
+		for result in queue_results { println('  ok  ${result}') }
+		tvb_results := g13contract.check_tvb_reference(asahi, g13layout.repo_root()) or {
+			eprintln('G13 reference contract failed: ${err}')
+			exit(1)
+		}
+		for result in tvb_results { println('  ok  ${result}') }
 	} else {
 		println('Asahi Linux: skipped (pass --asahi-linux to check a checkout)')
 	}

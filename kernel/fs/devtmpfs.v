@@ -318,7 +318,12 @@ fn ensure_devtmpfs_dir(parent &VFSNode, name string) &VFSNode {
 	if name in parent.children {
 		return unsafe { parent.children[name] or { panic('devtmpfs: missing child ${name}') } }
 	}
+	node := create_devtmpfs_dir(parent, name)
+	publish_child(parent, name, node)
+	return node
+}
 
+fn create_devtmpfs_dir(parent &VFSNode, name string) &VFSNode {
 	// `name` may point into a longer path; the node keeps a copy.
 	// Mounts instantiate their own filesystem. Children must use that same
 	// instance so later namespace checks recognize them as part of this mount.
@@ -341,18 +346,17 @@ fn ensure_devtmpfs_dir(parent &VFSNode, name string) &VFSNode {
 
 	new_node.resource = new_resource.boxed()
 	new_node.create_dotentries(parent)
-	publish_child(parent, name, new_node)
 	return new_node
 }
 
 // Whether a device, by the name it is registered under, belongs to the
 // seat: what shows the screen, what reads the keyboard and the pointer,
-// what plays and records sound, and the kernel's console, which is both a
-// keyboard and something a person reads. Terminals of the pseudo kind are
+// what plays and records sound, the radio, and the kernel's console, which is
+// both a keyboard and something a person reads. Terminals of the pseudo kind are
 // not: they belong to whoever opened their master. `tty` is not either: it
 // is whatever terminal the caller already has.
 fn seat_device_name(name string) bool {
-	for whole in ['console', 'pointer', 'mouse', 'dsp', 'mixer', 'audio', 'display-hpd', 'apple-panel-bl']! {
+	for whole in ['console', 'pointer', 'mouse', 'dsp', 'mixer', 'audio', 'display-hpd', 'apple-panel-bl', 'wlan0']! {
 		if name == whole {
 			return true
 		}
@@ -410,18 +414,109 @@ pub fn devtmpfs_add_device(device &resource.Resource, name string) {
 		return
 	}
 
-	mut new_node := create_node(unsafe { filesystems['devtmpfs'] }, parent, leaf, false)
+	publish_devtmpfs_device(device, parent, leaf, seat_device_name(name))
+}
 
+// Check both DRM names under the same writer lock before transferring
+// either resource to devtmpfs. A nil render resource requests only a card.
+pub fn devtmpfs_add_dri_devices(card &resource.Resource, card_name string,
+	render &resource.Resource, render_name string) ? {
+	vfs_lock.acquire()
+	defer { vfs_lock.release() }
+
+	if devtmpfs_root == unsafe { nil } {
+		errno.set(errno.enodev)
+		return none
+	}
+	mut parent := unsafe { devtmpfs_root.children['dri'] or { &VFSNode(nil) } }
+	if parent != unsafe { nil } {
+		if parent.children == unsafe { nil } || !stat.isdir(parent.resource.stat.mode) {
+			errno.set(errno.enotdir)
+			return none
+		}
+		if card_name in parent.children || (render != unsafe { nil } && render_name in parent.children) {
+			errno.set(errno.eexist)
+			return none
+		}
+	}
+	mut primary_leaf := prepare_dri_leaf(card_name)?
+	mut render_leaf := unsafe { &VFSNode(nil) }
+	if render != unsafe { nil } {
+		render_leaf = prepare_dri_leaf(render_name) or {
+			memory.free(primary_leaf.name.str)
+			memory.free(primary_leaf)
+			return none
+		}
+	}
+	new_directory := parent == unsafe { nil }
+	if new_directory {
+		parent = create_devtmpfs_dir(devtmpfs_root, 'dri')
+	}
+	primary_leaf.parent = unsafe { parent }
+	primary_leaf.filesystem = parent.filesystem
+	init_devtmpfs_node(mut primary_leaf, card, true)
+	if render_leaf != unsafe { nil } {
+		render_leaf.parent = unsafe { parent }
+		render_leaf.filesystem = parent.filesystem
+		init_devtmpfs_node(mut render_leaf, render, true)
+	}
+	// Readers see both leaves together, including when the directory first appears.
+	children_lock.acquire()
+	unsafe {
+		parent.children[primary_leaf.name] = primary_leaf
+		if render_leaf != nil {
+			parent.children[render_leaf.name] = render_leaf
+		}
+		if new_directory {
+			devtmpfs_root.children['dri'] = parent
+		}
+	}
+	children_lock.release()
+}
+
+// No namespace or resource reference is transferred until publication.
+fn prepare_dri_leaf(name string) ?&VFSNode {
+	storage := memory.malloc_packed_fallible(sizeof(VFSNode))
+	if storage == unsafe { nil } {
+		errno.set(errno.enomem)
+		return none
+	}
+	name_storage := memory.malloc_packed_fallible(u64(name.len) + 1)
+	if name_storage == unsafe { nil } {
+		memory.free(storage)
+		errno.set(errno.enomem)
+		return none
+	}
+	mut node := unsafe { &VFSNode(storage) }
+	unsafe {
+		C.memcpy(name_storage, name.str, name.len)
+		(&u8(name_storage))[name.len] = 0
+		*node = VFSNode{
+			name: tos(&u8(name_storage), name.len)
+		}
+	}
+	return node
+}
+
+// Caller holds vfs_lock. The node takes ownership of leaf. A leaf belongs to
+// its directory's mount, as ensure_devtmpfs_dir's directories do: each mount
+// instantiates its own filesystem, and link(2) and rename(2) refuse to cross
+// from one to another.
+fn publish_devtmpfs_device(device &resource.Resource, parent &VFSNode, leaf string, seat bool) {
+	mut new_node := create_node(parent.filesystem, parent, leaf, false)
+	init_devtmpfs_node(mut new_node, device, seat)
+	publish_child(parent, new_node.name, new_node)
+}
+
+fn init_devtmpfs_node(mut new_node VFSNode, device &resource.Resource, seat bool) {
 	new_node.resource = unsafe { device }
-	new_node.seat = seat_device_name(name)
+	new_node.seat = seat
 	new_node.resource.stat.dev = devtmpfs_dev_id
 	new_node.resource.stat.ino = devtmpfs_inode_counter++
 	new_node.resource.stat.nlink = 1
 	new_node.resource.stat.atim = realtime_clock
 	new_node.resource.stat.ctim = realtime_clock
 	new_node.resource.stat.mtim = realtime_clock
-
-	publish_child(parent, leaf, new_node)
 }
 
 // Remove a dynamically-created device node. The resource held one reference
@@ -436,11 +531,47 @@ pub fn devtmpfs_add_device(device &resource.Resource, name string) {
 // reported a 192-byte object written after it was freed.
 pub fn devtmpfs_remove_device(name string, expected &resource.Resource) bool {
 	mut node := detach_device_node(name, expected) or { return false }
+	retire_detached_device(mut node)
+	return true
+}
+
+// Remove both matching DRM names in one directory update. Each name's
+// namespace reference is released once the map no longer exposes either name.
+pub fn devtmpfs_remove_dri_devices(card &resource.Resource, card_name string,
+	render &resource.Resource, render_name string) {
+	vfs_lock.acquire()
+	if devtmpfs_root == unsafe { nil } || 'dri' !in devtmpfs_root.children {
+		vfs_lock.release()
+		return
+	}
+	mut parent := unsafe { devtmpfs_root.children['dri'] }
+	children_lock.acquire()
+	mut render_leaf := detach_dri_leaf(mut parent, render_name, render)
+	mut primary_leaf := detach_dri_leaf(mut parent, card_name, card)
+	children_lock.release()
+	drop_device_name(mut render_leaf)
+	drop_device_name(mut primary_leaf)
+	vfs_lock.release()
+	retire_detached_device(mut render_leaf)
+	retire_detached_device(mut primary_leaf)
+}
+
+// Caller holds vfs_lock and children_lock.
+fn detach_dri_leaf(mut parent VFSNode, name string, expected &resource.Resource) &VFSNode {
+	mut node := matching_device_node(parent, name, expected)
+	if node != unsafe { nil } {
+		hold_parent(mut node)
+		parent.children.delete(name)
+	}
+	return node
+}
+
+fn retire_detached_device(mut node VFSNode) {
+	if node == unsafe { nil } { return }
 	node.orphan = true
 	if katomic.load(&node.handles) == 0 {
 		retire_node(mut node)
 	}
-	return true
 }
 
 // Take a device node out of devtmpfs, and its name's reference to its
@@ -478,20 +609,29 @@ fn detach_device_node(name string, expected &resource.Resource) ?&VFSNode {
 		leaf = last
 	}
 
-	if parent == unsafe { nil } || parent.children == unsafe { nil } || leaf !in parent.children {
-		return none
-	}
-	mut node := unsafe { parent.children[leaf] }
-	// A retired endpoint can finish after its numeric path has been reused.
-	// It must never detach the replacement device.
-	if voidptr(node.resource) != voidptr(expected) { return none }
+	mut node := matching_device_node(parent, leaf, expected)
+	if node == unsafe { nil } { return none }
 	if node.resource is LogicalVolume && pinned(node) { errno.set(errno.ebusy); return none }
 	hold_parent(mut node)
 	remove_child(parent, leaf)
+	drop_device_name(mut node)
+	return node
+}
+
+fn matching_device_node(parent &VFSNode, name string, expected &resource.Resource) &VFSNode {
+	if expected == unsafe { nil } || parent == unsafe { nil } || parent.children == unsafe { nil }
+		|| name !in parent.children { return unsafe { nil } }
+	node := unsafe { parent.children[name] }
+	// A reused pathname can already belong to a different device.
+	if voidptr(node.resource) != voidptr(expected) { return unsafe { nil } }
+	return node
+}
+
+fn drop_device_name(mut node VFSNode) {
+	if node == unsafe { nil } { return }
 	node.resource.stat.nlink = 0
 	mut removed_resource := node.resource
 	removed_resource.unref(unsafe { nil }) or {}
-	return node
 }
 
 pub fn devtmpfs_get_root() &VFSNode {

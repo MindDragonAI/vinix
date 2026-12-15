@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module main
 
-import ui2
+import ui
 import tools.packages.pkgprotocol
 
 const software_launch_text_limit = 4096
@@ -20,9 +20,10 @@ fn (mut a SoftwareApp) clear_launch_options() {
 	a.launch_id = ''; a.launch_name = ''
 	a.launch_arguments = []u8{}; a.launch_file = []u8{}
 	a.launch_mode = false; a.launch_focus = 0
+	a.launch_compact = false; a.launch_page = 0
 	a.launch_file_selected = -1; a.launch_file_scroll = 0
 	a.launch_read_file = -1
-	a.launch_data_cwd = true; a.launch_files_allowed = false
+	a.launch_data_cwd = true; a.launch_files_allowed = false; a.launch_hosted_display = false
 }
 
 fn (mut a SoftwareApp) prepare_launch_details() {
@@ -48,7 +49,7 @@ fn (mut a SoftwareApp) prepare_launch_details() {
 	values << 'Entered file path (not yet granted): ' + if a.launch_file.len == 0 { '(empty)' } else { editor_bytes_text(a.launch_file) }
 	values << 'An entered file must be added or cleared before running. Allowed paths must be used explicitly in arguments when needed.'.clone()
 	values << 'The ordinary-account service checks current installed state, trust, policy, file existence and access at launch.'.clone()
-	values << 'Return to the full launch form to edit, add or remove grants, change the working folder or run.'.clone()
+	values << 'Return to Launch options to edit, add or remove grants, change the working folder or run.'.clone()
 	a.details_values(0, values)
 	software_policy_free_lines(mut values)
 	total := a.details_pages.len.str()
@@ -61,10 +62,16 @@ fn (mut a SoftwareApp) prepare_launch_details() {
 	a.prepare_report_reader()
 }
 
-fn (mut a SoftwareApp) open_launch_options() {
-	if a.selected < 0 || a.selected >= a.rows.len { return }
+fn (a &SoftwareApp) launch_options_available() bool {
+	if a.selected < 0 || a.selected >= a.rows.len { return false }
 	row := a.rows[a.selected]
-	if row.installed_version == '' || software_launch_kind(row) in ['runtime', 'data'] { return }
+	return row.installed_version != '' && row.installed_window_protocol == 0
+		&& software_launch_kind(row) !in ['runtime', 'data']
+}
+
+fn (mut a SoftwareApp) open_launch_options() {
+	if !a.launch_options_available() { return }
+	row := a.rows[a.selected]
 	a.clear_launch_options()
 	a.clear_review(); a.clear_repository_review()
 	a.repository_mode = false; a.deployment_mode = false; a.focus = false; a.select_all = false
@@ -73,6 +80,9 @@ fn (mut a SoftwareApp) open_launch_options() {
 	// Update presentation describes the planned candidate. Launch presentation
 	// uses the installed manifest, including an explicitly empty permission set.
 	a.launch_files_allowed = if row.installed_kind != '' { 'files' in row.installed_permissions } else { 'files' in row.permissions }
+	// Freeze the installed display grant with this draft. Candidate permissions
+	// never choose the private X11 session used to launch installed code.
+	a.launch_hosted_display = 'display' in row.installed_permissions
 	a.launch_arguments = []u8{cap: software_launch_text_limit}
 	a.launch_file = []u8{cap: software_launch_text_limit}
 	a.launch_documents = []string{cap: 16}
@@ -106,6 +116,11 @@ fn (mut a SoftwareApp) launch_with_options(terminal bool) {
 	}
 	mut vector := pkgprotocol.command_vector(a.launch_id, words, a.launch_documents, a.launch_data_cwd, false) or { a.set_status(err.msg()); unsafe { err.free() }; return }
 	defer { pkgprotocol.free_command_values(mut vector) }
+	if a.launch_hosted_display {
+		a.open_hosted_package_command(vector) or { a.set_status(err.msg()); unsafe { err.free() }; return }
+		a.clear_launch_options()
+		return
+	}
 	a.start(vector, false)
 	if a.worker != unsafe { nil } {
 		a.worker_run = true; a.launch_focus = 0; a.select_all = false
@@ -123,8 +138,12 @@ fn (mut a SoftwareApp) handle_launch_options(event_id string) {
 		}
 	}
 	match event_id {
-		'software.launch.arguments' { a.launch_focus = 1; a.select_all = false }
-		'software.launch.file' { a.launch_focus = 2; a.select_all = false }
+		'software.launch.arguments' { a.launch_focus = 1; a.launch_page = 0; a.select_all = false }
+		'software.launch.file' { a.launch_focus = 2; a.launch_page = 1; a.select_all = false }
+		'software.launch.page.previous' { a.navigate_launch_page(-1) }
+		'software.launch.page.next' { a.navigate_launch_page(1) }
+		'software.launch.file.previous' { if a.launch_file_scroll > 0 { a.launch_file_scroll-- } }
+		'software.launch.file.next' { if a.launch_file_scroll + 1 < a.launch_documents.len { a.launch_file_scroll++ } }
 		'software.launch.add-file' { a.add_launch_file() }
 		'software.launch.remove-file' {
 			if a.launch_file_selected >= 0 && a.launch_file_selected < a.launch_documents.len {
@@ -154,7 +173,16 @@ fn (mut a SoftwareApp) launch_key_input(input string) {
 		else { a.handle_launch_options('software.launch.back') }
 		return
 	}
-	if a.launch_focus == 0 { return }
+	if a.launch_focus == 0 {
+		if a.launch_compact {
+			match input {
+				'\x1b[D', '\x1b[5~' { a.navigate_launch_page(-1) }
+				'\x1b[C', '\x1b[6~' { a.navigate_launch_page(1) }
+				else {}
+			}
+		}
+		return
+	}
 	if input == '\x01' { a.select_all = true; return }
 	if input in ['\r', '\n'] { a.launch_focus = 0; a.select_all = false; return }
 	if input in ['\x7f', '\x08'] {
@@ -182,7 +210,8 @@ fn (mut a SoftwareApp) launch_paste_input(input string) {
 	a.select_all = false
 }
 
-fn (mut a SoftwareApp) build_launch_options(width int, height int) ui2.Element {
+fn (mut a SoftwareApp) build_launch_options(width int, height int) ui.Element {
+	a.launch_compact = false
 	mut children := frame_elements(28)
 	busy := a.worker != unsafe { nil }
 	children << software_label('Launch options · ' + a.launch_name, 14, 8, width - 202, 28, true)
@@ -200,8 +229,8 @@ fn (mut a SoftwareApp) build_launch_options(width int, height int) ui2.Element {
 		for row in 0 .. software_launch_file_rows {
 			index := a.launch_file_scroll + row
 			if index >= a.launch_documents.len { break }
-			children << ui2.button(software_launch_file_actions[row], a.launch_documents[index], ui2.rect(14, f64(322 + row * 28), f64(width - 202), 26),
-				ui2.BoxStyle{ bg: if index == a.launch_file_selected { settings_choice_bg } else { body_panel }, radius: 3 }, ui2.TextStyle{ color: body_text, size: 12 })
+			children << ui.button(software_launch_file_actions[row], a.launch_documents[index], ui.rect(14, f64(322 + row * 28), f64(width - 202), 26),
+				ui.BoxStyle{ bg: if index == a.launch_file_selected { settings_choice_bg } else { body_panel }, radius: 3 }, ui.TextStyle{ color: body_text, size: 12 })
 		}
 		if !busy && a.launch_file_selected >= 0 { children << software_button('software.launch.remove-file', 'Remove file', width - 174, 322, 160) }
 		if !busy && a.launch_documents.len > software_launch_file_rows {
@@ -215,5 +244,5 @@ fn (mut a SoftwareApp) build_launch_options(width int, height int) ui2.Element {
 		children << software_button('software.report.read', 'Read draft', 298, height - 138, 130)
 	}
 	a.add_status_footer(mut children, width, height, false)
-	return ui2.screen(app_surface, children)
+	return ui.screen(app_surface, children)
 }

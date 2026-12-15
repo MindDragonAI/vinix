@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Native V staging and checks; no Python transport or runtime wrapper.
 module main
 
 import os
 import strings
 import hosttest
+import stagehost
 
 fn run(program string, args []string) ! {
 	mut p := os.new_process(program)
@@ -146,7 +148,7 @@ fn stage(root string, dest string) ! {
 		if baseline.exit_code != 0 { return error('could not isolate module ${path}') }
 		os.write_file(output, baseline.output)!
 	}
-	for name in ['sessioncore', 'sessionipc'] {
+	for name in ['sessioncore', 'sessionipc', 'sessionruntime'] {
 		os.cp_all('${root}/desktop/${name}', '${dest}/modules/desktop/${name}', true)!
 	}
 	// Its ABI is generated independently of the desktop's libc declarations.
@@ -155,20 +157,20 @@ fn stage(root string, dest string) ! {
 	run('clang', ['-O2', '-c', '${dest}/presenter.c', '-o', '${dest}/presenter.o'])!
 	os.write_file('${dest}/presenter_flags.v', 'module main\n#flag @VMODROOT/presenter.o\n')!
 	os.write_file('${dest}/v.mod', "Module { name: 'desktop_session_checks' }")!
-	installed_ui := '${os.home_dir()}/.vmodules/ui2'
-	ui := if os.is_dir(installed_ui) { installed_ui } else { '${root}/third_party/ui2' }
+	installed_ui := '${os.home_dir()}/.vmodules/ui'
+	ui := if os.is_dir(installed_ui) { installed_ui } else { '${root}/third_party/ui' }
 	modules := '${dest}/modules'
-	os.mkdir_all('${modules}/ui2')!
-	os.write_file('${modules}/ui2/v.mod', os.read_file('${ui}/v.mod')!.replace("'appkit',", ''))!
-	for directory in ['ui', 'linux', 'uikit', 'windows', 'assets'] {
-		os.cp_all('${ui}/${directory}', '${modules}/ui2/${directory}', true)!
+	os.mkdir_all('${modules}/ui')!
+	os.write_file('${modules}/ui/v.mod', os.read_file('${ui}/v.mod')!.replace("'appkit',", ''))!
+	for directory in ['core', 'linux', 'uikit', 'windows', 'assets'] {
+		os.cp_all('${ui}/${directory}', '${modules}/ui/${directory}', true)!
 	}
 	ui_tracked:=os.exec(['git','-C',ui,'ls-files'])
 	if ui_tracked.exit_code==0 {
-		for path in os.walk_ext('${modules}/ui2','.v') { relative:=path['${modules}/ui2/'.len..]; if !ui_tracked.output.contains('${relative}\n') { os.rm(path)! } }
+		for path in os.walk_ext('${modules}/ui','.v') { relative:=path['${modules}/ui/'.len..]; if !ui_tracked.output.contains('${relative}\n') { os.rm(path)! } }
 	}
-	os.write_file('${modules}/ui2/ui/vinix_headless_backend.v', 'module ui2\npub fn bounds() Rect { return Rect{width:800,height:600} }\n')!
-	vml := '${modules}/ui2/ui/vml_embed.v'
+	os.write_file('${modules}/ui/core/vinix_headless_backend.v', 'module ui\npub fn bounds() Rect { return Rect{width:800,height:600} }\n')!
+	vml := '${modules}/ui/core/vml_embed.v'
 	if os.exists(vml) {
 		mut source := os.read_file(vml)!.replace('(mut app VmlApp[T])', '(mut vml_app VmlApp[T])').replace('(app &VmlApp[T])', '(vml_app &VmlApp[T])')
 		for member in ['control_text', 'control_value', 'events', 'model', 'template', 'text_of',
@@ -177,9 +179,9 @@ fn stage(root string, dest string) ! {
 		}
 		os.write_file(vml, source)!
 	}
-	for directory in ['ui', 'linux'] {
+	for directory in ['core', 'linux'] {
 		for name in ['file_dialog_linux.v', 'message_box_linux.v'] {
-			path := '${modules}/ui2/${directory}/${name}'
+			path := '${modules}/ui/${directory}/${name}'
 			if os.exists(path) {
 				os.write_file(path, os.read_file(path)!.replace('os.execute(command)', "os.exec(['/bin/sh', '-c', command])"))!
 			}
@@ -187,20 +189,13 @@ fn stage(root string, dest string) ! {
 	}
 	calculator := os.read_file('${ui}/examples/calculator/main.v')!
 	end := calculator.index('\nfn main()') or { return error('calculator entry point missing') }
-	os.write_file('${dest}/app_calculator.v', calculator[..end].replace('import ui2\n', 'import ui2 as _\n'))!
+	os.write_file('${dest}/app_calculator.v', calculator[..end].replace('import ui\n', 'import ui as _\n'))!
 	for name in os.ls('${ui}/examples/calculator')! {
 		if !name.ends_with('.v') && os.is_file('${ui}/examples/calculator/${name}') {
 			os.cp('${ui}/examples/calculator/${name}', '${dest}/${name}')!
 		}
 	}
-	mut translations := 'module main\nconst desktop_translation_files = {\n'
-	for name in os.ls('${root}/desktop/translations')! {
-		if !name.ends_with('.tr') { continue }
-		contents := os.read_file('${root}/desktop/translations/${name}')!
-		translations += "'${name}': " + literal(contents) + ',\n'
-	}
-	translations += '}\n'
-	os.write_file('${dest}/translations_data.v', translations)!
+	stagehost.stage_translations(dest, '${root}/desktop')!
 	// Artwork is generated data, not handwritten C implementation.
 	mut icons := strings.new_builder(1024 * 1024)
 	icons.write_string('#include <string.h>\n#include <stddef.h>\n')
@@ -217,10 +212,6 @@ fn stage(root string, dest string) ! {
 	icons.write_string('static void* vinix_app_icon_data(const char* name, size_t* size) {\n' + entries.join('\n') + '\nif (size) *size = 0; return NULL; }\n')
 	icons.write_string('static size_t vinix_app_icon_size(const char* name) { size_t size = 0; vinix_app_icon_data(name, &size); return size; }\n')
 	os.write_file('${dest}/app_icon_data.h', icons.str())!
-}
-
-fn literal(value string) string {
-	return "'" + value.replace('\\', '\\\\').replace("'", "\\'").replace('$', '\\$').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t') + "'"
 }
 
 fn main() {
@@ -262,7 +253,7 @@ fn main() {
 	if os.args.len > 1 && os.args[1] == 'core' {
 		for name in os.ls('${root}/desktop/sessioncore') or { panic(err) } {
 			if !name.ends_with('_test.v') { continue }
-			run(v, ['-new-compiler', '-cc', 'clang', '-gc', 'none', '-manualfree', '-stats',
+			run(v, ['-cc', 'clang', '-gc', 'none', '-manualfree', '-stats',
 				'${root}/desktop/sessioncore/${name}']) or {
 				eprintln(err)
 				exit(1)
@@ -282,8 +273,8 @@ fn main() {
 		eprintln(err)
 		exit(1)
 	}
-	mut args := ['-new-compiler', '-nocache', '-cc', 'clang', '-gc', 'none', '-manualfree',
-		'-enable-globals', '-d', 'ui2_headless', '-path',
+	mut args := ['-nocache', '-cc', 'clang', '-gc', 'none', '-manualfree',
+		'-enable-globals', '-d', 'ui_headless', '-path',
 		'@vlib|${dest}/modules|@vmodules|${root}|${root}/third_party|${root}/tools/accounts']
 	if os.args.len > 1 && os.args[1] == 'build' {
 		run(v, ['run', '${root}/desktop/tools/build-services.v', '--arch=native',
@@ -341,24 +332,24 @@ fn check_hosted_html_fallback(root string, v string) ! {
 	source := os.read_file('${root}/build-support/xorg-server/winehost/core.v')!
 	start := source.index('fn clipboard_html_text(') or { return error('HTML fallback missing') }
 	end := source.index('fn paste_clipboard_kind(') or { return error('clipboard paste missing') }
-	fixture := 'module main\n#include <string.h>\nfn C.memcmp(voidptr, voidptr, usize) i32\n' + source[start..end] + r'
+	fixture := 'module main\n#include <string.h>\nfn C.memcmp(voidptr, voidptr, uint) i32\n' + source[start..end] + r'
 fn test_hosted_html_fallback_preserves_unicode_and_bounds() {
     input := "<b>A &amp; B</b>&lt;&gt;&quot;&nbsp;&#39; Привет"
     mut output := [128]u8{}
-    used := clipboard_html_text(input.str, usize(input.len), unsafe { &output[0] })
+    used := clipboard_html_text(input.str, uint(input.len), unsafe { &output[0] })
     assert unsafe { tos(&output[0], int(used)) }.starts_with("A & B<>")
     assert output[7] == 34 && output[8] == 32 && output[9] == 39
     assert unsafe { tos(&output[10], int(used) - 10) } == " Привет"
     assert output[int(used)] == 0
     control := [u8(1), 27, 65, 10, 9, 66]!
-    count := clipboard_html_text(unsafe { &control[0] }, usize(control.len), unsafe { &output[0] })
+    count := clipboard_html_text(unsafe { &control[0] }, uint(control.len), unsafe { &output[0] })
     assert count == 4
     assert output[0] == 65 && output[1] == 10 && output[2] == 9 && output[3] == 66
 }
 '
 	path := '${root}/build/session-x11/clipboard_fallback_test.v'
 	os.write_file(path, fixture)!
-	run(v, ['-new-compiler', '-cc', 'clang', '-gc', 'none', '-manualfree', '-stats', path])!
+	run(v, ['-cc', 'clang', '-gc', 'none', '-manualfree', '-stats', path])!
 }
 
 fn publish(root string) ! {
@@ -386,8 +377,8 @@ fn publish(root string) ! {
 fn cross_build(root string, dest string, v string, arch string) ! {
 	stage(root, dest)!
 	// Guest binaries must embed VML/data assets; host build paths are absent.
-	args := ['-new-compiler', '-nocache', '-prod', '-os', 'linux', '-arch', arch, '-gc', 'none', '-manualfree',
-		'-enable-globals', '-d', 'ui2_headless', '-path',
+	args := ['-nocache', '-prod', '-os', 'linux', '-arch', arch, '-gc', 'none', '-manualfree',
+		'-enable-globals', '-d', 'ui_headless', '-path',
 		'@vlib|${dest}/modules|@vmodules|${root}|${root}/third_party', '-o', '${dest}/desktop.c',
 		dest]
 	run(v, args)!

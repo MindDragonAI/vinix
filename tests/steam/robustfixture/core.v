@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // Independent native boundary checks; also link against the frozen C preload.
 @[has_globals]
 module robustfixture
@@ -44,6 +45,12 @@ __global uname_result i32
 __global syscalls u32
 __global cases u32
 __global concurrent_mode bool
+__global fixture_errno i32
+
+@[export: 'robust_fixture_errno_location']
+pub fn errno_location() &i32 {
+	return unsafe { &fixture_errno }
+}
 
 @[export: 'robust_fixture_pthread_self']
 pub fn pthread_self() voidptr {

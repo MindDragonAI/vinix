@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 struct ObjMethod {
@@ -83,23 +84,112 @@ fn objc_record_method(cls u64, name &char, imp u64, types &char, builtin bool) &
 fn C.ios_objc_builtin()
 fn objc_builtin_types(cls u64, selector string) ?string {
 	info := ios_runtime.classes[cls] or { return none }
+	if types := notification_types(info.name, info.meta, selector) { return types }
+	if info.name == 'NSLocale' && info.meta && selector == 'preferredLanguages' { return '@16@0:8' }
+	if info.name in ['NSDictionary', 'NSMutableDictionary'] && info.meta && selector == 'dictionaryWithContentsOfFile:' { return '@24@0:8@16' }
+	if info.name in ['NSDictionary', 'NSMutableDictionary'] && info.meta && selector == 'dictionaryWithObject:forKey:' { return '@32@0:8@16@24' }
+	if info.name in ['NSDictionary', 'NSMutableDictionary'] && info.meta && selector == 'dictionaryWithObjectsAndKeys:' { return '@24@0:8@16' }
+	if info.name == 'NSNumber' && info.meta && selector == 'numberWithBool:' { return '@20@0:8B16' }
+	if info.name == 'NSNumber' && info.meta && selector == 'numberWithUnsignedLong:' { return '@24@0:8Q16' }
+	if info.name == 'NSNumber' && !info.meta && selector == 'isEqual:' { return 'B24@0:8@16' }
+	if info.name == 'NSNumber' && !info.meta && selector == 'longLongValue' { return 'q16@0:8' }
+	if info.name == 'UIResponder' && !info.meta && selector == 'nextResponder' { return '@16@0:8' }
+	if info.name == 'UIView' && !info.meta {
+		if selector == 'clearsContextBeforeDrawing' { return 'B16@0:8' }
+		if selector == 'setClearsContextBeforeDrawing:' { return 'v20@0:8B16' }
+		if selector == 'viewWithTag:' { return '@24@0:8q16' }
+		if selector == 'tag' { return 'q16@0:8' }
+		if selector == 'setTag:' { return 'v24@0:8q16' }
+	}
+	if info.name == 'NSBundle' && !info.meta && selector in ['appStoreReceiptURL', 'bundleIdentifier', 'infoDictionary'] { return '@16@0:8' }
+	if info.name == 'UIApplication' && !info.meta {
+		if selector == 'applicationIconBadgeNumber' { return 'q16@0:8' }
+		if selector == 'setApplicationIconBadgeNumber:' { return 'v24@0:8q16' }
+	}
+	if types := snapshot_configuration_types(info.name, info.meta, selector) { return types }
+	if types := match_request_types(info.name, info.meta, selector) { return types }
+	if types := achievement_types(info.name, info.meta, selector) { return types }
+	if types := achievement_description_types(info.name, info.meta, selector) { return types }
+	if types := local_player_types(info.name, info.meta, selector) { return types }
+	if types := gk_player_types(info.name, info.meta, selector) { return types }
+	if types := turn_participant_types(info.name, info.meta, selector) { return types }
+	if types := turn_match_types(info.name, info.meta, selector) { return types }
+	if types := leaderboard_types(info.name, info.meta, selector) { return types }
+	if types := gc_event_controller_types(info.name, info.meta, selector) { return types }
+	if types := text_input_types(info.name, info.meta, selector) { return types }
+	if types := text_field_types(info.name, info.meta, selector) { return types }
+	if types := constant_integer_types(info.name, info.meta, selector) { return types }
 	if types := swift_data_bridge_types(info.name, info.meta, selector) { return types }
 	if types := dispatch_objc_types(info.name,info.meta,selector) { return types }
 	if types := ns_pool_types(info.name, info.meta, selector) { return types }
 	if types := layout_builtin_types(info.name, info.meta, selector) { return types }
 	if types := json_builtin_types(info.name, info.meta, selector) { return types }
+	if types := ns_keyed_archiver_types(info.name, info.meta, selector) { return types }
+	if types := ns_keyed_unarchiver_types(info.name, info.meta, selector) { return types }
 	if types := ns_condition_builtin_types(info.name, info.meta, selector) { return types }
+	if types := ns_lock_types(info.name, info.meta, selector) { return types }
+	if types := ns_recursive_lock_types(info.name, info.meta, selector) { return types }
+	if types := ns_operation_types(info.name, info.meta, selector) { return types }
+	if types := ns_operation_queue_types(info.name, info.meta, selector) { return types }
+	if types := ns_invocation_types(info.name, info.meta, selector) { return types }
 	if types := ns_thread_types(info.name, info.meta, selector) { return types }
+	if types := ns_run_loop_types(info.name, info.meta, selector) { return types }
+	if types := display_link_types(info.name, info.meta, selector) { return types }
 	if types := web_auth_types(info.name, info.meta, selector) { return types }
 	if types := image_view_types(info.name, info.meta, selector) { return types }
+	if types := ui_feedback_types(info.name, info.meta, selector) { return types }
+	if types := ui_device_feedback_types(info.name, info.meta, selector) { return types }
+	if types := ui_screen_types(info.name, info.meta, selector) { return types }
 	if types := game_keyboard_types(info.name, info.meta, selector) { return types }
+	if types := game_controller_types(info.name, info.meta, selector) { return types }
+	if types := app_attest_types(info.name, info.meta, selector) { return types }
+	if types := capture_discovery_types(info.name, info.meta, selector) { return types }
+	if types := capture_audio_types(info.name, info.meta, selector) { return types }
+	if types := audio_application_types(info.name, info.meta, selector) { return types }
+	if types := storekit_queue_types(info.name, info.meta, selector) { return types }
+	if types := audio_session_types(info.name, info.meta, selector) { return types }
+	if types := storyboard_types(info.name, info.meta, selector) { return types }
+	if types := haptic_dynamic_parameter_types(info.name, info.meta, selector) { return types }
+	if types := haptic_parameter_types(info.name, info.meta, selector) { return types }
+	if types := haptic_pattern_types(info.name, info.meta, selector) { return types }
+	if types := haptic_event_types(info.name, info.meta, selector) { return types }
+	if types := gc_color_types(info.name, info.meta, selector) { return types }
 	if types := ns_uuid_types(info.name, info.meta, selector) { return types }
 	if types := ns_file_manager_types(info.name, info.meta, selector) { return types }
 	if types := ns_process_info_types(info.name, info.meta, selector) { return types }
+	if types := ns_data_url_types(info.name, info.meta, selector) { return types }
 	if types := ns_date_types(info.name, info.meta, selector) { return types }
+	if types := ns_date_formatter_types(info.name, info.meta, selector) { return types }
+	if types := ns_number_formatter_types(info.name, info.meta, selector) { return types }
+	if types := ns_bundle_resource_types(info.name, info.meta, selector) { return types }
+	if types := un_trigger_types(info.name, info.meta, selector) { return types }
+	if types := un_request_types(info.name, info.meta, selector) { return types }
+	if types := un_sound_types(info.name, info.meta, selector) { return types }
+	if types := un_attachment_types(info.name, info.meta, selector) { return types }
+	if types := ns_cache_types(info.name, info.meta, selector) { return types }
+	if types := ns_map_table_types(info.name, info.meta, selector) { return types }
+	if types := telephony_types(info.name, info.meta, selector) { return types }
+	if types := adsupport_types(info.name, info.meta, selector) { return types }
+	if types := ns_credential_types(info.name, info.meta, selector) { return types }
+	if types := un_center_types(info.name, info.meta, selector) { return types }
+	if types := un_content_types(info.name, info.meta, selector) { return types }
+	if types := ns_calendar_types(info.name, info.meta, selector) { return types }
+	if types := ns_predicate_types(info.name, info.meta, selector) { return types }
+	if types := ns_index_set_types(info.name, info.meta, selector) { return types }
+	if types := ns_character_set_types(info.name, info.meta, selector) { return types }
+	if types := ns_scanner_types(info.name, info.meta, selector) { return types }
+	if types := ns_user_activity_types(info.name, info.meta, selector) { return types }
+	if types := ns_notification_queue_types(info.name, info.meta, selector) { return types }
+	if types := ns_url_query_item_types(info.name, info.meta, selector) { return types }
 	if types := ns_timezone_types(info.name, info.meta, selector) { return types }
 	if types := ns_input_stream_types(info.name, info.meta, selector) { return types }
 	if types := connection_types(info.name, info.meta, selector) { return types }
+	if types := url_session_types(info.name, info.meta, selector) { return types }
+	if types := url_session_configuration_types(info.name, info.meta, selector) { return types }
+	if types := url_session_task_types(info.name, info.meta, selector) { return types }
+	if types := sort_descriptor_types(info.name, info.meta, selector) { return types }
+	if types := regular_expression_types(info.name, info.meta, selector) { return types }
+	if types := mutable_string_types(info.name, info.meta, selector) { return types }
 	if types := cookie_builtin_types(info.name, info.meta, selector) { return types }
 	if types := webkit_builtin_types(info.name, info.meta, selector) { return types }
 	if types := http_url_builtin_types(info.name, info.meta, selector) { return types }
@@ -109,13 +199,21 @@ fn objc_builtin_types(cls u64, selector string) ?string {
 	if types := ns_set_types(info.name, info.meta, selector) { return types }
 	if types := value_types(info.name, info.meta, selector) { return types }
 	if info.name == 'NSMutableDictionary' && !info.meta && selector == 'setObject:forKey:' { return 'v32@0:8@16@24' }
+	if av_player_name(info.name) && selector == 'superclass' { return '#16@0:8' }
+	if storekit_purchase_name(info.name) && selector == 'superclass' { return '#16@0:8' }
+	if info.name == 'NSProxy' { return ns_proxy_types(selector) }
+	if info.name == '_TtCs12_SwiftObject' { return swift_object_types(selector) }
 	if info.name != 'NSObject' { return none }
 	return match selector {
 		'init', 'copy', 'retain', 'autorelease', 'self' { '@16@0:8' }
 		'class' { '#16@0:8' }
 		'dealloc', 'release' { 'v16@0:8' }
+		'performSelectorOnMainThread:withObject:waitUntilDone:' { 'v36@0:8:16@24B32' }
 		'isKindOfClass:' { 'B24@0:8#16' }
+		'isEqual:' { 'B24@0:8@16' }
 		'respondsToSelector:' { 'B24@0:8:16' }
+		'methodSignatureForSelector:' { '@24@0:8:16' }
+		'instanceMethodSignatureForSelector:' { if info.meta { '@24@0:8:16' } else { return none } }
 		'conformsToProtocol:' { 'B24@0:8@16' }
 		'alloc', 'new' { if info.meta { '@16@0:8' } else { return none } }
 		else { return none }
@@ -132,16 +230,90 @@ fn objc_instance_method(cls u64, selector u64) u64 {
 		if current == 0 { return 0 }
 		info := ios_runtime.classes[current] or { return 0 }
 		if method := info.method_info[name] { return u64(method) }
+		if ns_object_equality_unavailable(info.name, info.meta, name) { return 0 }
+		if av_player_name(info.name) && av_player_unsupported(name) { return 0 }
+		if storekit_purchase_name(info.name) && storekit_purchase_unsupported(name)
+			&& !storekit_queue_allows(info.name, info.meta, name) { return 0 }
+		if info.name == 'NSProxy' && ns_proxy_unsupported(name) { return 0 }
+		if info.name == '_TtCs12_SwiftObject' && swift_object_unsupported(name) { return 0 }
+		if info.name in ['UITextPosition', 'UITextRange']! && text_input_unsupported(name) { return 0 }
+		if info.name == 'WKSnapshotConfiguration' && snapshot_configuration_unsupported(name) { return 0 }
+		if info.name == 'GKMatchRequest' && match_request_unsupported(name) { return 0 }
+		if info.name == 'GKAchievement' && achievement_unsupported(name) { return 0 }
+		if info.name == 'GKAchievementDescription' && achievement_description_unsupported(name) { return 0 }
+		if info.name == 'GKLocalPlayer' && local_player_unsupported(name) { return 0 }
+		if info.name in ['GKBasePlayer', 'GKPlayer', 'GKLocalPlayer']! && gk_player_unsupported(name) { return 0 }
+		if info.name == 'GKTurnBasedParticipant' && turn_participant_unsupported(name) { return 0 }
+		if info.name == 'GKTurnBasedMatch' && turn_match_unsupported(name) { return 0 }
+		if info.name == 'GKLeaderboard' && leaderboard_unsupported(name) { return 0 }
+		if info.name == 'GCEventViewController' && gc_event_controller_unsupported(name) { return 0 }
+		if info.name == 'UITextField' && text_field_unsupported(name) { return 0 }
 		if !info.meta && dispatch_objc_name(info.name) && dispatch_objc_types(info.name,false,name) == none { return 0 }
 		if !info.meta && info.name == 'NSAutoreleasePool' && name in ['copy', 'copyWithZone:', 'mutableCopy', 'mutableCopyWithZone:']! { return 0 }
 		if !info.meta && info.name == 'NSFileManager' && name in ['copy', 'copyWithZone:', 'mutableCopy', 'mutableCopyWithZone:']! { return 0 }
 		if !info.meta && info.name == 'NSInputStream' && name in ['init', 'copy', 'copyWithZone:', 'mutableCopy', 'mutableCopyWithZone:']! { return 0 }
 		if !info.meta && info.name == 'NSURLConnection' && name in ['init', 'copy', 'copyWithZone:', 'mutableCopy', 'mutableCopyWithZone:']! { return 0 }
+		if info.name == 'NSURLSession' && url_session_unsupported(name) { return 0 }
+		if info.name == 'NSURLSessionConfiguration' && url_session_configuration_unsupported(name) { return 0 }
+		if url_session_task_name(info.name) && url_session_task_unsupported(name) { return 0 }
+		if info.name in ['GCController', 'GCPhysicalInputProfile', 'GCMouse']! && game_controller_unsupported(name) { return 0 }
+		if info.name == 'CHHapticDynamicParameter' && haptic_dynamic_parameter_unsupported(name) { return 0 }
+		if info.name == 'CHHapticEventParameter' && haptic_parameter_unsupported(name) { return 0 }
+		if info.name == 'CHHapticPattern' && haptic_pattern_unsupported(name) { return 0 }
+		if info.name == 'CHHapticEvent' && haptic_event_unsupported(name) { return 0 }
+		if info.name == 'GCColor' && gc_color_unsupported(name) { return 0 }
+		if info.name == 'DCAppAttestService' && app_attest_unsupported(name) { return 0 }
+		if info.name == 'AVCaptureDeviceDiscoverySession' && capture_discovery_unsupported(name) { return 0 }
+		if info.name in ['AVCaptureOutput', 'AVCaptureAudioDataOutput']! && capture_audio_unsupported(name) { return 0 }
+		if info.name == 'AVAudioApplication' && audio_application_unsupported(name) { return 0 }
+		if info.name == 'UIStoryboard' && storyboard_unsupported(name) { return 0 }
+		if info.name == 'UINavigationController' && navigation_descriptor_unsupported(name) { return 0 }
+		if info.name == 'UIPanGestureRecognizer' && pan_descriptor_unsupported(name) { return 0 }
+		if info.name == 'UILongPressGestureRecognizer' && long_press_descriptor_unsupported(name) { return 0 }
+		if info.name == 'UITapGestureRecognizer' && tap_descriptor_unsupported(name) { return 0 }
+		if info.name == 'UIRotationGestureRecognizer' && rotation_descriptor_unsupported(name) { return 0 }
+		if info.name == 'UIPinchGestureRecognizer' && pinch_descriptor_unsupported(name) { return 0 }
+		if info.name == 'NSLock' && ns_lock_unsupported(name) { return 0 }
+		if info.name == 'NSRecursiveLock' && ns_recursive_lock_unsupported(name) { return 0 }
+		if info.name in ['NSCoder', 'NSKeyedArchiver']! && ns_keyed_archiver_unsupported(name) { return 0 }
+		if info.name == 'NSKeyedUnarchiver' && ns_keyed_unarchiver_unsupported(name) { return 0 }
+		if info.name in ['NSOperation', 'NSInvocationOperation']! && ns_operation_unsupported(name) { return 0 }
+		if info.name in ['NSInvocation', 'NSMethodSignature']! && ns_invocation_unsupported(info.name, name) { return 0 }
+		if info.name == 'NSDateFormatter' && ns_date_formatter_unsupported(name) { return 0 }
+		if info.name == 'NSNumberFormatter' && ns_number_formatter_unsupported(name) { return 0 }
+		if info.name == 'NSBundleResourceRequest' && ns_bundle_resource_unsupported(name) { return 0 }
+		if info.name in ['UNNotificationTrigger', 'UNCalendarNotificationTrigger']! && un_trigger_unsupported(name) { return 0 }
+		if info.name == 'UNNotificationRequest' && un_request_unsupported(name) { return 0 }
+		if info.name == 'UNNotificationSound' && un_sound_unsupported(name) { return 0 }
+		if info.name == 'UNNotificationAttachment' && un_attachment_unsupported(name) { return 0 }
+		if info.name == 'NSCache' && ns_cache_unsupported(name) { return 0 }
+		if info.name == 'NSMapTable' && ns_map_table_unsupported(name) { return 0 }
+		if info.name == 'CTTelephonyNetworkInfo' && telephony_unsupported(name) { return 0 }
+		if info.name == 'ASIdentifierManager' && adsupport_unsupported(name) { return 0 }
+		if ui_feedback_name(info.name) && ui_feedback_unsupported(name) { return 0 }
+		if info.name == 'NSURLCredential' && ns_credential_unsupported(name) { return 0 }
+		if info.name == 'UNUserNotificationCenter' && un_center_unsupported(name) { return 0 }
+		if info.name in ['UNNotificationContent', 'UNMutableNotificationContent']! && un_content_unsupported(name) { return 0 }
+		if info.name in ['NSCalendar', 'NSDateComponents']! && ns_calendar_unsupported(name) { return 0 }
+		if info.name == 'NSPredicate' && ns_predicate_unsupported(name) { return 0 }
+		if info.name in ['NSIndexSet', 'NSMutableIndexSet']! && ns_index_set_unsupported(name) { return 0 }
+		if info.name in ['NSCharacterSet', 'NSMutableCharacterSet']! && ns_character_set_unsupported(name) { return 0 }
+		if info.name == 'NSScanner' && ns_scanner_unsupported(name) { return 0 }
+		if info.name == 'NSUserActivity' && ns_user_activity_unsupported(name) { return 0 }
+		if info.name == 'NSNotificationQueue' && ns_notification_queue_unsupported(name) { return 0 }
+		if info.name == 'NSURLQueryItem' && ns_url_query_item_unsupported(name) { return 0 }
+		if info.name == 'NSSortDescriptor' && sort_descriptor_unsupported(name) { return 0 }
+		if info.name == 'NSMutableString' && mutable_string_unsupported(name) { return 0 }
+		if info.name == 'NSRegularExpression' && regular_expression_unsupported(name) { return 0 }
+		if info.name == 'NSTextCheckingResult' && regex_result_unsupported(name) { return 0 }
 		if !info.meta && info.name == 'NSProcessInfo' && name in ['copy', 'copyWithZone:', 'mutableCopy', 'mutableCopyWithZone:']! { return 0 }
 		if info.name == 'NSTimeZone' && name in ['init', 'new', 'mutableCopy', 'mutableCopyWithZone:']! { return 0 }
 		if !info.meta && webkit_name(info.name) && name == 'copy' && webkit_builtin_types(info.name, false, name) == none { return 0 }
 		if types := objc_builtin_types(current, name) {
-			return u64(objc_record_method(current, unsafe { &char(selector) }, u64(unsafe { voidptr(C.ios_objc_builtin) }), unsafe { &char(types.str) }, true))
+			imp := if info.name == 'NSObject' && name == 'isEqual:' {
+				u64(unsafe { voidptr(ns_object_identity_equal) })
+			} else { u64(unsafe { voidptr(C.ios_objc_builtin) }) }
+			return u64(objc_record_method(current, unsafe { &char(selector) }, imp, unsafe { &char(types.str) }, true))
 		}
 		current = info.parent
 	}
@@ -226,6 +398,9 @@ fn objc_register_class(cls u64) {
 }
 
 fn objc_class_metadata_free(info &ObjClass) {
+	// Workers have drained before teardown. Never revisit the borrowed class
+	// bytes: its image may already be inaccessible at this point.
+	if info.swift_ivar_list != 0 { C.free(voidptr(info.swift_ivar_list)) }
 	for _, method in info.method_info { unsafe { method.types.free() }; C.free(method) }
 	for _, ivar in info.ivars { unsafe { ivar.name.free(); ivar.types.free() }; C.free(ivar) }
 	unsafe { info.method_info.free(); info.ivars.free(); info.methods.free(); info.protocols.free() }
@@ -258,6 +433,94 @@ fn objc_set_class(object u64, cls u64) u64 {
 	C.ios_objc_initialize_lock()
 	defer { C.ios_objc_initialize_unlock() }
 	if object in ios_runtime.classes || object in ios_runtime.constants { panic('iOS: changing a class or constant string isa is not implemented') }
+	if turn_match_family(cls) || turn_match_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GKTurnBasedMatch storage isa is not implemented')
+	}
+	if leaderboard_family(cls) || leaderboard_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GKLeaderboard storage isa is not implemented')
+	}
+	if turn_participant_family(cls) || turn_participant_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GKTurnBasedParticipant storage isa is not implemented')
+	}
+	if gk_player_family(cls) || gk_player_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GKPlayer storage isa is not implemented')
+	}
+	if achievement_description_family(cls) || achievement_description_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GKAchievementDescription storage isa is not implemented')
+	}
+	if achievement_family(cls) || achievement_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GKAchievement storage isa is not implemented')
+	}
+	if match_request_family(cls) || match_request_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GKMatchRequest storage isa is not implemented')
+	}
+	if snapshot_configuration_family(cls) || snapshot_configuration_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing WKSnapshotConfiguration storage isa is not implemented')
+	}
+	if gc_event_controller_family(cls) || gc_event_controller_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing GCEventViewController storage isa is not implemented')
+	}
+	if text_field_family(cls) || text_field_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing UITextField storage isa is not implemented')
+	}
+	if haptic_pattern_family(cls) || haptic_pattern_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing CHHapticPattern storage isa is not implemented')
+	}
+	if haptic_event_family(cls) || haptic_event_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing CHHapticEvent storage isa is not implemented')
+	}
+	if haptic_dynamic_parameter_family(cls) || haptic_dynamic_parameter_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing CHHapticDynamicParameter storage isa is not implemented')
+	}
+
+	if haptic_parameter_family(cls) || haptic_parameter_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing CHHapticEventParameter storage isa is not implemented')
+	}
+	if long_press_descriptor_family(cls) || long_press_descriptor_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing long press gesture storage isa is not implemented')
+	}
+	if tap_descriptor_family(cls) || tap_descriptor_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing tap gesture storage isa is not implemented')
+	}
+	if rotation_descriptor_family(cls) || rotation_descriptor_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing rotation gesture storage isa is not implemented')
+	}
+	if pinch_descriptor_family(cls) || pinch_descriptor_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing pinch gesture storage isa is not implemented')
+	}
+	if pan_descriptor_family(cls) || pan_descriptor_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing pan gesture storage isa is not implemented')
+	}
+	if av_player_family(cls) || av_player_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing AVFoundation playback storage isa is not implemented')
+	}
+	if storekit_purchase_family(cls) || storekit_purchase_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing StoreKit purchase storage isa is not implemented')
+	}
+	if ns_proxy_family(cls) || ns_proxy_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing NSProxy storage isa is not implemented')
+	}
+	if swift_object_family(cls) || swift_object_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing SwiftObject storage isa is not implemented')
+	}
+	if navigation_descriptor_family(cls) || navigation_descriptor_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing navigation controller storage isa is not implemented')
+	}
+	if storyboard_family(cls) || storyboard_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing storyboard storage isa is not implemented')
+	}
+	if app_attest_family(cls) || app_attest_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing App Attest storage isa is not implemented')
+	}
+	if capture_discovery_family(cls) || capture_discovery_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing capture discovery storage isa is not implemented')
+	}
+	if capture_audio_family(cls) || capture_audio_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing capture audio output storage isa is not implemented')
+	}
+	if audio_application_family(cls) || audio_application_family(obj_header(object).allocation_cls) {
+		panic('iOS: changing audio application storage isa is not implemented')
+	}
 	info := ios_runtime.classes[cls] or { panic('iOS: object_setClass needs a known class') }
 	if info.meta || info.size > obj_header(object).native_size { panic('iOS: replacement class does not fit the object allocation') }
 	previous := read64(object)

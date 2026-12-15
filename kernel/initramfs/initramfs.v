@@ -75,6 +75,7 @@ __global (
 	// Set while the image is unpacked onto a disk for sysdisk. Its id entry
 	// is then left for the installer to write once everything else is there.
 	installing bool
+	retain_source_marker bool
 	// While an image is unpacked over an installed system to update it, the
 	// entries under this directory that the system already has are left as
 	// they are: the user's own files outlive the image they came with.
@@ -178,7 +179,7 @@ fn unpack(initramfs_begin voidptr, initramfs_size u64, module_index u64) bool {
 
 		link_name := ustar_field_string(&current_header.link_name[0], current_header.link_name.len)
 		size := octal_to_int(ustar_field_string(&current_header.size[0], current_header.size.len))
-		mode := octal_to_int(ustar_field_string(&current_header.mode[0], current_header.mode.len))
+		mut mode := octal_to_int(ustar_field_string(&current_header.mode[0], current_header.mode.len))
 
 		// Debug: print first 20 and every 200th entry
 		if entry_count <= 20 || entry_count % 200 == 0 {
@@ -199,10 +200,22 @@ fn unpack(initramfs_begin voidptr, initramfs_size u64, module_index u64) bool {
 		}
 
 		if installing {
+			if retain_source_marker && (full_name == './.vinix-source-image-id'
+				|| full_name == '.vinix-source-image-id') {
+				unsafe { goto next }
+			}
 			if full_name == './.vinix-image-id' || full_name == '.vinix-image-id' {
-				unsafe {
-					goto next
+				if !retain_source_marker || module_index != 0 || size == 0 || size > 256
+					|| u64(current_header) + 512 + size > initramfs_end
+					|| current_header.filetype != u8(USTARFileType.regular_file) {
+					unsafe { goto next }
 				}
+				if joined {
+					unsafe { full_name.free() }
+					joined = false
+				}
+				full_name = '.vinix-source-image-id'
+				mode = 0o644
 			}
 			if keep_existing_under.len > 0 {
 				if kept_by_update(full_name) {
@@ -281,7 +294,7 @@ fn unpack(initramfs_begin voidptr, initramfs_size u64, module_index u64) bool {
 			unsafe { full_name.free() }
 		}
 		current_header = unsafe {
-			&USTARHeader(usize(current_header) + usize(512) + usize(lib.align_up(size, 512)))
+			&USTARHeader(uint(current_header) + uint(512) + uint(lib.align_up(size, 512)))
 		}
 	}
 
@@ -307,6 +320,14 @@ pub fn install(keep string) {
 	unpack_modules(0)
 	installing = false
 	keep_existing_under = ''
+}
+
+// On prepared ext2 the installer writes a GPT slot marker at the original
+// path. Keep the selected ISO's exact bytes at a separate, reserved path.
+pub fn install_prepared_ext2() {
+	retain_source_marker = true
+	install('')
+	retain_source_marker = false
 }
 
 // Whether an entry of the image is one an update keeps: something below the
@@ -418,7 +439,7 @@ fn archive_image_id(address voidptr, archive_size u64) string {
 			}
 			return unsafe { tos(text, length) }.clone()
 		}
-		header = unsafe { &USTARHeader(usize(header) + usize(512) + usize(lib.align_up(size, 512))) }
+		header = unsafe { &USTARHeader(uint(header) + uint(512) + uint(lib.align_up(size, 512))) }
 	}
 	return ''
 }
@@ -430,10 +451,14 @@ fn archive_image_id(address voidptr, archive_size u64) string {
 // root would silently lose them.
 @[manualfree]
 pub fn initialise_overlays() {
-	if module_req.response != unsafe { nil } && module_req.response.module_count < 2 {
+	if module_req.response == unsafe { nil } || module_req.response.module_count < 2 {
 		return
 	}
 	unpack_modules(1)
+}
+
+pub fn has_system_archive() bool {
+	return module_req.response != unsafe { nil } && module_req.response.module_count > 0
 }
 
 @[manualfree]
@@ -447,6 +472,9 @@ fn unpack_modules(first u64) {
 	}
 
 	for module_index := first; module_index < module_req.response.module_count; module_index++ {
+		if is_disk_boot_module(unsafe { module_req.response.modules[module_index] }) {
+			continue
+		}
 		archive := module_archive(module_index)
 		// An inflated archive that tmpfs reads from is kept; one copied onto
 		// a disk is given back.
@@ -456,17 +484,45 @@ fn unpack_modules(first u64) {
 	}
 }
 
+fn is_disk_boot_module(file &limine.LimineFile) bool {
+	return file != unsafe { nil } && file.cmdline != unsafe { nil }
+		&& unsafe { cstring_to_vstring(file.cmdline) } == 'vinix-install-disk'
+}
+
+// The ISO's disk boot files travel as a separate module. Check its size
+// before inflation and leave its lifetime with the installer.
+pub fn disk_boot_archive(expected_size u64) ?Archive {
+	if module_req.response == unsafe { nil } {
+		return none
+	}
+	for index in u64(1) .. module_req.response.module_count {
+		file := unsafe { module_req.response.modules[index] }
+		if !is_disk_boot_module(file) {
+			continue
+		}
+		data := &u8(file.address)
+		member := gzip_member(data, file.size) or { return none }
+		if member.size != expected_size {
+			return none
+		}
+		return module_archive(index)
+	}
+	return none
+}
+
 // A module's tar archive: the bootloader's bytes, or, for a gzip-compressed
 // module (a release ISO's image), the archive inflated into pages of its own,
 // which release() gives back unless tmpfs files still read from it.
-struct Archive {
+pub struct Archive {
+pub:
 	address  voidptr
 	size     u64
+mut:
 	physical voidptr
 	pages    u64
 }
 
-fn (archive Archive) release() {
+pub fn (archive Archive) release() {
 	if archive.pages != 0 {
 		memory.pmm_free(archive.physical, archive.pages)
 	}
@@ -475,12 +531,18 @@ fn (archive Archive) release() {
 @[manualfree]
 fn module_archive(module_index u64) Archive {
 	archive_module := unsafe { module_req.response.modules[module_index] }
-	if archive_module == unsafe { nil } || archive_module.size < 512 {
+	if archive_module == unsafe { nil } {
 		panic('Invalid initramfs module')
 	}
 	data := &u8(archive_module.address)
 	size := archive_module.size
 	if !is_gzip(data, size) {
+		// A tar archive is at least one 512-byte header. A compressed one can
+		// be far smaller (an image of empty directories gzips to a few hundred
+		// bytes); its inflated size is checked below instead.
+		if size < 512 {
+			panic('Invalid initramfs module')
+		}
 		return Archive{
 			address: archive_module.address
 			size:    size

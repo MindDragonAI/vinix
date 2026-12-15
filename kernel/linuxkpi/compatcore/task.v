@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 // The native Thread owns this view and its lifetime; no task allocations.
 @[translated]
 module compatcore
@@ -22,6 +23,7 @@ fn C.vinix_linuxkpi_task_enqueue(voidptr) bool
 fn C.vinix_linuxkpi_task_is_dead(voidptr) bool
 fn C.vinix_linuxkpi_task_park()
 fn C.vinix_linuxkpi_task_signal_pending(voidptr, bool) bool
+fn C.vinix_linuxkpi_task_nice_ioclass(voidptr) i32
 fn C.vinix_linuxkpi_iowait_block(voidptr)
 fn C.vinix_linuxkpi_cond_resched() i32
 fn C.vinix_linuxkpi_cpu_id() u32
@@ -41,16 +43,22 @@ fn C.vkt_and32(&u32, u32, i32) u32
 @[c: '__atomic_thread_fence']
 fn C.vkt_fence(i32)
 
-fn vkt_copy_comm(destination &char, name &char, length usize) {
+@[export: 'task_nice_ioclass']
+pub fn task_nice_ioclass(storage voidptr) i32 {
+	task := unsafe { &C.vkt_task_view(storage) }
+	return C.vinix_linuxkpi_task_nice_ioclass(task.vinix_thread)
+}
+
+fn vkt_copy_comm(destination &char, name &char, length uint) {
 	unsafe {
-		count := if length < 15 { length } else { usize(15) }
+		count := if length < 15 { length } else { uint(15) }
 		if count != 0 { C.memcpy(destination, name, count) }
 		C.memset(destination + count, 0, 16 - count)
 	}
 }
 
 @[export: 'vinix_linuxkpi_task_init']
-pub fn task_init(storage voidptr, thread voidptr, pid i32, tgid i32, name &char, length usize) {
+pub fn task_init(storage voidptr, thread voidptr, pid i32, tgid i32, name &char, length uint) {
 	unsafe {
 		require(!is_null(storage) && !is_null(thread))
 		mut task := &C.vkt_task_view(storage)
@@ -73,7 +81,7 @@ pub fn task_inherit(storage voidptr, thread voidptr, pid i32, tgid i32, source v
 }
 
 @[export: 'vinix_linuxkpi_task_view']
-pub fn task_view(storage voidptr, thread voidptr, pid i32, tgid i32, name &char, length usize, exiting bool) voidptr {
+pub fn task_view(storage voidptr, thread voidptr, pid i32, tgid i32, name &char, length uint, exiting bool) voidptr {
 	unsafe {
 		require(!is_null(storage) && !is_null(thread))
 		mut task := &C.vkt_task_view(storage)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import os
@@ -12,6 +13,8 @@ import os
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/epoll.h>
+#include <sys/signalfd.h>
+#include <sys/syscall.h>
 #include <netinet/in.h>
 #include <time.h>
 #include <sys/mount.h>
@@ -21,22 +24,22 @@ import os
 
 fn C.semget(i32, i32, i32) i32
 fn C.semctl(i32, i32, i32, ...int) i32
-fn C.semop(i32, &C.sembuf, usize) i32
+fn C.semop(i32, &C.sembuf, uint) i32
 fn C.eventfd(u32, i32) i32
 fn C.socketpair(i32, i32, i32, &i32) i32
 fn C.socket(i32, i32, i32) i32
 fn C.bind(i32, &C.sockaddr, u32) i32
-fn C.pread(i32, voidptr, usize, i64) isize
-fn C.mincore(voidptr, usize, &u8) i32
+fn C.pread(i32, voidptr, uint, i64) i64
+fn C.mincore(voidptr, uint, &u8) i32
 fn C.epoll_create1(i32) i32
 fn C.epoll_ctl(i32, i32, i32, &C.epoll_event) i32
 fn C.epoll_wait(i32, &C.epoll_event, i32, i32) i32
-fn C.recvmsg(i32, &C.msghdr, i32) isize
+fn C.recvmsg(i32, &C.msghdr, i32) i64
 fn C.getsockname(i32, &C.sockaddr, &u32) i32
-fn C.sendto(i32, voidptr, usize, i32, &C.sockaddr, u32) isize
+fn C.sendto(i32, voidptr, uint, i32, &C.sockaddr, u32) i64
 fn C.htonl(u32) u32
 fn C.clock_gettime(i32, &C.timespec) i32
-fn C.syscall(i64, ...voidptr) isize
+fn C.syscall(i64, ...voidptr) i64
 fn C.alarm(u32) u32
 fn C.usleep(u32) i32
 fn C.unlink(&char) i32
@@ -44,7 +47,7 @@ fn C.fork() i32
 fn C.waitpid(i32, &i32, i32) i32
 fn C.kill(i32, i32) i32
 fn C._exit(i32)
-fn C.mount(&char, &char, &char, usize, voidptr) i32
+fn C.mount(&char, &char, &char, uint, voidptr) i32
 fn C.reboot(i32) i32
 fn C.ioctl(i32, u64, ...voidptr) i32
 
@@ -62,7 +65,7 @@ struct C.sembuf {
 
 struct C.iovec {
 	iov_base voidptr
-	iov_len  usize
+	iov_len  uint
 }
 
 struct C.msghdr {
@@ -70,9 +73,9 @@ mut:
 	msg_name       voidptr
 	msg_namelen    u32
 	msg_iov        &C.iovec
-	msg_iovlen     usize
+	msg_iovlen     uint
 	msg_control    voidptr
-	msg_controllen usize
+	msg_controllen uint
 	msg_flags      i32
 }
 
@@ -229,8 +232,16 @@ fn ppoll_sleep() ! {
 	require((after.tv_sec - before.tv_sec) * 1000000000 + after.tv_nsec - before.tv_nsec >= 100000000, 'ppoll slept less than 100 ms')!
 }
 
+fn signal_descriptor() ! {
+	mask := u64(1) << u64(C.SIGTERM - 1)
+	fd := i32(C.syscall(C.SYS_signalfd4, u64(0xffffffff), &mask, u64(sizeof(u64)),
+		C.SFD_NONBLOCK | C.SFD_CLOEXEC))
+	require(fd >= 0, 'signalfd4 with a zero-extended -1 descriptor')!
+	require(C.close(fd) == 0, 'signalfd close')!
+}
+
 fn shared_mapping(path string) ! {
-	length := usize(26214416)
+	length := uint(26214416)
 	mut fd := C.open(path.str, 0o302, 0o600)
 	require(fd >= 0, 'exclusive shared-memory file')!
 	mut named := true
@@ -279,7 +290,7 @@ fn run(arguments []string) ! {
 			before := os.ls('/proc/self/fd')!.len
 			for _ in 0 .. 10 {
 				for name in ['semaphores', 'lazy-buffer', 'unix-hangup', 'ipv4-ancillary', 'ppoll',
-					'shared-mapping'] {
+					'signalfd', 'shared-mapping'] {
 					run([name])!
 					println('STEAM SDK PASS: ' + name)
 				}
@@ -294,10 +305,10 @@ fn run(arguments []string) ! {
 		}
 	}
 	if arguments.len == 0 {
-		return error('expected semaphores|lazy-buffer|unix-hangup|ipv4-ancillary|ppoll|shared-mapping')
+		return error('expected semaphores|lazy-buffer|unix-hangup|ipv4-ancillary|ppoll|signalfd|shared-mapping')
 	}
 	if arguments == ['--help'] {
-		println('steam-syscall-probe semaphores|lazy-buffer|unix-hangup|ipv4-ancillary|ppoll|shared-mapping [probe input/path]')
+		println('steam-syscall-probe semaphores|lazy-buffer|unix-hangup|ipv4-ancillary|ppoll|signalfd|shared-mapping [probe input/path]')
 		return
 	}
 	if arguments.len > 2 { return error('too many probe arguments') }
@@ -312,6 +323,7 @@ fn run(arguments []string) ! {
 		'unix-hangup' { unix_hangup()! }
 		'ipv4-ancillary' { ipv4_ancillary()! }
 		'ppoll' { ppoll_sleep()! }
+		'signalfd' { signal_descriptor()! }
 		'shared-mapping' {
 			shared_mapping(if arguments.len == 2 {
 				arguments[1]

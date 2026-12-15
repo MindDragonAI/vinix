@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import desktop.sessioncore
 import desktop.sessionipc
-import ui2
+import ui
 import os
 import time
+
+enum ShareFileDialog {
+	none_
+	offer
+	receive
+}
 
 struct ShellDialog {
 mut:
@@ -25,6 +32,7 @@ mut:
 	window      int
 	status      sessioncore.Text
 	actions     [128]string
+	transfer    ShareFileDialog
 }
 
 fn session_dialog_open(key string, kind int, title string, directory string, filename string, filter string) bool {
@@ -55,9 +63,27 @@ fn session_dialog_cli(kind int, directory string, filter string) {
 fn (mut d Desktop) open_shell_dialog(m SessionMessage) {
 	if m.count != 7 { return }
 	if d.hub.dialog.pid > 0 { d.finish_shell_dialog('') }
-	mut dialog := ShellDialog{ pid: m.pid, key: m.fields[1], kind: int(sessioncore.number(m.fields[2].str(), 0, 2) or { return }), title: m.fields[3], directory: m.fields[4], filename: m.fields[5], filter: m.fields[6] }
+	d.show_shell_dialog(ShellDialog{
+		pid:       m.pid
+		key:       m.fields[1]
+		kind:      int(sessioncore.number(m.fields[2].str(), 0, 2) or { return })
+		title:     m.fields[3]
+		directory: m.fields[4]
+		filename:  m.fields[5]
+		filter:    m.fields[6]
+	})
+}
+
+fn (mut d Desktop) show_shell_dialog(initial ShellDialog) {
+	mut dialog := initial
+	d.screen_share_private_frame = true
 	for i in 0 .. dialog.actions.len { dialog.actions[i] = 'dialog.row.${i}' }
-	dialog.window = d.spawn('Choose a file or folder', .dialog, 140, 90, 650, 450)
+	title := match dialog.transfer {
+		.offer { tr('tray.share.file.offer') }
+		.receive { tr('tray.share.upload.save') }
+		else { 'Choose a file or folder' }
+	}
+	dialog.window = d.spawn(title, .dialog, 140, 90, 650, 450)
 	d.hub.dialog = dialog
 	d.read_shell_dialog()
 }
@@ -98,12 +124,17 @@ fn (mut d Desktop) read_shell_dialog() {
 }
 
 fn (mut d Desktop) finish_shell_dialog(path string) {
-	pid := d.hub.dialog.pid.str()
-	args := [pid, d.hub.dialog.key.str(), path]
-	_ = session_call_ok('dialog.result', args)
-	unsafe {
-		pid.free()
-		(&array(&args)).free()
+	if d.hub.dialog.transfer == .receive && d.screen_share.upload_phase() == .ready {
+		d.screen_share.cancel_upload()
+	}
+	if d.hub.dialog.transfer == .none_ {
+		pid := d.hub.dialog.pid.str()
+		args := [pid, d.hub.dialog.key.str(), path]
+		_ = session_call_ok('dialog.result', args)
+		unsafe {
+			pid.free()
+			(&array(&args)).free()
+		}
 	}
 	id := d.hub.dialog.window
 	for action in d.hub.dialog.actions { if action.len > 0 { unsafe { action.free() } } }
@@ -113,7 +144,12 @@ fn (mut d Desktop) finish_shell_dialog(path string) {
 
 fn (mut d Desktop) handle_shell_dialog(action string) bool {
 	if !action.starts_with('dialog.') { return false }
+	return d.handle_shell_dialog_at(action, monotonic_millis())
+}
+
+fn (mut d Desktop) handle_shell_dialog_at(action string, now i64) bool {
 	if d.hub.dialog.pid <= 0 { return true }
+	if d.hub.dialog.transfer != .none_ && d.expire_screen_share_view(now) { return true }
 	match action {
 		'dialog.cancel' { d.finish_shell_dialog('') }
 		'dialog.up' {
@@ -139,6 +175,19 @@ fn (mut d Desktop) handle_shell_dialog(action string) bool {
 				name := d.hub.dialog.filename.str()
 				if name.len == 0 || name in ['.', '..'] || name.contains('/') { return true }
 				path = os.join_path(d.hub.dialog.directory.str(), name)
+				if d.hub.dialog.transfer == .receive {
+					defer { unsafe { path.free() } }
+					defer { d.report_screen_share_expirations() }
+					if !d.screen_share_file_allowed() || !d.screen_share.save_upload(path, now) {
+						d.hub.dialog.status.set(tr('tray.share.upload.invalid')) or {}
+						d.dirty = true
+						return true
+					}
+					d.report_screen_share_transfer(.screen_share_file_receive_saved)
+					d.finish_shell_dialog('')
+					d.open_tray_flyout(.share, action_screen_share)
+					return true
+				}
 				if os.is_dir(path) {
 					unsafe { path.free() }
 					return true
@@ -153,6 +202,18 @@ fn (mut d Desktop) handle_shell_dialog(action string) bool {
 				path = os.join_path(d.hub.dialog.directory.str(), d.hub.dialog.entries[d.hub.dialog.selected].str())
 			}
 			if path.len > 0 {
+				if d.hub.dialog.transfer == .offer {
+					defer { unsafe { path.free() } }
+					if !d.screen_share_file_allowed() || !d.screen_share.offer_file(path, now) {
+						d.hub.dialog.status.set(tr('tray.share.file.invalid')) or {}
+						d.dirty = true
+						return true
+					}
+					d.report_screen_share_transfer(.screen_share_file_send_approved)
+					d.finish_shell_dialog('')
+					d.open_tray_flyout(.share, action_screen_share)
+					return true
+				}
 				d.finish_shell_dialog(path)
 				unsafe { path.free() }
 			}
@@ -176,7 +237,7 @@ fn (mut d Desktop) handle_shell_dialog(action string) bool {
 	return true
 }
 
-fn (d &Desktop) shell_dialog_contents(width int, height int) []ui2.Element {
+fn (d &Desktop) shell_dialog_contents(width int, height int) []ui.Element {
 	mut out := frame_elements(18)
 	out << body_line(d.hub.dialog.directory.str(), 16, 12, width - 130)
 	out << settings_choice('dialog.up', 'Up', width - 96, 8, 80, false)
@@ -186,13 +247,24 @@ fn (d &Desktop) shell_dialog_contents(width int, height int) []ui2.Element {
 		out << settings_choice(d.hub.dialog.actions[i], d.hub.dialog.entries[i].str(), 16, 48 + slot * 30, width - 32, d.hub.dialog.selected == i)
 	}
 	if d.hub.dialog.kind == 2 {
-		out << ui2.clickable_view('dialog.name', ui2.rect(16, f64(height - 104), f64(width - 32), 28), ui2.BoxStyle{ bg: body_panel }, [ui2.text_field('', 'Filename', d.hub.dialog.filename.str(), ui2.rect(8, 0, f64(width - 48), 28), ui2.BoxStyle{ transparent: true }, ui2.TextStyle{ color: body_text }, 0)])
+		out << ui.clickable_view('dialog.name', ui.rect(16, f64(height - 104), f64(width - 32), 28), ui.BoxStyle{ bg: body_panel }, [ui.text_field('', 'Filename', d.hub.dialog.filename.str(), ui.rect(8, 0, f64(width - 48), 28), ui.BoxStyle{ transparent: true }, ui.TextStyle{ color: body_text }, 0)])
 	}
 	out << muted_line(d.hub.dialog.status.str(), 16, height - 72, width - 32)
 	out << settings_choice('dialog.previous', 'Previous', 16, height - 40, 90, false)
 	out << settings_choice('dialog.next', 'Next', 114, height - 40, 80, false)
-	out << settings_choice('dialog.cancel', 'Cancel', width - 220, height - 40, 90, false)
-	out << settings_choice('dialog.accept', 'Choose', width - 122, height - 40, 106, true)
+	accept_width := match d.hub.dialog.transfer {
+		.offer { 154 }
+		.receive { 230 }
+		else { 106 }
+	}
+	accept_x := width - 16 - accept_width
+	out << settings_choice('dialog.cancel', 'Cancel', accept_x - 98, height - 40, 90, false)
+	accept_label := match d.hub.dialog.transfer {
+		.offer { tr('tray.share.file.offer') }
+		.receive { tr('tray.share.upload.save') }
+		else { 'Choose' }
+	}
+	out << settings_choice('dialog.accept', accept_label, accept_x, height - 40, accept_width, true)
 	return out
 }
 

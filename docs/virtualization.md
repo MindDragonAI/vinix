@@ -7,7 +7,7 @@ native Intel VT-x hypervisor. These use different userspace APIs:
 | --- | --- |
 | Run amd64 Vinix under QEMU/KVM on an x86_64 Linux host | Supported by the desktop launcher and ISO boot checks. |
 | Run arm64 Vinix under QEMU/KVM on an AArch64 Linux host | Supported by the ISO boot checks. |
-| Create hardware-accelerated VMs inside amd64 Vinix | Intel VT-x through `/dev/hypervisor`; one vCPU and at most 1 GiB RAM per VM. Larger-memory allocation and mappings are tested separately from physical VM entry. |
+| Create hardware-accelerated VMs inside amd64 Vinix | Intel VT-x through `/dev/hypervisor`, with one vCPU and at most 4 GiB RAM per VM. The allocator and mapping checks use a device fixture with VM entry disabled. |
 | Use Linux's `/dev/kvm` API inside Vinix | Not implemented on either architecture. |
 | Run another arm64 Vinix instance through QEMU inside Vinix | TCG software emulation through `vinix-qemu`. |
 
@@ -93,11 +93,11 @@ the root-only `/dev/hypervisor` device. A successful boot logs
 fails, Vinix continues booting without the device.
 
 This backend targets small firmware and device-model experiments. AMD SVM,
-an ARM hardware virtualization backend, multiple vCPUs, interrupt injection,
-and a complete device model are not implemented. See the
-[native hypervisor API](hypervisor.md) for its ioctl sequence and C example,
-and the [hypervisor checks](../tests/hypervisor/README.md) for validation and
-the distinction between host model checks and actual VM-entry coverage.
+an ARM hardware virtualization backend, multiple vCPUs and a complete device
+model remain open. The single vCPU supports queued maskable external interrupts
+when the VMX interrupt-window control is available. See the
+[native hypervisor API](hypervisor.md) for its ioctl sequence and C example and
+the [hypervisor checks](../tests/hypervisor/README.md) for validation coverage.
 
 Linux KVM applications expect `/dev/kvm` and `KVM_*` ioctls, as specified in the
 [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html). Vinix's

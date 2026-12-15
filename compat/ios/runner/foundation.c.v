@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module main
 
 import time
@@ -37,7 +38,11 @@ fn cf_equal_depth(left u64, right u64, depth int) bool {
 		cls := ios_runtime.names[name]
 		if !objc_is_kind(left, cls) { continue }
 		if !objc_is_kind(right, cls) { return false }
-		if name == 'NSString' { return string_text(left) == string_text(right) }
+		if name == 'NSString' {
+			C.ios_objc_initialize_lock()
+			defer { C.ios_objc_initialize_unlock() }
+			return string_text(left) == string_text(right)
+		}
 		a := obj_header(left)
 		b := obj_header(right)
 		if name == 'NSNumber' {
@@ -92,10 +97,43 @@ fn dictionary_index(header &ObjHeader, key u64) int {
 	return -1
 }
 
+fn dictionary_insert_copy(dictionary u64, input_value u64, input_key u64) {
+	if input_value == 0 || input_key == 0 { panic('iOS: nil dictionary entry') }
+	// A key's copy implementation can reenter and grow the object table.
+	value := objc_retain(input_value)
+	key := objc_copy_value(input_key, true)
+	if key == 0 { objc_release(value); panic('iOS: nil dictionary key copy') }
+	mut header := obj_header(dictionary)
+	index := dictionary_index(header, key)
+	if index >= 0 {
+		// The immutable factory keeps the first value; the mutable one replaces it.
+		mut discarded := value
+		if objc_is_kind(dictionary, ios_runtime.names['NSMutableDictionary']) {
+			discarded = header.items[index]
+			header.items[index] = value
+			header.mutation++
+		}
+		objc_release(key)
+		objc_release(discarded)
+	} else {
+		header.keys << key
+		header.items << value
+		header.mutation++
+	}
+}
+
 fn array_append(mut header ObjHeader, object u64) {
 	if object == 0 { panic('iOS: nil inserted into collection') }
 	header.items << if header.cf_raw_values { object } else { objc_retain(object) }
 	header.mutation++
+}
+
+fn dictionary_snapshot(header &ObjHeader, keys bool) u64 {
+	array := objc_allocate(ios_runtime.names['NSArray'])
+	mut target := obj_header(array)
+	if keys { for key in header.keys { array_append(mut target, key) } }
+	else { for value in header.items { array_append(mut target, value) } }
+	return objc_autorelease(array)
 }
 
 fn collection_remove(mut header ObjHeader, index int) {
@@ -113,6 +151,11 @@ fn collection_remove(mut header ObjHeader, index int) {
 
 fn foundation_dispatch(object u64, selector string, mut frame RegisterFrame) bool {
 	if ns_empty_array_dispatch(object, selector, mut frame) { return true }
+	if selector == 'performSelectorOnMainThread:withObject:waitUntilDone:' {
+		ns_main_selector(object, frame.x[2], frame.x[3], u8(frame.x[4]) != 0)
+		frame.x[0] = 0
+		return true
+	}
 	if selector == 'isKindOfClass:' {
 		frame.x[0] = u64(objc_is_kind(object, frame.x[2]))
 		return true
@@ -135,6 +178,10 @@ fn foundation_dispatch(object u64, selector string, mut frame RegisterFrame) boo
 	}
 	if object in ios_runtime.classes {
 		match selector {
+			'dictionaryWithContentsOfFile:' {
+				if object !in [ios_runtime.names['NSDictionary'], ios_runtime.names['NSMutableDictionary']] { return false }
+				frame.x[0] = dictionary_from_file(object, frame.x[2])
+			}
 			'array', 'arrayWithCapacity:', 'dictionary' {
 				frame.x[0] = objc_autorelease(objc_allocate(object))
 			}
@@ -167,6 +214,39 @@ fn foundation_dispatch(object u64, selector string, mut frame RegisterFrame) boo
 				}
 				frame.x[0] = objc_autorelease(dictionary)
 			}
+			'dictionaryWithObject:forKey:' {
+				if !objc_is_kind(object, read64(ios_runtime.names['NSDictionary'])) { return false }
+				if frame.x[2] == 0 || frame.x[3] == 0 { panic('iOS: nil dictionary entry') }
+				// Copying a key can call application code. Own the value first and
+				// acquire the destination header only after copying and allocation.
+				value := objc_retain(frame.x[2])
+				key := objc_copy_value(frame.x[3], true)
+				if key == 0 { objc_release(value); panic('iOS: nil dictionary key copy') }
+				dictionary := objc_allocate(object)
+				mut header := obj_header(dictionary)
+				header.keys << key
+				header.items << value
+				header.mutation++
+				frame.x[0] = objc_autorelease(dictionary)
+			}
+			'dictionaryWithObjectsAndKeys:' {
+				if !objc_is_kind(object, read64(ios_runtime.names['NSDictionary'])) { return false }
+				dictionary := objc_allocate(object)
+				mut value := frame.x[2]
+				mut count := u64(0)
+				// Darwin arm64 puts all anonymous arguments on the original stack;
+				// x3 and the remaining argument registers are unrelated to the list.
+				for value != 0 {
+					if count == 65536 { panic('iOS: variadic dictionary exceeds limit') }
+					if frame.stack == 0 || frame.stack & 7 != 0 || frame.stack > ~u64(0) - (count * 16 + 16) {
+						panic('iOS: invalid variadic dictionary arguments')
+					}
+					dictionary_insert_copy(dictionary, value, read64(frame.stack + count * 16))
+					value = read64(frame.stack + count * 16 + 8)
+					count++
+				}
+				frame.x[0] = objc_autorelease(dictionary)
+			}
 			'indexPathForRow:inSection:' {
 				path := objc_allocate(object)
 				mut header := obj_header(path)
@@ -174,10 +254,25 @@ fn foundation_dispatch(object u64, selector string, mut frame RegisterFrame) boo
 				header.section = i64(frame.x[3])
 				frame.x[0] = objc_autorelease(path)
 			}
+			'numberWithBool:' {
+				if !objc_is_kind(object, read64(ios_runtime.names['NSNumber'])) { return false }
+				// Foundation's arm64 factory normalizes the low 32 argument bits.
+				// The framework cache owns the +0 result through runtime shutdown.
+				frame.x[0] = framework_object(if u32(frame.x[2]) != 0 { '_kCFBooleanTrue' } else { '_kCFBooleanFalse' })
+			}
 			'numberWithInteger:' {
 				number := objc_allocate(object)
 				mut header := obj_header(number)
 				header.number = i64(frame.x[2])
+				frame.x[0] = objc_autorelease(number)
+			}
+			'numberWithUnsignedLong:' {
+				if !objc_is_kind(object, read64(ios_runtime.names['NSNumber'])) { return false }
+				number := objc_allocate(object)
+				mut header := obj_header(number)
+				header.number = i64(frame.x[2])
+				// Native Foundation uses q until the value requires unsigned storage.
+				header.unsigned_number = frame.x[2] > u64(9223372036854775807)
 				frame.x[0] = objc_autorelease(number)
 			}
 			'stringWithFormat:' { frame.x[0] = ns_format(frame.x[2], frame.stack) }
@@ -222,6 +317,10 @@ fn foundation_dispatch(object u64, selector string, mut frame RegisterFrame) boo
 		return true
 	}
 	mut header := obj_header(object)
+	if selector == 'isEqual:' && objc_is_kind(object, ios_runtime.names['NSNumber']) {
+		frame.x[0] = u64(object_equal(object, frame.x[2]))
+		return true
+	}
 	if header.response_headers && selector in ['setObject:forKeyedSubscript:', 'setObject:forKey:', 'removeObjectForKey:', 'removeAllObjects'] { panic('iOS: mutation of immutable response headers') }
 	if header.web_history_array && selector in ['addObject:', 'removeObjectAtIndex:', 'removeAllObjects', 'setObject:atIndexedSubscript:'] { panic('iOS: mutation of a read-only WebKit history array') }
 	if header.webkit_array && selector in ['addObject:', 'removeObjectAtIndex:', 'removeAllObjects', 'setObject:atIndexedSubscript:'] { panic('iOS: mutation of a read-only WebKit script array') }
@@ -229,12 +328,24 @@ fn foundation_dispatch(object u64, selector string, mut frame RegisterFrame) boo
 	if header.process_arguments_array && selector in ['addObject:', 'removeObjectAtIndex:', 'removeAllObjects', 'setObject:atIndexedSubscript:'] { panic('iOS: process argument snapshot is read-only') }
 	if header.json_immutable && selector in ['setObject:forKeyedSubscript:', 'setObject:forKey:', 'removeObjectForKey:',
 		'removeAllObjects', 'addObject:', 'removeObjectAtIndex:', 'setObject:atIndexedSubscript:'] { panic('iOS: mutation of an immutable JSON collection') }
+	if header.image_array {
+		if constant_array_dispatch(object, selector, mut frame) { return true }
+		if selector in ['setObject:forKeyedSubscript:', 'setObject:forKey:', 'removeObjectForKey:',
+			'removeAllObjects', 'addObject:', 'removeObjectAtIndex:', 'setObject:atIndexedSubscript:'] {
+			panic('iOS: mutation of an immutable image array')
+		}
+	}
 	if header.image_dictionary {
 		if constant_dictionary_dispatch(object, selector, mut frame) { return true }
 		if selector in ['setObject:forKeyedSubscript:', 'setObject:forKey:', 'removeObjectForKey:',
 			'removeAllObjects', 'addObject:', 'removeObjectAtIndex:', 'setObject:atIndexedSubscript:'] {
 			panic('iOS: mutation of an immutable image dictionary')
 		}
+	}
+	if selector in ['allKeys', 'allValues'] {
+		if !objc_is_kind(object, ios_runtime.names['NSDictionary']) { return false }
+		frame.x[0] = dictionary_snapshot(header, selector == 'allKeys')
+		return true
 	}
 	if selector == 'initWithBytes:length:encoding:' && objc_is_kind(object, ios_runtime.names['NSString']) {
 		if frame.x[3] > 16 * 1024 * 1024 { panic('iOS: NSString exceeds size limit') }
@@ -259,6 +370,15 @@ fn foundation_dispatch(object u64, selector string, mut frame RegisterFrame) boo
 	}
 	match selector {
 		'boolValue' { frame.x[0] = u64(header.number != 0 || header.real_number != 0) }
+		'longLongValue' {
+			if !objc_is_kind(object, ios_runtime.names['NSNumber']) { return false }
+			// Match Foundation's saturation and NaN handling before a bounded cast.
+			if !header.is_real { frame.x[0] = u64(header.number) }
+			else if header.real_number != header.real_number { frame.x[0] = 0 }
+			else if header.real_number >= 9223372036854775808.0 { frame.x[0] = u64(9223372036854775807) }
+			else if header.real_number <= -9223372036854775808.0 { frame.x[0] = u64(0x8000000000000000) }
+			else { frame.x[0] = u64(i64(header.real_number)) }
+		}
 		'integerValue', 'unsignedIntegerValue', 'intValue' { frame.x[0] = u64(if header.is_real { i64(header.real_number) } else { header.number }) }
 		'doubleValue' { frame_float_return(mut frame, 0, json_number_double(header)) }
 		'objCType' { frame.x[0] = u64(if header.cf_boolean { c'c' } else if header.is_real { c'd' } else if header.unsigned_number { c'Q' } else { c'q' }) }

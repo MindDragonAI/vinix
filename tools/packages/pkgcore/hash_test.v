@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module pkgcore
 
 import crypto.sha256
@@ -9,10 +10,14 @@ import time
 #include <sys/wait.h>
 #include <sys/resource.h>
 fn C.fork() int
-fn C.waitpid(int, &int, int) int
+fn C.waitpid(int, &i32, int) int
 fn C._exit(int)
 fn C.alarm(u32) u32
-fn C.mkfifo(&char, u32) int
+$if macos || ios {
+	fn C.mkfifo(&char, u16) int
+} $else {
+	fn C.mkfifo(&char, u32) int
+}
 fn C.getrlimit(int, voidptr) int
 fn C.setrlimit(int, voidptr) int
 
@@ -28,7 +33,7 @@ fn test_hash_exact_bytes_boundaries_and_owned_results() {
 	work := hash_work()!
 	defer { os.rmdir_all(work) or {} }
 	path := work + '/payload with spaces 日本語'
-	for text in ['', 'binary\x00content', 'x'.repeat(65535), 'y'.repeat(65536), 'z'.repeat(65537), 'a'.repeat(140000)] {
+	for text in ['', 'x', 'binary\x00content', 'x'.repeat(65535), 'y'.repeat(65536), 'z'.repeat(65537), 'a'.repeat(140000)] {
 		os.write_file(path, text)!
 		os.chmod(path, 0o600)!
 		digest := hash_file(path)!
@@ -56,7 +61,7 @@ fn hash_denied(path string) {
 		}
 		C._exit(42)
 	}
-	mut status := 0
+	mut status := i32(0)
 	assert C.waitpid(child, &status, 0) == child
 	assert status == 0, '${path}: expected prompt hash/verification refusal, wait status ${status}'
 }
@@ -161,6 +166,20 @@ fn test_hash_rejects_size_changes_during_and_after_reading_and_restored_files_re
 
 fn hash_checkpoint_error(phase string, path string) ! {
 	if phase == os.file_name(path) { return error('injected hash read failure') }
+}
+
+fn test_hash_captured_payload_uses_the_admitted_descriptor() ! {
+	work := hash_work()!
+	defer { os.rmdir_all(work) or {} }
+	path := work + '/image'
+	os.write_file(path, 'captured')!
+	fd := C.open(path.str, C.O_RDONLY | C.O_CLOEXEC)
+	assert fd >= 0
+	defer { C.close(fd) }
+	os.rename(path, path + '.saved')!
+	os.write_file(path, 'replaced')!
+	assert hash_captured_payload(fd, 8, 'image')! == sha256.hexhash('captured')
+	assert hash_file(path)! == sha256.hexhash('replaced')
 }
 
 fn test_verification_admits_the_captured_signed_length_before_reading_payload_bytes() {

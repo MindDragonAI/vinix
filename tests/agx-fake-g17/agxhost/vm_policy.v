@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module agxhost
 
 const vm_renderer_marker = 'GL_RENDERER=Vinix Fake G17C (M5 Max ABI)'
@@ -85,7 +86,8 @@ pub fn vm_resource_states(text string) []string {
 }
 
 pub fn vm_child_exit_code(status int) int {
-	if C.WIFEXITED(status) != 0 { return C.WEXITSTATUS(status) }
+	// vlib declares WIFEXITED as returning bool.
+	if C.WIFEXITED(status) { return C.WEXITSTATUS(status) }
 	if C.WIFSIGNALED(status) != 0 { return 128 + C.WTERMSIG(status) }
 	return 1
 }

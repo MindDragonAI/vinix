@@ -334,19 +334,33 @@ This mode uses the four base arguments and a separate SDK, with commands under
 `bin`, native musl and other runtime libraries under `lib`, and the complete
 compiler/modules/data closure needed by the selected tools. `lib/libc.so` must
 be an ordinary file. Internal relative tool aliases are preserved. Selected
-executables must be native ELF64 without set-ID bits; escaped aliases, wrong
-architectures, duplicate/unknown profiles and incomplete option pairs are
-refused before creating state. The current reference catalog is:
+executables must be native ELF64 without set-ID bits. The pinned `tsc` and
+`npm` scripts run through `node`. The pinned `prove`, `autoconf` and `autom4te`
+scripts run through `perl`. The pinned `rake` and `composer` entry points run
+through `ruby` and `php`, respectively. Escaped aliases,
+wrong architectures, duplicate/unknown profiles and incomplete option pairs
+are refused before creating state. The reference catalog is:
 
 | Profile | Required `bin` entries |
 | --- | --- |
 | `make` | `make`, `cc`, `sh` |
+| [`make-pkgconfig`](make-pkgconfig.md) | `make`, `cc`, `sh`, `pkgconf`, `readelf`, with the packaged zlib headers, library and metadata |
+| [`autoconf`](autoconf.md) | `autoconf`, `autom4te`, `m4`, `perl`, `make`, `cc`, `sh`, `busybox`, with the packaged macro and Perl core files |
 | `ninja` | `ninja`, `cc`, `sh` |
 | `cmake` | `cmake`, `ninja`, `cc`, `sh` |
 | `sqlite` | `sqlite3` |
 | `node` | `node` |
+| `typescript` | `node`, `tsc`, with the matching TypeScript package |
+| `npm` | `node`, `npm`, with the matching npm package |
 | `go` | `go`, with its matching standard library and native compiler subprograms |
+| `go-module` | `go`, with its matching standard library, compiler and vet subprograms |
 | `java` | `java`, `javac`, `jar`, with a complete matching JDK |
+| [`lua`](lua.md) | `lua`, `luac`, with their packaged Lua 5.4 and terminal libraries |
+| [`perl`](perl.md) | `perl`, `prove`, with matching Perl core modules and shared libraries |
+| [`ruby`](ruby.md) | `ruby`, `rake`, with the packaged Ruby standard library, shared libraries and Rake modules |
+| [`php`](php.md) | `php`, `composer`, `sh`, with their packaged PHP extensions and shared libraries |
+| [`fortran`](fortran.md) | `gfortran`, `as`, `ld`, `readelf`, with the compiler front end, GNU Fortran runtime and musl startup files |
+| [`ctags`](ctags.md) | `ctags`, `readtags`, with the packaged Jansson and LibYAML libraries |
 | `http` | `busybox`, with the HTTP applet, Basic authentication and CGI support |
 
 The controller imports the prefix as `/opt/reference`, excludes Python helpers,
@@ -373,6 +387,12 @@ must contain the expected `42`. Reports retain workspace paths and timestamps;
 their contents are validated independently rather than required to hash equally.
 Missing tools, failed projects and differing artifacts fail the gate. Failed
 runs retain version/command diagnostics and the failed build receipt.
+
+See the [JavaScript gate](node.md) for prepared Node.js SDK inputs and native
+Node, TypeScript and npm receipts.
+
+See the [Go module gate](go-module.md) for offline local dependency resolution,
+testing and reproducible builds on the native Go toolchain.
 
 The [minimal server builder](../../tools/development/build-http.v) prepares
 BusyBox 1.36.1 from a pinned archive with the required HTTP/Basic-auth/CGI
@@ -407,8 +427,10 @@ loopback/port restrictions, executable/CGI pins, empty JIT overrides, response
 cases, owner, request count and retirement. Each native case record must match
 its build artifact hash, and helper/content/case/data artifacts must match in
 both fresh workspaces. Credential files, ephemeral ports and PIDs are excluded
-from those reproducible public artifacts. This remains a local HTTP/CGI gate;
-TLS, remote exposure, production load and SSH/CI have separate acceptance work.
+from those reproducible public artifacts. This is a local HTTP/CGI gate. The
+separate [native HTTPS gate](tls.md) checks TLS 1.2 and 1.3 with certificate and
+hostname verification. Remote exposure, production load and SSH/CI have separate
+acceptance work.
 
 On 13 October 2026 AArch64 HVF and x86_64 TCG passed the complete HTTP
 workflow as UID/GID 1000 in two fresh native workspaces each. Final receipts
@@ -440,7 +462,8 @@ Earlier prepared binaries also failed: the x86 package lacked `httpd`, and
 the older AArch64 binary terminated with SIGSEGV before serving. Those runs
 remain failed receipts; qualification applies to the exact tuples above.
 Server diagnostics remain in private logs, including on failure; the guest
-emits bounded qualifier diagnostics and public case receipts.
+emits bounded qualifier diagnostics and public case receipts. See the
+[review of the x86 transport failure](#october-2026-x86-http-transport-failure).
 
 For the scheduled native Go CI gate, set `VINIX_DEVELOPMENT_REFERENCE_CI=1`
 with the prepared Go prefix and development tools that support reserved
@@ -512,11 +535,8 @@ Both architectures committed/rolled back transactions, reopened the database
 and checked integrity as UID 1000. All fresh-workspace database artifacts had
 hash `fd435e2532e289f73d37c4363ce05638e0bd33156e8e0345b72906c06b86e7d0`.
 The prepared SQLite binaries/runtime come from the existing
-[pinned upstream input build](../packages/sqlite-profile-check.md). These are
-developer reference projects; the package suite separately qualifies WAL and
-application lifecycle workflows. CMake, Node, native x86 build systems and
-production server/SSH/CI workloads retain their own acceptance gates. The later
-CMake acceptance below closes its tested AArch64 reference-project gate.
+[pinned upstream input build](../packages/sqlite-profile-check.md). The package
+suite separately qualifies WAL and application lifecycle workflows.
 
 The maintained [CMake SDK stager](../../tools/development/stage-cmake.v) adds a
 prepared native CMake executable, its module tree and recursively inspected
@@ -554,9 +574,10 @@ and copied runtime pin is
 `e0d2f13520308dadb5acc290783a19018f4b3deb3aea4fc2824b8644b9fb8c1f`.
 The CMake module-tree pin is
 `28e42bb5ce0f2ea9f62fa42d5c2bbe121638ec3e423c0dc29ac81d7f576fa5b2`.
-This qualifies the tested C project and compiler/runtime tuple. Wider CMake
-project and platform support, Node, native x86 build systems and the remaining
-language/IDE/server gates stay open.
+This qualifies the tested C project and compiler/runtime tuple. The
+[x86-64 CMake and Ninja report](cmake.md) records the corresponding reference
+projects and reproducible SDK staging for Alpine's x86-64 toolchain. Wider
+CMake project and platform support retains its own acceptance gates.
 
 The maintained [Go SDK stager](../../tools/development/stage-go.v) imports an
 existing overlay's `usr/lib/go` and ordinary `lib/ld-musl-ARCH.so.1` into a
@@ -588,8 +609,10 @@ both readback files contain `42` and hash to
 `73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049`.
 The completed stage is retained in
 `build/development17-20261013/reference-arm-go-b`. This qualifies the tested
-pure-Go project through Vinix's Linux ABI; native x86 Go, cgo, wider module,
-network, debugger and production-server workflows remain separate gates.
+pure-Go project through Vinix's Linux ABI. The later
+[offline Go module gate](go-module.md) passed native module builds and tests
+on both architectures. cgo, wider module, network, debugger and
+production-server workflows remain separate gates.
 
 Java uses the [native SDK stager](../../tools/development/stage-java.v) and
 the explicit JIT gate shown in [tests/java](../java/README.md). The qualifier
@@ -654,6 +677,8 @@ excluded before copying. The SDK is prepared input, not downloaded or built by
 this controller. Compiler workloads receive 2 GiB of guest RAM.
 The musl loader link is normalized to its adjacent `libc.so`, so the copied
 SDK and runtime are portable closures that `vinix-build` can pin.
+The [x86-64 GCC and G++ setup](c-cpp.md#reproduce) stages a native compiler
+prefix from pinned Alpine packages for the same C and C++ gate.
 
 As UID/GID 1000, the fixture invokes `vinix-qualify --require-vinix` for `c,cpp`.
 Both projects must compile with symbols, create/join a thread, write/read a
@@ -984,3 +1009,44 @@ The optional native Services broker lifecycle and quiescent persistent-home
 cold boots are covered above. Graphical service control, complete installed
 boot/login, comprehensive unmount busy accounting, broader
 server/SSH/CI projects and complete self-hosted builds remain open acceptance work.
+
+## Scheduled Go CI on x86-64
+
+On 1 December 2026 the scheduled native Go gate passed on x86-64 TCG
+with QEMU 11.1.3, the release kernel from
+`4c53fc9c383982d78a559a64872101225b9cdec4`, and the official Go 1.27.4
+Linux amd64 toolchain. The package matched the publisher's SHA-256
+`7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840`.
+[Go downloads](https://go.dev/dl/)
+
+Two fresh scheduled attempts as UID/GID 1000 each built and ran the Go
+project with isolated credentials. Both program and output file hashes
+matched. A third attempt refused a preexisting output directory and kept
+its sentinel intact. The host verified 24 records, including the scheduled
+attempt state, both artifact receipts, and the ordinary-account credential
+checks. The matching program SHA-256 was
+`b6094d3a83c3b81e31eae263f7a0ffc111345645ab3e7b11ace9502f79e5f581`.
+
+The exact tool pins, serial transcript, kernel, staged SDK and passing
+receipt are retained under
+`/Users/alex/.local/state/vinix/section17-ssh.LiCTbB`, with the guest in
+`go-ci-amd64`. Run the scheduled Go gate above with `x86_64`, the matching
+SDK and `VFLAGS=-enable-globals` for this revision of the guest fixture.
+
+## October 2026 x86 HTTP transport failure
+
+The [rename qualification](../vfs-rename/README.md#concurrent-rename-replacement)
+records errno `103` (`ECONNABORTED`) in `rename-x86-http-synced` and a later
+pass on the same final kernel in `rename-x86-http-synced-b` with 19 validated
+records. The historical `build/development17-20261013` directory was unavailable
+for the 7 December review. The surviving summary establishes the error and
+the successful replay. It gives no request, socket operation or cause for the
+abort.
+
+The current qualifier includes the last transport error and its code when a
+server fails to become ready by the deadline or exits during readiness. A host
+test keeps a loopback port bound without listening and checks that the failed
+gate reports the POST request's connect error and matches the underlying
+socket error code without exposing credentials.
+An authenticated CGI POST is still attempted once. The historical x86 abort
+remains unresolved.

@@ -1,7 +1,7 @@
 # Native development tools
 
 The commands are `vinix-build`, [vinix-qualify](qualification.md),
-[vinix-vm](virtual-machines.md) and [vinix-jobs](scheduled-jobs.md).
+[vinix-vm](virtual-machines.md), [vinix-jobs](scheduled-jobs.md) and `vinix-guest-agent`.
 All implementations, staging and tests are V.
 See the [workstream status](../../docs/development-containers-virtualization.md)
 for the remaining section 17 implementation and guest acceptance work.
@@ -15,13 +15,18 @@ v -gc none -cc cc run tools/development/stage.v x86_64 /path/to/another-new-stag
 
 The default compiler is `ARCH-linux-musl-gcc`. A third argument can provide
 a JSON compiler argv, for example `["/usr/bin/clang","--target=aarch64-linux-musl","--sysroot=/path/to/sysroot","-fuse-ld=lld"]`.
-The stager builds the four commands under `usr/bin`, checks the ELF architecture,
+The stager builds the commands under `usr/bin`, checks the ELF architecture,
 and writes compiler pins, argv and binary hashes to `development-tools.json`.
 Only a receipt with `complete: true` is a finished overlay. Failed builds retain
 their generated sources and logs under `.build`. Stage into a new directory;
 publish or install the overlay through the existing package workflow. The stager
 does not modify the running system. Commands refuse mismatched real/effective
 account IDs and are installed mode 0755, without set-ID bits.
+
+With `guest_agent` enabled in a managed VM, run `/usr/bin/vinix-guest-agent`
+as root inside Vinix. The service stays in the foreground, opens the protected
+`/dev/vinix-qga` port and serves synchronization, ping, agent information,
+OS identity and network interface queries.
 
 Prepare a matching native V compiler and standard-library closure from an
 existing V Git checkout:
@@ -52,6 +57,13 @@ assertion failures are relative to the compiler's working directory. Line
 numbers, expressions, assertions, explicit `#line` filenames and paths outside
 that directory retain their meaning. This adaptation is recorded with the
 other source hashes. Build each project from its source root.
+
+With `SOURCE_DATE_EPOCH` set, generated names for anonymous aggregates and
+discarded bindings also use project-relative source names. This keeps those
+identifiers stable across private build directories while the compiler still
+uses the real paths for source lookup. Names for sources outside the working
+directory continue to use their original paths. The stage records these
+compiler source adaptations alongside the assertion-path change.
 
 `VINIX_V_ROOT` can select an absolute, complete V library installation separately
 from the executable's location. Invalid roots are refused. Pin that installation
@@ -136,6 +148,11 @@ qualified its resulting CMake 3.31.1 SDK on AArch64 in two private workspaces as
 UID/GID 1000. This is developer test staging; public package distribution and
 wider toolchain/platform qualification retain their own workflows.
 
+For the x86-64 development guest, the Alpine compiler stager accepts
+`--cxx` when its overlay includes matching G++ and libstdc++ development
+packages. It supplies `cc` and `c++` launchers for the staged SDK.
+[Native C and C++ SDK setup](../../tests/development/c-cpp.md#reproduce)
+
 [stage-go.v](stage-go.v) prepares a portable reference prefix from an existing
 native Go overlay, using `usr/lib/go` and its ordinary `lib/ld-musl-ARCH.so.1`:
 
@@ -218,6 +235,8 @@ and the actual runtime tuple separately.
 
 HTTP transport failures identify the request method, path and operation
 (`connect`, `write`, `read` or `response`) and retain the underlying error code.
+If readiness expires or the server exits during readiness, the qualifier
+includes the last transport failure when one occurred.
 Authorization headers and request bodies are excluded from those diagnostics.
 The qualifier still records a failed project receipt when a connection fails;
 it does not repeat a CGI request after a transport failure.
@@ -228,8 +247,8 @@ server that returns incomplete headers: its failure identifies
 qualifiers also passed both fresh-workspace HTTP/account/job/build gates on
 x86_64 TCG and AArch64 HVF, with 19 independently validated records each in
 `build/development17-20261013/http-diagnostic-x86` and `http-diagnostic-arm`.
-The earlier x86 connection-aborted receipt remains evidence for further
-network reliability work; adding request context does not close that issue.
+The [historical x86 connection abort](../../tests/development/README.md#october-2026-x86-http-transport-failure)
+remains unresolved.
 
 `vinix-build` is a V build runner for installed Vinix systems and build hosts.
 It runs a pinned build plan in a new private workspace, preserves source links
@@ -259,7 +278,7 @@ v -gc none -cc gcc -o vinix-build tools/development/build.v
 
 The source must be a prepared closure, including dependencies. Export a committed
 revision with Git's archive command and materialize the pinned dependencies from
-`kernel/get-deps` inside it before hashing. Include the matching ui2 sources for
+`kernel/get-deps` inside it before hashing. Include the matching ui sources for
 the desktop. Internal relative symlinks are preserved; links escaping the closure
 and special files are rejected. Directory and regular-file permissions are part
 of each tree pin; symlink modes use canonical 0777 because Darwin's
@@ -309,7 +328,7 @@ A plan has this shape (replace paths and hashes with actual values):
     },
     {
       "name": "package-cli",
-      "argv": ["{v}", "-new-compiler", "-nocache", "-no-retry-compilation", "-no-parallel", "-no-memory-limit", "-os", "linux", "-musl", "-gc", "none", "-cc", "{cc}", "-path", "@vlib|{work}", "-o", "{work}/vinix-package", "{work}/tools/packages/main.v"],
+      "argv": ["{v}", "-nocache", "-no-retry-compilation", "-no-parallel", "-no-memory-limit", "-os", "linux", "-musl", "-gc", "none", "-cc", "{cc}", "-path", "@vlib|{work}|{work}/tools/accounts", "-o", "{work}/vinix-package", "{work}/tools/packages/main.v"],
       "artifacts": ["vinix-package"]
     }
   ]
@@ -337,9 +356,68 @@ Output directories must be new.
 For reproducibility, use two fresh output directories and compare the artifact
 hashes in their receipts. This runner records inputs and outcomes; it does not
 claim bit-for-bit reproducibility of an unqualified compiler. The current native
-desktop needs the same staged ui2, generated GPU/execinfo modules and runtime
+desktop needs the same staged ui, generated GPU/execinfo modules and runtime
 sources as the architecture desktop builders. A full installed-system rebuild
 of the kernel, desktop and all Alpine packages remains unqualified.
+
+<a id="rebuild-the-arm64-kernel-inside-vinix"></a>
+
+### Rebuild the kernel inside Vinix
+
+Run the stager from a Vinix checkout with the kernel dependencies available.
+
+```
+v -cc cc run tools/development/stage-kernel-source.v /path/to/vinix /path/to/new-stage
+```
+
+The stager exports the kernel from one Git commit. It materializes the exact
+freestanding headers, compiler runtime, flanterm, uACPI and lwIP pins from
+`kernel/get-deps` using their local Git objects. It verifies and transforms the
+pinned nanoprintf header using the same line removal as `kernel/get-deps`.
+The staged tree contains ordinary source files with portable modes.
+`kernel-source.json` records the repository revision, dependency pins and
+complete tree SHA-256. Pass the full revision as the optional third argument
+to reproduce an earlier stage. Transfer the `source` tree with its permissions
+and use that recorded SHA-256 on the installed system. The build runs offline.
+
+As the developer account, use a [staged native V compiler](#native-development-tools)
+and an Alpine-style GCC, binutils, GNU make and BusyBox toolchain. Use a stage
+with the generated-name adaptations for the two-workspace reproducibility
+check.
+
+```
+vinix-build kernel-plan /path/to/source SOURCE_SHA256 /usr/lib/vlang \
+  /usr/libexec/gcc /usr/lib/gcc /usr/include /lib \
+  /usr/aarch64-alpine-linux-musl/bin SDK_RUNTIME_PATHS >kernel-plan.json
+vinix-build build kernel-plan.json /path/to/new-kernel-result
+```
+
+Replace `SDK_RUNTIME_PATHS` with the SDK's actual runtime files in `/usr/lib`,
+including the dynamic dependencies of GCC's subprograms and binutils. The
+[native kernel fixture](../../tests/development/kernelguest/core.v) supplies the
+complete list for its Alpine GCC 14.2 SDK. Use simple absolute paths without
+spaces or shell metacharacters for the compiler and build output. The plan uses
+`/usr/bin:/bin` and pins make, the compiler, binutils, the shell and its required
+command-line tools. It calls the standard `make ARCH=aarch64` production target
+with randomized link layout disabled and remaps the private workspace prefix
+in compiler debug information. GCC writes temporary assembly before starting
+the assembler, and the profile retains symbols and source line information
+with variable tracking disabled. Build results remain in the selected output.
+Compare the `kernel/bin/vinix` receipt entry across two fresh output directories.
+
+The [qualification controller](../../tests/development/native-kernel.md)
+checks the generic kernel targets. For x86-64, pass `--arch x86_64` before
+the checkout path to `stage-kernel-source` and before the source path to
+`vinix-build kernel-plan`. Use the native x86-64 compiler, Alpine SDK and
+`/usr/x86_64-alpine-linux-musl/bin`. The x86-64 plan also pins the SDK's C
+startup objects and libraries used to link an ordinary user program.
+The x86-64 source stage also contains the kernel sampler generator and its
+imports. Its plan compiles and runs the generator within each workspace
+before make links the generated sampler into the kernel. The x86-64 plan
+allows two hours per step for software-emulated builds. The complete
+installed-system rebuild remains open.
+
+### Build runner validation
 
 Host integration tests run with `v -cc cc test tools/development/devcore`.
 They build and execute a real V project, reject changed pins and escaped links,

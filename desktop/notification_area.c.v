@@ -10,7 +10,7 @@
 // an idle rebuild allocates nothing.
 module main
 
-import ui2
+import ui
 
 #include "network_status.h"
 
@@ -72,6 +72,7 @@ enum TrayFlyout {
 	battery
 	display
 	capture
+	share
 	overflow
 	// The input menu; keyboard_layout.v draws it.
 	input
@@ -387,11 +388,13 @@ fn (mut d Desktop) update_tray_at(now i64, force bool) {
 // set_owned_text stores a formatted string, or a literal, which V's free
 // leaves alone, and releases the one it replaces. Text from tr() belongs to
 // the translation table, so it is cloned before it is stored here.
-fn set_owned_text(slot string, text string) string {
-	if slot.len > 0 {
-		unsafe { slot.free() }
+fn set_owned_text(slot &string, text string) {
+	unsafe {
+		if slot.len > 0 {
+			slot.free()
+		}
+		*slot = text
 	}
-	return text
 }
 
 // apply_tray_sample reformats the retained strings only when what the icons
@@ -412,26 +415,26 @@ fn (mut d Desktop) format_tray_text() {
 	sample := d.tray.sample
 	d.tray.language = desktop_language
 	address := if sample.ethernet == .connected { ipv4_text(sample.address) } else { '' }
-	d.tray.ethernet_line = set_owned_text(d.tray.ethernet_line, match sample.ethernet {
+	set_owned_text(unsafe { &d.tray.ethernet_line }, match sample.ethernet {
 		.connected { tr('tray.ethernet.connected').clone() }
 		.disconnected { tr('tray.ethernet.disconnected').clone() }
 		.pending { tr('tray.ethernet.acquiring').clone() }
 		.absent { tr('tray.ethernet.no_adapter').clone() }
 		.unknown { tr('tray.ethernet.checking').clone() }
 	})
-	d.tray.wifi_line = set_owned_text(d.tray.wifi_line, if !sample.wifi_present {
+	set_owned_text(unsafe { &d.tray.wifi_line }, if !sample.wifi_present {
 		tr('tray.wifi.no_adapter').clone()
 	} else if !sample.wifi_radio {
 		tr('tray.wifi.off').clone()
 	} else {
 		tr_count('tray.wifi.networks_nearby', sample.wifi_networks)
 	})
-	d.tray.address_line = set_owned_text(d.tray.address_line, if address.len > 0 {
+	set_owned_text(unsafe { &d.tray.address_line }, if address.len > 0 {
 		tr_fill('tray.network.ipv4_address', address)
 	} else {
 		''
 	})
-	d.tray.network_tip = set_owned_text(d.tray.network_tip, if sample.ethernet == .connected {
+	set_owned_text(unsafe { &d.tray.network_tip }, if sample.ethernet == .connected {
 		tr_fill('tray.network.ethernet_address', address)
 	} else if sample.ethernet == .pending {
 		tr('tray.ethernet.acquiring').clone()
@@ -444,7 +447,7 @@ fn (mut d Desktop) format_tray_text() {
 		unsafe { address.free() }
 	}
 	percent := battery_percentage_text(sample.battery)
-	d.tray.battery_tip = set_owned_text(d.tray.battery_tip, if sample.charging {
+	set_owned_text(unsafe { &d.tray.battery_tip }, if sample.charging {
 		tr_fill('tray.battery.tip_charging', percent)
 	} else if sample.power == .full {
 		tr_fill('tray.battery.tip_full', percent)
@@ -453,14 +456,14 @@ fn (mut d Desktop) format_tray_text() {
 	} else {
 		tr_fill('tray.battery.tip_remaining', percent)
 	})
-	d.tray.battery_line = set_owned_text(d.tray.battery_line, battery_outlook_line(sample.outlook))
+	set_owned_text(unsafe { &d.tray.battery_line }, battery_outlook_line(sample.outlook))
 	brightness := if sample.backlight_present { sample.backlight_percent.str() } else { '' }
-	d.tray.display_tip = set_owned_text(d.tray.display_tip, if sample.backlight_present {
+	set_owned_text(unsafe { &d.tray.display_tip }, if sample.backlight_present {
 		tr_fill('tray.display.tip_brightness', brightness)
 	} else {
 		tr('tray.display.heading').clone()
 	})
-	d.tray.display_line = set_owned_text(d.tray.display_line, if sample.backlight_present {
+	set_owned_text(unsafe { &d.tray.display_line }, if sample.backlight_present {
 		tr_fill('tray.display.brightness', brightness)
 	} else {
 		tr('tray.display.no_backlight').clone()
@@ -531,45 +534,50 @@ fn (d &Desktop) tray_width() int {
 	if d.tray.overflow_count() > 0 {
 		width += tray_chevron_width + 2
 	}
+	if d.screen_share.phase() != .off { width += screen_share_badge_width }
 	return width
 }
 
 fn (d &Desktop) tray_icon_element(id string, glyph string, x int, y int, width int, height int,
-	open bool) ui2.Element {
-	theme := d.theme()
+	open bool) ui.Element {
+	theme := d.taskbar_theme()
 	hovered := d.hover == id
-	return ui2.button_with_image(id, '', glyph, ui2.rect(f64(x), f64(y), f64(width), f64(height)),
-		ui2.BoxStyle{
+	return ui.button_with_image(id, '', glyph, ui.rect(f64(x), f64(y), f64(width), f64(height)),
+		ui.BoxStyle{
 		bg:          if open { theme.taskbar_item_active } else { theme.taskbar_item_hover }
 		radius:      4
 		transparent: !hovered && !open
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: theme.taskbar_text_active
 	})
 }
 
 // The overflow panel is light, so its icons are drawn dark on it.
-fn (d &Desktop) tray_overflow_icon_element(id string, glyph string, x int, y int) ui2.Element {
-	return ui2.button_with_image(id, '', glyph, ui2.rect(f64(x), f64(y), f64(tray_icon_width + 6),
-		32), ui2.BoxStyle{
+fn (d &Desktop) tray_overflow_icon_element(id string, glyph string, x int, y int) ui.Element {
+	return ui.button_with_image(id, '', glyph, ui.rect(f64(x), f64(y), f64(tray_icon_width + 6),
+		32), ui.BoxStyle{
 		bg:          tray_flyout_button_hover
 		radius:      4
 		transparent: d.hover != id
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: tray_flyout_text
 	})
 }
 
-fn (d &Desktop) tray_elements(mut children []ui2.Element, x int, y int, height int) {
+fn (d &Desktop) tray_elements(mut children []ui.Element, x int, y int, height int) {
 	mut at := x
+	if d.screen_share.phase() != .off {
+		children << d.screen_share_badge(at, y, height)
+		at += screen_share_badge_width
+	}
 	if d.tray.overflow_count() > 0 {
 		if d.taskbar_luna() {
 			// Windows XP's is a round button of its own, which luna.v lights.
-			children << ui2.button_with_image(action_tray_overflow, '', 'builtin:luna_chevron',
-				ui2.rect(f64(at), f64(y), f64(tray_chevron_width), f64(height)), ui2.BoxStyle{
+			children << ui.button_with_image(action_tray_overflow, '', 'builtin:luna_chevron',
+				ui.rect(f64(at), f64(y), f64(tray_chevron_width), f64(height)), ui.BoxStyle{
 				transparent: true
-			}, ui2.TextStyle{
-				color: d.theme().taskbar_text_active
+			}, ui.TextStyle{
+				color: d.taskbar_theme().taskbar_text_active
 			})
 		} else {
 			children << d.tray_icon_element(action_tray_overflow, 'builtin:chevron_up', at, y,
@@ -624,6 +632,10 @@ fn (mut d Desktop) open_tray_flyout(flyout TrayFlyout, anchor string) {
 	d.close_start_menu()
 	d.close_taskbar_preview()
 	d.hide_tooltip()
+	if d.tray.flyout == .share && flyout != .share {
+		d.screen_share.revoke_clipboard()
+		d.screen_share.cancel_audio()
+	}
 	d.tray.flyout = flyout
 	d.tray.flyout_anchor = replace_owned(d.tray.flyout_anchor, anchor)
 	if flyout != .overflow && flyout != .capture && flyout != .input {
@@ -636,6 +648,10 @@ fn (mut d Desktop) open_tray_flyout(flyout TrayFlyout, anchor string) {
 fn (mut d Desktop) close_tray_flyout() {
 	if d.tray.flyout == .none_ {
 		return
+	}
+	if d.tray.flyout == .share {
+		d.screen_share.revoke_clipboard()
+		d.screen_share.cancel_audio()
 	}
 	d.tray.flyout = .none_
 	d.tray.flyout_width = 0
@@ -715,6 +731,17 @@ fn (mut d Desktop) handle_tray_action(action string) {
 				d.capture_from_window(id, capture_action_take_screenshot)
 			}
 		}
+		action_screen_share, action_screen_share_open, action_screen_share_invite, action_screen_share_approve,
+			action_screen_share_approve_timed, action_screen_share_control, action_screen_share_stop, action_screen_share_send_text,
+			action_screen_share_pause_video, action_screen_share_resume_video, action_screen_share_limit_view,
+			action_screen_share_shorten_view,
+			action_screen_share_cancel_send, action_screen_share_receive_text, action_screen_share_copy_text,
+			action_screen_share_discard_text,
+			action_screen_share_offer_file, action_screen_share_cancel_file,
+			action_screen_share_receive_file, action_screen_share_cancel_upload, action_screen_share_save_upload,
+			action_screen_share_allow_audio, action_screen_share_cancel_audio, action_screen_share_cancel_transfers {
+			d.handle_screen_share_action(action)
+		}
 		else {}
 	}
 }
@@ -723,12 +750,7 @@ fn (mut d Desktop) handle_tray_action(action string) {
 // Settings window that is already open.
 fn (mut d Desktop) open_settings_category(category SettingsCategory) {
 	settings_index := shortcut_app_index_named('vinix-settings')
-	mut window_id := d.taskbar_window_for_app(settings_index)
-	if window_id != 0 {
-		d.activate(window_id)
-	} else {
-		window_id = d.launch_index_window(settings_index)
-	}
+	window_id := d.launch_index_window(settings_index)
 	mut slot := -1
 	for index, candidate in settings_categories {
 		if candidate == category {
@@ -774,33 +796,33 @@ fn (mut d Desktop) capture_from_window(window_id int, action string) {
 	d.dirty = true
 }
 
-fn (d &Desktop) tray_flyout_button(id string, title string, x int, y int, width int) ui2.Element {
-	return ui2.button(id, title, ui2.rect(f64(x), f64(y), f64(width), 28), ui2.BoxStyle{
+fn (d &Desktop) tray_flyout_button(id string, title string, x int, y int, width int) ui.Element {
+	return ui.button(id, title, ui.rect(f64(x), f64(y), f64(width), 28), ui.BoxStyle{
 		bg:     if d.hover == id { tray_flyout_button_hover } else { tray_flyout_button }
 		radius: 5
-	}, ui2.TextStyle{
+	}, ui.TextStyle{
 		color: tray_flyout_text
 		size:  12
 		align: .center
 	})
 }
 
-fn tray_flyout_heading(text string, x int, y int, width int) ui2.Element {
-	return ui2.label('', text, ui2.rect(f64(x), f64(y), f64(width), 20), ui2.TextStyle{
+fn tray_flyout_heading(text string, x int, y int, width int) ui.Element {
+	return ui.label('', text, ui.rect(f64(x), f64(y), f64(width), 20), ui.TextStyle{
 		color: tray_flyout_text
 		size:  13
 		bold:  true
 	})
 }
 
-fn tray_flyout_line(text string, x int, y int, width int, muted bool) ui2.Element {
-	return ui2.label('', text, ui2.rect(f64(x), f64(y), f64(width), 18), ui2.TextStyle{
+fn tray_flyout_line(text string, x int, y int, width int, muted bool) ui.Element {
+	return ui.label('', text, ui.rect(f64(x), f64(y), f64(width), 18), ui.TextStyle{
 		color: if muted { tray_flyout_muted } else { tray_flyout_text }
 		size:  12
 	})
 }
 
-fn (mut d Desktop) tray_flyout_element() ?ui2.Element {
+fn (mut d Desktop) tray_flyout_element() ?ui.Element {
 	if d.tray.flyout == .none_ {
 		return none
 	}
@@ -812,10 +834,10 @@ fn (mut d Desktop) tray_flyout_element() ?ui2.Element {
 	match d.tray.flyout {
 		.network {
 			children << tray_flyout_heading(tr('tray.network.heading'), pad, 12, inner)
-			children << ui2.button_with_image('', '', d.tray_glyph(.network), ui2.rect(f64(pad), 40,
-				28, 28), ui2.BoxStyle{
+			children << ui.button_with_image('', '', d.tray_glyph(.network), ui.rect(f64(pad), 40,
+				28, 28), ui.BoxStyle{
 				transparent: true
-			}, ui2.TextStyle{
+			}, ui.TextStyle{
 				color: files_folder_icon
 			})
 			children << tray_flyout_line(d.tray.ethernet_line, pad + 38, 38, inner - 38, false)
@@ -831,8 +853,8 @@ fn (mut d Desktop) tray_flyout_element() ?ui2.Element {
 		}
 		.battery {
 			children << tray_flyout_heading(tr('tray.battery.heading'), pad, 12, inner)
-			children << ui2.label('', battery_percentage_text(d.tray.sample.battery), ui2.rect(f64(pad),
-				36, f64(inner), 34), ui2.TextStyle{
+			children << ui.label('', battery_percentage_text(d.tray.sample.battery), ui.rect(f64(pad),
+				36, f64(inner), 34), ui.TextStyle{
 				color: tray_flyout_text
 				size:  26
 				bold:  true
@@ -876,6 +898,13 @@ fn (mut d Desktop) tray_flyout_element() ?ui2.Element {
 			children << d.tray_flyout_button(action_tray_capture_open, tr('tray.capture.open'),
 				pad, 102, inner)
 			height = 144
+			if screen_share_available() {
+				children << d.tray_flyout_button(action_screen_share_open, tr('tray.share.title'), pad, 138, inner)
+				height += 36
+			}
+		}
+		.share {
+			height = d.screen_share_controls(mut children, pad, inner)
 		}
 		.overflow {
 			mut count := 0
@@ -889,7 +918,7 @@ fn (mut d Desktop) tray_flyout_element() ?ui2.Element {
 				count++
 			}
 			hint := tr('tray.overflow.hint')
-			hint_style := ui2.TextStyle{
+			hint_style := ui.TextStyle{
 				color: tray_flyout_muted
 				size:  11
 			}
@@ -905,7 +934,7 @@ fn (mut d Desktop) tray_flyout_element() ?ui2.Element {
 			if width < least {
 				width = least
 			}
-			children << ui2.label('', hint, ui2.rect(10, 44, f64(width - 20), 16), hint_style)
+			children << ui.label('', hint, ui.rect(10, 44, f64(width - 20), 16), hint_style)
 			height = 68
 		}
 		.input {
@@ -935,8 +964,8 @@ fn (mut d Desktop) tray_flyout_element() ?ui2.Element {
 	d.tray.flyout_y = y
 	d.tray.flyout_width = width
 	d.tray.flyout_height = height
-	return ui2.clickable_view(action_tray_flyout, ui2.rect(f64(x), f64(y), f64(width),
-		f64(height)), ui2.BoxStyle{
+	return ui.clickable_view(action_tray_flyout, ui.rect(f64(x), f64(y), f64(width),
+		f64(height)), ui.BoxStyle{
 		bg:     app_surface
 		radius: 8
 	}, children)

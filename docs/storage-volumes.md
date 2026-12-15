@@ -56,6 +56,89 @@ replacement. Object, interface, parent and node ownership drain through the
 normal VFS grace period. Metadata is charged to the creating process, including
 retired objects, and dynamic policy rows are recycled with a fixed bound.
 
+## Reviewed logical volume creation
+
+Use these commands to review a range on a whole disk and apply the same request
+through the administrator authentication service. Choose an unused extent.
+
+```sh
+vinix-admin storage review-map /dev/vda 0 1048576 8388608 ro
+vinix-admin storage apply-map /dev/vda 0 1048576 8388608 ro "$fingerprint"
+```
+
+Use the `fingerprint=` value from the review. It binds the device path, GPT
+disk GUID or MBR disk signature, kernel disk identity, geometry, slot, range
+and mode. Review uses a read-only handle and requires read access to the disk.
+Use a direct root-owned block node under `/dev`. A GPT GUID or nonzero MBR
+signature is required. Review again after reboot or a hardware change.
+
+Apply validates the review against the pinned disk descriptor. The kernel
+checks free slots, overlapping mappings and protected extents when creating
+the mapping. The mapping remains live until it is removed or the machine
+reboots. A successful command prints its `/dev/mapper/vinixN` path.
+[Administration permissions](administration.md)
+
+## Reviewed logical volume growth and removal
+
+Use the exact live mapping path and pass the `fingerprint=` value from the
+corresponding review.
+
+```sh
+vinix-admin storage review-grow /dev/mapper/vinix0 16777216
+vinix-admin storage apply-grow /dev/mapper/vinix0 16777216 "$grow_fingerprint"
+vinix-admin storage review-remove /dev/mapper/vinix0
+vinix-admin storage apply-remove /dev/mapper/vinix0 "$remove_fingerprint"
+```
+
+The review shows the current length, offset, mode, slot and generation. A
+growth review also records the new total length in bytes. Review again if the
+mapping grows, the slot is reused, or the system restarts. The kernel compares
+the reviewed state under the same lock it uses to change the mapping. It
+still checks the proposed extent for overlaps and protected filesystems or
+swap before applying.
+
+Growth extends the block mapping. Use the filesystem's own workflow for any
+resizing inside it. Removal detaches the mapping and existing descriptors
+then report `ENODEV`. The backing disk's contents remain intact. Saved volume
+plans and encryption configuration files require separate edits. Review
+requires read access to the device, and apply requires an authenticated
+administrator. [Administration permissions](administration.md)
+
+### JSON mapping reviews
+
+Use `review-map-json`, `review-grow-json`, and `review-remove-json` with
+`vinix-admin storage` or `vinix-volume`. Each takes the arguments of its text
+review command. On success, standard output contains one JSON object with
+`version` set to `1`. The object identifies the `operation` (`map`, `grow`,
+or `remove`), `device`, `disk_id`, `slot`, `offset_bytes`, `sector_bytes`,
+and `read_only`. Use its `fingerprint` with the matching apply command.
+
+A mapping proposal includes `disk_identity` (the GPT GUID or MBR signature
+with its format prefix), `disk_bytes`, and proposed `length_bytes`.
+Growth and removal reviews include the live `generation`,
+`current_length_bytes`, and `encrypted` flag. Their `target_length_bytes`
+is the proposed total length for growth and `null` for removal.
+
+The reviews run with the caller's device read permissions. An invalid device
+or proposal returns a nonzero status and sends the error to standard error.
+
+### Review authorized mapping outcomes
+
+The authorization service records one success or failure in the private
+system journal for each authorized `apply-map`, `apply-grow` and `apply-remove`
+attempt. These records contain fixed event names and omit device paths,
+geometry, fingerprints, account identities and command output. Reviews,
+denied requests and direct volume-tool invocations leave no mapping outcome.
+The authentication log still records the administrator and exit status.
+
+```sh
+vinix-diagnostics show --system --component storage-mapping
+vinix-diagnostics export --system --component storage-mapping
+```
+
+Use the export for counts by outcome. Both system journal commands require
+root. [Managed mapping qualification](../tests/storage-volumes/managed-map/README.md)
+
 ## Keyfile-encrypted block volumes
 
 `open-crypt` exposes an AES-256-XTS view of an unused physical extent. It uses
@@ -2757,6 +2840,23 @@ real-hardware qualification remain future work. Unsupported status backends retu
 `ENOTTY`. Geometry also supports `BLKGETSIZE64`, `BLKGETSIZE`, `BLKSSZGET`, and
 `BLKROGET` without allowing destructive ioctl passthrough.
 
+### Block status JSON
+
+`vinix-admin storage status-json DEVICE` and `vinix-volume status-json DEVICE`
+print one version 1 JSON object from the block status ioctl. The command opens
+the device read-only and applies the caller's existing read and ioctl permissions.
+
+| Fields | Meaning |
+| --- | --- |
+| `size_bytes`, `sector_bytes`, `disk_id`, `offset_bytes` | Capacity, logical sector size, kernel disk identity and start on the backing disk |
+| `slot`, `generation` | Mapper slot and generation. For a device without a mapping, `slot` is `null` and `generation` is `0` |
+| `read_only`, `offline`, `supports_flush`, `logical_volume`, `uses_parent_counters`, `supports_discard`, `encrypted` | Boolean flags from the block status report. A partition can share its parent's counters |
+| `reads`, `writes`, `read_bytes`, `write_bytes`, `flushes`, `errors`, `last_error` | Cumulative backend operations and bytes, successful flushes, failed operations and the latest errno. `last_error` is zero before any recorded error |
+
+Counters and disk identities use unsigned 64-bit JSON integers. A valid
+snapshot, including an offline snapshot, returns status 0. A failed query
+returns status 1 and emits no JSON. Missing or extra operands return status 2.
+
 ## Periodic storage monitoring
 
 ```sh
@@ -2831,6 +2931,10 @@ failure prediction remain open. See [monitor qualification](../tests/storage-mon
 ```sh
 vinix-volume health /dev/sd0
 ```
+
+For the versioned summary, use `vinix-volume health-json DEVICE` or
+`vinix-admin storage health-json DEVICE`.
+[Device health JSON](#device-health-json)
 
 Whole AHCI ATA disks expose a read-only SMART query through ioctl `0x56560005`.
 It requires a readable descriptor and ordinary MAC read/ioctl access; it does
@@ -2964,6 +3068,31 @@ they do not qualify health-log accuracy or firmware support on a physical M1.
 See [ANS boot and hardware acceptance](apple-ans-rw-root.md) and
 [native health qualification](../tests/storage-health/README.md). The ANS NVMMU
 layout follows the [Linux Apple NVMe driver](https://github.com/torvalds/linux/blob/master/drivers/nvme/host/apple.c).
+
+### Device health JSON
+
+`vinix-volume health-json DEVICE` and `vinix-admin storage health-json DEVICE`
+open a readable device under the caller's existing permissions and print one
+version 1 JSON object after a validated health query. The object reports
+`protocol` and `status`. It omits device paths, disk IDs, model, serial, firmware,
+raw reports and vendor-specific attributes.
+
+For `ata`, the flags `smart_supported`, `smart_enabled`, and
+`smart_data_available` describe the queried drive. For `nvme`, including Apple
+ANS, `scope` is `controller`. That report includes `critical_warning` with all
+warning bits, `temperature_kelvin` with `null` for an unavailable reading,
+`available_spare_percent`, `spare_threshold_percent` and `percentage_used`.
+`media_errors` and `error_log_entries` are full unsigned 128-bit counters,
+each written as a `0x`-prefixed string with 32 lowercase hexadecimal digits.
+
+| Status | Exit status |
+| --- | --- |
+| `healthy` | 0 |
+| `warning` | 3 |
+| `unavailable` | 4 |
+
+A failed or unsupported query returns 1 with empty standard output. Invalid
+arguments return 2 with empty standard output.
 
 ## Apple ANS block status
 

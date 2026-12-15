@@ -2,9 +2,9 @@
 
 This V controller runs native Vinix guests with a private tmpfs overlay and,
 for disk cases, a fresh 128-MiB ext2 volume (4 MiB for `opaque-full`). Root prepares
-the mounts and transfers the private directories; all rename workloads run as
-UID/GID 1000 after clearing
-supplementary groups. An unprivileged mount attempt must fail with `EPERM`.
+the mounts and transfers the private directories. All rename workloads run as
+UID/GID 1000 after clearing supplementary groups. A mount attempt from the
+ordinary worker in the initial user namespace must fail with `EPERM`.
 An unprivileged device-node creation attempt must also fail with `EPERM`.
 The parent performs the final unmount/remount check after the worker exits.
 
@@ -29,6 +29,10 @@ in `receipt.json`. Guest serial output is retained in `serial.log`. A positive
 verdict is required for every selected case; assertion failures fail the run.
 The timeout defaults to 900 seconds to cover the full matrix, cache warmup and
 chained retirement waits.
+
+To exercise a direct overlay mount by an ordinary account in its own user and
+mount namespaces, select `--case rootless`. See the
+[private tmpfs overlay qualification](rootless.md).
 
 The default `--case all` includes:
 

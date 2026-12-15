@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Alexander Medvednikov
 module tarstream
 
 import crypto.sha256
@@ -22,7 +23,10 @@ mut:
 	revents i16
 }
 
-fn C.poll(&C.pollfd, usize, i32) i32
+// Use private V names so importing another archive/poll caller cannot change
+// these bindings. Archive sizes retain the 64-bit size_t/ssize_t ABI.
+@[c: 'poll']
+fn C.vinix_tar_poll(&C.pollfd, u64, i32) i32
 
 struct C.archive {}
 
@@ -32,9 +36,11 @@ fn C.archive_read_new() &C.archive
 fn C.archive_read_support_filter_all(&C.archive) int
 fn C.archive_read_support_filter_none(&C.archive) int
 fn C.archive_read_support_format_raw(&C.archive) int
-fn C.archive_read_open_filename(&C.archive, &char, usize) int
+@[c: 'archive_read_open_filename']
+fn C.vinix_tar_archive_read_open_filename(&C.archive, &char, u64) int
 fn C.archive_read_next_header(&C.archive, &&C.archive_entry) int
-fn C.archive_read_data(&C.archive, voidptr, usize) isize
+@[c: 'archive_read_data']
+fn C.vinix_tar_archive_read_data(&C.archive, voidptr, u64) i64
 fn C.archive_error_string(&C.archive) &char
 fn C.archive_read_free(&C.archive) int
 
@@ -54,6 +60,7 @@ mut:
 	started           bool
 	ended             bool
 	ignore_zeros      bool
+	boot              &BootGzip = unsafe { nil }
 	globals           map[string]string
 	metadata_limit    i64 = 0x7fffffff
 	allow_sparse      bool
@@ -108,11 +115,23 @@ pub fn open(path string) !Reader {
 	return open_filtered(path, true)
 }
 
+pub fn open_bounded(path string, metadata_limit i64) !Reader {
+	mut reader := open(path)!
+	reader.metadata_limit = metadata_limit
+	return reader
+}
+
 // APK v2 concatenates signature, control and payload gzip/tar streams. Its
 // reader must continue beyond tar end markers to the physical stream EOF.
 pub fn open_concatenated(path string) !Reader {
-	mut reader := open_filtered(path, true)!
+	mut reader := open(path)!
 	reader.ignore_zeros = true
+	return reader
+}
+
+pub fn open_concatenated_bounded(path string, metadata_limit i64) !Reader {
+	mut reader := open_concatenated(path)!
+	reader.metadata_limit = metadata_limit
 	return reader
 }
 
@@ -124,7 +143,7 @@ pub fn open_plain(path string) !Reader {
 // Upload validators know the entire physical input size. Reject an extension
 // claiming more bytes before allocating its metadata buffer.
 pub fn open_plain_bounded(path string, metadata_limit i64) !Reader {
-	mut reader := open_filtered(path, false)!
+	mut reader := open_plain(path)!
 	reader.metadata_limit = metadata_limit
 	return reader
 }
@@ -143,7 +162,7 @@ fn open_filtered(path string, compressed bool) !Reader {
 			C.archive_read_support_filter_none(stream)
 		}
 		if filter < 0 || C.archive_read_support_format_raw(stream) != 0
-			|| C.archive_read_open_filename(stream, path.str, 10240) != 0 {
+			|| C.vinix_tar_archive_read_open_filename(stream, path.str, 10240) != 0 {
 			return filter_error(stream)
 		}
 		mut entry := &C.archive_entry(unsafe { nil })
@@ -159,12 +178,17 @@ pub fn (mut reader Reader) close() {
 			C.archive_read_free(reader.stream)
 			reader.stream = unsafe { nil }
 		}
+		if reader.boot != unsafe { nil } {
+			reader.boot.close()
+			unsafe { free(reader.boot) }
+			reader.boot = unsafe { nil }
+		}
 	}
 	reader.descriptor = -1
 }
 
 fn (mut reader Reader) exact(mut buffer []u8, allow_eof bool) !bool {
-	if reader.descriptor < 0 && reader.stream == unsafe { nil } {
+	if reader.descriptor < 0 && reader.stream == unsafe { nil } && reader.boot == unsafe { nil } {
 		return error('archive stream is closed')
 	}
 	mut position := 0
@@ -172,25 +196,28 @@ fn (mut reader Reader) exact(mut buffer []u8, allow_eof bool) !bool {
 		if reader.cancel != unsafe { nil } && reader.cancel() {
 			return error('archive input interrupted')
 		}
-		mut count := isize(0)
+		mut count := i64(0)
 		if reader.descriptor >= 0 {
-			count = unsafe { C.read(reader.descriptor, &buffer[position], usize(buffer.len - position)) }
+			count = unsafe { C.read(reader.descriptor, &buffer[position], u64(buffer.len - position)) }
 			if count < 0 {
 				if C.errno == C.EINTR { continue }
 				if C.errno in [C.EAGAIN, C.EWOULDBLOCK] {
 					mut descriptor := C.pollfd{ fd: reader.descriptor, events: i16(C.POLLIN) }
-					if C.poll(&descriptor, 1, 50) < 0 && C.errno != C.EINTR {
+					if C.vinix_tar_poll(&descriptor, 1, 50) < 0 && C.errno != C.EINTR {
 						return os.error_posix()
 					}
 					continue
 				}
 				return os.error_posix()
 			}
+		} else if reader.boot != unsafe { nil } {
+			mut portion := unsafe { buffer[position..] }
+			count = i64(reader.boot.read(mut portion)!)
 		} else {
 			$if tarstream_fd_only ? {
 				return error('archive stream is closed')
 			} $else {
-				count = unsafe { C.archive_read_data(reader.stream, &buffer[position], usize(buffer.len - position)) }
+				count = unsafe { C.vinix_tar_archive_read_data(reader.stream, &buffer[position], u64(buffer.len - position)) }
 				if count < 0 { return filter_error(reader.stream) }
 			}
 		}
@@ -216,9 +243,11 @@ pub fn (mut reader Reader) read(mut buffer []u8) !int {
 fn (mut reader Reader) skip() ! {
 	if reader.remaining > 0 {
 		mut buffer := []u8{len: 1024 * 1024}
+		defer { unsafe { buffer.free() } }
 		for reader.remaining > 0 { reader.read(mut buffer)! }
 	}
 	mut padding := []u8{len: reader.padding}
+	defer { unsafe { padding.free() } }
 	reader.exact(mut padding, false)!
 	reader.padding = 0
 }
@@ -241,6 +270,30 @@ fn number(data []u8, offset int, length int) !i64 {
 	}
 	value := field(data, offset, length).trim_space()
 	return if value == '' { i64(0) } else { strconv.parse_int(value, 8, 64)! }
+}
+
+// The kernel reads consecutive octal digits starting at the first byte.
+fn boot_octal(data []u8, offset int, length int) bool {
+	if data[offset] < `0` || data[offset] > `7` { return false }
+	mut padding := false
+	for index in offset + 1 .. offset + length {
+		byte := data[index]
+		if byte == 0 || byte == ` ` { padding = true }
+		else if padding || byte < `0` || byte > `7` { return false }
+	}
+	return true
+}
+
+fn check_boot_header(data []u8) ! {
+	for index, byte in [u8(`u`), `s`, `t`, `a`, `r`, 0, `0`, `0`]! {
+		if data[257 + index] != byte { return error('ISO initramfs requires POSIX USTAR headers') }
+	}
+	if data[156] < `0` || data[156] > `6` {
+		return error('unsupported boot USTAR member type: ${data[156]}')
+	}
+	if !boot_octal(data, 100, 8) || !boot_octal(data, 124, 12) {
+		return error('invalid boot USTAR mode or size')
+	}
 }
 
 fn parse_header(data []u8) !tarcore.Member {
@@ -344,11 +397,16 @@ pub fn (mut reader Reader) next() !tarcore.Member {
 		if data.all(it == 0) {
 			if extensions { return error('missing subsequent archive header') }
 			if reader.ignore_zeros { continue }
+			if reader.boot != unsafe { nil } { reader.boot.finish()! }
 			reader.ended = true
 			return End{}
 		}
+		if reader.boot != unsafe { nil } { check_boot_header(data)! }
 		mut member := parse_header(data)!
 		if member.size < 0 { return error('negative archive member size') }
+		if reader.boot != unsafe { nil } && (member.mode > 0o7777 || (member.kind != `0` && member.size != 0)) {
+			return error('invalid boot USTAR mode or size')
+		}
 		if member.kind in [u8(`x`), `g`, `X`, `L`, `K`] {
 			if member.size > reader.metadata_limit || member.size > 0x7fffffff {
 				return error('archive metadata is too large')

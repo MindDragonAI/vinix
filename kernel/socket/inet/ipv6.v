@@ -38,9 +38,72 @@ fn C.vinix_socket_membership(socket &C.vinix_socket, endpoint &C.vinix_net_endpo
 fn C.vinix_socket_multicast_interface(socket &C.vinix_socket, family i32, index u32, interface_address u32) i32
 fn C.vinix_net_ipv6_address(index u32, slot u32, endpoint &C.vinix_net_endpoint, state &u32, valid &u32, preferred &u32) i32
 
+const ipv6_loopback_word = u32(0x01000000)
+const ipv6_mapped_word = u32(0xffff0000)
+
+// The route family can differ from the socket API family. The supported
+// IPv6 loopback and mapped IPv4 addresses fit in one network-order word.
+struct LoopbackAddress {
+	address u32
+	port    u16
+	family  u16
+}
+
+fn loopback_address(family u16) u32 {
+	return if family == sock_pub.af_inet6 { ipv6_loopback_word } else { loopback_ipv4_address }
+}
+
+fn ipv4_mapped(endpoint &C.vinix_net_endpoint) bool {
+	return endpoint.family == sock_pub.af_inet6 && (endpoint.words[0] | endpoint.words[1]) == 0
+		&& endpoint.words[2] == ipv6_mapped_word
+}
+
+fn parse_loopback_address(endpoint &C.vinix_net_endpoint, dual_stack bool) ?LoopbackAddress {
+	if endpoint.family == sock_pub.af_inet {
+		return LoopbackAddress{address: endpoint.words[0], port: endpoint.port, family: sock_pub.af_inet}
+	}
+	if (endpoint.words[0] | endpoint.words[1]) != 0 { return none }
+	if dual_stack && ipv4_mapped(endpoint) {
+		return LoopbackAddress{address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet}
+	}
+	if endpoint.words[2] != 0 || endpoint.words[3] !in [u32(0), ipv6_loopback_word]! { return none }
+	return LoopbackAddress{address: endpoint.words[3], port: endpoint.port, family: sock_pub.af_inet6}
+}
+
+fn (address LoopbackAddress) write_endpoint(family int, mut endpoint C.vinix_net_endpoint) {
+	endpoint.family = u16(family)
+	endpoint.port = address.port
+	endpoint.scope = 0
+	if family == sock_pub.af_inet6 {
+		mapped := if address.family == sock_pub.af_inet { ipv6_mapped_word } else { u32(0) }
+		endpoint.words = [u32(0), 0, mapped, address.address]!
+	} else {
+		endpoint.words[0] = address.address
+	}
+}
+
+fn (address LoopbackAddress) covers(family u16, dual_stack bool) bool {
+	return address.family == family || (dual_stack && address.family == sock_pub.af_inet6
+		&& address.address == 0 && family == sock_pub.af_inet)
+}
+
+fn (address LoopbackAddress) matches(other LoopbackAddress) bool {
+	return address.port == other.port && (address.address == 0 || other.address == 0
+		|| address.address == other.address)
+}
+
+fn (address LoopbackAddress) can_bind(state u32) bool {
+	if address.address == 0 { return true }
+	if address.family == sock_pub.af_inet6 {
+		return address.address == ipv6_loopback_word && state & iff_up != 0
+	}
+	// Bringing lo down retains its configured IPv4 address.
+	return address.address & 0xff == 127 && state & loopback_ipv4_configured != 0
+}
+
 // Every endpoint lives in its public caller's stack slot. lwIP copies it
 // synchronously; a blocking retry never allocates another endpoint.
-fn fill_endpoint(addr voidptr, addrlen u32, family int, mut endpoint C.vinix_net_endpoint) ? {
+fn (this &InetSocket) fill_endpoint(addr voidptr, addrlen u32, mut endpoint C.vinix_net_endpoint) ? {
 	unsafe { C.memset(endpoint, 0, sizeof(C.vinix_net_endpoint)) }
 	if addr == unsafe { nil } {
 		errno.set(errno.efault)
@@ -51,12 +114,12 @@ fn fill_endpoint(addr voidptr, addrlen u32, family int, mut endpoint C.vinix_net
 		return none
 	}
 	supplied := unsafe { *&u16(addr) }
-	if int(supplied) != family {
+	if int(supplied) != this.family {
 		errno.set(errno.eafnosupport)
 		return none
 	}
 	endpoint.family = supplied
-	if family == sock_pub.af_inet {
+	if this.family == sock_pub.af_inet {
 		if addrlen < sizeof(SockaddrIn) {
 			errno.set(errno.einval)
 			return none
@@ -74,7 +137,11 @@ fn fill_endpoint(addr voidptr, addrlen u32, family int, mut endpoint C.vinix_net
 		endpoint.scope = source.sin6_scope_id
 		unsafe { C.memcpy(&endpoint.words[0], &source.sin6_addr[0], 16) }
 	}
-	refused := proc.pledge_check_inet_destination(endpoint.port)
+	if this.socktype == sock_pub.sock_raw {
+		// A port in a raw destination cannot satisfy pledge's DNS exception.
+		endpoint.port = 0
+	}
+	refused := proc.pledge_check_inet_destination(if this.is_echo_socket() { u16(0) } else { endpoint.port })
 	if refused != 0 {
 		errno.set(refused)
 		return none
@@ -109,6 +176,11 @@ pub fn is_structured_ip_option(level int, option int) bool {
 }
 
 pub fn (mut this InetSocket) set_structured_ip_option(level int, option int, value u64, length u32) ? {
+	if (this.private_udp != unsafe { nil } || this.private_tcp != unsafe { nil })
+		&& (this.family != sock_pub.af_inet6 || level != ipproto_ipv6 || option != ipv6_v6only) {
+		errno.set(errno.enoprotoopt)
+		return none
+	}
 	storage := C.vinix_stack_alloc(20)
 	unsafe { C.memset(storage, 0, 20) }
 	minimum := if level == 41 && (option == 20 || option == 21) {
@@ -238,13 +310,18 @@ fn proc_net_if_inet6_text() string {
 	return text.str()
 }
 
-fn proc_net_tcp6_text() string {
+fn proc_net_tcp6_text(network &proc.Namespace, user &proc.Namespace) string {
 	mut text := unsafe { &lib.Text(C.vinix_stack_alloc(sizeof(lib.Text))) }
 	unsafe { *text = lib.new_text(4096) }
 	text.add('  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n')
 	mut local := unsafe { &C.vinix_net_endpoint(C.vinix_stack_alloc(sizeof(C.vinix_net_endpoint))) }
 	mut remote := unsafe { &C.vinix_net_endpoint(C.vinix_stack_alloc(sizeof(C.vinix_net_endpoint))) }
 	net_lock.acquire()
+	if !proc.is_initial_namespace(network) {
+		append_private_tcp_inventory(mut text, network, user, sock_pub.af_inet6)
+		net_lock.release()
+		return text.str()
+	}
 	sockets_lock.acquire()
 	mut row := 0
 	for i := 0; i < max_sockets; i++ {

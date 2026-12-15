@@ -36,7 +36,19 @@ const button_back = u32(0x48) // BTN_SIDE (HID button 4) or BTN_BACK
 
 struct PointerDevice {
 mut:
-	fd int = -1
+	fd             int = -1
+	last_x         i32
+	last_y         i32
+	position_known bool
+}
+
+// Keep the device position separate from where a viewer moved the cursor.
+fn (mut p PointerDevice) moved(packet PointerPacket) bool {
+	changed := !p.position_known || p.last_x != packet.x || p.last_y != packet.y
+	p.last_x = packet.x
+	p.last_y = packet.y
+	p.position_known = true
+	return changed
 }
 
 fn open_pointer(path string) PointerDevice {
@@ -105,12 +117,18 @@ fn open_keyboard() Keyboard {
 
 // poll returns every byte waiting on the terminal, or an empty string.
 fn (mut kbd Keyboard) poll() string {
+	return kbd.poll_owned(false)
+}
+
+fn (mut kbd Keyboard) poll_owned(secret bool) string {
 	mut buf := [64]u8{}
 	n := desktop_read(kbd.fd, &buf[0], 64)
 	if n <= 0 {
 		return ''
 	}
-	return unsafe { tos(&buf[0], int(n)).clone() }
+	text := unsafe { tos(&buf[0], int(n)).clone() }
+	if secret { wipe_login_input(unsafe { tos(&buf[0], int(n)) }) }
+	return text
 }
 
 fn (mut kbd Keyboard) close() {

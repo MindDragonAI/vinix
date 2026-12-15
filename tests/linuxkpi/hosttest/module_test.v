@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 module hosttest
 
 import os
@@ -23,11 +24,18 @@ fn test_module_readonly_header_multiple_prototypes_and_uppercase() {
 	os.write_file(os.join_path(work, 'core.v'), '// ABI readonly-pointer: first.data\n') or { panic(err) }
 	output := os.join_path(work, 'compiler.c')
 	header := os.join_path(work, 'ß-api.h')
-	os.write_file(output, '__attribute__((visibility("default"))) void first(char** data); __attribute__((visibility("default"))) i32 second(i32\tvalue);\n') or { panic(err) }
+	os.write_file(output, '__attribute__((visibility("default"))) void (first)(char** data); __attribute__((visibility("default"))) i32 second(i32\tvalue);\n') or { panic(err) }
 	emit_module_header(work, output, header) or { panic(err) }
 	text := os.read_file(header) or { panic(err) }
 	assert text.contains('#ifndef VINIX_GENERATED_SS_API_H\n')
 	assert text.contains('void first(char* const* data);\nint32_t second(int32_t\tvalue);\n')
+}
+
+fn test_module_detects_both_export_spellings_for_backtrace() {
+	marker := '__attribute__((visibility("default"))) '
+	assert module_has_export(marker + 'i32 (backtrace)(void** buffer, i32 size);', 'backtrace')
+	assert module_has_export(marker + 'i32 backtrace(void** buffer, i32 size);', 'backtrace')
+	assert !module_has_export(marker + 'i32 other_backtrace(void** buffer, i32 size);', 'backtrace')
 }
 
 fn test_module_readonly_metadata_requires_exact_leading_spacing() {

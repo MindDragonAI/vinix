@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module officenative
 
@@ -12,9 +13,9 @@ fn fixture_options() Options {
 
 fn test_compiler_and_linker_recipes_keep_original_order() {
 	a := fixture_options()
-	assert app_command(a, 'calc') == ['/vroot/v', '-new-compiler', '--no-parallel', '-no-memory-limit',
+	assert app_command(a, 'calc') == ['/vroot/v', '--no-parallel', '-no-memory-limit',
 		'-os', 'linux', '-arch', 'arm64', '-gc', 'none', '-manualfree', '-enable-globals', '-prod',
-		'-d', 'glibc', '-d', 'no_backtrace', '-d', 'ui2_headless', '-path', '@vlib|/work/vmodules',
+		'-d', 'glibc', '-d', 'no_backtrace', '-d', 'ui_headless', '-path', '@vlib|/work/vmodules',
 		'-o', '/work/calc.c', '/office/cmd/excel']
 	base := ['/clang', '--target=aarch64-linux-musl', '-nostdinc', '-isystem', '/shim', '-isystem',
 		'/headers', '-isystem', '/gcc/include', '-isystem', '/sysroot/usr/include', '-I',

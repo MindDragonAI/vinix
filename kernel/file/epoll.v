@@ -40,6 +40,7 @@ mut:
 	// as the same number failed with EEXIST and was never answered.
 	handle     &Handle = unsafe { nil }
 	generation u64
+	write_generation u64
 	disabled   bool
 }
 
@@ -172,7 +173,8 @@ fn (mut this EpollResource) mmap(_handle voidptr, _page u64, _flags int) voidptr
 	return unsafe { nil }
 }
 
-pub fn syscall_epoll_create1(_ voidptr, flags int) (u64, u64) {
+pub fn syscall_epoll_create1(_ voidptr, flags_word int) (u64, u64) {
+	flags := int(i32(flags_word))
 	if flags & ~epoll_cloexec != 0 {
 		return errno.err, errno.einval
 	}
@@ -200,9 +202,41 @@ pub fn syscall_epoll_create1(_ voidptr, flags int) (u64, u64) {
 	return u64(fdnum), 0
 }
 
-pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, event_ptr u64) (u64, u64) {
+// The open-file description that the set behind `epoll_handle` watches as its
+// `offset`-th registration of descriptor number `target`, for
+// kcmp(KCMP_EPOLL_TFD). Registrations of one number are counted in the order
+// they were added; Linux walks its tree by description address. Either way
+// each is reached by exactly one offset, which is what CRIU enumerates. One
+// pass under the set's spinlock. The address is returned to be compared,
+// never followed. EINVAL: not an epoll set; ENOENT: no such registration.
+pub fn epoll_registration(epoll_handle &Handle, target u32, offset u32) (u64, u64) {
+	if epoll_handle.resource == unsafe { nil } { return 0, errno.einval }
+	mut res := epoll_handle.resource
+	mut set := &EpollResource(unsafe { nil })
+	if mut res is EpollResource {
+		set = res
+	} else {
+		return 0, errno.einval
+	}
+	set.l.acquire()
+	defer { set.l.release() }
+	mut seen := u32(0)
+	for entry in set.entries {
+		if u32(entry.fd) != target { continue }
+		if seen == offset { return u64(voidptr(entry.handle)), 0 }
+		seen++
+	}
+	return 0, errno.enoent
+}
+
+pub fn syscall_epoll_ctl(_ voidptr, epfd_word int, op_word int, fd_word int, event_ptr u64) (u64, u64) {
+	// Linux decodes every C int from the signed low word of its register.
+	epfd := int(i32(epfd_word))
+	op := int(i32(op_word))
+	fd := int(i32(fd_word))
 	mut requested := EpollEvent{}
-	if op == epoll_ctl_add || op == epoll_ctl_mod {
+	// Linux imports event for every operation except DEL, including unknown ops.
+	if op != epoll_ctl_del {
 		requested = read_epoll_event(event_ptr) or { return errno.err, errno.efault }
 	}
 
@@ -212,6 +246,16 @@ pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, event_ptr u64) (u6
 	}
 	defer {
 		epoll_fd.unref()
+	}
+	if epoll_fd.handle.flags & resource.o_path != 0 {
+		return errno.err, errno.ebadf
+	}
+	mut watched_fd := fd_from_fdnum(unsafe { nil }, fd) or {
+		return errno.err, errno.ebadf
+	}
+	if watched_fd.handle.flags & resource.o_path != 0 {
+		watched_fd.unref()
+		return errno.err, errno.ebadf
 	}
 
 	// Reach the concrete resource through V's own type test. Reading the
@@ -224,15 +268,26 @@ pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, event_ptr u64) (u6
 	if mut res is EpollResource {
 		epoll_res = res
 	} else {
+		watched_fd.unref()
 		return errno.err, errno.einval
 	}
 	if epfd == fd {
+		watched_fd.unref()
 		return errno.err, errno.einval
 	}
-	mut watched_fd := fd_from_fdnum(unsafe { nil }, fd) or {
-		return errno.err, errno.ebadf
+	// Synchronous filesystem descriptions use poll's default readiness mask,
+	// but cannot be registered with epoll. Refuse them before retaining a
+	// watch or consulting the registration list (including MOD and DEL).
+	mut target := watched_fd.handle.resource
+	if (statmod.isreg(target.stat.mode) || statmod.isdir(target.stat.mode))
+		&& !(target is resource.PollableResource) {
+		watched_fd.unref()
+		return errno.err, errno.eperm
 	}
 
+	// A watch is keyed by both the number used to add it and its retained open
+	// description. After close/dup2 reuses that number, a duplicate can keep
+	// the old description's watch alive alongside a new registration.
 	// The set's own lock, held only for the list mutation, keeps a concurrent
 	// epoll_pwait on another thread from scanning entries as they move. No
 	// reference is given back while it is held: the last one on a file takes
@@ -244,7 +299,7 @@ pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, event_ptr u64) (u6
 	match op {
 		epoll_ctl_add {
 			for entry in epoll_res.entries {
-				if entry.fd == fd {
+				if entry.fd == fd && voidptr(entry.handle) == voidptr(watched_fd.handle) {
 					failure = errno.eexist
 					break
 				}
@@ -278,7 +333,7 @@ pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, event_ptr u64) (u6
 		epoll_ctl_del {
 			failure = errno.enoent
 			for i, entry in epoll_res.entries {
-				if entry.fd == fd {
+				if entry.fd == fd && voidptr(entry.handle) == voidptr(watched_fd.handle) {
 					removed = epoll_res.entries[i].handle
 					epoll_res.entries.delete(i)
 					failure = 0
@@ -289,13 +344,14 @@ pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, event_ptr u64) (u6
 		epoll_ctl_mod {
 			failure = errno.enoent
 			for mut entry in epoll_res.entries {
-				if entry.fd == fd {
+				if entry.fd == fd && voidptr(entry.handle) == voidptr(watched_fd.handle) {
 					entry.events = requested.events
 					entry.data = requested.data
 					// EPOLL_CTL_MOD rearms EPOLLONESHOT and establishes a new
 					// baseline for edge-triggered readiness.
 					entry.ready = 0
 					entry.generation = 0
+					entry.write_generation = 0
 					entry.disabled = false
 					failure = 0
 					break
@@ -332,27 +388,15 @@ pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, event_ptr u64) (u6
 // Translate a resource's poll status and apply the delivery mode requested by
 // this registration. EPOLLET reports only newly-ready bits, while
 // EPOLLONESHOT remains disabled until an EPOLL_CTL_MOD rearms it.
-fn epoll_ready_events(mut entry EpollEntry, status int, generation u64) u32 {
+fn epoll_ready_events(mut entry EpollEntry, state resource.PollState) u32 {
 	if entry.disabled {
 		return 0
 	}
 
-	mut current := u32(0)
-	if status & pollin != 0 && entry.events & epollin != 0 {
-		current |= epollin
-	}
-	if status & pollout != 0 && entry.events & epollout != 0 {
-		current |= epollout
-	}
-	if status & pollhup != 0 {
-		current |= epollhup
-	}
-	if status & pollerr != 0 {
-		current |= epollerr
-	}
-	if status & pollrdhup != 0 && entry.events & epollrdhup != 0 {
-		current |= epollrdhup
-	}
+	// Forward normal/band readiness as well as IN/OUT/PRI. Pipe backends
+	// report RDNORM/WRNORM separately, and epoll must preserve requested bits.
+	readiness := u32(epollin | epollout | epollpri | epollrdhup | 0x40 | 0x80 | pollwrnorm | 0x200)
+	current := (u32(state.status) & entry.events & readiness) | (u32(state.status) & u32(epollhup | epollerr))
 
 	mut deliverable := current
 	if entry.events & epollet != 0 {
@@ -360,11 +404,19 @@ fn epoll_ready_events(mut entry EpollEntry, status int, generation u64) u32 {
 		// A resource may become not-ready and ready again between two
 		// epoll waits. Its event generation preserves that intervening edge
 		// even when the sampled status bits are identical.
-		if current != 0 && generation != entry.generation {
+		if state.directional {
+			// A matching edge queues a fresh poll of the full interest mask.
+			if deliverable != 0
+				|| (entry.events & u32(epollin) != 0 && state.generation != entry.generation)
+				|| (entry.events & u32(epollout) != 0 && state.write_generation != entry.write_generation) {
+				deliverable = current
+			}
+		} else if current != 0 && state.generation != entry.generation {
 			deliverable = current
 		}
 		entry.ready = current
-		entry.generation = generation
+		entry.generation = state.generation
+		entry.write_generation = state.write_generation
 	}
 	if deliverable != 0 && entry.events & epolloneshot != 0 {
 		entry.disabled = true
@@ -372,14 +424,27 @@ fn epoll_ready_events(mut entry EpollEntry, status int, generation u64) u32 {
 	return deliverable
 }
 
-pub fn syscall_epoll_pwait(_ voidptr, epfd int, events_buf u64, maxevents int, timeout int, sigmask u64, sigsetsize u64) (u64, u64) {
+pub fn syscall_epoll_pwait(_ voidptr, epfd_word int, events_buf u64, maxevents_word int, timeout_word int, sigmask u64, sigsetsize u64) (u64, u64) {
+	// Linux's C int arguments use the signed low 32 bits of each register.
+	// pwait2 and the x86 epoll_wait adapter also enter through this function.
+	epfd := int(i32(epfd_word))
+	maxevents := int(i32(maxevents_word))
+	timeout := int(i32(timeout_word))
 	mut t := proc.current_thread()
 
-	if maxevents <= 0 || timeout < -1 {
+	// Every negative millisecond timeout means an indefinite wait on Linux.
+	// Linux bounds the entire event array to INT_MAX bytes, using the
+	// architecture's userspace event layout (12 bytes on x86, 16 on ARM).
+	if maxevents <= 0 || u64(maxevents) > u64(0x7fffffff) / epoll_event_size {
 		return errno.err, errno.einval
 	}
 	if sigmask != 0 && sigsetsize != sizeof(u64) {
 		return errno.err, errno.einval
+	}
+	// access_ok checks the declared address span before looking up epfd.
+	// Null is a canonical address; an actual event copy may still fault there.
+	if events_buf != 0 && !usercopy.user_range(events_buf, u64(maxevents) * epoll_event_size) {
+		return errno.err, errno.efault
 	}
 
 	// Get the epoll fd
@@ -388,6 +453,9 @@ pub fn syscall_epoll_pwait(_ voidptr, epfd int, events_buf u64, maxevents int, t
 	}
 	defer {
 		epoll_fd.unref()
+	}
+	if epoll_fd.handle.flags & resource.o_path != 0 {
+		return errno.err, errno.ebadf
 	}
 
 	mut res := epoll_fd.handle.resource
@@ -551,7 +619,9 @@ fn (mut this EpollResource) collect_ready(maxevents int) ?EpollReadySnapshot {
 			continue
 		}
 		mut watched := entry.handle.resource
-		revents := epoll_ready_events(mut entry, resource.poll_status(mut watched), watched.event.generation)
+		if entry.disabled { continue }
+		state := resource.poll_state(mut watched, entry.handle.flags & resource.o_accmode, int(entry.events))
+		revents := epoll_ready_events(mut entry, state)
 		if revents != 0 {
 			events << EpollEvent{
 				events: revents

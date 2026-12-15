@@ -1,12 +1,104 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Deploy Vinix ARM64 boot files to an already-mounted EFI System Partition.
 # Usage: ./scripts/deploy-m1-efi.sh [--apple-studio-display] [--desktop-initramfs] /path/to/mounted/esp
+# Check a desktop payload without mounting an ESP: --check-desktop-initramfs IMAGE
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+check_desktop_initramfs() {
+    local image="$1" contents path revision digest expected
+    local vox_runtime=usr/libexec/vinix-vox/root
+    if [ ! -f "$image" ]; then
+        echo "error: compressed desktop initramfs not built: $image" >&2
+        echo "hint: run ./scripts/build-desktop-aarch64.sh --compact-initramfs --with-asahi-gpu" >&2
+        return 1
+    fi
+    if ! gzip -t "$image" || ! contents="$(tar -tf "$image" | sed 's#^\./##')"; then
+        echo "error: compressed desktop initramfs is corrupt: $image" >&2
+        return 1
+    fi
+    if grep -Fxq 'usr/bin/vinix-fusecode' <<< "$contents"; then
+        echo "error: M1 desktop initramfs still contains the obsolete FuseCode launcher: $image" >&2
+        return 1
+    fi
+    if ! grep -Fxq 'usr/bin/witty' <<< "$contents"; then
+        echo "error: M1 desktop initramfs is missing /usr/bin/witty: $image" >&2
+        return 1
+    fi
+    for path in usr/bin/codex usr/lib/codex/bin/codex usr/lib/codex/codex-package.json; do
+        if ! grep -Fxq "$path" <<< "$contents"; then
+            echo "error: M1 desktop initramfs is missing /$path: $image" >&2
+            echo "hint: rebuild the compact desktop image before deploying" >&2
+            return 1
+        fi
+    done
+    echo "M1 desktop initramfs includes Codex CLI"
+    if [ -n "${VINIX_FUSECODE_SOURCE:-}" ] ||
+       [ -f "$SCRIPT_DIR/../fusecode/ui2_app.v" ] ||
+       [ -f "${HOME:-}/code/fusecode/ui2_app.v" ] ||
+       grep -Eq '^usr/(bin/(fusecode|assets/fusecode\.png)$|libexec/vinix-fusecode(/|$))' <<< "$contents"; then
+        for path in usr/bin/fusecode usr/bin/assets/fusecode.png \
+            usr/libexec/vinix-fusecode/fusecode usr/libexec/vinix-fusecode/source-revision; do
+            if ! grep -Fxq "$path" <<< "$contents"; then
+                echo "error: M1 desktop initramfs is missing /$path: $image" >&2
+                return 1
+            fi
+        done
+        path=usr/libexec/vinix-fusecode/source-revision
+        revision="$(tar -xOf "$image" "./$path" 2>/dev/null || tar -xOf "$image" "$path")"
+        if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "error: invalid FuseCode source revision in $image" >&2
+            return 1
+        fi
+        echo "M1 desktop initramfs includes native FuseCode $revision"
+    fi
+    for path in usr/bin/vox "$vox_runtime/usr/bin/vox" "$vox_runtime/lib/ld-musl-aarch64.so.1" \
+        "$vox_runtime/usr/share/fonts/vinix/Roboto-Regular.ttf" "$vox_runtime/etc/fonts/vox.conf" \
+        "$vox_runtime/etc/ssl/certs/ca-certificates.crt" \
+        usr/libexec/vinix-vox/source-revision usr/libexec/vinix-vox/browser-sha256; do
+        if ! grep -Fxq "$path" <<< "$contents"; then
+            echo "error: M1 desktop initramfs is missing /$path: $image" >&2
+            return 1
+        fi
+    done
+    path=usr/libexec/vinix-vox/source-revision
+    revision="$(tar -xOf "$image" "./$path" 2>/dev/null || tar -xOf "$image" "$path")"
+    if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "error: invalid Vox source revision in $image" >&2
+        return 1
+    fi
+    path=usr/libexec/vinix-vox/browser-sha256
+    digest="$(tar -xOf "$image" "./$path" 2>/dev/null || tar -xOf "$image" "$path")"
+    if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "error: invalid Vox browser checksum in $image" >&2
+        return 1
+    fi
+    local vox_package="${VINIX_VOX_ARM64_STAGING:-${HOME:-}/.local/state/vinix-vox/preinstall}"
+    if [ -f "$vox_package/$path" ]; then
+        expected="$(cat "$vox_package/$path")"
+        if [ "$digest" != "$expected" ]; then
+            echo "error: M1 desktop initramfs has Vox build $digest, expected $expected" >&2
+            return 1
+        fi
+    fi
+    echo "M1 desktop initramfs includes Vox $revision (${digest:0:12})"
+}
+
+if [ "${1:-}" = --check-desktop-initramfs ]; then
+    if [ "$#" -ne 2 ]; then
+        echo "usage: $0 --check-desktop-initramfs <initramfs-desktop.tar.gz>" >&2
+        exit 2
+    fi
+    check_desktop_initramfs "$2"
+    exit
+fi
+
 ESP_MOUNT=""
 ENABLE_APPLE_GPU=0
+APPLE_DCP=""
+USE_INTERNAL_DISPLAY=0
 GPU_PROBE_ONLY=0
 USE_MINIMAL_INITRAMFS=0
 USE_SOUND_INITRAMFS=0
@@ -30,10 +122,12 @@ for argument in "$@"; do
             GPU_PROBE_ONLY=1
             ;;
         --apple-dcp)
-            # Experimental t8103 internal-panel IOMFB/backlight transport.
-            # Separate from the GPU: probing one must not run the other's
-            # sequence.
-            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.apple_dcp=1"
+            APPLE_DCP=1
+            USE_INTERNAL_DISPLAY=1
+            ;;
+        --no-apple-dcp)
+            APPLE_DCP=0
+            USE_INTERNAL_DISPLAY=0
             ;;
         --apple-battery)
             # Explicitly enable the read-only SMC battery client (it is also
@@ -43,7 +137,9 @@ for argument in "$@"; do
         --apple-wifi)
             # The BCM4378 probe and /dev/wlan0 are deliberately opt-in because
             # the driver takes over PCIe/DART state left by the bootloader.
-            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.apple_wifi=1"
+            # An access the M1 refuses arrives as an SError, some time after it.
+            # While this driver is being brought up it is reported, not fatal.
+            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.apple_wifi=1 vinix.serror=report"
             ;;
         --apple-ans)
             # ANS2 storage: discovery, namespace reads and validated GPT views.
@@ -72,7 +168,8 @@ for argument in "$@"; do
             # Enable every optional Apple subsystem in one switch. Battery is
             # already the safe default but remains explicit in this mode.
             ENABLE_APPLE_GPU=1
-            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.apple_gpu=1 vinix.apple_dcp=1 vinix.apple_battery=1 vinix.apple_wifi=1"
+            APPLE_DCP=1
+            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.apple_gpu=1 vinix.apple_battery=1 vinix.apple_wifi=1"
             ;;
         --native-resolution)
             # Drop the resolution request so Limine keeps whatever mode the
@@ -85,11 +182,10 @@ for argument in "$@"; do
         --apple-studio-display|--external-display)
             # Preserve the GOP scanout selected by iBoot/m1n1 and ask Vinix
             # to choose the largest output if firmware exposes more than one.
-            # The native internal-panel DCP probe must stay off: it owns a
-            # different connector and can reset the shared display fabric.
+            # The kernel may probe DCP only on a confirmed built-in fallback.
             USE_EXTERNAL_DISPLAY=1
             USE_NATIVE_RESOLUTION=1
-            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.display=external vinix.display_hotplug=1 vinix.display_coldplug=reboot vinix.apple_dcp=0"
+            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.display=external vinix.display_hotplug=1 vinix.display_coldplug=reboot"
             ;;
         --apple-display-hotplug)
             # Monitor both CD321x Type-C controllers. This is useful when
@@ -120,6 +216,9 @@ for argument in "$@"; do
             # Boot into the full userland image with desktop-init and
             # vinix-desktop overlaid by scripts/build-desktop-aarch64.sh.
             USE_DESKTOP_INITRAMFS=1
+            # A desktop that never draws gets the kernel's task dump on the
+            # console a minute after init starts: there is no serial port.
+            CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.hang_dump=1"
             ;;
         --minimal-initramfs)
             # Boot with a few-KB initramfs instead of the 120 MB busybox one.
@@ -141,7 +240,8 @@ for argument in "$@"; do
             CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.apple_speakers=0"
             ;;
         --help|-h)
-            echo "usage: $0 [--apple-studio-display|--external-display] [--apple-display-hotplug] [--apple-gpu] [--gpu-probe-only] [--apple-dcp] [--apple-battery] [--apple-wifi] [--apple-ans] [--ans-rw=UUID] [--ans-persist=UUID] [--ans-root=UUID] [--all-drivers] [--minimal-initramfs] [--sound-initramfs] [--apple-speakers] [--no-apple-speakers] [--desktop-initramfs] [--no-early-term] [--halt-at=N] [--native-resolution] [--force-fault] <mounted_esp_path>"
+            echo "usage: $0 [--apple-studio-display|--external-display] [--apple-display-hotplug] [--apple-gpu] [--gpu-probe-only] [--apple-dcp|--no-apple-dcp] [--apple-battery] [--apple-wifi] [--apple-ans] [--ans-rw=UUID] [--ans-persist=UUID] [--ans-root=UUID] [--all-drivers] [--minimal-initramfs] [--sound-initramfs] [--apple-speakers] [--no-apple-speakers] [--desktop-initramfs] [--no-early-term] [--halt-at=N] [--native-resolution] [--force-fault] <mounted_esp_path>"
+            echo "       $0 --check-desktop-initramfs <initramfs-desktop.tar.gz>"
             exit 0
             ;;
         --*)
@@ -177,15 +277,23 @@ if [ ! -d "$ESP_MOUNT" ]; then
     exit 1
 fi
 
-# macOS indexes every volume it mounts, this one included: Spotlight stored a
-# 20 MB index of the boot image in the same 500 MiB ESP that barely holds the
-# image. Keep Spotlight and fsevents off this volume and drop what they kept,
-# before the free space is measured.
-if [ "$(uname -s)" = Darwin ]; then
-    mdutil -i off "$ESP_MOUNT" >/dev/null 2>&1 || true
-    rm -rf "$ESP_MOUNT/.Spotlight-V100/Store-V1" "$ESP_MOUNT/.Spotlight-V100/Store-V2"
-    touch "$ESP_MOUNT/.metadata_never_index" 2>/dev/null || true
-    mkdir -p "$ESP_MOUNT/.fseventsd" 2>/dev/null && touch "$ESP_MOUNT/.fseventsd/no_log" 2>/dev/null || true
+# The t8103 DCP backlight uses the built-in panel and inherits firmware scanout.
+if [ "$USE_DESKTOP_INITRAMFS" -eq 1 ] && [ -z "$APPLE_DCP" ]; then
+    APPLE_DCP=1
+elif [ "$USE_EXTERNAL_DISPLAY" -eq 1 ] && [ -z "$APPLE_DCP" ]; then
+    APPLE_DCP=0
+fi
+# An explicit panel probe uses firmware's primary output. Automatic output
+# selection can suppress DCP when the inherited GOP uses a different mode.
+if [ "$USE_DESKTOP_INITRAMFS" -eq 1 ] && [ "$APPLE_DCP" = 1 ] &&
+   [ "$USE_INTERNAL_DISPLAY" -eq 0 ] && [ "$USE_EXTERNAL_DISPLAY" -eq 0 ]; then
+    CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.display=auto"
+fi
+if [ -n "$APPLE_DCP" ]; then
+    CMDLINE_EXTRA="$CMDLINE_EXTRA vinix.apple_dcp=$APPLE_DCP"
+fi
+if [ "$APPLE_DCP" = 1 ]; then
+    USE_NATIVE_RESOLUTION=1
 fi
 
 KERNEL="$SCRIPT_DIR/kernel/bin/vinix"
@@ -200,15 +308,7 @@ LIMINE_CONF="$SCRIPT_DIR/build-support/limine.conf"
 LIMINE_EFI="$LIMINE_EFI_BIN"
 
 if [ "$USE_DESKTOP_INITRAMFS" -eq 1 ]; then
-    if [ ! -f "$DESKTOP_INITRAMFS_GZ" ]; then
-        echo "error: compressed desktop initramfs not built: $DESKTOP_INITRAMFS_GZ" >&2
-        echo "hint: run ./scripts/build-desktop-aarch64.sh --compact-initramfs --with-asahi-gpu" >&2
-        exit 1
-    fi
-    if ! gzip -t "$DESKTOP_INITRAMFS_GZ"; then
-        echo "error: compressed desktop initramfs is corrupt: $DESKTOP_INITRAMFS_GZ" >&2
-        exit 1
-    fi
+    check_desktop_initramfs "$DESKTOP_INITRAMFS_GZ"
     INITRAMFS="$DESKTOP_INITRAMFS_GZ"
     INITRAMFS_COMPRESSED=1
     echo "using compressed desktop initramfs ($(wc -c < "$INITRAMFS" | tr -d ' ') bytes on ESP)"
@@ -266,9 +366,16 @@ if [ "$ENABLE_APPLE_GPU" -eq 1 ]; then
     if [ "$GPU_PROBE_ONLY" -eq 1 ]; then
         echo "APPLE GPU: probe-only override selected; userspace acceleration is not required"
     else
+        # A checkout compares the image's triangle with its V source, which
+        # needs V. A deploy bundle (deploy-to-m1.sh) carries the C generated
+        # from that source instead, so the M1 needs no compiler.
+        triangle_source="$SCRIPT_DIR/gl-triangle/eglcore/core.v"
+        if [ ! -f "$triangle_source" ] && [ -f "$SCRIPT_DIR/gl-triangle/egl_triangle.c" ]; then
+            triangle_source="$SCRIPT_DIR/gl-triangle/egl_triangle.c"
+        fi
         gpu_check=("$SCRIPT_DIR/build-support/check-m1-gpu-image.sh" \
             --kernel "$KERNEL" \
-            --triangle-source "$SCRIPT_DIR/gl-triangle/eglcore/core.v")
+            --triangle-source "$triangle_source")
         if [ "$USE_DESKTOP_INITRAMFS" -eq 1 ]; then
             gpu_check+=(--desktop)
         fi
@@ -349,6 +456,15 @@ if ! echo "$KERNEL_FILE_INFO" | grep -Eiq '(ARM aarch64|ARM64|AArch64)'; then
     exit 1
 fi
 
+# Keep Spotlight and fsevents off the 500 MiB ESP and reclaim the space they
+# used. Wait until the deployment inputs have passed preflight.
+if [ "$(uname -s)" = Darwin ]; then
+    mdutil -i off "$ESP_MOUNT" >/dev/null 2>&1 || true
+    rm -rf "$ESP_MOUNT/.Spotlight-V100/Store-V1" "$ESP_MOUNT/.Spotlight-V100/Store-V2"
+    touch "$ESP_MOUNT/.metadata_never_index" 2>/dev/null || true
+    mkdir -p "$ESP_MOUNT/.fseventsd" 2>/dev/null && touch "$ESP_MOUNT/.fseventsd/no_log" 2>/dev/null || true
+fi
+
 mkdir -p "$ESP_MOUNT/EFI/BOOT"
 mkdir -p "$ESP_MOUNT/boot"
 mkdir -p "$ESP_MOUNT/limine"
@@ -361,8 +477,56 @@ if [ -f "$ESP_MOUNT/EFI/BOOT/BOOTAA64.EFI" ] &&
     COPYFILE_DISABLE=1 cp "$ESP_MOUNT/EFI/BOOT/BOOTAA64.EFI" "$ESP_MOUNT/EFI/BOOT/BOOTAA64.EFI.bak"
 fi
 if [ "$USE_NATIVE_RESOLUTION" -eq 1 ]; then
-    sed -i '' '/^[[:space:]]*resolution:/d' "$RUNTIME_CONF"
+    sed '/^[[:space:]]*resolution:/d' "$RUNTIME_CONF" > "$RUNTIME_CONF.next"
+    mv -f "$RUNTIME_CONF.next" "$RUNTIME_CONF"
     echo "NATIVE RESOLUTION: no mode switch requested; Limine keeps the firmware's framebuffer"
+fi
+# Wi-Fi and DCP take over hardware from the boot loader. Offer a recovery
+# entry for each enabled driver using the same kernel and initramfs.
+WIFI_RECOVERY=0
+case " $CMDLINE_EXTRA " in
+    *" vinix.apple_wifi=1 "*) WIFI_RECOVERY=1 ;;
+esac
+if [ "$WIFI_RECOVERY" -eq 1 ] || [ "$APPLE_DCP" = 1 ]; then
+    awk -v wifi="$WIFI_RECOVERY" -v dcp="$APPLE_DCP" '
+        /^timeout:/ { print "timeout: 5"; next }
+        { print }
+        /^\// { inside = ($0 == "/Vinix"); next }
+        inside { entry = entry $0 "\n" }
+        END {
+            if (wifi) {
+                wifi_entry = entry
+                gsub(/ vinix\.apple_wifi=1/, "", wifi_entry)
+                printf "\n/Vinix without Wi-Fi\n%s", wifi_entry
+            }
+            if (dcp == 1) {
+                gsub(/ vinix\.display=auto/, "", entry)
+                sub(/ vinix\.apple_dcp=1\n/, " vinix.apple_dcp=0\n", entry)
+                printf "\n/Vinix without Apple DCP\n%s", entry
+            }
+        }
+    ' "$RUNTIME_CONF" > "$RUNTIME_CONF.next"
+    mv -f "$RUNTIME_CONF.next" "$RUNTIME_CONF"
+    if [ "$WIFI_RECOVERY" -eq 1 ]; then
+        echo 'WI-FI: the boot menu offers "Vinix without Wi-Fi" for 5 seconds'
+    fi
+    if [ "$APPLE_DCP" = 1 ]; then
+        echo 'APPLE DCP: the boot menu offers "Vinix without Apple DCP" for 5 seconds'
+    fi
+fi
+if [ "$USE_DESKTOP_INITRAMFS" -eq 1 ] && [ "$APPLE_DCP" = 1 ] && [ "$USE_EXTERNAL_DISPLAY" -eq 0 ]; then
+    studio_source="$SCRIPT_DIR/build-support/m1-studio-entry"
+    studio_tool="$SCRIPT_DIR/build-support/m1-studio-entry-tool"
+    if [ -x "$studio_tool" ]; then
+        "$studio_tool" "$RUNTIME_CONF" > "$RUNTIME_CONF.next"
+    elif [ -f "$studio_source/main.v" ] &&
+         ( . "$SCRIPT_DIR/build-support/find-v.sh" ) >/dev/null 2>&1; then
+        "$SCRIPT_DIR/build-support/run-v-tool.sh" "$studio_source" "$RUNTIME_CONF" > "$RUNTIME_CONF.next"
+    fi
+    if [ -f "$RUNTIME_CONF.next" ]; then
+        mv -f "$RUNTIME_CONF.next" "$RUNTIME_CONF"
+        echo 'EXTERNAL DISPLAY: the boot menu offers "Vinix on Studio Display"'
+    fi
 fi
 if [ "$USE_EXTERNAL_DISPLAY" -eq 1 ]; then
     echo "EXTERNAL DISPLAY: preserving firmware scanout; Vinix will select the largest GOP framebuffer"

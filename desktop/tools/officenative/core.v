@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Alexander Medvednikov
 @[has_globals]
 module officenative
 
@@ -163,9 +164,9 @@ pub fn build_tls(args Options, vroot string, headers string) ![]string {
 
 pub fn app_command(args Options, name string) []string {
 	path := if name == 'calc' { 'cmd/excel' } else { 'cmd/word' }
-	return [args.v, '-new-compiler', '--no-parallel', '-no-memory-limit', '-os', 'linux', '-arch',
+	return [args.v, '--no-parallel', '-no-memory-limit', '-os', 'linux', '-arch',
 		args.arch, '-gc', 'none', '-manualfree', '-enable-globals', '-prod', '-d', 'glibc', '-d',
-		'no_backtrace', '-d', 'ui2_headless', '-path', '@vlib|' + args.work + '/vmodules', '-o',
+		'no_backtrace', '-d', 'ui_headless', '-path', '@vlib|' + args.work + '/vmodules', '-o',
 		args.work + '/' + name + '.c', args.office + '/' + path]
 }
 
@@ -251,7 +252,7 @@ pub fn build(args Options, builder string) ! {
 	if os.exists(args.work) { hosttest.remove_work_dir(args.work)! }
 	os.mkdir_all(args.work)!
 	modules := args.work + '/vmodules'
-	command([args.repo + '/desktop/tools/stage_ui2', modules + '/ui2', args.ui2,
+	command([args.repo + '/desktop/tools/stage_ui2', modules + '/ui', args.ui2,
 		args.repo + '/desktop/tools/ui2_vinix_backend.v'], false)!
 	os.symlink(hosttest.module_resolve(args.office)!, modules + '/office')!
 	objects := build_tls(args, vroot, headers)!
