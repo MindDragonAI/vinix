@@ -173,7 +173,7 @@ fn start() bool {
 	transport_queue_install(0, rx_queue.size, rx_queue.ring.bus)
 	transport_queue_install(1, tx_queue.size, tx_queue.ring.bus)
 	transport_status(status_driver_ok)
-	// DHCP transmits from attach(), so TX must already be usable. Do not
+	// The stack may transmit from attach(), so TX must already be usable. Do not
 	// hold either queue lock across attachment. Preserve any existing owner.
 	katomic.store(mut &virtio_net_ready, true)
 	if !inet.attach_if_idle(&mac_address, inet.driver_virtio) {
@@ -181,7 +181,7 @@ fn start() bool {
 		return false
 	}
 	transport_notify(0)
-	C.kprintf(c'virtio-net: ready, DHCP requested\n')
+	C.kprintf(c'virtio-net: ready\n')
 	return true
 }
 
