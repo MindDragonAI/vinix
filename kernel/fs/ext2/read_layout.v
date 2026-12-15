@@ -12,6 +12,10 @@ fn ext4_inode_layout(data voidptr, bytes u64, incompat u32) ? {
 	}
 	flags := disk_u32(data, 32)
 	mode := disk_u16(data, 0) & 0xf000
+	if mode == 0xa000 && (disk_u32(data, 4) == 0 || disk_u32(data, 4) > 4095) {
+		errno.set(errno.eio)
+		return none
+	}
 	if disk_u32(data, 20) != 0 || disk_u16(data, 26) == 0
 		|| flags & u32(0x4 | 0x200 | 0x800 | 0x40000 | 0x100000 | 0x200000 | 0x10000000 | 0x40000000) != 0
 		|| disk_u16(data, 116) != 0 || disk_u16(data, 118) != 0
@@ -36,6 +40,10 @@ fn ext4_inode_layout(data voidptr, bytes u64, incompat u32) ? {
 			return none
 		}
 	}
+}
+
+fn valid_directory_size(bytes u64, block_size u64) bool {
+	return bytes > 0 && block_size > 0 && bytes % block_size == 0
 }
 
 struct ReadDirectoryEntry {

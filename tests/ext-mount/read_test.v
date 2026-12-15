@@ -47,6 +47,25 @@ fn test_inode_layout_refuses_extensions_instead_of_truncating() {
 	if _ := ext4_inode_layout(p, 127, 0x40) { assert false }
 }
 
+fn test_ext4_directory_and_symlink_sizes() {
+	assert valid_directory_size(4096, 4096)
+	assert valid_directory_size(4096 * 65537, 4096)
+	assert !valid_directory_size(0, 4096)
+	assert !valid_directory_size(4097, 4096)
+	mut raw := [128]u8{}
+	p := unsafe { &raw[0] }
+	store16(p, 0, 0xa1ff)
+	store16(p, 26, 1)
+	for length in [u32(1), 60, 4095] {
+		store32(p, 4, length)
+		ext4_inode_layout(p, 128, 0)?
+	}
+	for length in [u32(0), 4096, u32(-1)] {
+		store32(p, 4, length)
+		if _ := ext4_inode_layout(p, 128, 0) { assert false }
+	}
+}
+
 fn test_directory_records_are_block_bounded_and_names_are_valid() {
 	mut raw := [32]u8{}
 	p := unsafe { &raw[0] }

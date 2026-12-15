@@ -135,6 +135,10 @@ fn (mut this EXT2Resource) attribute_bits() u32 {
 	return katomic.load(&this.attr_bits)
 }
 
+fn (this &EXT2Resource) read_only_backend() bool {
+	return this.filesystem.read_only
+}
+
 fn (mut this EXT2Resource) set_attribute_bits(bits u32) ? {
 	if this.filesystem.read_only { errno.set(errno.erofs); return none }
 	this.l.acquire()
@@ -618,8 +622,6 @@ fn (mut this EXT2Filesystem) as_filesystem() &vfs.FileSystem {
 // directory unloaded, and what was read of it stays: the next look reads the
 // rest.
 fn (mut this EXT2Filesystem) populate(node &vfs.VFSNode) {
-	// Ext4's complete tree is built privately before mount publication.
-	if this.ext4 { return }
 	this.populate_checked(node) or {}
 }
 
@@ -683,13 +685,18 @@ fn (mut this EXT2Filesystem) populate_checked_locked(node &vfs.VFSNode) ? {
 	unsafe { *parent = EXT2Inode{} }
 	parent.read_entry(mut this, u32(node.resource.stat.ino))?
 
-	buffer := memory.calloc(parent.size32l, 1)
+	// Keep ext4 directory I/O bounded to one block even for large directories.
+	if this.ext4 && !valid_directory_size(parent.size32l, this.block_size) {
+		errno.set(errno.eio)
+		return none
+	}
+	buffer := memory.calloc(if this.ext4 { this.block_size } else { u64(parent.size32l) }, 1)
 	if buffer == unsafe { nil } {
 		errno.set(errno.enomem)
 		return none
 	}
 	defer { memory.free(buffer) }
-	parent.read(mut this, buffer, 0, parent.size32l)?
+	if !this.ext4 { parent.read(mut this, buffer, 0, parent.size32l)? }
 	// One reusable inode slot bounds directory-population stack usage.
 	mut inode := unsafe { &EXT2Inode(C.vinix_stack_alloc(sizeof(EXT2Inode))) }
 
@@ -698,7 +705,16 @@ fn (mut this EXT2Filesystem) populate_checked_locked(node &vfs.VFSNode) ? {
 			errno.set(errno.eio)
 			return none
 		}
-		dir_entry := &EXT2DirectoryEntry(u64(buffer) + i)
+		offset := if this.ext4 { u64(i) % this.block_size } else { u64(i) }
+		if this.ext4 && offset == 0 {
+			count := parent.read(mut this, buffer, i, this.block_size)?
+			if count != i64(this.block_size) { errno.set(errno.eio); return none }
+		}
+		dir_entry := &EXT2DirectoryEntry(u64(buffer) + offset)
+		if this.ext4 {
+			read_directory_entry(dir_entry, this.block_size - offset,
+				this.superblock.req_features & 2 != 0)?
+		}
 		if dir_entry.entry_size < sizeof(EXT2DirectoryEntry)
 			|| u32(dir_entry.entry_size) > parent.size32l - i
 			|| u32(dir_entry.name_length) > u32(dir_entry.entry_size) - u32(sizeof(EXT2DirectoryEntry)) {
@@ -734,6 +750,11 @@ fn (mut this EXT2Filesystem) populate_checked_locked(node &vfs.VFSNode) ? {
 		}
 
 		mut mode := inode.permissions
+		if this.ext4 && dir_entry.dir_type != 0 && dir_entry.dir_type != inode_type(mode) {
+			memory.free(name_buffer)
+			errno.set(errno.eio)
+			return none
+		}
 
 		match dir_entry.dir_type {
 			1 {
@@ -882,15 +903,6 @@ fn (mut this EXT2Filesystem) link(parent &vfs.VFSNode, path string, mut old_node
 }
 
 fn (mut this EXT2Filesystem) mount(parent &vfs.VFSNode, name string, source &vfs.VFSNode) ?&vfs.VFSNode {
-	if this.ext4 {
-		return this.mount_read_tree(parent, name, source) or {
-			// The template owns the shared cache, lock and superblock. Only
-			// this unexposed instance and its interface box belong here.
-			memory.free(this.box)
-			memory.free(this)
-			return none
-		}
-	}
 	if this.read_only && source != unsafe { nil }
 		&& (source.resource == unsafe { nil }
 			|| voidptr(source.resource) != voidptr(this.backing_device.resource)) {

@@ -38,31 +38,6 @@ fn main() {
 	}
 }
 
-fn prepare_tree_tests(root string, work string, source string) ! {
-	mut model := os.read_file(root + '/tests/ext-mount/tree_model.v')!
-	model += '\n@[packed]\n' + declaration(source, 'struct EXT2Superblock ')!
-	model += '\n@[packed]\n' + declaration(source, 'struct EXT2Inode ')!
-	model += '\n' + declaration(source, 'fn (inode &EXT2Inode) fast_symlink_target(')!
-	blocks := os.read_file(root + '/kernel/fs/ext2/blocks.v')!
-	model += '\n' + declaration(blocks, 'fn (inode &EXT2Inode) size(')!
-	helpers := os.read_file(root + '/tests/ext-mount/read_test.v')!
-	for function in ['fn store16(', 'fn store32('] { model += '\n' + declaration(helpers, function)! }
-	write(work, 'tree/model.v', model)!
-	for name in ['read_tree.v', 'read_layout.v', 'layout.v'] {
-		write(work, 'tree/' + name, os.read_file(root + '/kernel/fs/ext2/' + name)!.replace('import time', 'import ktimetest as time'))!
-	}
-	write(work, 'tree/tree_test.v', os.read_file(root + '/tests/ext-mount/tree_test.v')!)!
-	write(work, 'modules/stat/stat.v', os.read_file(root + '/kernel/stat/stat.v')!.replace('import time', 'import ktimetest as time'))!
-	write(work, 'modules/ktimetest/time.v', 'module ktimetest\npub struct TimeSpec { pub mut: tv_sec i64 tv_nsec i64 }\n')!
-	write(work, 'modules/klock/klock.v', 'module klock\npub struct Lock {}\npub fn (mut l Lock) acquire() {}\npub fn (mut l Lock) release() {}\n')!
-	write(work, 'modules/resource/resource.v', 'module resource\nimport stat\npub const attributes_kept = u32(0)\npub fn create_dev_id() u64 { return 1 }\npub interface Resource {\nmut:\nstat stat.Stat\nunref(voidptr) ?\n}\n')!
-	mut vfs := 'module fs\nimport resource\npub interface FileSystem { mut: as_filesystem() &FileSystem }\npub struct VFSNode { pub mut: name string parent &VFSNode = unsafe { nil } filesystem &FileSystem = unsafe { nil } resource &resource.Resource = unsafe { nil } children &map[string]&VFSNode = unsafe { nil } read_only bool symlink_target string redir &VFSNode = unsafe { nil } }\n'
-	vfs += 'pub fn create_node(f &FileSystem, p &VFSNode, n string, dir bool) &VFSNode { mut node := &VFSNode{filesystem: unsafe { f }, parent: unsafe { p }, name: n}; if dir { node.children = &map[string]&VFSNode{} }; return node }\n'
-	vfs += 'pub fn publish_child(p &VFSNode, name string, child &VFSNode) { mut parent := unsafe { p }; unsafe { parent.children[name] = child } }\n'
-	vfs += declaration(os.read_file(root + '/kernel/fs/vfs.v')!, 'pub fn (mut node VFSNode) create_dotentries(')!
-	write(work, 'modules/fs/fs.v', vfs)!
-}
-
 fn check() ! {
 	root := os.real_path(@DIR + '/../..')
 	work := os.join_path(os.getenv_opt('TMPDIR') or { os.temp_dir() }, 'vinix-ext-host-' +
@@ -108,12 +83,13 @@ fn check() ! {
 		write(work, 'ext2/mount_test.v', mount_tests)!
 	}
 	write(work, 'ext2/read_test.v', os.read_file(root + '/tests/ext-mount/read_test.v')!)!
+	write(work, 'modules/stat/stat.v', os.read_file(root + '/kernel/stat/stat.v')!.replace('import time', 'import ktimetest as time'))!
+	write(work, 'modules/ktimetest/time.v', 'module ktimetest\npub struct TimeSpec { pub mut: tv_sec i64 tv_nsec i64 }\n')!
 	write(work, 'partition/geometry.v', os.read_file(root + '/kernel/block/partition/geometry.v')!)!
 	write(work, 'partition/geometry_test.v', os.read_file(root + '/tests/ext-mount/partition_test.v')!)!
 	write(work, 'modules/errno/errno.v', 'module errno\npub const eio = 5\npub const enomem = 12\npub const enodev = 19\npub const einval = 22\npub const efbig = 27\npub const eopnotsupp = 95\npub const euclean = 117\npub fn set(_ int) {}\n')!
 	write(work, 'modules/memory/memory.v', 'module memory\npub fn calloc(a u64, b u64) voidptr { return unsafe { C.calloc(a, b) } }\npub fn free(p voidptr) { unsafe { C.free(p) } }\n')!
 	write(work, 'modules/lib/lib.v', 'module lib\npub fn div_roundup(a u64, b u64) u64 { return (a + b - 1) / b }\n')!
-	prepare_tree_tests(root, work, source)!
 	if '--synthetic' !in os.args {
 		tool := os.getenv_opt('MKE2FS') or {
 			os.find_abs_path_of_executable('mke2fs') or { '/opt/homebrew/opt/e2fsprogs/sbin/mke2fs' }
@@ -145,6 +121,6 @@ fn check() ! {
 		argv << ['-cc', 'clang', '-cflags', '-fsanitize=address,undefined', '-ldflags',
 			'-fsanitize=address,undefined']
 	}
-	argv << ['test', work + '/ext2', work + '/partition', work + '/tree']
+	argv << ['test', work + '/ext2', work + '/partition']
 	run(argv)!
 }
